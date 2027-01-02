@@ -13,6 +13,7 @@ import platform
 import re
 import runpy
 import shlex
+import shutil
 import subprocess
 import tempfile
 import time
@@ -164,20 +165,20 @@ def capture(binary, counted, code, scratch, op, core, phase, control=False):
              for unit in new})
 
 
-def sample(options):
+def sample(options, *, root=ROOT, compiler=RUST, revision=None):
     start = time.monotonic()
     arch = platform.machine()
     if platform.system() != "Linux" or arch not in ("x86_64", "aarch64"):
         raise ValueError("costgate needs Linux x86-64 or ARM64 with Valgrind, binutils and strace")
-    os.environ["COST_TOOLCHAIN"] = RUST
-    work = ROOT / DIST
-    binary = MAP["build"](ROOT, work, gate=True)
+    os.environ["COST_TOOLCHAIN"] = compiler
+    work = root / DIST
+    binary = MAP["build"](root, work, gate=True)
     plain = binary.parent / "plain" / binary.name
     plain.parent.mkdir(exist_ok=True)
     # Both builds share their Cargo cache, but Callgrind must not count the instrumented allocator.
     plain.unlink(missing_ok=True)
     os.link(binary, plain)
-    counted_build = MAP["build"](ROOT, work, counted=True, gate=True)
+    counted_build = MAP["build"](root, work, counted=True, gate=True)
     mode = "n/a"
     if arch == "aarch64":
         states = [LSE["receipt"](exe) for exe in (plain, counted_build)]
@@ -188,8 +189,8 @@ def sample(options):
     def digest(exe):
         with exe.open("rb") as file:
             return hashlib.file_digest(file, "sha256").hexdigest()
-    assert text("rustc", f"+{RUST}", "--version").split()[1] == RUST
-    result = dict(architecture=arch, compiler=RUST, n=N, revision=text("git", "rev-parse", "HEAD"),
+    assert text("rustc", f"+{compiler}", "--version").split()[1] == compiler
+    result = dict(architecture=arch, compiler=compiler, n=N, revision=revision or text("git", "rev-parse", "HEAD"),
                   boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                   github=os.getenv("GITHUB_ACTIONS") == "true", host=text("lscpu"),
                   digest=digest(plain), counted_digest=digest(counted_build), atomic_mode=mode, window=WINDOW,
@@ -216,6 +217,33 @@ def sample(options):
     result["calibration_rounds"] = options.repeats
     result["seconds"] = round(time.monotonic() - start, 2)
     return result
+
+
+def compare(options):
+    """Use one fixture and checkout path; never compare against the limit ledger."""
+    arm = platform.machine() == "aarch64"
+    compiler = LSE["COMPARE_RUST"] if arm else RUST
+    fixture = MAP["MANIFEST"].parent / "src/cost_gate.rs"
+    receipts = []
+    with tempfile.TemporaryDirectory(prefix="costgate-pair-") as directory:
+        root = Path(directory) / "source"
+        for ref in options.revisions:
+            revision = MAP["archived"](ref, root)
+            shutil.copyfile(ROOT / fixture, root / fixture)
+            receipts.append(sample(options, root=root, compiler=compiler, revision=revision))
+            # An older archived mtime must not make Cargo reuse the other revision's code.
+            shutil.rmtree(root)
+    base, head = receipts
+    if arm:
+        LSE["require_match"]([base["atomic_mode"], head["atomic_mode"]])
+    print(f"{base['revision']} -> {head['revision']} ({compiler}, {head['atomic_mode']}; per {N})")
+    for i, (left, right) in enumerate(zip(base["rounds"], head["rounds"], strict=True), 1):
+        for name, (values, _) in right.items():
+            deltas = ", ".join(f"{u} {values[u] - left[name][0][u]:+d}" for u in UNITS)
+            print(f"round {i} {name}: {deltas}")
+    if options.out:
+        options.out.parent.mkdir(parents=True, exist_ok=True)
+        dump(options.out, {"base": base, "head": head})
 
 
 def key(arch, compiler, operation, core, unit):
@@ -502,13 +530,14 @@ def inventory(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("sample", "check"):
+    for name in ("sample", "check", "compare"):
         cmd = commands.add_parser(name)
         cmd.add_argument("--operation", choices=OPERATIONS, action="append")
         cmd.add_argument("--out", type=Path)
         cmd.add_argument("--repeats", type=int, default=1)
         cmd.add_argument("--validate", type=int, default=0)
         cmd.add_argument("--controls", action="store_true")
+    commands.choices["compare"].add_argument("revisions", nargs=2, metavar="REV")
     check = commands.choices["check"]
     check.add_argument("--base", help="check that each limit raise has a commit trailer")
     check.add_argument("--quiet", action="store_true")
@@ -528,6 +557,9 @@ def main():
         return 0
     if opts.repeats < 1 or opts.validate < 0:
         parser.error("need positive repeats and nonnegative validation runs")
+    if opts.command == "compare":
+        compare(opts)
+        return 0
     if opts.command == "check":
         history(opts.base)
         table = current_table()

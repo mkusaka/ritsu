@@ -40,21 +40,21 @@ before selecting anything for the joint hash. Neither branch is a pass.
 | Native HTTP/2 | The train includes the public [measurement and attribution tools](http2-gate.md), not a passing adoption verdict. Run the dedicated gate on the exact [opt-in listener](one-server.md) and again on the replacement. Hyper through `ritsu-compat` remains the supported 1.0 client. |
 | Release preparation | Validate the Rust 1.95 floor on the remaining targets and with fresh downstream resolution. Registry rights and helper delivery stay on the [release checklist](one-zero.md). |
 
-## Next landing
+## Integration trains
 
-`integrate/2027-01-03-morning` contains the night train through `725e0d34`:
-core-only protocol builds, memory assertions and [qualified fixed-clock cost
-limits](zero-cost-checks.md#fixed-clock-requalification). The combined
-candidate adds scoped Clippy and wake guards in
-`scopebudget`, live-stream h2spec checks, stopped-clock HTTP expiry tests,
-HTTP/2 measurement tools, report-only copy and Arc counts, the ARM64
-executed-helper receipt repair, and the contributor playbook. The path-cost
-checker and paired-judge trials are documented but not adopted.
-
-One full Checks run qualifies both trains at the exact combined head; macOS
-readiness checks the same revision separately. The current core remains the
-default. The HTTP/2 upload intervention and runtime diagnostics wait for a
-later train.
+- Morning (`ec53df19`) contains the night train through `725e0d34`, including
+  its [qualified fixed-clock cost limits](zero-cost-checks.md#fixed-clock-requalification).
+  [Combined full Checks](https://github.com/mkusaka/ritsu/actions/runs/53299401193)
+  is the landing run for that candidate; the noon additions are separate.
+- Noon starts at `ec53df19` and adds advisory [native profile checks](prof-assert.md),
+  [release compiler-artifact diagnosis](ir-debug.md) and the repaired
+  [executed-helper receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt).
+  Its ARM64 comparison uses official Rust 1.100.0 on both revisions without
+  changing the 1.101.0 limits. The IR lane's own Checks had quick and Linux
+  memory-diagnostics failures; they do not qualify the merged head. Noon
+  is staged without a full Checks dispatch.
+- Runtime-debug, symbol-explain, server and client changes, TLS/WebSocket
+  fixes, and HTTP performance branches are not part of noon.
 
 ## Known problems
 

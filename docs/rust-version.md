@@ -328,8 +328,11 @@ reads the byte the reached helper loads, checks the taken branch, and
 requires the three probes to agree. Inline LSE and inline LL/SC have
 separate values; an unrecognized, mixed or failed probe returns `unknown`
 and cannot qualify a pair. It measures these three linked call sites, not
-every helper in every loaded object. Use `arm_lse_controls=true` to check
-the two default builds, static CRT, mold and inline LSE on a native host.
+every helper in every loaded object. In [the five native controls](https://github.com/mkusaka/ritsu/actions/runs/53298271471)
+on Neoverse N2, it read `on` for 1.100.0 default (4.170 ns/atomic), `off`
+for 1.101.0 default (4.764 ns), `on` for 1.101.0 static CRT (4.204 ns) and
+mold (4.174 ns), and `inline-lse` for 1.101.0 `+lse` (3.991 ns). Repeat
+with `arm_lse_controls=true`; do not reuse the old name-based receipts.
 
 ### Native matrix results
 

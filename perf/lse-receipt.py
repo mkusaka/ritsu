@@ -9,32 +9,39 @@ PROBES = (
     ('ritsu_lse_swap', '__aarch64_swp4_rel', ('swp',)),
 )
 MODES = {'on', 'off', 'inline-lse', 'inline-llsc'}
+COMPARE_RUST = '1.100.0'
 
 
-def executed_mode(read, step, register, marker, helper, lse):
+def executed_mode(read, step, register, marker, lse):
     """Follow PCs, not symbol lookup; validate the test byte against the chosen path."""
-    flag = None
+    dispatch = None
+    exclusive = ('ldxr', 'ldaxr')
     for _ in range(64):
-        owner, (op, following) = read()
-        if owner == helper:
+        owner, pc, instructions = read()
+        op, following = instructions[:2]
+        opcode = op.split()[0]
+        if owner == marker:
+            if opcode.startswith(lse):
+                return 'inline-lse'
+            if opcode in exclusive:
+                return 'inline-llsc'
+        elif dispatch is not None:
+            flag, fast_pc, slow_pc = dispatch
+            if (pc == fast_pc and opcode.startswith(lse)) or (pc == slow_pc and opcode in exclusive):
+                fast = pc == fast_pc
+                return ('on' if fast else 'off') if flag == fast else 'unknown'
+        else:
             load = re.match(r'ldrb\s+w(\d+),', op)
             branch = re.match(r'cbn?z\s+w(\d+),', following)
             if load and branch and load[1] == branch[1]:
-                step()
-                flag = bool(register(load[1]) & 0xff)
-                continue
-        if owner in (marker, helper):
-            opcode = op.split()[0]
-            if opcode.startswith(lse):
-                fast = True
-            elif opcode in ('ldxr', 'ldaxr'):
-                fast = False
-            else:
-                step()
-                continue
-            if owner == marker:
-                return 'inline-lse' if fast else 'inline-llsc'
-            return ('on' if fast else 'off') if flag == fast else 'unknown'
+                # Match both outcomes in this small helper, even if GDB gives
+                # the reached implementation an alias rather than its ABI name.
+                fast = [pc + 4*i for i, text in enumerate(instructions) if text.split()[0].startswith(lse)]
+                slow = [pc + 4*i for i, text in enumerate(instructions) if text.split()[0] in exclusive]
+                if len(fast) == len(slow) == 1:
+                    step()
+                    dispatch = bool(register(load[1]) & 0xff), fast[0], slow[0]
+                    continue
         step()
     return 'unknown'
 
@@ -45,20 +52,25 @@ def observe(gdb):
 
     def read():
         frame = gdb.selected_frame()
-        ops = frame.architecture().disassemble(frame.pc(), count=2)
-        return frame.name(), tuple(row['asm'].lower().strip() for row in ops)
+        pc = frame.pc()
+        ops = frame.architecture().disassemble(pc, count=10)
+        return frame.name(), pc, tuple(row['asm'].lower().strip() for row in ops)
 
     states = []
     exits = []
     gdb.events.exited.connect(lambda event: exits.append(getattr(event, 'exit_code', None)))
     try:
-        for marker, helper, lse in PROBES:
-            gdb.Breakpoint('*' + marker, temporary=True, internal=True)
+        # Resolve the executable's unique probes at main. Looking up the next
+        # name inside Rust's helper would use that frame's language and scope.
+        gdb.execute('set language c', to_string=True)
+        addresses = [int(gdb.parse_and_eval('(void *)&' + marker)) for marker, _, _ in PROBES]
+        for (marker, helper, lse), address in zip(PROBES, addresses, strict=True):
+            gdb.Breakpoint(f'*{address:#x}', temporary=True, internal=True)
             gdb.execute('continue', to_string=True)
-            if gdb.selected_frame().name() != marker:
+            if gdb.selected_frame().pc() != address:
                 break
-            state = executed_mode(read, step, lambda n: int(gdb.parse_and_eval('$x' + n)),
-                                  marker, helper, lse)
+            state = executed_mode(read, step, lambda n: int(gdb.parse_and_eval('$x' + n)), marker, lse)
+            print(f'LSE trace {helper}: {state}', file=sys.stderr)
             states.append(state)
         if len(states) == len(PROBES) and len(set(states)) == 1 and states[0] in MODES:
             gdb.execute('continue', to_string=True)

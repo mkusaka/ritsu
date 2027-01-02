@@ -108,6 +108,17 @@ and benchmark package. Levels (`allow`, `warn`, `deny`) and verdicts (`pass`,
    printed by the check, and explain each raise in the ledger commit under
    `Cost-Reason:`. Do not widen tolerance to make an unchanged miss pass.
 
+### Compare revisions without updating limits
+
+On Linux, `python3 perf/costgate.py compare BASE HEAD --operation lock`
+archives the two revisions with the same current harness and checkout path.
+It reports differences per fixed window and never writes the ledger. ARM64
+uses official Rust **1.100.0** for both revisions. Their plain and
+allocation-counting binaries must all report the same known executed atomic
+mode. This is separate from `check` and hosted `record`, which still use the
+qualified Rust **1.101.0** ledger on both architectures; do not relabel those
+limits under the comparison compiler.
+
 ### Reproduce and update
 
 ```sh

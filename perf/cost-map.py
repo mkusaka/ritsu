@@ -452,6 +452,8 @@ def main():
         results = []
         states = []
         lse = runpy.run_path(str(ROOT / 'perf/lse-receipt.py')) if platform.machine() == 'aarch64' else None
+        if lse is not None and args.compare and not args.wake_counts:
+            os.environ['COST_TOOLCHAIN'] = lse['COMPARE_RUST']
         for i, ref in enumerate(args.compare or [None]):
             source = work / "source" if ref else ROOT
             sha = archived(ref, source) if ref else run("git", "-C", ROOT, "rev-parse", "HEAD", stdout=subprocess.PIPE).stdout.strip() + "+worktree"
@@ -477,6 +479,11 @@ def main():
                 shutil.copyfile(binary, saved)
                 saved.chmod(0o755)
                 counted = build(source, work / f"target-{i}", counted=True)
+                if lse is not None and args.compare:
+                    counted_state = lse['receipt'](counted)
+                    print(f'# allocation-counting LSE: {counted_state}', flush=True)
+                    states.append(counted_state)
+                    lse['require_match'](states)
                 results.append(cost_map(saved, counted, work, args))
             shutil.rmtree(work / f"target-{i}")
             if ref:

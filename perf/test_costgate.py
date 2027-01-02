@@ -1,6 +1,7 @@
 """Pure checks for calibration, verdicts, incomplete inputs and limit changes."""
 import contextlib
 import io
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -76,6 +77,30 @@ class CostGate(unittest.TestCase):
             gate.match_modes({"on"}, {key: {"atomic_mode": "off"}})
         with self.assertRaisesRegex(ValueError, "incomparable ARM64"):
             gate.match_modes({"unobserved"}, {})
+
+    def test_arm_compare_pins_both_revisions_and_refuses_modes(self):
+        opts = SimpleNamespace(revisions=("base", "head"), out=None)
+
+        def archive(ref, root):
+            (root / gate.MAP["MANIFEST"].parent / "src").mkdir(parents=True)
+            return ref
+
+        for other in ("on", "off", "unknown"):
+            with self.subTest(other=other), patch.object(gate.platform, "machine", return_value="aarch64"), \
+                    patch.dict(gate.MAP, archived=archive), patch.object(gate, "sample", side_effect=[
+                        {"revision": "base", "atomic_mode": "on", "rounds": []},
+                        {"revision": "head", "atomic_mode": other, "rounds": []},
+                    ]) as sample, contextlib.redirect_stdout(io.StringIO()) as output:
+                if other == "on":
+                    gate.compare(opts)
+                    self.assertIn("base -> head (1.100.0, on", output.getvalue())
+                else:
+                    with self.assertRaisesRegex(ValueError, "incomparable ARM64 atomic modes"):
+                        gate.compare(opts)
+                    self.assertEqual(output.getvalue(), "")
+                configs = [c.kwargs for c in sample.call_args_list]
+                self.assertEqual([config["compiler"] for config in configs], ["1.100.0", "1.100.0"])
+                self.assertEqual(configs[0]["root"], configs[1]["root"])
 
     def test_verdicts_limits_and_exact_update_command(self):
         arch, compiler = "x86_64", gate.RUST

@@ -108,10 +108,13 @@ windows** (H1 reuse uses a 32-minus-16 slope).
   versus inline LSE; the candidate-only LSE build saved CPU without changing
   ordering. It does not tell which site stalled or what equally targeting Tokio buys.
   Record a [running LSE receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt)
-  from each released binary. `cost-map.py --compare` refuses a pair with
-  unknown or unequal dispatch bytes. The [native matrix](rust-version.md#native-matrix-results)
-  found that old GNU name-based receipts could misread the slow path. Follow
-  the actual helper call and verify its loaded byte against the branch taken.
+  from the plain and allocation-counting binaries on both revisions.
+  `cost-map.py --compare` and [fixed-window `costgate compare`](zero-cost-checks.md#compare-revisions-without-updating-limits)
+  use official Rust 1.100.0 for the ARM64 pair and refuse differing or unknown
+  modes. The [native matrix](rust-version.md#native-matrix-results) found that
+  old GNU name-based receipts could misread the slow path. Follow the actual
+  helper call and verify its loaded byte against the branch taken. The
+  qualified 1.101.0 limits are unchanged.
 - **Regular looks can be cheap relative to the miss.** The [fixed-build
   sweep](help-cost.md#results) (53232203980) left excess serial-sleep CPU and
   an ARM64 burst CPU floor with looks off. Price the observation separately

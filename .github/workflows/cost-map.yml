@@ -107,6 +107,7 @@ jobs:
           { git rev-parse HEAD; rustc +"$COST_TOOLCHAIN" -Vv; valgrind --version; lscpu; } > host.txt
           python3 perf/cost-map.py --n "$N" | tee cost-map.tsv
           if [[ -n "$BASE" ]]; then
+            if [[ "$RUNNER_ARCH" == ARM64 ]]; then rustup toolchain install 1.100.0 --profile minimal; fi
             python3 perf/cost-map.py --n "$N" --compare "$BASE" HEAD | tee comparison.tsv
           fi
       - name: Count activations, lookout trips and worker parks
