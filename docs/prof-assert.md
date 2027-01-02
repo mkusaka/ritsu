@@ -69,7 +69,9 @@ and the planted leaf in both arms. Keep events separate. Take the maximum
 duplicate spread and require all nine planted pairs above it to report a
 smallest dose; count false alarms with each host held out. The target is
 0/9 duplicate alarms and detection of the 10% dose, not a CI error-rate
-estimate. The ARM64 probe is separate. For the workload catalog, use at
+estimate. Repeat separately on three hosted ARM64 runners if the probe
+opens a sampling event and meets leaf quality; do not pool it with x86-64.
+For the workload catalog, use at
 least 1,000 user samples and rank ten physical leaves per arm on one host.
 Those ranks are diagnostic, not cross-host winner claims.
 
@@ -95,5 +97,10 @@ LBR could not open. Two x86 hosts substituted task-clock; hosted Linux
 ARM64 counted CPU-clock but rejected sampling, and its cycle capture had
 99.28% bad stacks. The [Ubicloud timing pilot](https://github.com/mkusaka/ritsu/actions/runs/53274100993)
 was not a perf acquisition run. See the [prior detailed trial report](https://github.com/mkusaka/ritsu/blob/6bc5882865dd39788f18951e402db3c7160f5c96640d8a1a3f4b7941617584f7/docs/prof-assert.md)
-for the original tool comparisons and misses. The [performance guide](performance-guide.md)
+for the original tool comparisons and misses. With no call graph, the
+[hosted ARM64 probe](https://github.com/mkusaka/ritsu/actions/runs/53287986068)
+resolved 1,443/1,443 cycle leaves; named spawn resolved 2,002/2,044
+CPU-clock leaves. Both correctly reported caller quality inconclusive.
+An ARM64 qualification cohort can therefore run, separately from x86-64.
+The [performance guide](performance-guide.md)
 puts self-share evidence alongside, not in place of, instruction and RMW counts.

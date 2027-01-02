@@ -19,7 +19,7 @@ N = "1800000000"
 LEAF = "profassert_planted"
 
 
-def collect(binary, root):
+def collect(binary, root, event):
     root.mkdir(parents=True, exist_ok=False)
 
     def record(event, name, dose):
@@ -36,10 +36,9 @@ def collect(binary, root):
             return p
         return None
 
-    event = "cpu-clock"
-    first = record(event, "first-clock", 0)
+    first = record(event, "first-probe", 0)
     if first is None:
-        print("Inconclusive: CPU-clock did not produce a target receipt and normalized profile")
+        print(f"Inconclusive: {event} did not produce a target receipt and normalized profile")
         return
     event = first["settings"][2]
     for dose in DOSES:
@@ -123,7 +122,7 @@ def catalog(root):
 
 if __name__ == "__main__":
     if sys.argv[1] == "collect":
-        collect(Path(sys.argv[2]).resolve(), Path(sys.argv[3]))
+        collect(Path(sys.argv[2]).resolve(), Path(sys.argv[3]), sys.argv[4] if len(sys.argv) > 4 else "cpu-clock")
     elif sys.argv[1] == "analyze":
         analyze(Path(sys.argv[2]))
     elif sys.argv[1] == "catalog":
