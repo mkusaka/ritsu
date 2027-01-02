@@ -241,3 +241,62 @@ fn blocked_pair(socket: bool, remote: bool) {
     drop(timers);
     assert!(seen.is_ok(), "no delivery while {second} was blocked");
 }
+
+// Audit. The other order: the event waiter is in its waker before the lookout enters one.
+// 1. One task arms A1, A0 3 ms later and T 200 ms later. Both workers go idle.
+// 2. The queue waiter takes A1, leaves A0 to the lookout, releases the role and blocks.
+// 3. The lookout takes A0 and blocks. The other worker sleeps on its bell.
+// Only the call from `lookout_calling` is left to wake that sleeper for T. The order is a
+// matter of timing (about one try in four on arm64 macOS), so misses are retried.
+#[test]
+#[ignore = "audit: timing decides the order, run by hand"]
+fn a_lookout_that_blocks_second_hands_off_the_timer() {
+    if thread::available_parallelism().map_or(1, usize::from) < 2 {
+        return;
+    }
+    struct Blocks(mpsc::Sender<bool>, std::sync::Mutex<mpsc::Receiver<()>>);
+    impl Wake for Blocks {
+        fn wake(self: Arc<Self>) {
+            let name = thread::current().name().map(str::to_owned);
+            let _ = self.0.send(name.is_some_and(|n| n.ends_with("-lookout")));
+            let _ = self.1.lock().unwrap().recv_timeout(LIMIT);
+        }
+    }
+    let blocks = |entered: &mpsc::Sender<bool>| {
+        let (release, gate) = mpsc::channel::<()>();
+        let blocks = Blocks(entered.clone(), std::sync::Mutex::new(gate));
+        (Waker::from(Arc::new(blocks)), release)
+    };
+    for _ in 0..100 {
+        let (entered, on) = mpsc::channel();
+        let ((a1, release_a1), (a0, release_a0)) = (blocks(&entered), blocks(&entered));
+        let (fired, t_fired) = mpsc::channel();
+        let runtime = Runtime::builder().workers(2).build().unwrap();
+        let armed = runtime
+            .spawn(async move {
+                let now = std::time::Instant::now();
+                let t = Waker::from(Arc::new(Flag(fired)));
+                [(50, a1), (53, a0), (250, t)].map(|(ms, waker)| {
+                    let mut timer = Box::pin(Timer::at(now + Duration::from_millis(ms)));
+                    let cx = &mut Context::from_waker(&waker);
+                    assert!(timer.as_mut().poll(cx).is_pending());
+                    timer
+                })
+            })
+            .unwrap();
+        let timers = runtime.block_on(armed).unwrap();
+        let first = on.recv_timeout(LIMIT).unwrap();
+        let order = (first, on.recv_timeout(Duration::from_millis(100)));
+        let seen =
+            (order == (false, Ok(true))).then(|| t_fired.recv_timeout(Duration::from_secs(1)));
+        drop((release_a1, release_a0, timers));
+        if let Some(seen) = seen {
+            assert!(
+                seen.is_ok(),
+                "no delivery while both callbacks were blocked"
+            );
+            return;
+        }
+    }
+    panic!("the schedule did not happen");
+}

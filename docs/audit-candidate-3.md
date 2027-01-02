@@ -112,6 +112,36 @@ callback batch is treated as potentially blocking from entry, not timed; when ba
 is needed, the existing claim and ring still cost RMWs. This is a path inspection,
 not a dynamic atomic count.
 
+## Attendance review of `475e3e17`
+
+**The repair holds for both shared drivers.** No schedule breaking the invariant was found.
+Native tests and deletion mutants cover part of it; the rest is argument, not proof.
+
+| Attack | Result |
+| --- | --- |
+| Queue waiter blocks second | Tested: timer, socket, remote wake. All three fail on `b911b6e1` runtime code in both crates. |
+| Lookout blocks second | Holds. New [public test](../crates/ritsu/tests/alarm_coverage.rs) `a_lookout_that_blocks_second_hands_off_the_timer`: 15/15 runs pass; 14/15 fail without the `attend` in `lookout_calling`. Ignored because timing picks the order. |
+| Flag raised late, cleared early, or stuck by a panic | Read: set under the gate before unlock, then `attend`; only the lookout thread writes it and clears it after the batch returns; [task::deliver](../crates/ritsu/src/core/task/requests.rs) contains each waker's unwind. |
+| The called sleeper blocks too, pinned work | Read: each path gives up its role or search claim and checks the bit before wakers, a poll or retirement. A bell-woken searcher that finds nothing clears the claim as it goes back to sleep and claims the free role itself. The ended-task drop before the poll cannot follow an unchecked claim: a worker with an ended task does not take the self-wait sleep. |
+| One worker, more workers than CPUs | Read: with one worker there is no idle peer. The shared driver has a bell per worker, and `call` picks only published sleepers. |
+| Earlier clock, deferred self alarm, shutdown | Read: enrollment attends itself or notifies the live lookout; the deferred alarm is transferred after its poll; shutdown promises no cancelled callback. |
+| Prototype and public core | Same repair. The extra prototype lines are the split-queue `sweep` check (Linux `few-cpus`, not compiled here), the `runtime-debug` label and tests. The opt-in owned queues still call wakers without the bit; each has one possible waiter, so this handoff rule does not apply to them. |
+| Rewritten batch tests | An unbounded `GATE_BATCH` fails the first; never releasing the search claim before a poll fails the second. Removing the offer before a poll fails neither. |
+
+Low, what the checks do not pin:
+
+- `scripts/duty-proof.py` reads the **prototype** adapter. Its source check still passes
+  with any public recheck removed, or with the old public lookout. [core-park-proof.md](core-park-proof.md#attendance-across-callbacks)
+  does not say that the public call sites are unpinned.
+- Deleting the worker recheck before a poll or before retirement, or the fence, fails no
+  test run here, in either core. No test forces the search-claim window.
+- The Loom model passes without its fence: it tests the gate order only. The Shuttle
+  model's call always succeeds, so a search claim or an empty sleeper set is not modeled.
+  Its planted old rule does strand the alarm in each of the two orders separately.
+
+Not checked: Linux, Miri, the Verus roots for this commit, `premise-links.py`, and weak
+memory on the ungated recheck beyond the written argument.
+
 ## Low findings
 
 | Finding | Evidence | Cause |
