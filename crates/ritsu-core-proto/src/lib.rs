@@ -16,7 +16,7 @@ mod coop {
 #[cfg(all(unix, not(ritsu_model)))]
 #[path = "../../ritsu/src/io/datagram.rs"]
 mod datagram;
-#[cfg(all(feature = "runtime-debug", not(ritsu_model), not(verus_only)))]
+#[cfg(all(feature = "runtime-debug", not(ritsu_model)))]
 pub use base::runtime_debug as debug;
 mod driver;
 mod duty;

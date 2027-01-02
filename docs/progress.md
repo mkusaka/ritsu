@@ -6543,3 +6543,26 @@ Using inline storage in the subscriber-only feature removed all warmed
 allocations in nine release starts. CPU was 0.81 µs median (0.35–1.35 µs),
 above the 0.5 µs threshold. This is a span microprobe; the runtime-only
 Linux screen still uses the prior compact record and remains applicable.
+
+## 2027-01-03 — Check the afternoon seat and diagnostic boundaries
+
+The per-address admission merge preserves one `Held` release per accepted
+socket. Its registration is shared with the serving task; cancellation or
+panic drops that task's share, and a handed-out WebSocket (including split
+halves) keeps the socket's share until it closes. The semaphore permit stays
+in the seat pool until the single release returns both counts. The seat
+proof verified 16 items, and the HTTP link controls rejected a double return
+and an over-limit admission. The proof assumes the registration ownership;
+11 listener tests and five WebSocket tests exercised the adapter behavior.
+
+`bash scripts/same-code.sh 6304bc56 proto` compared the feature-off echo
+build immediately before and after the runtime diagnostics merge: 268,731
+normalized instruction lines and 6,685 symbol lines matched. Recorder,
+tracing, timer/join and cancellation tests passed, and the Linux target build
+checked with recording enabled. The diagnostic re-exports remain gated by
+the feature, not by a verifier-only condition. This is evidence for the
+selected builds and probes, not Linux recording-cost qualification.
+
+The TLS waker experiment remains [rejected](performance-guide.md#tls-borrowed-waker-rejection);
+its patch is linked but not part of the train. No full Checks are dispatched
+for this candidate yet.
