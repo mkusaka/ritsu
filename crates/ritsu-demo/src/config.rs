@@ -32,8 +32,7 @@ Command run for each stored paste
 
 Clients
   --rate N                 Requests per second and client address, default 100.
-                           0 disables it; at most 1,000,000,000.
-                           0 disables the limit
+                           0 disables the limit; maximum 1,000,000,000.
   --burst N                Default 200
 
 Runtime

@@ -61,9 +61,11 @@ cargo +stable test --locked --manifest-path examples/mini-redis/Cargo.toml --fea
 [Checks](../.github/workflows/ci.yml) runs both on Linux, including doctests.
 The port carries all 15 upstream non-doc cases (the unchanged TTL assertions
 move to a unit-test fixture so `TestClock` need not be public) and 11 doctests.
-Three added tests cover server drain (idle and subscribed clients get EOF), a
-16 KiB frame with trailing pipelined commands, and blocking-client hostname
-resolution. Tests exercise loopback TCP and virtual TTL, not a real SIGINT
+Added tests cover server drain (idle and subscribed clients get EOF), a
+16 KiB frame with trailing pipelined commands, blocking-client hostname
+resolution, and key expiration before background cleanup. A GET checks any
+stored deadline while holding the database lock; the purge task still reclaims
+entries. Tests exercise loopback TCP and virtual TTL, not a real SIGINT
 end to end. They are not proofs, a soak, a resource bound on RESP input or a
 measurement of fairness or CPU cost. The application relies on the present
 scheduler, OS sockets, time driver and the resolved ecosystem crates.

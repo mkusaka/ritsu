@@ -3,6 +3,12 @@
 # On an arm64 Mac, provide only what scripts/check.sh proofs needs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ ${1:-} == --source-lints ]]; then
+    python3 -m venv .tools/source-lints
+    .tools/source-lints/bin/python -m pip install --disable-pip-version-check --only-binary=:all: --no-deps \
+        tree-sitter==0.25.2 tree-sitter-rust==0.24.2
+    exit 0
+fi
 if [[ ${1:-} == --models ]]; then
     mkdir -p .tools/models
     cd .tools/models
