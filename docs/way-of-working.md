@@ -19,13 +19,15 @@ Keep the API simple at every step. Simplicity is a constraint, not a trade.
 2. **Trial:** before building, the owner compares [rejected rows](trials/README.md#rejected),
    says what differs, and checks for an existing tool or runtime. Start a
    [trial page](trials/TEMPLATE.md) with the cheapest refuter, fixed limits,
-   baseline, validity rules and a breaking schedule. Change one thing and
-   plant a fault to verify the check can see it.
+   baseline, validity rules and a breaking schedule. Each new attempt adds
+   a dated round on the same idea page: say what changed and never overwrite
+   an earlier round. Change one thing and plant a fault to verify the check can see it.
 3. **Result:** the runner records the exact builds, hosts and runs. Pair rounds
    on each host, include independent same-binary duplicate starts, and keep
    negative and undecided results on the trial page.
 4. **Decision:** the owner records the verdict in the [decision log](decisions.md#decision-log)
-   and moves the existing board row in the same commit. A rejected row keeps
+   and moves the existing board row, updating its round count and latest stage
+   in the same commit. A rejected row keeps
    its numbers and reopening condition. The integrator decides what lands.
 5. **Next idea:** the owner links the next board ID or says when to revisit.
    Move lasting lessons into the [performance guide](performance-guide.md)

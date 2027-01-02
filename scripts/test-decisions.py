@@ -80,14 +80,25 @@ class Decisions(unittest.TestCase):
             trials = root / "docs/trials"
             trials.mkdir(parents=True)
             board = trials / "README.md"
-            row = "| `test` | Test | Inferred | No growth | Idea | — | [Trial](test.md) | — |\n"
+            history = trials / "history.md"
+            history.write_text("# History\n")
+            row = "| `test` | Test | Inferred | No growth | Idea; 1 round | not recorded | [Trial](test.md) | — |\n"
             board.write_text(row)
             self.assertIn("no such file: test.md", "\n".join(check_trials(root)))
-            (trials / "test.md").write_text("# Trial\n")
+            trial = trials / "test.md"
             (trials / "TEMPLATE.md").write_text("# Template\n")
+            trial.write_text("# Trial\n\n[Evidence](missing.md)\n")
+            self.assertIn("no such file: missing.md", "\n".join(check_trials(root)))
+            trial.write_text("# Trial\n")
             self.assertEqual(list(check_trials(root)), [])
-            board.write_text(row.replace("[Trial](test.md)", "—"))
-            self.assertIn("no trial row for test.md", "\n".join(check_trials(root)))
+            history.write_text(row)
+            self.assertIn("duplicate trial ID `test`", "\n".join(check_trials(root)))
+            board.write_text("# Board\n")
+            self.assertEqual(list(check_trials(root)), [])
+            history.write_text(row.replace("test.md", "missing.md"))
+            errors = "\n".join(check_trials(root))
+            self.assertIn("missing.md", errors)
+            self.assertIn("no trial row for test.md", errors)
 
 
 class Branches(unittest.TestCase):

@@ -1,33 +1,45 @@
-# Trial title
+# Idea title
 
-Board ID: `short-slug`.
+- Board ID: `short-slug`; latest stage: idea, running, adopted, rejected, or parked.
+- Rounds: one line summarizing what was tried and the latest result.
+- Next: the next board ID or the condition for another look.
 
-## Plan
+## Round 2, YYYY-MM-DD
 
-- **Hypothesis:** what should change, and why (measured lead or inference).
-- **Difference:** the closest rejected board IDs and what this trial changes.
-- **Limits:** cheapest refuter, controls, valid samples and adoption thresholds,
-  fixed before running.
-- **Invariant and breaking schedule:** what must still hold; the adverse case
-  or planted fault that would expose a violation.
+Add rounds newest first. Never replace an earlier round with a rerun.
 
-## Do
+### Plan
 
-Record the exact revision and control, command, compiler and fixture, host
-count and placement, and run or artifact link.
+State what changed from Round 1: approach, base revision, workload, hosts,
+and toolchain. Compare with rejected variants. Fix the refuting threshold,
+validity rules, invariant and breaking schedule before running.
 
-## Check
+### Do
 
-| Measure and unit | Control | Trial | Duplicate spread | Verdict |
-| --- | ---: | ---: | ---: | --- |
-| Name the cell | — | — | — | — |
+Record the exact candidate, control, command, hosts, toolchain and run or
+artifact link. Use `not recorded` for unavailable facts.
 
-State negative results, invalid samples and what is still undecided. Link the
-raw evidence rather than copying it here.
+### Check
 
-## Act
+| Cell and unit | Control | Trial | Duplicate spread | Verdict |
+| --- | --- | --- | --- | --- |
+| Name the cell | not recorded | not recorded | not recorded | undecided |
 
-Link the decision ID and say what merged or was removed. Put any reusable
-lesson in the [performance guide](../performance-guide.md). In the same
-commit move the [board row](README.md); name the next idea ID or the condition
-for another look.
+Keep negative results and invalid samples. Link the raw evidence.
+
+### Act
+
+Link the decision and say what merged or was removed. Update the one board
+row and name the next idea or the condition for another look. Move lasting
+lessons into the [performance guide](../performance-guide.md).
+
+## Round 1, YYYY-MM-DD
+
+**Plan:** State the original approach, base, workload, hosts, toolchain,
+limits and breaking schedule.
+
+**Do:** Link the run, exact revision and command.
+
+**Check:** Record the result and duplicate spread; keep misses and uncertainty.
+
+**Act:** Link the original decision and follow-up; don't rewrite it in Round 2.

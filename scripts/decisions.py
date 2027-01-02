@@ -25,6 +25,7 @@ import sys
 INDEX = Path("docs/decisions.md")
 PAGES = Path("docs/decisions")
 BOARD = Path("docs/trials/README.md")
+HISTORY = BOARD.with_name("history.md")
 TEMPLATE = "template.md"
 MAX_LINES = 45
 STATUS = re.compile(r"adopted|rejected|open|replaced by (\d{4})")
@@ -68,7 +69,7 @@ def check_pages(root):
     pages = subprocess.check_output(["git", "ls-files", "-z", "--", "*.md"], cwd=root, text=True)
     for name in filter(None, pages.split("\0")):
         page = Path(name)
-        if page not in (INDEX, BOARD) and page.parent != PAGES and (root / page).is_file():
+        if page not in (INDEX, BOARD, HISTORY) and page.parent != PAGES and (root / page).is_file():
             yield from check_links(root / page, (root / page).read_text())
 
 
@@ -76,21 +77,30 @@ def check_trials(root):
     board = root / BOARD
     if not board.parent.is_dir():
         return
-    if not board.is_file():
-        yield f"{BOARD}: trial board missing"
-        return
-    text = board.read_text()
-    yield from check_links(board, text)
-    linked = set()
-    for row in re.findall(r"^\| `[^`]+` \|.*$", text, re.M):
-        cells = row.strip("|").split("|")
-        if len(cells) != 8:
-            yield f"{BOARD}: {cells[0].strip()} needs 8 cells"
+    linked, ideas = set(), set()
+    for name in (BOARD, HISTORY):
+        index = root / name
+        if not index.is_file():
+            yield f"{name}: trial index missing"
             continue
-        linked.update((board.parent / link.partition("#")[0]).resolve()
-                      for link in LINK.findall(cells[6]) if not link.startswith("https://"))
+        text = index.read_text()
+        yield from check_links(index, text)
+        for row in re.findall(r"^\| `[^`]+` \|.*$", text, re.M):
+            cells = row.strip().strip("|").split("|")
+            idea = cells[0].strip()
+            if idea in ideas:
+                yield f"{name}: duplicate trial ID {idea}"
+            ideas.add(idea)
+            if len(cells) != 8:
+                yield f"{name}: {idea} needs 8 cells"
+                continue
+            linked.update((index.parent / link.partition("#")[0]).resolve()
+                          for link in LINK.findall(cells[6]) if not link.startswith("https://"))
     for page in sorted(board.parent.glob("*.md")):
-        if page.name not in (board.name, "TEMPLATE.md") and page.resolve() not in linked:
+        if page.name in (board.name, HISTORY.name):
+            continue
+        yield from check_links(page, page.read_text())
+        if page.name != "TEMPLATE.md" and page.resolve() not in linked:
             yield f"{BOARD}: no trial row for {page.name}"
 
 

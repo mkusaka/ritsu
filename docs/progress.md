@@ -7008,3 +7008,19 @@ merge against `c8ae8745` measured 64 fewer live bytes per idle connection but
 more allocation per open (16.830 → 17.825). These are local observations, not
 fixed Linux limits. The next train must check the exact merge's Linux counts;
 the `serve` line receipts and the macOS comparison qualify no limit decrease.
+
+## 2027-01-03 — Backfill the performance and tooling trial index
+
+The [trial board](trials/README.md) and [earlier history](trials/history.md)
+now share one ID space. The reconciliation counts the numbered decisions
+separately from attempts; the dated rounds link legacy reports and pin
+branch-only receipts. `python3 scripts/decisions.py` checks both indexes, and
+`python3 scripts/test-decisions.py` covers a duplicate ID across them and a
+trial page linked only from history. These checks validate the index, not the
+underlying performance results.
+
+The HTTP/2 batching [exact screen](trials/h2-ready-batch.md) found no count
+growth on either architecture after the split frame header was completed in
+the wire page. That is a paired count observation on one host per architecture,
+not a timing or adoption verdict. Next: time the repaired batch on the new
+core before trying the combined payload/header read.
