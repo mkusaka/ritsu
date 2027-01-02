@@ -45,11 +45,6 @@ ritsu/fs.rs:read ~ ritsu/io/buffered.rs:read
 # Trait methods of different streams, each a call to append_from in its own wait.
 ritsu-tls/stream.rs:read_append ~ ritsu/io/split.rs:read_append
 
-# Initialization only: the park gate and alarm clock share no state or operations
-# with the HPACK decoder's arenas or the HTTP/2 rate buckets.
-ritsu-core-proto/runtime/lookout.rs:new ~ ritsu-http-proto/h2/hpack/decode.rs:new
-ritsu-core-proto/runtime/lookout.rs:new ~ ritsu-http-proto/h2/streams/limits.rs:new
-
 # Two kinds of sockets with their own types of addresses. Both only call datagram::receive.
 ritsu-core-proto/udp.rs:recv_from ~ ritsu-core-proto/unix.rs:recv_from
 
@@ -61,7 +56,9 @@ ritsu-core-proto/group.rs:shield ~ ritsu/runtime/shield.rs:shield
 # and what is left is the signature.
 ritsu-core-proto/scope.rs:spawn_wait ~ ritsu-core-proto/scope.rs:spawn_wait
 
-# Constructors that list the empty value of each field. The types share nothing else.
+# Constructors that list initial field values. The types share no behavior.
+ritsu-core-proto/runtime/lookout.rs:new ~ ritsu-http-proto/h2/hpack/decode.rs:new
+ritsu-core-proto/runtime/lookout.rs:new ~ ritsu-http-proto/h2/streams/limits.rs:new
 ritsu-http-proto/h2/hpack/decode.rs:new ~ ritsu-http-proto/h2/streams/limits.rs:new
 ritsu-http-proto/incoming.rs:new ~ ritsu-ws/shutdown.rs:new
 

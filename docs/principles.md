@@ -39,6 +39,11 @@ A batch of one is not enough to justify a private handoff. A [forwarding waker](
 
 A [task's own timer](sleep-floor.md#two-rules-and-their-breaking-schedules) can wait for its poll to return because the task cannot run twice. A different observer of the same timer cannot. Check the identity of the waker, not the thread registering it, and restore coverage before changing observers. A [separate clock comparison](sleep-parts.md#clock-choice) recovered the short tail, not the cost of a large batch.
 
+**A remembered deadline is not a waiter.** [Cancel the next timer while the
+previous callback is blocked](sleep-gate.md#alarm-coverage), then register a
+later one. A minimum can still be useful for the next scan without excusing
+a wake now. Republish any remainder before releasing a bounded batch.
+
 **Elsewhere.** The marker of V8 has the same limit and says so: [work that is not published](https://github.com/v8/v8/blob/ad1a65ec399380e298e2f84ae6b04e574762cff8/src/heap/base/worklist.h#L59)
 from a local list is invisible to other threads (read).
 

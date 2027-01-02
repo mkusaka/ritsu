@@ -541,7 +541,11 @@ row itself only when new evidence confirms or refines it.
 | 0507 | 2027-01-02 | Count only committed waits as alarm coverage | adopted | At 0fe551e5 a blocked callback with a cancelled minimum silenced a worker's 20 ms alarm for the entire 1 s observation. | [Regression and Loom](sleep-gate.md#alarm-coverage) |
 | 0508 | 2027-01-02 | Limit a gated timer cut to 32 per store | open | A fixed prefix bounds removals without starving another store, and a 33-key Loom schedule retains the outstanding deadline and credit. | [Gate bound](sleep-gate.md#alarm-coverage) |
 | 0509 | 2027-01-02 | Use timerfd as the shared sleep comparison clock | adopted | It recovered about 49 µs serial p99 while keeping calls below 2.7, without adopting the combination rejected in 0506. | [Working limits](sleep-gate.md#screen-fixed-before-dispatch) |
-| 0510 | 2027-01-02 | Test grouping after a timer-only cut and pinning the sleeper | open | A 20 µs trailing window and worker-local tasks separate repeated timerfd arms from moving wake targets without firing early. | [Pilot](sleep-gate.md#screen-fixed-before-dispatch) |
+| 0510 | 2027-01-02 | Group near deadlines for 20 µs after a timer-only cut | rejected | CPU at 100 sleepers rose to 1.258 / 1.203× trial on ten of ten hosts and p99 exceeded base on both architectures. | [Timing and steady counts](sleep-gate.md#one-and-a-hundred) |
+| 0511 | 2027-01-02 | Pin sleepers to the worker polling their launcher | rejected | ARM CPU fell to .884× trial but p99 rose to 1.220× base and still missed at 1.278× with grouping. | [Affinity](sleep-gate.md#one-and-a-hundred) |
+| 0512 | 2027-01-02 | Remove outside-poll or all singleton wake offers for burst echo | rejected | Neither reversal cleared duplicate spread on five new hosts per architecture and both can strand a forwarded wake behind its callback. | [Contrasts](sleep-gate.md#burst-and-depth) |
+| 0513 | 2027-01-02 | Promote the gated self-wait combination | rejected | At 2.108 / 2.104 calls the trial still missed one serial p99 window, x86 CPU at 100, ARM burst CPU and depth against Tokio. | [Full screen](sleep-gate.md#burst-and-depth) |
+| 0514 | 2027-01-02 | Move timer service to the registering worker | open | The trees are already per worker and 33,383 of 45,556 x86 trial stacks were empty, so the cost saved by changing service ownership remains unknown. | [Sites and design](sleep-gate.md#ten-thousand-and-the-timer-stores) |
 
 ## Core experiment decisions by branch
 

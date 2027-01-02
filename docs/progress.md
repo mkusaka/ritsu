@@ -6184,3 +6184,21 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Require live alarm coverage; keep the combined build out
+
+At `0fe551e5` the audit regression and a new Loom schedule failed (101).
+At `5b101231` the blocked-callback test, coverage race, 33-key gated prefix
+and tied cancellation all passed. The timer module verified 55 obligations;
+these do not prove OS progress or driver refinement. The [two free pilots](sleep-gate.md#reproduction-and-disposition)
+at `063c0681` did not reproduce the same three burst crossings on new hosts,
+but missed replacement limits. Grouping lost CPU on all ten hosts. Pinning
+saved ARM CPU and lost p99. Static ARM sites were identifiable, dynamic
+sampling failed. The next question is how to reduce peer attendance without
+leaving a foreign alarm or a forwarded wake behind a blocked callback.
+
+[Initial full Checks](https://github.com/mkusaka/ritsu/actions/runs/53279590781)
+failed on stale similarity entries (1) and a renamed client write deadline
+(101). `50f406a4` checks the current write phase and I/O kinds; both hostile
+stream tests passed separately. These were integration failures, not pilot
+retries.

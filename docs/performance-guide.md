@@ -117,6 +117,8 @@ default; a pilot on it is not a result on released Ritsu.
 | Defer all timer coverage to park | Reject: a foreign observer can block its poll and leave the timer late ([Decision 0499](decisions.md#decisions), [counterexample](sleep-floor.md#two-rules-and-their-breaking-schedules)). |
 | Combine a checked self-wait and in-poll offers | Reject: saved serial CPU but missed concurrent sleep and echo ([Decision 0500](decisions.md#decisions), run 53248045086). |
 | Combine self wait with timerfd and broader singleton offers | Trial rejection [Decision 0506](decisions.md#decisions): recovered short p99 and passed held help but missed concurrent CPU and burst echo ([parts](sleep-parts.md#echo-attribution), [tested protocol](https://github.com/mkusaka/ritsu/blob/a7f9cd7622e7a9ee8036b8195a881f4246ff45aaf4e42a8ccbf92530372c9ab2/crates/ritsu-core-proto/src/runtime/self_wait.rs)). |
+| Remove singleton wake offers to recover burst CPU | Reject: the three old burst crossings did not replicate, neither reversal beat duplicate spread and a forwarding callback can block ([trial](sleep-gate.md#burst-and-depth), [fixture](https://github.com/mkusaka/ritsu/blob/063c068136888a3728328df71f8ec0eb321c324a97aa22d553802cd4c1fdefa9/perf/sleep_gate.py)). |
+| Group timers for 20 µs after firing, pin sleepers or combine both | Reject: grouping increased CPU on 10/10 hosts; pinning saved ARM CPU but lost p99 even with grouping. Count futex calls and voluntary switches, not only timerfd arms ([trial](sleep-gate.md#one-and-a-hundred), run 53279594123). |
 | Keep the Xeon siblings runnable with idle-priority loops | Reject as a repair: p99 rose, and the loops competed for the server CPUs ([0454 on the trial branch](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/decisions.md), run 53204926666). |
 | Pin the two workers to one logical CPU to avoid the Xeon cliff | Reject as a repair: CPU per reply rose and parallel capacity fell ([0454 on the trial branch](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/decisions.md), run 53209667828). |
 | Ring peers only after delivery | Trial rejection 0493: below duplicate CPU spread, higher user cycles and can strand work behind a blocking callback ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
@@ -126,8 +128,10 @@ default; a pilot on it is not a result on released Ritsu.
 ## Open questions
 
 - Can the [detached cancellation saving](sleep-parts.md#concurrent-counts-and-cost)
-  stand alone, and how much of the remaining cost at 10,000 sleepers is
-  insertion versus contention? Preserve foreign alarm and forwarding help.
+  stand alone? [Run 53285148498](sleep-gate.md#ten-thousand-and-the-timer-stores)
+  found mutex and duty-mark sites, not their dynamic share: ARM sampling
+  failed and most x86 stacks were empty. Validate stack coverage before
+  pricing insertion vs contention. Preserve foreign alarm and forwarding help.
 - How much of the ARM64 burst residual survives symmetric LSE builds, and
   where does it run? Use separate symbolized samples and portable one-change
   controls from the [burst trial plan](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#counting-the-operations-before-the-second-run).
