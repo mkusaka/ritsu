@@ -4,7 +4,8 @@
 #
 #     scripts/mutate.sh SOURCES TESTS PART/PARTS
 #
-# scripts/mutation-gaps.py judges the results in mutants.out.
+# SOURCES is a space-separated list of source roots or exact .rs paths. MUTATION_FEATURES is
+# passed to Cargo for both the unmutated tests and the mutants. mutation-gaps.py judges mutants.out.
 #
 # A runner was lost once, probably to a mutation that allocated without end (see
 # docs/checking.md), and left no log at all. So the limit has to protect the runner. A line in
@@ -12,6 +13,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 limit=12G
+features=()
+if [[ -n ${MUTATION_FEATURES:-} ]]; then features=(--features "$MUTATION_FEATURES"); fi
+files=()
+read -r -a sources <<< "$1"
+for source in "${sources[@]}"; do
+    if [[ $source == *.rs ]]; then
+        files+=(-f "$source")
+    else
+        files+=(-f "$source.rs" -f "$source/**/*.rs")
+    fi
+done
 
 # Everything that starts in here counts together. The kernel ends the largest process, which
 # is the test, and the others go on.
@@ -40,8 +52,8 @@ packages=()
 for name in ${2//,/ }; do packages+=("--package=$name"); done
 copy=$(mktemp -d)
 git archive HEAD | tar -x -C "$copy"
-if ! (cd "$copy" && limited cargo test --no-run --verbose "${packages[@]}" &&
-    limited timeout 400 cargo test --verbose "${packages[@]}"); then
+if ! (cd "$copy" && limited cargo test --locked --no-run --verbose "${packages[@]}" "${features[@]}" &&
+    limited timeout 400 cargo test --locked --verbose "${packages[@]}" "${features[@]}"); then
     echo "The tests fail without a mutation, so no mutation was tested" >&2
     exit 1
 fi
@@ -66,8 +78,9 @@ trap 'kill $watcher' EXIT
 
 # All tests need up to 180 seconds. A limit close to that would hide survivors as hangs.
 code=0
-# Only Kani compiles its harnesses, so no test can notice a change there.
-limited cargo mutants --no-shuffle --shard "$3" -f "$1.rs" -f "$1/**/*.rs" -e 'kani_*.rs' \
-    --test-package "$2" --timeout 400 || code=$?
+# Kani-only and #[path] imports outside the source roots do not belong to this area.
+limited cargo mutants --no-shuffle --sharding "${MUTATION_SHARDING:-slice}" --shard "$3" \
+    "${files[@]}" -e 'kani_*.rs' -e '**/../**' \
+    --test-package "$2" "${features[@]}" --cargo-arg=--locked --timeout 400 || code=$?
 # 2 and 3 are survivors and hangs, which the list decides about.
 case $code in 0 | 2 | 3) ;; *) exit "$code" ;; esac

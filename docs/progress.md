@@ -7691,3 +7691,20 @@ an unused initial attendance obligation in the new test (stable and
 features, exit 101). The fixture now checks that no sleeper was present and
 the first obligation was consumed. Targeted Clippy with warnings denied and
 both test targets passed again, exit 0.
+
+## 2027-01-03 — Add ordinary mutations for candidate 3
+
+[The campaign plan](checking.md#candidate-3-ordinary-mutations) lists 3,141
+edits under the candidate's `src`, 1,267 in the wake/ownership pass. The Linux
+runner timings are budget estimates from the HTTP campaign, not candidate
+measurements. The exact feature suite runs without a mutation first; a timeout
+needs a logged hanging test to count as detected.
+
+On stable macOS, `cargo +stable test --locked -j4 -p ritsu-core-proto
+--features replacement-candidate --lib --test runtime --test lookout --test
+shutdown` passed 173 tests with two obsolete lookout fixtures ignored after
+reproducing their failures. The generated local-task history failed (exit 101,
+`the task has ended`) when `LocalTask::forget` accepted the wrong generation,
+and passed after restoring the comparison. This is a native regression, not a
+proof of arbitrary histories or timer attendance. Next: read every Linux
+shard's verdict and triage the survivors without changing the runtime.

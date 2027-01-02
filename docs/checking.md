@@ -104,6 +104,63 @@ production callback order. Unexplained survivors fail the
 need a reason in [mutation-gaps.txt](mutation-gaps.txt). See the
 [original costs](record/checking.md#mutations-on-a-push).
 
+### Candidate 3 ordinary mutations
+
+The existing areas mutate `ritsu`'s channel, sync, primitives and time, and
+`ritsu-http-proto` (`area=http`). HTTP and WebSocket tests are clients in the
+latter area; `ritsu-ws`, `ritsu-tls`, and `ritsu-http` themselves were not
+mutation sources. Before `area=core`, the candidate had the separate swap check
+only. The [manual GenMC diagnostic](checkers.md#genmc-on-stable-rust-ir) had
+zero runs; its pinned source still registers but does not ship
+`scripts/run-parallel.sh`. That is separate from GenMC's compiled-memory cuts.
+
+Cargo-mutants 27.1.0 listed these source candidates at `853ea328` before
+compilation. Use `cargo mutants --list --json --no-shuffle -p "$package" -f
+"crates/$package/src/**/*.rs" -e 'kani_*.rs' -e '**/../**'`, adding
+`--features replacement-candidate` for the core. This omits 205 imported
+`ritsu` mutations from the core inventory. A listed edit may be unviable or
+inactive in the Linux feature set; the count is not a detection result.
+
+| Area | Mutants | Estimated Linux runner time for one pass |
+| --- | ---: | ---: |
+| Candidate wake/ownership files | 1,267 | 11–28 runner-hours; 24 shards of 52–53, roughly 30–80 min each including setup |
+| Candidate `src` | 3,141 | 26–70 runner-hours; seven parts with eight shards of 56–57 each |
+| `ritsu-ws` (proposal only) | 1,103 | 9–25 runner-hours |
+| `ritsu-tls` (proposal only) | 706 | 6–16 runner-hours |
+| `ritsu-http` (proposal only) | 2,534 | 21–56 runner-hours |
+
+These are budgets, not timings for those packages: 30–80 seconds per edit
+rounded from the old Linux HTTP slices (92 edits in 42–120 minutes in
+[run 53241108333](https://github.com/mkusaka/ritsu/actions/runs/53241108333)).
+Queueing, package-specific build times and hangs can change wall time. Each
+mutant test has a 400-second limit; the verdict counts a timeout as caught
+only if the test log shows an unfinished test. Core shards interleave edits
+round-robin so that a file with expensive mutants does not own one whole shard.
+
+```sh
+gh workflow run deep-checks.yml --ref "$branch" -f area=core         # all eleven wake/ownership files
+gh workflow run deep-checks.yml --ref "$branch" -f area=core -f part=0 # one part of the whole core
+```
+
+Core shards run the candidate feature in the unmodified suite and in the
+mutated build. Two old lookout fixtures are explicitly ignored: one requires
+skipping a clock read, the other blocks both handlers of a split timer batch.
+Neither is a check of the new attendance guarantee. Download the
+`mutations-core*` artifacts from the exact run and use `mutation-gaps.py` on the
+shards. A survivor needs a reproducing test or a justified ledger entry. An
+incomplete shard is no verdict, not a passing result.
+
+**History/model coverage.** Task polling and results, room credits, readiness,
+ordered groups, terminal decisions and close have generated histories. Queue
+transfer, timers, worker duty, lookout/alarm parking and deferred self-waits
+have bounded models or proof cuts. No generated history or end-to-end model
+was found for the pinned local task slot/handle lifetime, native descriptor
+migration across driver registries, or startup through final native worker
+reaping (including callback delivery). The local task history now checks
+cancelled handles against reused slots; the other two still have targeted
+regressions and partial checks, not a model of the whole lifecycle. The core
+has no `cargo-fuzz` target of its own.
+
 ### Nightly mutation triage, 2027-01-01
 
 [Run 53081618274](https://github.com/mkusaka/ritsu/actions/runs/53081618274)
