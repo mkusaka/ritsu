@@ -109,6 +109,43 @@ lifetimes; it does not verify the pointer copy. Miri exercises a panic and
 last-owner transfer; Loom races the real task against abort and a late wake
 but doesn't model std Arc internals.
 
+### Direct LSE
+
+The [compiler investigation at ef685534](https://github.com/mkusaka/ritsu/blob/ef685534f98f21c597a3569ea7cfb0ef3d7832d7a024ab551631799e4a8691b4/docs/rust-version.md)
+found the same helper families: more instructions per atomic on Rust
+1.101, not more operations. Spawn/join is not an echo price. A worker-only
+`target_feature` does not specialize the driver, task vtables, foreign wakes
+and precompiled std. Do not call a private initializer or require a new
+CPU in the portable library. For an **application deployed only on LSE
+hosts**, build a separate executable, for example:
+
+```sh
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS='-Ctarget-feature=+lse' \
+  cargo +stable build --release --locked --target aarch64-unknown-linux-gnu
+```
+
+Select it **before process startup**, e.g. from deployment inventory
+requiring Linux HWCAP_ATOMICS on every eligible CPU. Ship the unflagged
+build to older or unknown hosts. The flag covers rebuilt application and
+dependency code, not all of prebuilt std. Check direct `cas`, `swp` and
+`ldadd` at the hot call sites in optimized disassembly. Only the earlier
+[equal-build control](#equal-arm64-targeting) rebuilt std too. Use ordinary
+portable targets on both sides of round three.
+
+### Launch cohort
+
+For paced traffic count completions and latency samples by actual launch,
+not completion or scheduled due time. Include drain replies but exclude
+warm launches even if they finish inside the window. When a prior reply
+blocked a send, measure latency from its original due time as before.
+`paced_replies_follow_launch_through_drain` covers both boundaries and
+the middle; closed-loop throughput remains completion-based. Require exact
+agreement of launches, sequence-checked replies and samples. Do not restore
+the old discarded round. Use `tokio-sum` and `tokio-lines` at the new head
+against `46a7227d`, with the fixed client in both builds. Count successful
+local/peer visits separately from Linux locks and driver claims; count SC
+reservation fences separately from loads and RMW attempts.
+
 ## Operations by reply step
 
 **The 50–80 lead was wrong.** Before the edits, the candidate made 13.37
@@ -306,7 +343,7 @@ combine this saving with the original clock or one-sided build effects.
 Median of first-start host ratios, with identical valid rounds across
 arms per cell. **The workflow failed**: EPYC 7763 single After restart,
 round 7 (zero-based), reported 50,001 completions for 50,000 timed sends.
-The client bins completions by finish time and latency by send time; do
+That client binned completions by finish time and latency by send time; do
 not change its count or claim a duplicate response. Exclude that round
 for all arms. 79 single, 80 burst and 80 HTTP paired rounds remained;
 all 320 HTTP windows checked 4,000 requests each. Restarts diagnose

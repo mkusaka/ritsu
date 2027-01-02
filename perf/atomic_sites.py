@@ -9,7 +9,8 @@ import subprocess
 from help_cost import cut
 
 OPS = ('load', 'swap', 'add', 'sub', 'compare_exchange', 'compare_exchange_weak',
-       'and', 'nand', 'or', 'xor', 'max', 'min', 'umax', 'umin', 'lock', 'try_lock', 'driver_claim')
+       'and', 'nand', 'or', 'xor', 'max', 'min', 'umax', 'umin', 'lock', 'try_lock', 'driver_claim',
+       'queue_local', 'queue_peer', 'queue_fence')
 
 
 def probes(library):
@@ -62,6 +63,14 @@ def counted(tree, cargo, target, library, check):
     cut(tokio / 'src/util/try_lock.rs', 'Some(LockGuard {', mark + ' Some(LockGuard {')
     claim = 'mark_claim(&mut &self.role, me.worker)'
     cut(tree / 'crates/ritsu-core-proto/src/marks.rs', claim, f'let won = {claim}; if won {{ {mark} }} won')
+    queue = tree / 'crates/ritsu-core-proto/src/runtime/queue'
+    if queue.is_dir():
+        cut(queue / 'access.rs', 'let release = ReleaseVisit {',
+            'std::sync::atomic::count_site(if owner.is_some() { 17 } else { 18 }); let release = ReleaseVisit {')
+        reserve = queue / 'reserve.rs'
+        text = reserve.read_text()
+        assert text.count('fence(SeqCst);') == 2
+        reserve.write_text(text.replace('fence(SeqCst);', 'fence(SeqCst); std::sync::atomic::count_site(19);'))
     server = home / 'src/bin/server.rs'
     cut(server, 'fn main() {', '''fn main() {
         if std::env::args().nth(1).as_deref() == Some("verify") {

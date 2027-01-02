@@ -540,6 +540,8 @@ row itself only when new evidence confirms or refines it.
 | 0506 | 2027-01-02 | Borrow the task waker for the duration of a poll | open | Trial the standard raw-waker vtable under a scoped borrow to avoid 2 Arc operations per poll while charging all escaping clones. | [Waker lifetime](tokio-burst-gap.md#poll-reference) |
 | 0507 | 2027-01-02 | Try a local announcement and peer reservation on the same FIFO | open | Preserve visible half-steals and the slot rules with 0 owner RMWs and 1 uncontended victim CAS; the SC fence and stalls behind a visitor need measurement. | [Queue comparison](tokio-burst-gap.md#which-end-is-contested) |
 | 0508 | 2027-01-02 | Check for an already claimed sleep instead of checking for an impossible resting watcher | open | On the direct path exchange 1 SC load for 1 SC load and omit the exit AND only on a clear observation; keep the two distinct lookout gate visits. | [Idle cuts](tokio-burst-gap.md#idle-cuts) |
+| 0509 | 2027-01-02 | Leave direct LSE to applications with an explicit CPU floor | open | Selecting 2 worker loops cannot specialize foreign wakes or prebuilt std, and even matched rebuilt binaries missed 1.03 on all 5 hosts. | [Deployment](tokio-burst-gap.md#direct-lse) |
+| 0510 | 2027-01-02 | Attribute paced replies to the actual launch cohort | open | Binning by finish admitted 1 warm reply into 50,000 sends; keep the drain, exact sequence, latency origin and closed-loop throughput checks. | [Boundary test](tokio-burst-gap.md#launch-cohort) |
 
 ## Core experiment decisions by branch
 

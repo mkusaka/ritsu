@@ -16,7 +16,7 @@ from help_cost import prepare
 from protocells import archive
 
 BASE = 'f3638d87023f12054bc40a8feaf3cb4d18aa4dcefbc9eb93dac082b1f249ff86'
-SUM = 'dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1'
+BEFORE = '46a7227d156c8ed809c30f3f59386b8b72a2ce9e4a2f4a9d23ac868916967c4b'
 TARGET = 'aarch64-unknown-linux-gnu'
 ARMS = ('tokio', 'stock', 'tokio-std', 'stock-std', 'tokio-lse', 'stock-lse')
 CARGO = ['cargo', '+' + b.RUST]
@@ -88,7 +88,8 @@ def run(tree, host, out, trace_only, lines_only):
     cpus = server[:2], client
     assert len(b.physical_cpus(cpus[0])) == 2 and client and b.physical_cpus(cpus[0]).isdisjoint(b.physical_cpus(client))
     b.RELEASE = tree / 'perf/baseline/target/release'
-    (out / 'receipt.json').write_text(json.dumps(dict(base=BASE, cpus=cpus, host=host, after=SUM if lines_only else None)))
+    (out / 'receipt.json').write_text(json.dumps(dict(base=BEFORE if lines_only else BASE, cpus=cpus, host=host,
+                                                     after=b.run('git', 'rev-parse', 'HEAD').strip() if lines_only else None)))
     if not lines_only:
         build(tree, out, trace_only)
     failed = False
@@ -104,8 +105,11 @@ def run(tree, host, out, trace_only, lines_only):
                 if arms == ('after',):
                     tree = tree / 'after'
                     tree.mkdir()
-                    archive(b.ROOT.parent, SUM, tree)
+                    archive(b.ROOT.parent, 'HEAD', tree)
                     b.RELEASE = tree / 'perf/baseline/target/release'
+                if lines_only:
+                    # One launch cohort definition even for the archived server.
+                    archive(b.ROOT.parent, 'HEAD', tree, 'perf/multicore/client.rs')
                 instrument(tree, out, False)
             for n in range(5 if tool == 'time' else 2):
                 k = (host + n) % len(arms)
@@ -118,7 +122,11 @@ def run(tree, host, out, trace_only, lines_only):
                             row.update(profile(raw))
                         if tool == 'sites':
                             row['operations'] = atomic_sites.symbolize(tree / 'counted', raw)
-                            assert 0 < row['operations']['driver_claim'] <= row['operations']['compare_exchange']
+                            counts = row['operations']
+                            assert 0 < counts['driver_claim'] <= counts['compare_exchange']
+                            if arm == 'after':
+                                assert counts['queue_local'] and counts['queue_peer']
+                                assert counts['queue_fence'] >= counts['queue_local'] + counts['queue_peer']
                     except (b.defaults.Failure, subprocess.SubprocessError, AssertionError, ValueError) as error:
                         row = dict(valid=False, failure=repr(error))
                         print(tool, arm, row, flush=True)
@@ -142,7 +150,7 @@ def main():
         parser.error('need free Linux ARM64 with LSE, --host and --out')
     with TemporaryDirectory(dir='.') as tmp:
         tree = Path(tmp).resolve()
-        archive(b.ROOT.parent, BASE, tree)
+        archive(b.ROOT.parent, BEFORE if args.lines_only else BASE, tree)
         if args.check:
             return instrument(tree, args.out, True)
         return run(tree, args.host, args.out.resolve(), args.trace_only, args.lines_only)

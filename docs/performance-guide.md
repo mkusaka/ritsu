@@ -121,6 +121,9 @@ For [idle](tokio-burst-gap.md#idle-cuts), distinguish attendance, sleep
 claims and token delivery. A queue entry is not a park notification.
 Separate [poll references](tokio-burst-gap.md#poll-reference) from escaping
 clones: removing the latter would change ownership, not just cost.
+For an LSE-only application fleet see [the two-build deployment](tokio-burst-gap.md#direct-lse);
+keep generic controls and prebuilt std distinct. Count [paced completions](tokio-burst-gap.md#launch-cohort)
+by send cohort through drain, not by finish time.
 
 ## Open questions
 

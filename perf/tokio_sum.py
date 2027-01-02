@@ -12,7 +12,7 @@ import protocells as h
 from help_cost import cpu_list
 from replacement_judge import small_load_ok
 from swap_checks import help_sample
-from tokio_sites import BASE
+from tokio_sites import BEFORE as BASE
 
 ARMS = {'present': 'ritsu', 'tokio': 'tokio', 'before': b.CANDIDATE + '+' + BASE, 'after': b.CANDIDATE}
 ECHO = [case for case in b.EVERY if case[0] in ('burst-5000-64', 'single-5000-64')]
@@ -66,7 +66,8 @@ def run(out, host, folder):
                     def echo():
                         row = b.socket_sample(case, runtime, (server, client))
                         row['isolated'] = True
-                        row['valid'] = row['replies'] == 50000 and small_load_ok(row, case[0].startswith('burst'))
+                        row['valid'] = (row['sent'] == row['latency_samples'] == row['replies'] == 50000
+                                        and small_load_ok(row, case[0].startswith('burst')))
                         return row
                     take(case[0], echo)
                 if '@' in arm:

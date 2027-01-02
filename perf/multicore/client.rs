@@ -10,7 +10,9 @@
 //! Every frame carries a sequence number that the reply must repeat. A paced
 //! request that could not be sent on time because the reply before it was late is
 //! measured from its scheduled time. If only the client was late, the request is
-//! measured from its real start, and the delay is reported as lag.
+//! measured from its real start, and the delay is reported as lag. Paced replies
+//! belong to their real launch window, including those received during drain.
+//! Closed-loop throughput still counts completions within the window.
 //!
 //! LOW-HIGH are two rates in turn, 50 ms each, starting with the low one.
 //! rest-burst schedules eight simultaneous requests every 100 ms; burst-5000
@@ -191,6 +193,7 @@ struct Peer {
     read: usize,
     waiting: bool,
     sent: Instant,
+    latency_from: Instant,
     /// Requests whose time came while an earlier one was still on its way.
     owed: VecDeque<Instant>,
     inside: u64,
@@ -215,10 +218,12 @@ fn flush(peer: &mut Peer, poll: &Poll, id: usize) {
     }
 }
 
-fn start(peer: &mut Peer, poll: &Poll, id: usize, from: Instant) {
+fn start(peer: &mut Peer, poll: &Poll, id: usize, sent: Instant, from: Instant) {
     peer.sequence += 1;
     peer.frame[8..16].copy_from_slice(&peer.sequence.to_le_bytes());
-    (peer.written, peer.read, peer.waiting, peer.sent) = (0, 0, true, from);
+    (peer.written, peer.read, peer.waiting) = (0, 0, true);
+    peer.sent = sent;
+    peer.latency_from = from;
     flush(peer, poll, id);
 }
 
@@ -262,6 +267,7 @@ fn connect(options: &Options, id: usize, poll: &Poll, token: usize) -> Peer {
         read: 0,
         waiting: false,
         sent: Instant::now(),
+        latency_from: Instant::now(),
         owed: VecDeque::new(),
         inside: 0,
     }
@@ -270,6 +276,17 @@ fn connect(options: &Options, id: usize, poll: &Poll, token: usize) -> Peer {
 fn cpu_time() -> f64 {
     let time = clock_gettime(ClockId::ThreadCPUTime);
     time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
+}
+
+fn reply_half(
+    paced: bool,
+    sent: Instant,
+    done: Instant,
+    window: &std::ops::Range<Instant>,
+) -> Option<usize> {
+    let at = if paced { sent } else { done };
+    let middle = window.start + (window.end - window.start) / 2;
+    window.contains(&at).then_some(usize::from(at >= middle))
 }
 
 fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
@@ -287,7 +304,6 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
     ready.wait();
     let zero = Instant::now();
     let begin = zero + options.warm;
-    let middle = begin + options.window / 2;
     let end = begin + options.window;
     let mut seen = Seen {
         halves: [0; 2],
@@ -309,7 +325,8 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
     let inside = |time: Instant| time >= begin && time < end;
     if options.schedule.is_none() {
         for (token, peer) in peers.iter_mut().enumerate() {
-            start(peer, &poll, token, Instant::now());
+            let sent = Instant::now();
+            start(peer, &poll, token, sent, sent);
         }
     }
     let mut hot = options.reuse.then(|| vec![0; options.payload]);
@@ -343,7 +360,7 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
                     if inside(sent) {
                         seen.sent.push(sent);
                     }
-                    start(peer, &poll, token, sent);
+                    start(peer, &poll, token, sent, sent);
                 }
                 turn += 1;
             }
@@ -386,12 +403,14 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
             }
             peer.waiting = false;
             let done = Instant::now();
-            if done >= begin && done < end {
-                seen.halves[usize::from(done >= middle)] += 1;
+            if let Some(half) =
+                reply_half(options.schedule.is_some(), peer.sent, done, &(begin..end))
+            {
+                seen.halves[half] += 1;
                 peer.inside += 1;
             }
             if peer.sent >= begin && peer.sent < end {
-                let latency = done - peer.sent;
+                let latency = done - peer.latency_from;
                 seen.latency.add(latency);
                 #[cfg(all(target_os = "linux", feature = "quota-trace"))]
                 if let Some((_, records)) = &mut trace {
@@ -412,7 +431,7 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
                 if inside(done) {
                     seen.sent.push(done);
                 }
-                start(peer, &poll, token, from);
+                start(peer, &poll, token, done, from);
                 if peer.written == peer.frame.len() {
                     if let Some(frame) = &mut hot {
                         std::mem::swap(frame, &mut peer.frame);
@@ -499,6 +518,10 @@ fn main() {
             format!("{:.3}", seen.busy)
         });
     }
+    if options.schedule.is_some() {
+        assert_eq!(halves[0] + halves[1], sent.len() as u64);
+        assert_eq!(latency.total(), sent.len() as u64);
+    }
     println!("replies {} {fewest} {most}", halves[0] + halves[1]);
     println!("halves {} {}", halves[0], halves[1]);
     for (name, times) in [("latency", &latency), ("lag", &lag)] {
@@ -518,6 +541,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paced_replies_follow_launch_through_drain() {
+        let zero = Instant::now();
+        let at = |n| zero + Duration::from_micros(n);
+        let window = at(10)..at(20);
+        let bin = |paced, send, done| reply_half(paced, at(send), at(done), &window);
+        assert_eq!(bin(true, 9, 11), None);
+        assert_eq!(bin(true, 10, 16), Some(0));
+        assert_eq!(bin(true, 15, 21), Some(1));
+        assert_eq!(bin(true, 20, 21), None);
+        assert_eq!(bin(false, 9, 11), Some(0));
+        assert_eq!(bin(false, 15, 21), None);
+    }
 
     #[test]
     fn arrivals_tell_bursts_from_single_requests() {
