@@ -339,8 +339,9 @@ struct Admission {
 }
 
 impl Admission {
-    fn new(per_peer: Option<NonZeroUsize>) -> Self {
-        let seats = Seats::default();
+    fn new(limit: usize, per_peer: Option<NonZeroUsize>) -> Self {
+        // Made once, so that a connection costs no allocation here.
+        let seats = Seats::new(Mutex::new(Vec::with_capacity(limit.min(1024))));
         let freed = seats.clone();
         Self {
             any: Release::new(move || give_back(&freed)),
@@ -419,7 +420,7 @@ where
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let seats = Semaphore::new(config.max_connections);
-    let admission = Admission::new(config.max_connections_per_peer);
+    let admission = Admission::new(config.max_connections, config.max_connections_per_peer);
     let mut full = false;
     // Also stops connections when the server ends for another reason.
     let closing = CancellationToken::new();
@@ -1034,7 +1035,7 @@ mod tests {
     #[test]
     fn the_last_socket_of_an_address_takes_its_entry_along() {
         let seats = Semaphore::new(3);
-        let admission = Admission::new(NonZeroUsize::new(2));
+        let admission = Admission::new(3, NonZeroUsize::new(2));
         let peer = "192.0.2.1".parse().unwrap();
         let admit = || admission.admit(peer, seats.try_acquire().unwrap());
         let (first, second) = (admit().unwrap(), admit().unwrap());

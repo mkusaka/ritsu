@@ -357,16 +357,22 @@ def server():
                  "F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,")
     cut(serve, "Err(error) => { drop(permit);", ("drop(permit)", "std::mem::forget(permit)"),
         "a failed accept returns its place")
-    cut(serve, "_place: Arc::new(Place { _share: share, _permit: permit, }), }; A::keep(&mut stream, seat._place.clone());",
-        ("seat._place.clone()", "Arc::new(())"), "the socket of a connection holds its place too")
-    cut(body("serve.rs", "fn join(self: &Arc<Self>, peer: IpAddr, limit: NonZeroUsize) -> Option<Share>"),
-        "let mut open = self.0.lock().unwrap(); let count = open.entry(key).or_insert(0); "
-        "count_in(count, limit.get()).then(", ("limit.get()", "usize::MAX"),
+    admit = body("serve.rs", "fn admit(&self, peer: IpAddr, permit: OwnedPermit) -> Option<Release>")
+    cut(admit, "self.seats.lock().unwrap().push(permit);", ("push(permit)", "clear()"),
+        "the place of an admitted socket stays taken")
+    cut(serve, "let admit = |peer: SocketAddr| admission.admit(peer.ip(), permit.take()?);",
+        ("permit.take()?", "permit.as_ref()?.clone()"), "one accepted socket takes the permit of the turn")
+    cut(serve, "_keep: keep, };", ("_keep: keep", "_keep: ()"), "the connection task holds the place too")
+    cut(body("serve.rs", "fn give_back(seats: &Seats)"), "let permit = seats.lock().unwrap().pop(); drop(permit);",
+        ("drop(permit)", "std::mem::forget(permit)"), "a closed socket returns one place")
+    cut(body("serve.rs", "fn join( self: &Arc<Self>, peer: IpAddr, limit: NonZeroUsize, seats: &Seats, ) "
+             "-> Option<Release>"),
+        "count_in(count, limit.get()).then(|| release.clone())", ("limit.get()", "usize::MAX"),
         "an address is counted under the limit and the lock")
-    cut(body("serve.rs", "fn drop(&mut self)", after="impl Drop for Share"),
-        "let mut open = self.addresses.0.lock().unwrap(); let count = open.get_mut(&self.key)"
-        '.expect("a share is counted"); count_out(count);', ("count_out(count);", "std::hint::black_box(count);"),
-        "a dropped share gives its count back")
+    cut(body("serve.rs", "fn leave(&self, key: IpAddr)"),
+        "let mut open = self.0.lock().unwrap(); let (count, _) = open.get_mut(&key)"
+        '.expect("an open socket is counted"); count_out(count);',
+        ("count_out(count);", "std::hint::black_box(count);"), "a closed socket gives its count back")
     cut(serve, "seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); });",
         ("drop(seat)", "std::mem::forget(seat)"), "the connection task destroys its seat")
     dropped = body("h2/charges.rs", "fn drop(&mut self)")
