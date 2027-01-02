@@ -12,9 +12,10 @@ use std::{
     time::Duration,
 };
 
-#[path = "../../ritsu-check/tests/memory_support/mod.rs"]
-mod memory;
-use memory::heap::{self, Scope as Census};
+use scopebudget::{
+    heap::{self, Heap as Census},
+    Level, Scope as Budget,
+};
 #[global_allocator]
 static ALLOCATOR: heap::Allocator = heap::Allocator;
 
@@ -104,7 +105,7 @@ fn spawn_and_join_costs() {
         };
         drop(handle);
     });
-    scope.check("new-core spawn and join", memory::Level::Deny);
+    scope.check(Budget::new("new-core spawn and join", Level::Deny));
     let cost = scope.counts();
     println!("{} allocations, {} bytes", cost.calls(), cost.bytes);
     assert_eq!(cost.calls(), 1);
@@ -149,7 +150,7 @@ enum Keeper {
 fn retained<const N: usize, const R: usize>(end: End, keeper: Keeper) -> usize {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     drop(slot.lock());
-    let scope = Census::new();
+    let scope = Census::checked(heap::Limits::NONE);
     let (abort, handle) = scope.enter(|| {
         let future = holds::<N, R>(slot.clone());
         let (task, mut handle) = task::new(future, Header([0; 2]));
@@ -231,7 +232,7 @@ fn whoever_outlives_a_task_keeps_little() {
 fn a_handle_that_waits_keeps_the_output_only() {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     drop(slot.lock());
-    let scope = Census::new();
+    let scope = Census::checked(heap::Limits::NONE);
     let handle = scope.enter(|| {
         let (task, handle) = task::new(holds::<65_536, 16>(slot.clone()), Header([0; 2]));
         assert!(task.run().is_none());

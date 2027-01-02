@@ -1015,6 +1015,7 @@ fn chunk_wait_rechecks_after_cancellation_and_mixed_reads() {
 
 #[test]
 fn warm_upload_counts() {
+    use scopebudget::{assert_wakes, Level::Deny, Scope};
     type Previous = (ritsu_http_proto::h2::streams::Request, Arc<Mail>, bool);
     assert_eq!(size_of::<Endpoint>(), size_of::<Previous>());
     let (rt, mut d) = setup();
@@ -1054,9 +1055,9 @@ fn warm_upload_counts() {
         d.wire
             .io
             .frame(0, u8::from(i == MIB / PAGE), 1, &[42; PAGE]);
-        ritsu::internal::assert_wakes!(
-            "ritsu-http::h2::Driver::turn::body_delivery",
-            wakes.0.load(Relaxed),
+        assert_wakes!(
+            Scope::new("ritsu-http::h2::Driver::turn::body_delivery", Deny),
+            &wakes.0,
             1,
             {
                 for _ in 0..2 {

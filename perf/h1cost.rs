@@ -16,7 +16,7 @@ use std::{hint::black_box, sync::Arc};
 
 #[cfg(counts)]
 #[allow(dead_code)]
-#[path = "../../ritsu-check/tests/memory_support/process.rs"]
+#[path = "../../scopebudget/src/process.rs"]
 mod process;
 #[cfg(counts)]
 mod meter {

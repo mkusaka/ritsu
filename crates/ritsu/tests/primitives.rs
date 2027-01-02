@@ -1,8 +1,8 @@
 use ritsu::{
-    internal::assert_wakes,
     sync::{Event, Semaphore},
     LocalExecutor,
 };
+use scopebudget::{assert_wakes, Level::Deny, Scope};
 use std::{
     future::Future,
     pin::Pin,
@@ -200,8 +200,8 @@ fn notify_coalesces_unused_signals_and_redirects_grants() {
     assert!(poll(&mut selected, &waker).is_pending());
     assert!(poll(&mut next, &waker).is_pending());
     assert_wakes!(
-        "ritsu::sync::Notify::notify_one",
-        counter.0.load(Ordering::Relaxed),
+        Scope::new("ritsu::sync::Notify::notify_one", Deny),
+        &counter.0,
         1,
         {
             signal.notify_one();
@@ -210,8 +210,8 @@ fn notify_coalesces_unused_signals_and_redirects_grants() {
     assert_eq!(counter.0.load(Ordering::Relaxed), 1);
     assert!(poll(&mut next, &waker).is_pending());
     assert_wakes!(
-        "ritsu::sync::Notified::drop::redirect",
-        counter.0.load(Ordering::Relaxed),
+        Scope::new("ritsu::sync::Notified::drop::redirect", Deny),
+        &counter.0,
         1,
         {
             drop(selected);

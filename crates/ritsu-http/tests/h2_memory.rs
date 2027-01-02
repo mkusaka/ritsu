@@ -13,10 +13,9 @@ mod replay;
 #[path = "../../ritsu-check/src/rng.rs"]
 mod rng;
 
-#[allow(dead_code)]
-#[path = "../../ritsu-check/tests/memory_support/process.rs"]
-mod meter;
 use meter::Process;
+#[allow(dead_code)]
+use scopebudget::process as meter;
 #[global_allocator]
 static ALLOC: Process = Process;
 

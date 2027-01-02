@@ -26,6 +26,43 @@ crates/ritsu-http-proto/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-macros/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-tls/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-ws/src/lib.rs  #![forbid(unsafe_code)]
+crates/scopebudget/src/copy.rs  unsafe extern "C" {
+crates/scopebudget/src/copy.rs  unsafe { ritsu_copy_guard_end(&mut bytes, &mut increments) };
+crates/scopebudget/src/copy.rs  if unsafe { ritsu_copy_guard_begin() } == 0 {
+crates/scopebudget/src/heap.rs  unsafe impl GlobalAlloc for Allocator {
+crates/scopebudget/src/heap.rs  unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+crates/scopebudget/src/heap.rs  let ptr = unsafe { System.alloc(layout) };
+crates/scopebudget/src/heap.rs  unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+crates/scopebudget/src/heap.rs  let ptr = unsafe { System.alloc_zeroed(layout) };
+crates/scopebudget/src/heap.rs  unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+crates/scopebudget/src/heap.rs  unsafe { System.dealloc(ptr, layout) };
+crates/scopebudget/src/heap.rs  unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+crates/scopebudget/src/heap.rs  let new = unsafe { System.realloc(ptr, layout, size) };
+crates/scopebudget/src/heap.rs  unsafe { System.realloc(ptr, layout, size) }
+crates/scopebudget/src/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]
+crates/scopebudget/src/process.rs  unsafe impl GlobalAlloc for Process {
+crates/scopebudget/src/process.rs  unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+crates/scopebudget/src/process.rs  let ptr = unsafe { System.alloc(layout) };
+crates/scopebudget/src/process.rs  unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+crates/scopebudget/src/process.rs  let ptr = unsafe { System.alloc_zeroed(layout) };
+crates/scopebudget/src/process.rs  unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+crates/scopebudget/src/process.rs  unsafe { System.dealloc(ptr, layout) };
+crates/scopebudget/src/process.rs  unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+crates/scopebudget/src/process.rs  let new = unsafe { System.realloc(ptr, layout, size) };
+crates/scopebudget/src/stack.rs  unsafe {
+crates/scopebudget/src/stack.rs  unsafe {
+crates/scopebudget/src/stack.rs  unsafe {
+crates/scopebudget/src/stack.rs  unsafe {
+crates/scopebudget/src/stack.rs  unsafe { paint(low, high) };
+crates/scopebudget/src/stack.rs  let first = unsafe { scan(low, high) };
+crates/scopebudget/src/stack.rs  unsafe fn paint(low: usize, high: usize) {
+crates/scopebudget/src/stack.rs  unsafe {
+crates/scopebudget/src/stack.rs  unsafe fn scan(low: usize, high: usize) -> usize {
+crates/scopebudget/src/stack.rs  unsafe {
+crates/scopebudget/src/stack.rs  unsafe fn paint(low: usize, high: usize) {
+crates/scopebudget/src/stack.rs  unsafe {
+crates/scopebudget/src/stack.rs  unsafe fn scan(low: usize, high: usize) -> usize {
+crates/scopebudget/src/stack.rs  unsafe {
 crates/verus-async/src/lib.rs  #![forbid(unsafe_code)]
 crates/verus-memory/src/lib.rs  #![deny(unsafe_code)]
 crates/verus-memory/src/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]

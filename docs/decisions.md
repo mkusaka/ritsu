@@ -570,6 +570,7 @@ row itself only when new evidence confirms or refines it.
 | 0536 | 2027-01-02 | Turn the broad async lint screen into a workspace policy | rejected | Typed guard lifetimes, method identity and significant-drop diagnostics still could not distinguish intentional admission, retry deadlines or publication order in their judged samples. | [Typed screen](finding-guards.md#typed-screen) |
 | 0537 | 2027-01-02 | Require local unsafe justification in three test targets | adopted | All nine previously reported blocks in the Loom fixture and two allocator tests lacked local justification, and no operation needed changing. | [Typed screen](finding-guards.md#typed-screen) |
 | 0538 | 2027-01-02 | Keep the wake assertion out of measured internal builds | adopted | The four default instruction counts were unchanged but the unqualified prototype lock reported 151 instead of 150, so keep the shared macro behind a test-only feature rather than assume every use of `internals` is a test. | [Wake budgets](finding-guards.md#observer-wake-budget) |
+| 0539 | 2027-01-02 | Share in-process assertion budgets in one unpublished dev crate | open | Named policies and verdicts serve five local questions, with one Linux x86-64 native copy control and no instrumented product builds. | [Scope and checks](scopebudget.md) |
 
 ## Core experiment decisions by branch
 

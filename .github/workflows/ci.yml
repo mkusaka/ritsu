@@ -48,16 +48,26 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - run: bash scripts/memory-release.sh
-      - run: cargo +stable test --release --locked -p ritsu-check --test memory_assertions --test process_memory
-      - run: cargo +stable test --release --locked -p ritsu-check --test memory_assertions -- --ignored --nocapture
+      - run: cargo +stable test --release --locked -p scopebudget --all-features
+      - run: cargo +stable test --release --locked -p scopebudget --test memory_assertions -- --ignored --nocapture
       - run: cargo +stable test --locked -p ritsu-tls --features memory-check --test memory_cost -- --nocapture
       - run: cargo +stable test --release --locked -p ritsu-tls --features memory-check --test memory_cost -- --nocapture
       - if: matrix.runner == 'ubuntu-24.04'
         run: cargo +stable check --locked --manifest-path perf/connmem/Cargo.toml --features cost-counts --bins
       - if: matrix.runner == 'ubuntu-24.04'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: e4fe52bb020e25bd4de89bdea8a548198ed9a719093ae0c364a0b1fcf042d45b
+          path: target/copy-hook-fixture
+          persist-credentials: false
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --component rust-src
+          python3 scripts/scopebudget-copy.py target/copy-hook-fixture
+      - if: matrix.runner == 'ubuntu-24.04'
         run: |
           rustup toolchain install nightly --profile minimal --component miri
-          MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p ritsu-check --test memory_assertions --test process_memory
+          MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p scopebudget --all-features
 
   mini-redis:
     runs-on: ${{ (inputs.hosted || github.event_name == 'schedule' || inputs.audit || github.event.pull_request.head.repo.fork) && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}

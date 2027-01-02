@@ -38,7 +38,7 @@ rustls-platform-verifier = { version = "0.7", optional = true }
 webpki-roots = { version = "1", optional = true }
 
 [dev-dependencies]
-libc = "0.2"
+scopebudget = { path = "../scopebudget", features = ["stack"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 ritsu-http = { version = "0.1.0", path = "../ritsu-http", features = ["unstable-h2"] }
 ritsu-ws = { version = "0.1.0", path = "../ritsu-ws" }

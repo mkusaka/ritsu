@@ -1,12 +1,11 @@
 //! One protocol and runtime per process. No elapsed-time measurements.
 mod count;
 use count::owner;
-#[path = "../../../crates/ritsu-check/tests/memory_support/mod.rs"]
-mod memory;
 use futures_util::StreamExt;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ritsu::io::{AsyncRead, AsyncWrite, PollRead, PollWrite};
 use ritsu_http::{proto::Status, Response, ServerConnection};
+use scopebudget::heap;
 use std::{
     future::{poll_fn, Future},
     io::{Read, Write},
@@ -273,7 +272,7 @@ fn main() {
         let notify = signal.clone();
         let cfg = config.clone();
         owner("task");
-        let census = memory::heap::Scope::process(0);
+        let census = heap::Heap::process(0);
         macro_rules! connection {
             ($socket:ty, $make:ident $(, $split:expr)?) => {{
                 let setup = async move {

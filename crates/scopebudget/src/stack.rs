@@ -1,5 +1,5 @@
 //! Painted high-water mark of one synchronous call (or one poll) on its pthread stack.
-use super::memory::{compare, enforce, Level, Metric, Verdict};
+use crate::{Metric, Scope, Verdict};
 use std::{
     future::{poll_fn, Future},
     pin::pin,
@@ -53,47 +53,46 @@ struct Sample {
 
 const GAP: usize = 256; // Leave the ABI red zone and the probe's call slots unpainted.
 
+#[doc(hidden)]
 #[track_caller]
-pub fn stack<T>(name: &str, level: Level, limit: usize, f: impl FnOnce() -> T) -> (T, Verdict) {
+pub fn check<T>(scope: Scope<'_>, limit: usize, f: impl FnOnce() -> T) -> (T, Verdict) {
     let (value, reading) = sample(f);
-    let metric = Metric {
-        unit: "painted stack bytes",
-        observed: reading.map_or(0, |s| s.bytes),
-        limit,
-    };
     let verdict = match reading {
-        Some(s) if s.bytes > limit => Verdict::Over,
-        Some(s) if !s.saturated && limit >= GAP => compare(&metric),
-        _ => Verdict::Inconclusive,
-    };
-    enforce(name, level, verdict, |out| {
-        use std::fmt::Write;
-        if reading.is_some() {
-            let _ = write!(out, "\n{metric}");
-        } else {
-            let _ = write!(out, "\nno supported stack sample (limit {limit})");
+        Some(s) => {
+            let metric = Metric("painted stack bytes", s.bytes, limit);
+            let verdict = if s.bytes > limit || (!s.saturated && limit >= GAP) {
+                metric.verdict()
+            } else {
+                Verdict::Inconclusive
+            };
+            scope.measure(verdict, &[metric])
         }
-    });
+        None => scope.report(Verdict::Inconclusive, |out| {
+            use std::fmt::Write;
+            let _ = write!(out, "\nno supported stack sample (limit {limit})");
+        }),
+    };
     (value, verdict)
 }
 
-#[cfg(all(
-    not(miri),
-    any(target_os = "linux", target_os = "macos"),
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
 use native::sample;
+pub use native::NATIVE;
 
 #[cfg(not(all(
+    feature = "stack",
     not(miri),
     any(target_os = "linux", target_os = "macos"),
     any(target_arch = "aarch64", target_arch = "x86_64")
 )))]
-fn sample<T>(f: impl FnOnce() -> T) -> (T, Option<Sample>) {
-    (f(), None)
+mod native {
+    pub const NATIVE: bool = false;
+    pub(super) fn sample<T>(f: impl FnOnce() -> T) -> (T, Option<super::Sample>) {
+        (f(), None)
+    }
 }
 
 #[cfg(all(
+    feature = "stack",
     not(miri),
     any(target_os = "linux", target_os = "macos"),
     any(target_arch = "aarch64", target_arch = "x86_64")
@@ -102,6 +101,7 @@ mod native {
     use super::{Sample, GAP};
     use std::{arch::asm, cell::OnceCell};
 
+    pub const NATIVE: bool = true;
     const WINDOW: usize = 128 << 10;
     const RESERVE: usize = 64 << 10; // Keep off guard pages, including signal frames during the scan.
     const PAINT: u64 = 0x51ce_8ea9_719d_c4f2;

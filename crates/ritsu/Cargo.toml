@@ -36,8 +36,6 @@ process = ["signal", "rustix/process"]
 # Opens ritsu::internal for the tests and measurements of this repository.
 # Unstable, nothing there is covered by a version.
 internals = []
-# The wake-budget helper for integration tests, not for measured builds.
-wake-assert = ["internals"]
 # A pausable clock for timers in tests. See docs/time.md.
 test-clock = []
 uring = ["dep:io-uring"]
@@ -60,6 +58,7 @@ async-io = "2"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(kani)", "cfg(ritsu_model, values(none(), \"loom\", \"shuttle\"))"] }
 
 [dev-dependencies]
+scopebudget = { path = "../scopebudget" }
 # Tests and examples reach the internal parts without a flag.
-ritsu = { version = "0.1.0", path = ".", features = ["wake-assert"] }
+ritsu = { version = "0.1.0", path = ".", features = ["internals"] }
 proptest = { version = "1", default-features = false, features = ["std"] }

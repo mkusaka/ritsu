@@ -1,14 +1,15 @@
 #![cfg(feature = "test-clock")]
 //! Compare stopped clocks with a list of live registrations after every call.
 use proptest::prelude::*;
-use ritsu::{
-    internal::assert_wakes,
-    time::{timeout_at, Elapsed, Interval, MissedTick, TestClock, Timer},
-};
+use ritsu::time::{timeout_at, Elapsed, Interval, MissedTick, TestClock, Timer};
+use scopebudget::{assert_wakes, Level::Deny, Scope};
 use std::{
     future::Future,
     pin::{pin, Pin},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc, Mutex,
+    },
     task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
@@ -145,12 +146,20 @@ proptest! {
 }
 
 fn periodic(period: Duration, ops: Vec<(u8, u64, u64, bool)>) {
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+
     let clock = TestClock::new();
     clock.enter(|| {
         let mut due = clock.now();
         let mut ticks = Interval::new(period).unwrap();
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let waker = Waker::from(Arc::new(Observer(0, log.clone())));
+        let wakes = Arc::new(Count::default());
+        let waker = Waker::from(wakes.clone());
         let mut cx = Context::from_waker(&waker);
         for (choice, limit, jump, cancel) in ops {
             let now = clock.now();
@@ -177,8 +186,8 @@ fn periodic(period: Duration, ops: Vec<(u8, u64, u64, bool)>) {
                 let first = race.as_mut().poll(&mut cx);
                 assert_eq!(first.is_pending(), pending);
                 assert_wakes!(
-                    "ritsu::time::TestClock::advance::periodic_race",
-                    log.lock().unwrap().len(),
+                    Scope::new("ritsu::time::TestClock::advance::periodic_race", Deny),
+                    &wakes.0,
                     wake_count,
                     {
                         clock.advance(Duration::from_millis(jump));
@@ -190,7 +199,7 @@ fn periodic(period: Duration, ops: Vec<(u8, u64, u64, bool)>) {
                     first
                 }
             };
-            assert_eq!(std::mem::take(&mut *log.lock().unwrap()).len(), wake_count);
+            assert_eq!(wakes.0.swap(0, Relaxed), wake_count);
             let later = clock.now();
             let observed = if pending && !cancel { later } else { now };
             let expected = if due <= observed {
