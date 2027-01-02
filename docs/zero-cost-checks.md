@@ -46,9 +46,10 @@ Pin official Rust 1.101.0. On each architecture, use four distinct standard
 GitHub runner boots, three calibration launches per runner, then eight more
 held-out launches per runner. Count 16 completed operations per cell and use
 `32 - 16` for reused HTTP/1.1 so that connection setup cancels. The recorded
-value is the minimum observed total; tolerance is max minus min across all
-calibration launches, not a percentage. No enabled rule gets a nonzero
-spread. On ARM64 a heap or syscall counter
+value is the minimum observed total; the ledger's tolerance column stores
+max minus min across calibration launches. No enabled rule gets a nonzero
+spread. At check time the instruction policy below gives qualified rows a
+warning band without changing those recorded values. On ARM64 a heap or syscall counter
 must be identical in every launch; instructions and RMW must both repeat
 for the operation to gate either one. The recorder names fields left
 report-only and checks that the ARM64 allocation and syscall controls are
@@ -65,8 +66,9 @@ A negative slope is inconclusive.
 Require at least 30 silent held-out runs with distinct real launch times,
 using both planted clock phases, and denial of these single-change
 controls: one `Arc` clone on a channel turn, one allocation on `join`, one
-system call on scripted echo and one atomic RMW on `notify`. Do not widen a
-limit to accommodate a miss. The new Checks job has a four-minute total
+system call on scripted echo and one atomic RMW on `notify`. An instruction
+warning on a held-out launch is still not silent. Do not widen a recorded
+value to accommodate a miss. The new Checks job has a four-minute total
 budget including the cold build and tool setup, independently of the
 legacy Tokio/smol/Go comparison. Neither Callgrind nor RMW counts price
 atomics, and RMW only includes instructions identified in the linked
@@ -83,6 +85,39 @@ Neither supplies this cross-runner calibration, paired syscall and linked-RMW
 attribution, or the repository's acceptance rule. Keep the existing collector
 and benchmark package. Levels (`allow`, `warn`, `deny`) and verdicts (`pass`,
 `over`, `inconclusive`, `not found`) follow the [profile assertion trial](https://github.com/mkusaka/ritsu/blob/61ee9248daef7fdbcf12922e05480ef3254923cef5584fc637db998f5f12aeb2/docs/prof-assert.md#rules-and-levels).
+
+### Instruction warnings and the 2% denial threshold
+
+For a qualified instruction row, warn on any count above its recorded value;
+deny only above `floor(recorded × 1.02)`. A warning does not move the value or
+its function profile. Consequently repeated small increases are compared with
+the same reference and can still cross the denial threshold. Missing or
+inconclusive instruction measurements still fail a qualified check. RMWs,
+allocations, reallocations, requested bytes and syscalls stay exact denials.
+Report-only and per-function rows are unchanged. A higher recorded value,
+even within 2%, still requires `record --update --reason` and a `Cost-Reason:`
+trailer. Do not confuse the warning band with calibration spread.
+
+Replayed instruction counts per 16 operations:
+
+| Archived case | Recorded | Observed | Growth | New verdict |
+| --- | ---: | ---: | ---: | --- |
+| [Afternoon spawn](https://github.com/mkusaka/ritsu/actions/runs/53308419455) | 19,600 | 19,616 | 0.08% | Warn |
+| [Night broadcast](https://github.com/mkusaka/ritsu/actions/runs/53323965502) | 9,622 | 9,654 | 0.33% | Warn |
+| [Night H2 stream](https://github.com/mkusaka/ritsu/actions/runs/53323965502) | 71,984 | 72,128 | 0.20% | Warn |
+| [Night notify](https://github.com/mkusaka/ritsu/actions/runs/53323965502) | 14,643 | 14,903 | 1.78% | Warn |
+| [Night H2 drop glue](https://github.com/mkusaka/ritsu/actions/runs/53320437683) | 71,984 | 72,446 | 0.64% | Warn |
+| WebSocket clock reads (bounded-replies x86-64 job `165111829634`) | 49,106 | 52,333 | 6.57% | Deny |
+
+Restore the four recorded values raised for code generation alone; the H2
+drop-glue observation was never recorded. The four captured controls still
+fail on their planted counter: channel RMW `72 → 104`, join allocations
+`0 → 16`, scripted-echo syscalls `0 → 16`, and notify RMW `264 → 280`.
+The captured notify instruction side effect (`14,643 → 14,723`, 0.55%) now
+only warns on that axis; the other three captured instruction side effects
+still deny. Separate synthetic 1% instruction-only plants on channel, join,
+scripted echo and notify now only warn. They are boundary controls, not new
+hosted measurements or waivers of the actual planted faults.
 
 ### Environmental inputs to instruction counts
 

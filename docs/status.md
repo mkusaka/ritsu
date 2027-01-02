@@ -1,7 +1,7 @@
 # Where the work stands
 
 Updated 2027-01-03. The main baseline is `60c7d039` (evening, all 38 jobs
-passed). The night train is a candidate.
+passed). The night and January 4 morning trains are candidates.
 See the [roadmap](plan.md) for order and the [1.0 checklist](one-zero.md) for release gates.
 
 ## Landed on 2027-01-02
@@ -73,7 +73,13 @@ before selecting anything for the joint hash. Neither branch is a pass.
 - Night adds the bounded-reply repairs and elapsed WebSocket message timeout,
   the five advisory function budgets, and separately enabled lock recording.
   Handler-book redesign, HTTP/2 upload work, and HTTP/1 allocation work are
-  excluded. The hosted count screen gates any new operation-wide limits.
+  excluded. [Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53326668768)
+  was dispatched at `d2bf440e`.
+- January 4 morning starts at `d2bf440e`. Qualified instruction counts now warn
+  above the recorded value and deny above 2%; all exact non-instruction gates
+  remain. The Linux lock-price rerun was in progress at its single status read.
+  The queue/idle/waker package is [rejected](tokio-burst-gap.md#serialized-retry-pilot);
+  only its documentation is included. No morning full Checks dispatched.
 
 ## Known problems
 

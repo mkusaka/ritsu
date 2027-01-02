@@ -6931,6 +6931,26 @@ prove why LLVM chose its particular instruction sequence. No fixture or
 production HTTP/2 source was changed in this repair. The other recorded and
 advisory rows are untouched.
 
+## 2027-01-04 — Keep an exact instruction reference without failing on small drift
+
+Decision 0641 keeps the reference fixed, warns on any growth, and denies
+above 2%. Replayed six archived instruction observations through the check:
+five code-generation cases now warn, including notify at +1.78%; the real
+WebSocket clock regression still denies at +6.57%. Restored the four older
+x86-64 reference values and their function maps; the H2 drop-glue spike was
+not recorded. [All four planted faults](zero-cost-checks.md#instruction-warnings-and-the-2-denial-threshold)
+still deny on their non-instruction counters. The same archived night
+qualification still checks 32 silent held-outs per architecture under the
+unchanged calibration rule. Synthetic +1% instruction-only controls warn;
+they are not native counts. Next: watch for recurring warnings without moving
+the reference and require a qualified reason before any future increase.
+
+Merged the task-recorder price table and the empty lock-lookup repair; the
+[rerun](https://github.com/mkusaka/ritsu/actions/runs/53324240996) was in
+progress at its single status read. Imported the
+[rejected burst package report](tokio-burst-gap.md#serialized-retry-pilot),
+not its queue, idle, or waker code.
+
 ## 2027-01-03 — Price the recorder on paced Linux bursts
 
 The [paired CPU verdict](runtime-debug.md#paced-linux-verdict-at-105) retains all 24 valid task-only cells from `53306137001` and all 46 valid lock-era cells from `53316250077`. Full recording missed all four workload/architecture groups in both screens. One-in-ten passed the first screen; in the repeat, ARM64 HTTP recorded a valid 1.0525× miss and one sampled ARM64 echo host had 9.48% duplicate drift. Full recording plus locks cost 1.1651–1.1777× on ARM64 HTTP. Use the sampled recorder with locks off for targeted diagnosis and keep recording off when the 1.05× ceiling is required.

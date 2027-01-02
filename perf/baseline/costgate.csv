@@ -295,7 +295,7 @@ x86_64,1.101.0,broadcast,proto-lazy,rmw,170,0,allow,n/a
 x86_64,1.101.0,broadcast,proto-lazy,syscalls,0,0,allow,n/a
 x86_64,1.101.0,broadcast,ritsu,allocations,17,0,deny,n/a
 x86_64,1.101.0,broadcast,ritsu,bytes,400,0,deny,n/a
-x86_64,1.101.0,broadcast,ritsu,instructions,9654,0,deny,n/a
+x86_64,1.101.0,broadcast,ritsu,instructions,9622,0,deny,n/a
 x86_64,1.101.0,broadcast,ritsu,reallocations,0,0,deny,n/a
 x86_64,1.101.0,broadcast,ritsu,rmw,168,0,deny,n/a
 x86_64,1.101.0,broadcast,ritsu,syscalls,0,0,deny,n/a
@@ -415,7 +415,7 @@ x86_64,1.101.0,h2-stream,proto-lazy,rmw,8,0,allow,n/a
 x86_64,1.101.0,h2-stream,proto-lazy,syscalls,0,0,allow,n/a
 x86_64,1.101.0,h2-stream,ritsu,allocations,16,0,deny,n/a
 x86_64,1.101.0,h2-stream,ritsu,bytes,224,0,deny,n/a
-x86_64,1.101.0,h2-stream,ritsu,instructions,72128,0,deny,n/a
+x86_64,1.101.0,h2-stream,ritsu,instructions,71984,0,deny,n/a
 x86_64,1.101.0,h2-stream,ritsu,reallocations,0,0,deny,n/a
 x86_64,1.101.0,h2-stream,ritsu,rmw,6,0,deny,n/a
 x86_64,1.101.0,h2-stream,ritsu,syscalls,0,0,deny,n/a
@@ -451,7 +451,7 @@ x86_64,1.101.0,notify,proto-lazy,rmw,266,0,allow,n/a
 x86_64,1.101.0,notify,proto-lazy,syscalls,0,0,allow,n/a
 x86_64,1.101.0,notify,ritsu,allocations,1,0,deny,n/a
 x86_64,1.101.0,notify,ritsu,bytes,368,0,deny,n/a
-x86_64,1.101.0,notify,ritsu,instructions,14903,0,deny,n/a
+x86_64,1.101.0,notify,ritsu,instructions,14643,0,deny,n/a
 x86_64,1.101.0,notify,ritsu,reallocations,0,0,deny,n/a
 x86_64,1.101.0,notify,ritsu,rmw,264,0,deny,n/a
 x86_64,1.101.0,notify,ritsu,syscalls,0,0,deny,n/a
@@ -487,7 +487,7 @@ x86_64,1.101.0,spawn,proto-lazy,rmw,362,0,allow,n/a
 x86_64,1.101.0,spawn,proto-lazy,syscalls,0,0,allow,n/a
 x86_64,1.101.0,spawn,ritsu,allocations,22,0,deny,n/a
 x86_64,1.101.0,spawn,ritsu,bytes,856,0,deny,n/a
-x86_64,1.101.0,spawn,ritsu,instructions,19616,0,deny,n/a
+x86_64,1.101.0,spawn,ritsu,instructions,19600,0,deny,n/a
 x86_64,1.101.0,spawn,ritsu,reallocations,0,0,deny,n/a
 x86_64,1.101.0,spawn,ritsu,rmw,360,0,deny,n/a
 x86_64,1.101.0,spawn,ritsu,syscalls,0,0,deny,n/a

@@ -672,6 +672,7 @@ row itself only when new evidence confirms or refines it.
 | 0638 | 2027-01-02 | Attribute paced replies to the actual launch cohort | open | Binning by finish admitted 1 warm reply into 50,000 sends; keep the drain, exact sequence, latency origin and closed-loop throughput checks. | [Boundary test](tokio-burst-gap.md#launch-cohort) |
 | 0639 | 2027-01-02 | Let every contending queue peer retry independently | rejected | The shutdown/spawn test hit 20,000 Loom branches, stable timed out after 2,700 s and burst CPU was 1.119× present. Serialize slow retries after withdrawing. | [Unrestricted trial](tokio-burst-gap.md#unrestricted-retry-pilot) |
 | 0640 | 2027-01-02 | Promote the visible owner queue, idle cuts and borrowed waker together | rejected | RMWs fell 36.62 to 26.97 per reply, but ARM64 burst CPU was 1.050× Tokio and 1.115× present against 1.03 and a repeatable Xeon single tail cost 5.54× present. | [Paired pilot](tokio-burst-gap.md#serialized-retry-pilot) |
+| 0641 | 2027-01-04 | Warn on any instruction increase and deny above 2% without rebasing | adopted | Five historical compiler-only increases (spawn +0.08%, broadcast +0.33%, H2 +0.20%, notify +1.78%, H2 drop glue +0.64%) consumed full Checks rounds; the useful WebSocket clock catch was +6.57%. The replay preserves that denial and all four planted faults on their exact counters. Restore four instruction values; a future raise still needs a reason. | [Policy and replay](zero-cost-checks.md#instruction-warnings-and-the-2-denial-threshold) |
 
 ## Core experiment decisions by branch
 

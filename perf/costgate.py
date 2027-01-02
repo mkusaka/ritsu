@@ -410,16 +410,19 @@ def check_round(arch, compiler, measured, table, profiles, *, quiet=False, lower
         level = (overrides or {}).get(op, (overrides or {}).get("", row["level"]))
         label = f"{op}/{core}/{unit}"
         old, tolerance = int(row["value"]), int(row["tolerance"])
+        instruction_ceiling = old * 102 // 100 if unit == "instructions" and level == "deny" else None
         case = measured.get(f"{op}/{core}")
         value = case[0].get(unit) if case else None
         if value is None or value < 0:
             status = "not found" if value is None else "inconclusive"
             print(f"{status} [{level}] {label}: {value}; recorded {old} + {tolerance}")
             failure |= level == "deny"
-        elif value > old + tolerance:
+        elif value > (old if instruction_ceiling is not None else old + tolerance):
             if level != "allow":
-                failure |= level == "deny"
-                print(f"over [{level}] {label}: old {old}, new {value}, difference {value - old:+d}, tolerance {tolerance} (per {N})")
+                verdict = "warn" if instruction_ceiling is not None and value <= instruction_ceiling else level
+                failure |= verdict == "deny"
+                limit = f"deny above {instruction_ceiling}" if instruction_ceiling is not None else f"tolerance {tolerance}"
+                print(f"over [{verdict}] {label}: old {old}, new {value}, difference {value - old:+d}, {limit} (per {N})")
                 diagnostic = "rmw" if unit == "rmw" else "instructions"
                 names = print_growth(diagnostic, profiles.get(profile_key((*k[:-1], diagnostic))), case[1].get(diagnostic))
                 if unit == "syscalls":
@@ -436,7 +439,8 @@ def check_round(arch, compiler, measured, table, profiles, *, quiet=False, lower
             if lowered is not None:
                 lowered[k] = (lower, case[1].get(unit))
         elif not quiet and level != "allow":
-            print(f"pass [{level}] {label}: {value} <= {old} + {tolerance}")
+            limit = f"{old} (deny above {instruction_ceiling})" if instruction_ceiling is not None else f"{old} + {tolerance}"
+            print(f"pass [{level}] {label}: {value} <= {limit}")
     return failure
 
 
