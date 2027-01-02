@@ -59,7 +59,7 @@ def cut(text, expected, wrong, label):
     print(f"Pinned: {label}", flush=True)
 
 
-def verify(name, parts, controls, crate=HTTP):
+def verify(name, parts, controls, crate=HTTP, refused=REFUSED):
     layout = (crate / "proofs/support" / f"link_{name}.rs").read_text()
     for key, part in parts.items():
         layout = replace(layout, "/* " + key + " */", part)
@@ -75,7 +75,7 @@ def verify(name, parts, controls, crate=HTTP):
             result = subprocess.run([verus, proof, "--triggers-mode", "silent"], text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT)
             if result.returncode != 1 or "verification results::" not in result.stdout or not any(
-                    message in result.stdout for message in REFUSED):
+                    message in result.stdout for message in refused):
                 raise SystemExit(f"not refused: {label}\n{result.stdout}")
             print(f"Rejected: {label}", flush=True)
 

@@ -7,7 +7,7 @@ those modules, and pins what a template cannot hold.
 """
 import runpy
 
-from wrong_rules import ROOT
+from wrong_rules import REFUSED, ROOT
 
 links = runpy.run_path(str(ROOT / "scripts/http-links.py"))
 body, cut, flat, group, replace, verify = (links[k] for k in ("body", "cut", "flat", "group", "replace", "verify"))
@@ -95,6 +95,11 @@ def outbound():
         ("leave a polled flush uncounted", "if done { self.flushes = self.flushes.wrapping_add(1); }", ""),
         ("leave a timed flush uncounted",
          "self.flushes = self.flushes.wrapping_add(1); return Ok(());", "return Ok(());"),
+        ("flush for as long as something is queued", "if !out.load_owed(chunk, start)? {",
+         "if !out.load(chunk)? {"),
+        ("pump without recording what the stream took", "out.sent(chunk, taken)?;", ""),
+        ("pump while the receiver queues answers", "out.sent(chunk, taken)?;",
+         "out.sent(chunk, taken)?; out.apply_control(heard(), Ghost(*chunk));"),
         ("offer two turns of input at once", "bytes.len().min(*start + TURN)", "bytes.len().min(*start + 2 * TURN)"),
         ("charge no headers to the turn", "self.work += given.saturating_sub(payload + (end - *start));", ""),
         ("keep the turn after its bound", "if self.work >= TURN {", "if false {"),
@@ -118,7 +123,7 @@ def outbound():
         ("answer a close without its limit", "if started { self.arm_close(); }", ""),
         ("restart the message limit inside a message", "if self.decoder.is_idle() {", "if true {"),
         ("accept a count that was not appended", "count != self.input.bytes.len()", "false"),
-    ], crate=WS)
+    ], crate=WS, refused=(*REFUSED, "decreases not satisfied"))
 
 
 def pins():
@@ -148,6 +153,8 @@ def pins():
          ("load_owed(start)?", "load()?"), "the undivided flush is bounded"),
         (connection_rs, "if !self.link.load_owed(start)? {", ("load_owed(start)?", "load()?"),
          "the input turn of a flush is bounded"),
+        (connection_rs, "while self.load()? { let limit = self.out.send_timeout;",
+         ("self.load()?", "true"), "the undivided pump runs while there is something to load"),
         (connection_rs, "fn load_owed(&mut self, start: u64) -> Result<bool, Error> { "
          "self.out.load_owed(&mut self.chunk, start) }", ("load_owed(&mut self.chunk, start)", "load(&mut self.chunk)"),
          "the undivided flush asks the bounded load"),

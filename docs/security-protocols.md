@@ -161,6 +161,38 @@ empty records themselves cost nothing there, so their number is bounded only thr
 the key updates between them. A direction that sends neither data nor empty records
 still ends after 33 rekeys by the peer.
 
+## Loops that peer input keeps busy
+
+Checked on 2027-01-02, after pings had kept a WebSocket flush from returning. The sweep
+looked for loops in ritsu-ws, ritsu-http, ritsu-http-proto, ritsu-tls and ritsu-compat in
+which input of the peer makes output or work that keeps the loop running, and for timers
+that input restarts. **It found no further loop that needs a new bound.** "Read" means
+that only the code was read.
+
+| Place | What bounds it | Tested or proved | Verdict |
+| --- | --- | --- | --- |
+| WebSocket flush, undivided and split | Two flushed chunks per call | `pings_do_not_keep_a_send_that_was_blocked_from_returning` and its split counterpart in [liveness.rs](../crates/ritsu-ws/tests/liveness.rs); [split loop proved to end](websocket-proof.md#flush-loops-end) | Bounded |
+| WebSocket pump inside a receive, and the finish before a close ends | Only its own task reads, so nothing is queued meanwhile. The close limit also applies | [Loop proved to end](websocket-proof.md#flush-loops-end) | Bounded |
+| Split receiver: flush whatever is left, while it waits for input | Each flush is bounded, input is polled first, a checkpoint per round | Same tests | Bounded |
+| WebSocket receive, and reading ahead in a blocked send | A turn of 16 KiB, then yield. One read per reading ahead. Limits of close, idle and message | Turn proved per step, [session links](websocket-proof.md#session-links) | Bounded per turn |
+| WebSocket message limit under a flood of empty fragments | It ends in `MessageTimeout`, but it counts time waited, not time spent decoding. In one run in memory 100 ms of limit took 7.4 s of a release build. Other tasks run at every turn | Measured once, no test kept | Bounded, as documented for [`message_timeout`](../crates/ritsu-ws/src/session.rs). Put `recv` into a timeout for a limit in elapsed time |
+| WebSocket handshakes | 16 KiB and 10 s | `handshakes_are_bounded` | Bounded |
+| HTTP/1.1 server: head, body, drain of a refused body, discard before close | One deadline around each whole wait; 64 KiB for a drain; each read spends budget. One empty line per head does not count as a head | `ready_fragments_do_not_extend_head_or_drain_deadlines`, `an_empty_line_after_a_request_leaves_the_connection_idle` | Bounded |
+| HTTP/1.1 client after the request is sent | One deadline per head or body piece; at most 16 interim responses | `ready_framing_cannot_outlive_the_response_deadline` | Bounded |
+| HTTP/1.1 client while the request is still being sent | `write_stall_timeout` starts again with input as well as output, by [design](http-deadlines.md). A server that takes nothing and sends a response head byte by byte holds the send until the head reaches 64 KiB | Read | Left to the application, as in the open item on slow servers. Use a timeout around the request |
+| HTTP/2 driver turn | 32 frames, 2 field blocks, 32 outputs and 96 KiB; then yield | Read | Bounded per turn |
+| HTTP/2 PING, SETTINGS and reset answers | Rate budgets and at most 128 waiting answers | `resets_ack_and_control_budgets`, `charged_events_share_their_wire_buckets` | Bounded |
+| HTTP/2 WINDOW_UPDATE, GOAWAY, refused bodies | Small-frame budget, progress limits, one GOAWAY per state, discard budgets | `discarded_frames_have_a_budget`, `stalled_stream_sibling_connection_and_socket` | Bounded |
+| HTTP/2 end of a connection: discard input | A yield per read, under the drain timeout | `a_peer_that_never_closes_is_left_after_the_drain_timeout` | Bounded |
+| TLS: sending records until none is queued | rustls 0.23.49 holds a KeyUpdate reply until the application writes, refuses one renegotiation with a warning and then fails. So input alone cannot refill the queue for ever | Read in rustls; the drain is proved, the outer loop only for partial correctness | Bounded by trusted rustls |
+| TLS reading, key updates, tickets, empty records | A turn of 16 KiB units, then yield; records without data end in an error; empty records only yield | `key_updates_between_empty_records_are_limited` and the meter tests | Bounded per turn |
+| TLS handshake and `ClientHello` | rustls limits; the helpers allow 10 s | `a_silent_client_loses_its_connection_after_the_handshake_timeout` | Bounded |
+| Accept loop and client pool | Seats, idle connections, redirect and acquire limits | Read | Bounded |
+| ritsu-compat | No loop over input. An interrupted poll wakes its task and returns | Read | Bounded per poll |
+
+HTTP/2 has no proof of a whole turn, and neither does a WebSocket receive. Proofs of
+loops that end assume that every write and flush returns.
+
 ## Dependencies
 
 | Locked | Newest fix that it needs | Advisories |

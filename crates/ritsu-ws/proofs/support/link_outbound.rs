@@ -275,7 +275,11 @@ impl Outbound {
             final(self).flushes == old(self).flushes,
             // A new chunk takes everything that is queued.
             old(self).shutdown.stop is None && old(chunk).done() && r == Ok::<bool, Error>(true)
-                ==> !final(self).frames.pending_spec(),
+                ==> old(self).frames.pending_spec() && !final(self).frames.pending_spec(),
+            // A new chunk comes only out of something queued, and the rest stays.
+            old(self).shutdown.stop is None && !old(chunk).done() ==> *final(self) == *old(self),
+            final(self).role == old(self).role,
+            old(self).role == Role::Server ==> final(self).keys.0@.len() == 0,
     {
         /* LOAD */
     }
@@ -286,6 +290,10 @@ impl Outbound {
         ensures final(self).wf(final(chunk)),
             (old(self).flushes - start) % 0x1_0000_0000_0000_0000 >= 2 ==> r == Ok::<bool, Error>(false)
                 && *final(self) == *old(self) && *final(chunk) == *old(chunk),
+            r == Ok::<bool, Error>(true) ==> (old(self).flushes - start) % 0x1_0000_0000_0000_0000 < 2,
+            final(self).flushes == old(self).flushes, final(self).role == old(self).role,
+            old(self).role == Role::Server ==> final(self).keys.0@.len() == 0,
+            !old(chunk).done() && r == Ok::<bool, Error>(true) ==> *final(chunk) == *old(chunk),
     {
         /* LOAD_OWED */
     }
@@ -296,13 +304,16 @@ impl Outbound {
         requires old(self).wf(old(chunk)),
             result matches Some(Ok(Sent::Flushed)) ==> old(chunk).sent == old(chunk).bytes@.len(),
         ensures final(self).wf(final(chunk)), final(chunk).bytes@ == old(chunk).bytes@,
+            final(self).role == old(self).role, final(self).keys == old(self).keys,
             match result {
                 Some(Ok(Sent::Flushed)) => r is Ok && final(chunk).done() && final(self).delivered == old(chunk).messages
-                    && final(self).shutdown == old(self).shutdown && final(self).flushes == next(old(self).flushes),
-                Some(Ok(Sent::Bytes(n))) if 0 < n <= old(chunk).rest().len() => r is Ok
+                    && final(self).shutdown == old(self).shutdown && final(self).flushes == next(old(self).flushes)
+                    && final(self).frames == old(self).frames,
+                Some(Ok(Sent::Bytes(n))) if 0 < n <= old(chunk).rest().len() => r is Ok && !final(chunk).done()
+                    && final(self).flushes == old(self).flushes
                     && final(chunk).rest() == old(chunk).rest().skip(n as int)
                     && final(self).shutdown == old(self).shutdown && final(self).frames == old(self).frames,
-                _ => *final(chunk) == *old(chunk) && final(self).shutdown.stop is Some
+                _ => r is Err && *final(chunk) == *old(chunk) && final(self).shutdown.stop is Some
                     && (old(self).shutdown.stop is Some ==> final(self).shutdown.stop == old(self).shutdown.stop),
             },
             result is Some && result->0 is Err ==> r is Err,
@@ -361,6 +372,8 @@ impl Outbound {
         requires old(self).wf(&chunk), event.bounded(usize::MAX), !(event is Message),
         ensures final(self).wf(&chunk), final(self).frames.queue == old(self).frames.queue,
             final(self).shutdown.failure == old(self).shutdown.failure,
+            final(self).flushes == old(self).flushes, final(self).role == old(self).role,
+            final(self).keys == old(self).keys,
             final(self).shutdown.peer_closed == (old(self).shutdown.peer_closed || event is Close),
             final(self).frames.closing == (old(self).frames.closing || event is Close),
             event is Close && !old(self).frames.closing && old(self).closing.handshake() is None
@@ -368,6 +381,59 @@ impl Outbound {
                     #[trigger] waits::after(t, Some(old(self).close_timeout)) is None,
     {
         /* APPLY */
+    }
+}
+
+// A write or a flush of the chunk that returned. It may have any result, also an
+// error or the passed limit; only a flush needs a chunk with nothing left to write.
+#[verifier::external_body]
+fn completion(chunk: &Chunk) -> (r: Option<Result<Sent, ErrorKind>>)
+    ensures r matches Some(Ok(Sent::Flushed)) ==> chunk.sent == chunk.bytes@.len(),
+{ unimplemented!() }
+
+// A control frame that the receiver hands over: any ping, pong or close.
+#[verifier::external_body]
+fn heard() -> (r: Event)
+    ensures r.bounded(usize::MAX), !(r is Message),
+{ unimplemented!() }
+
+// The flush loop of a split sender ends, also if the receiver queues more
+// between the turns. `pin` holds the loop of split.rs to these three calls.
+fn flush_owed(out: &mut Outbound, chunk: &mut Chunk) -> (r: Result<(), Error>)
+    requires old(out).wf(old(chunk)), old(out).role == Role::Server ==> old(out).keys.0@.len() == 0,
+{
+    let start = out.flushes;
+    loop
+        invariant out.wf(chunk), out.role == Role::Server ==> out.keys.0@.len() == 0,
+            (out.flushes - start) % 0x1_0000_0000_0000_0000 <= 2,
+        decreases 2 - (out.flushes - start) % 0x1_0000_0000_0000_0000,
+            if chunk.done() { 1int } else { 0int }, chunk.rest().len(),
+    {
+        if !out.load_owed(chunk, start)? {
+            return Ok(());
+        }
+        let returned = completion(chunk);
+        out.sent(chunk, returned)?;
+        // The receiver runs in between and may queue an answer each time.
+        out.apply_control(heard(), Ghost(*chunk));
+    }
+}
+
+// The pump of an undivided socket asks without a bound: nothing is queued while
+// it runs, because only its own task reads.
+fn pump(out: &mut Outbound, chunk: &mut Chunk) -> (r: Result<(), Error>)
+    requires old(out).wf(old(chunk)), old(out).role == Role::Server ==> old(out).keys.0@.len() == 0,
+{
+    loop
+        invariant out.wf(chunk), out.role == Role::Server ==> out.keys.0@.len() == 0,
+        decreases 2 * (if out.frames.pending_spec() { 1int } else { 0int })
+            + (if chunk.done() { 0int } else { 1int }), chunk.rest().len(),
+    {
+        if !out.load(chunk)? {
+            return Ok(());
+        }
+        let taken = completion(chunk);
+        out.sent(chunk, taken)?;
     }
 }
 
