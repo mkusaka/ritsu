@@ -7,6 +7,10 @@ on:
       n:
         description: N for the N/2N map samples
         default: '200'
+      qualify:
+        description: Qualify deterministic costs on four free runners per architecture
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -15,6 +19,7 @@ env:
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
   costs:
+    if: '!inputs.qualify'
     strategy:
       fail-fast: false
       matrix:
@@ -57,3 +62,58 @@ jobs:
             comparison.tsv
             wake-counts.txt
             wake-trial.txt
+  qualify:
+    if: inputs.qualify
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        host: [1, 2, 3, 4]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build and count independent processes
+        env:
+          HOST: ${{ matrix.host }}
+        run: |
+          sudo apt-get install -qy --no-install-recommends valgrind strace binutils || {
+            sudo apt-get update -q
+            sudo apt-get install -qy --no-install-recommends valgrind strace binutils
+          }
+          rustup toolchain install "$COST_TOOLCHAIN" --profile minimal
+          python3 perf/test_costgate.py
+          controls=()
+          if [[ "$RUNNER_ARCH" == X64 && "$HOST" == 1 ]]; then controls=(--controls); fi
+          python3 perf/costgate.py sample --repeats 3 --validate 3 "${controls[@]}" --out results/sample.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: costgate-${{ matrix.os }}-${{ matrix.host }}
+          path: results/sample.json
+          if-no-files-found: error
+  record:
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: costgate-ubuntu-*
+          path: target/costgate/receipts
+      - name: Generate the ledger and verify held-out runs and controls
+        shell: bash
+        run: python3 perf/costgate.py record target/costgate/receipts --update | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: costgate-ledger
+          path: |
+            perf/baseline/costgate.csv
+            perf/baseline/costgate-functions.json
+          if-no-files-found: error

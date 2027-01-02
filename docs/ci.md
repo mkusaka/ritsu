@@ -10,12 +10,13 @@ suites a commit can affect and groups them by setup and duration.
 | `quick` | Selection tests, proof coverage, the decision log and local Markdown links, unused dependencies, copied functions, and advisories if a manifest changed |
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
 | `windows` | Clippy and tests on Windows, plus a build check for all `ritsu-compat` features |
-| `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
+| `api` | [Informational public API comparison](#public-api) and unmeasured operation inventory, outside the suite queue and pass cache |
+| `Deterministic operation costs` | [Fixed-window costs](zero-cost-checks.md#fixed-window-operation-costs) on a standard Linux x86-64 runner, capped at four minutes |
 | `Mini-Redis (native)` / `Mini-Redis (compat)` | Independent Linux checks of the [standalone port](../examples/mini-redis/README.md), outside the suite queue and pass cache |
 | `One server (curl)` | Runs the [unstable server trial](one-server.md) with an HTTP/2-capable curl, then the demo service tests on that build |
 
 A page in docs normally selects only `quick` among the suites. Mini-Redis and
-One server run independently; suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
+One server run independently, as does the cost gate; suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
 calls.
 
@@ -32,7 +33,9 @@ previous main SHA. If that SHA is outside the shallow checkout, run rather
 than skip. Daily and manual runs always compare, against the first parent on
 main or `origin/main` on a branch. The separate read-only job records both
 SHAs, [breaks and rustls changes](one-zero.md#api-comparison) or errors in
-the step summary. Neither a finding nor a failed job blocks Checks.
+the step summary. The stable rustdoc inventory also lists functions and
+methods without recorded operation costs. Neither a finding nor a failed
+job blocks Checks.
 
 With Python 3.11+, Rust 1.101.0 and `cargo-semver-checks` 0.52.0 on PATH,
 run `RUSTUP_TOOLCHAIN=1.101.0 python3 scripts/api-diff.py origin/main`.

@@ -184,7 +184,7 @@ def callgrind(lines, code):
     strings = {tag: {} for tag in ("ob", "fn")}
     obj = function = "?"
     self_cost, callee_cost, atomics, fences = (Counter() for _ in range(4))
-    address = summary = 0
+    address = summary = totals = 0
     arc = False
     positions = None
     for line in lines:
@@ -196,6 +196,8 @@ def callgrind(lines, code):
             raise ValueError("expected only Callgrind's Ir event")
         elif line.startswith("summary:"):
             summary += int(line.split()[1])
+        elif line.startswith("totals:"):
+            totals += int(line.split()[1])
         elif line.startswith(("ob=", "fn=", "cob=", "cfn=")):
             tag, _, name = line.rstrip().partition("=")
             if name.startswith("("):
@@ -232,6 +234,7 @@ def callgrind(lines, code):
                 if inst is not None:
                     atomics[label] += cost * inst.rmw
                     fences[label] += cost * inst.fence
+    summary = summary or totals
     if not summary or abs(summary - self_cost.total()) > max(100, summary * .001):
         raise ValueError(f"incomplete Callgrind data: {self_cost.total()} self Ir, summary {summary}")
     if code and not any(isinstance(key, int) and value for key, value in self_cost.items()):
@@ -260,12 +263,13 @@ def toolchain():
     return os.environ.get("COST_TOOLCHAIN", "stable")
 
 
-def build(root, out, counted=False):
+def build(root, out, counted=False, gate=False):
     env = os.environ | {"CARGO_INCREMENTAL": "0", "RUSTFLAGS": "-C force-unwind-tables=yes",
                         "CARGO_PROFILE_RELEASE_DEBUG": "0"}
     # Non-PIE applies only to the executable, not to proc macros (shared libraries).
     run("cargo", "+" + toolchain(), "rustc", "--locked", "--release", "--manifest-path", root / MANIFEST,
-        "--target-dir", out, "--no-default-features", "--features", "cost-counts" if counted else "cost-map",
+        "--target-dir", out, "--no-default-features", "--features",
+        ("cost-counts" if counted else "cost-map") + (",cost-gate" if gate else ""),
         "--bin", "cost-work", "--", "-C", "relocation-model=static", "-C", "link-arg=-no-pie",
         env=env, stdout=2)
     return out / "release/cost-work"

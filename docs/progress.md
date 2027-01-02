@@ -5594,3 +5594,17 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Fixed-window cost qualification
+
+The [workload and runner rules](zero-cost-checks.md#qualification-rule) separate
+scripted costs from native timing. `python3 perf/test_costgate.py` and
+`python3 perf/test_cost_map.py` exercise the calibration and parsing rules,
+not the runtime. A stable macOS arm64 test completed the scripted workloads
+on both local owners. The first HTTP/2 fixture tried to overwrite pending
+server SETTINGS; it now finishes both SETTINGS directions before opening
+a stream. The first compile also caught obsolete polling and transfer APIs.
+The trial trusts the compiler, Callgrind's executed instructions, objdump's
+linked RMW classification, strace and the Rust allocator shim. Next: qualify
+four free runner boots per architecture, run all four planted costs and
+hold out at least ten unchanged launches before recording limits.
