@@ -40,7 +40,7 @@ jobs:
           - variant: native
             features: ''
           - variant: compat
-            features: '--features compat'
+            features: compat
     name: Mini-Redis (${{ matrix.variant }})
     env:
       MINI_REDIS_FEATURES: ${{ matrix.features }}
@@ -51,8 +51,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - run: cargo +stable fmt --manifest-path examples/mini-redis/Cargo.toml -- --check
-      - run: cargo +stable clippy --locked --manifest-path examples/mini-redis/Cargo.toml --all-targets $MINI_REDIS_FEATURES -- -D warnings
-      - run: cargo +stable test --locked --manifest-path examples/mini-redis/Cargo.toml $MINI_REDIS_FEATURES
+      - run: cargo +stable clippy --locked --manifest-path examples/mini-redis/Cargo.toml --all-targets --features "$MINI_REDIS_FEATURES" -- -D warnings
+      - run: cargo +stable test --locked --manifest-path examples/mini-redis/Cargo.toml --features "$MINI_REDIS_FEATURES"
 
   # Both the quick checks and the suite queue can start as soon as we know what to run.
   first:
