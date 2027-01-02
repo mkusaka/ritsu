@@ -1,0 +1,344 @@
+step,arm,source,operation,host2,host3,host4,host5,count,replies,per_reply
+Idle,after,closing.rs:62 runtime.rs:631 duty.rs:224,load,32027,67707,31343,33145,164222,250000,0.656888
+Idle,after,runtime.rs:1172,swap,49723,102504,48986,50593,251806,250000,1.007224
+Idle,after,runtime.rs:175 runtime.rs:504 runtime.rs:1169,compare_exchange,49723,102504,48986,50593,251806,250000,1.007224
+Idle,after,runtime.rs:175 runtime.rs:504 runtime.rs:1169,lock,49723,102504,48986,50593,251806,250000,1.007224
+Idle,after,runtime.rs:175 runtime.rs:504 runtime.rs:640,compare_exchange,842,1248,544,839,3473,250000,0.013892
+Idle,after,runtime.rs:175 runtime.rs:504 runtime.rs:640,lock,842,1248,544,839,3473,250000,0.013892
+Idle,after,runtime.rs:641,swap,842,1248,544,839,3473,250000,0.013892
+Idle,after,runtime/lookout.rs:104,swap,32027,67707,31343,33145,164222,250000,0.656888
+Idle,after,runtime/lookout.rs:92,compare_exchange,32027,67707,31343,33145,164222,250000,0.656888
+Idle,after,runtime/lookout.rs:92,lock,32027,67707,31343,33145,164222,250000,0.656888
+Idle,after,runtime/lookout.rs:92,swap,32027,67707,31343,33145,164222,250000,0.656888
+Idle,after,runtime/lookout.rs:98,compare_exchange,32027,67707,31343,33145,164222,250000,0.656888
+Idle,after,runtime/lookout.rs:98,lock,32027,67707,31343,33145,164222,250000,0.656888
+Idle,after,seat.rs:33 marks.rs:326 duty.rs:548 driver.rs:391 driver.rs:61 driver.rs:392,load,20144,41536,20140,20460,102280,250000,0.409120
+Idle,after,token.rs:18 marks.rs:154 duty.rs:310 duty.rs:222,or,32027,67707,31343,33145,164222,250000,0.656888
+Idle,after,token.rs:43 marks.rs:322 duty.rs:449,compare_exchange,31185,66459,30799,32306,160749,250000,0.642996
+Idle,stock,closing.rs:62 runtime.rs:627 duty.rs:224,load,32416,67408,32658,33333,165815,250000,0.663260
+Idle,stock,runtime.rs:1169,swap,50240,102329,50438,50845,253852,250000,1.015408
+Idle,stock,runtime.rs:175 runtime.rs:504 runtime.rs:1166,compare_exchange,50240,102329,50438,50845,253852,250000,1.015408
+Idle,stock,runtime.rs:175 runtime.rs:504 runtime.rs:1166,lock,50240,102329,50438,50845,253852,250000,1.015408
+Idle,stock,runtime.rs:175 runtime.rs:504 runtime.rs:636,compare_exchange,824,1539,1090,923,4376,250000,0.017504
+Idle,stock,runtime.rs:175 runtime.rs:504 runtime.rs:636,lock,824,1539,1090,923,4376,250000,0.017504
+Idle,stock,runtime.rs:637,swap,824,1539,1090,923,4376,250000,0.017504
+Idle,stock,runtime/lookout.rs:104,swap,32416,67408,32658,33333,165815,250000,0.663260
+Idle,stock,runtime/lookout.rs:92,compare_exchange,32416,67408,32658,33333,165815,250000,0.663260
+Idle,stock,runtime/lookout.rs:92,lock,32416,67408,32658,33333,165815,250000,0.663260
+Idle,stock,runtime/lookout.rs:92,swap,32416,67408,32658,33333,165815,250000,0.663260
+Idle,stock,runtime/lookout.rs:98,compare_exchange,32416,67408,32658,33333,165815,250000,0.663260
+Idle,stock,runtime/lookout.rs:98,lock,32416,67408,32658,33333,165815,250000,0.663260
+Idle,stock,seat.rs:33 marks.rs:326 duty.rs:546 driver.rs:391 driver.rs:61 driver.rs:392,load,20146,41370,20126,20468,102110,250000,0.408440
+Idle,stock,token.rs:18 marks.rs:154 duty.rs:310 duty.rs:222,or,32416,67408,32658,33333,165815,250000,0.663260
+Idle,stock,token.rs:43 marks.rs:322 duty.rs:449,compare_exchange,31592,65869,31568,32410,161439,250000,0.645756
+Idle,tokio,idle.rs:106,swap,30109,65443,29939,31592,157083,250000,0.628332
+Idle,tokio,idle.rs:153,compare_exchange,19823,41270,19685,20413,101191,250000,0.404764
+Idle,tokio,idle.rs:153,lock,19823,41270,19685,20413,101191,250000,0.404764
+Idle,tokio,idle.rs:155,swap,19823,41270,19685,20413,101191,250000,0.404764
+Idle,tokio,idle.rs:203 idle.rs:100,sub,30109,65443,29939,31592,157083,250000,0.628332
+Idle,tokio,idle.rs:93,compare_exchange,30109,65443,29939,31592,157083,250000,0.628332
+Idle,tokio,idle.rs:93,lock,30109,65443,29939,31592,157083,250000,0.628332
+Idle,tokio,park.rs:137 park.rs:77 worker.rs:916,compare_exchange,39500,83623,39340,40644,203107,250000,0.812428
+Idle,tokio,park.rs:160,compare_exchange,10078,21439,10064,10509,52090,250000,0.208360
+Idle,tokio,park.rs:160,lock,10078,21439,10064,10509,52090,250000,0.208360
+Idle,tokio,park.rs:164,compare_exchange,10078,21439,10064,10509,52090,250000,0.208360
+First packet,after,mark_steps.rs:12 marks.rs:306 duty.rs:684 driver.rs:465 runtime.rs:1206 runtime.rs:2229,compare_exchange,0,19,1,16,36,250000,0.000144
+First packet,after,mark_steps.rs:12 marks.rs:306 duty.rs:684 duty.rs:447,compare_exchange,21007,45321,20695,21799,108822,250000,0.435288
+First packet,after,marks.rs:228 duty.rs:640 runtime.rs:1189 runtime.rs:2229,load,103919,204905,102722,103714,515260,250000,2.061040
+First packet,after,marks.rs:228 duty.rs:672 driver.rs:306,load,8,44,0,17,69,250000,0.000276
+First packet,after,marks.rs:233 duty.rs:672 driver.rs:306,load,8,44,0,17,69,250000,0.000276
+First packet,after,marks.rs:300 duty.rs:684 driver.rs:465 runtime.rs:1206 runtime.rs:2229,load,0,37,2,50,89,250000,0.000356
+First packet,after,marks.rs:300 duty.rs:684 duty.rs:447,load,31185,66459,30799,32306,160749,250000,0.642996
+First packet,after,marks.rs:303 duty.rs:684 driver.rs:465 runtime.rs:1206 runtime.rs:2229,load,0,37,2,50,89,250000,0.000356
+First packet,after,marks.rs:303 duty.rs:684 duty.rs:447,load,31185,66459,30799,32306,160749,250000,0.642996
+First packet,after,marks.rs:306 duty.rs:684 driver.rs:465 runtime.rs:1206 runtime.rs:2229,driver_claim,0,19,1,16,36,250000,0.000144
+First packet,after,marks.rs:306 duty.rs:684 duty.rs:447,driver_claim,21002,45263,20683,21772,108720,250000,0.434880
+First packet,after,runtime/lookout.rs:156,compare_exchange,20241,44144,20191,21193,105769,250000,0.423076
+First packet,after,runtime/lookout.rs:156,lock,20241,44144,20191,21193,105769,250000,0.423076
+First packet,after,runtime/lookout.rs:156,swap,20241,44144,20191,21193,105769,250000,0.423076
+First packet,after,runtime/lookout.rs:160,compare_exchange,20241,44144,20191,21193,105769,250000,0.423076
+First packet,after,runtime/lookout.rs:160,lock,20241,44144,20191,21193,105769,250000,0.423076
+First packet,after,runtime/lookout.rs:167,swap,20241,44144,20191,21193,105769,250000,0.423076
+First packet,after,sys/alarm.rs:35,compare_exchange,20241,44144,20191,21193,105769,250000,0.423076
+First packet,after,sys/alarm.rs:35,lock,20241,44144,20191,21193,105769,250000,0.423076
+First packet,after,sys/alarm.rs:40,swap,20241,44144,20191,21193,105769,250000,0.423076
+First packet,after,timers.rs:55 timers.rs:180,load,60723,132468,60576,63627,317394,250000,1.269576
+First packet,after,timers.rs:55 timers/deadline.rs:98 timers.rs:172 driver.rs:326 runtime/lookout.rs:162,load,60723,132432,60573,63579,317307,250000,1.269228
+First packet,after,timers.rs:55 timers/deadline.rs:98 timers.rs:172 driver.rs:375 sys/alarm.rs:36,load,60723,132432,60573,63579,317307,250000,1.269228
+First packet,after,timers.rs:55 timers/deadline.rs:98 timers.rs:172 driver.rs:437 runtime.rs:669,load,0,21,0,0,21,250000,0.000084
+First packet,stock,mark_steps.rs:12 marks.rs:306 duty.rs:682 driver.rs:465 runtime.rs:1203 runtime.rs:2221,compare_exchange,2,13,3,13,31,250000,0.000124
+First packet,stock,mark_steps.rs:12 marks.rs:306 duty.rs:682 duty.rs:447,compare_exchange,21390,44601,21360,21868,109219,250000,0.436876
+First packet,stock,marks.rs:228 duty.rs:638 runtime.rs:1186 runtime.rs:2221,load,103779,206375,104473,104069,518696,250000,2.074784
+First packet,stock,marks.rs:228 duty.rs:670 driver.rs:306,load,20,37,0,14,71,250000,0.000284
+First packet,stock,marks.rs:233 duty.rs:670 driver.rs:306,load,20,37,0,14,71,250000,0.000284
+First packet,stock,marks.rs:300 duty.rs:682 driver.rs:465 runtime.rs:1203 runtime.rs:2221,load,2,28,5,38,73,250000,0.000292
+First packet,stock,marks.rs:300 duty.rs:682 duty.rs:447,load,31592,65869,31568,32410,161439,250000,0.645756
+First packet,stock,marks.rs:303 duty.rs:682 driver.rs:465 runtime.rs:1203 runtime.rs:2221,load,2,28,5,38,73,250000,0.000292
+First packet,stock,marks.rs:303 duty.rs:682 duty.rs:447,load,31592,65869,31568,32410,161439,250000,0.645756
+First packet,stock,marks.rs:306 duty.rs:682 driver.rs:465 runtime.rs:1203 runtime.rs:2221,driver_claim,2,13,3,13,31,250000,0.000124
+First packet,stock,marks.rs:306 duty.rs:682 duty.rs:447,driver_claim,21366,44552,21356,21844,109118,250000,0.436472
+First packet,stock,runtime/lookout.rs:156,compare_exchange,20687,43335,20345,21120,105487,250000,0.421948
+First packet,stock,runtime/lookout.rs:156,lock,20687,43335,20345,21120,105487,250000,0.421948
+First packet,stock,runtime/lookout.rs:156,swap,20687,43335,20345,21120,105487,250000,0.421948
+First packet,stock,runtime/lookout.rs:160,compare_exchange,20687,43335,20345,21120,105487,250000,0.421948
+First packet,stock,runtime/lookout.rs:160,lock,20687,43335,20345,21120,105487,250000,0.421948
+First packet,stock,runtime/lookout.rs:167,swap,20687,43335,20345,21120,105487,250000,0.421948
+First packet,stock,sys/alarm.rs:35,compare_exchange,20687,43335,20345,21120,105487,250000,0.421948
+First packet,stock,sys/alarm.rs:35,lock,20687,43335,20345,21120,105487,250000,0.421948
+First packet,stock,sys/alarm.rs:40,swap,20687,43335,20345,21120,105487,250000,0.421948
+First packet,stock,timers.rs:55 timers.rs:180,load,62067,130044,61044,63399,316554,250000,1.266216
+First packet,stock,timers.rs:55 timers/deadline.rs:98 timers.rs:172 driver.rs:326 runtime/lookout.rs:162,load,62061,130005,61035,63360,316461,250000,1.265844
+First packet,stock,timers.rs:55 timers/deadline.rs:98 timers.rs:172 driver.rs:375 sys/alarm.rs:36,load,62061,130005,61035,63360,316461,250000,1.265844
+First packet,tokio,park.rs:243,compare_exchange,19963,42971,19843,20559,103336,250000,0.413344
+First packet,tokio,park.rs:253,swap,7,40,2,7,56,250000,0.000224
+First packet,tokio,park.rs:268,swap,19956,42931,19841,20552,103280,250000,0.413120
+First packet,tokio,runtime/time/mod.rs:267,swap,21082,45260,20936,21717,108995,250000,0.435980
+First packet,tokio,runtime/time/mod.rs:336,swap,21082,45260,20936,21717,108995,250000,0.435980
+First packet,tokio,runtime/time/mod.rs:477 runtime/time/mod.rs:262,compare_exchange,21082,45260,20936,21717,108995,250000,0.435980
+First packet,tokio,runtime/time/mod.rs:477 runtime/time/mod.rs:262,lock,21082,45260,20936,21717,108995,250000,0.435980
+First packet,tokio,runtime/time/mod.rs:477 runtime/time/mod.rs:301,compare_exchange,21082,45260,20936,21717,108995,250000,0.435980
+First packet,tokio,runtime/time/mod.rs:477 runtime/time/mod.rs:301,lock,21082,45260,20936,21717,108995,250000,0.435980
+First packet,tokio,runtime/time/mod.rs:486 runtime/time/handle.rs:18 runtime/time/mod.rs:263,load,21082,45260,20936,21717,108995,250000,0.435980
+First packet,tokio,util/try_lock.rs:49 park.rs:143 park.rs:77 worker.rs:916,compare_exchange,30041,64410,29907,31068,155426,250000,0.621704
+First packet,tokio,util/try_lock.rs:49 park.rs:90 worker.rs:914,compare_exchange,1312,2710,1309,1337,6668,250000,0.026672
+First packet,tokio,util/try_lock.rs:55 park.rs:143 park.rs:77 worker.rs:916,driver_claim,19963,42971,19843,20559,103336,250000,0.413344
+First packet,tokio,util/try_lock.rs:55 park.rs:90 worker.rs:914,driver_claim,1126,2329,1095,1165,5715,250000,0.022860
+Resolve edge,after,driver.rs:264,swap,20003,41772,20007,20266,102048,250000,0.408192
+Resolve edge,after,readiness.rs:262 readiness.rs:354,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,after,readiness.rs:262 readiness.rs:354,lock,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,after,readiness.rs:270 readiness.rs:362,swap,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,after,readiness.rs:283 readiness.rs:301 readiness.rs:330 readiness.rs:361,load,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,after,readiness.rs:310 readiness.rs:330 readiness.rs:361,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,after,runtime.rs:175 driver.rs:223 driver.rs:251,compare_exchange,20003,41772,20007,20266,102048,250000,0.408192
+Resolve edge,after,runtime.rs:175 driver.rs:223 driver.rs:251,lock,20003,41772,20007,20266,102048,250000,0.408192
+Resolve edge,stock,driver.rs:264,swap,19998,40777,19998,20151,100924,250000,0.403696
+Resolve edge,stock,readiness.rs:262 readiness.rs:350,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,stock,readiness.rs:262 readiness.rs:350,lock,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,stock,readiness.rs:270 readiness.rs:358,swap,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,stock,readiness.rs:283 readiness.rs:298 readiness.rs:326 readiness.rs:357,load,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,stock,readiness.rs:306 readiness.rs:326 readiness.rs:357,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,stock,runtime.rs:175 driver.rs:223 driver.rs:251,compare_exchange,19998,40777,19998,20151,100924,250000,0.403696
+Resolve edge,stock,runtime.rs:175 driver.rs:223 driver.rs:251,lock,19998,40777,19998,20151,100924,250000,0.403696
+Resolve edge,tokio,runtime/io/scheduled_io.rs:219 runtime/io/driver.rs:454 runtime/io/driver.rs:260,compare_exchange_weak,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,tokio,runtime/io/scheduled_io.rs:254,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,tokio,runtime/io/scheduled_io.rs:254,lock,50000,100000,50000,50000,250000,250000,1.000000
+Resolve edge,tokio,runtime/io/scheduled_io.rs:298,swap,50000,100000,50000,50000,250000,250000,1.000000
+Notify task,after,runtime.rs:175 runtime.rs:504 runtime.rs:811,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Notify task,after,runtime.rs:175 runtime.rs:504 runtime.rs:811,lock,50000,100000,50000,50000,250000,250000,1.000000
+Notify task,after,runtime.rs:818,swap,50000,100000,50000,50000,250000,250000,1.000000
+Notify task,after,task/word.rs:33 task/rights.rs:207 task.rs:395 alloc/src/task.rs:204,or,50000,100000,50000,50000,250000,250000,1.000000
+Notify task,stock,runtime.rs:175 runtime.rs:504 runtime.rs:808 runtime.rs:531,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Notify task,stock,runtime.rs:175 runtime.rs:504 runtime.rs:808 runtime.rs:531,lock,50000,100000,50000,50000,250000,250000,1.000000
+Notify task,stock,runtime.rs:530,add,50000,100000,50000,50000,250000,250000,1.000000
+Notify task,stock,runtime.rs:532,sub,50000,100000,50000,50000,250000,250000,1.000000
+Notify task,stock,runtime.rs:815 runtime.rs:531,swap,50000,100000,50000,50000,250000,250000,1.000000
+Notify task,stock,task/word.rs:33 task/rights.rs:207 task.rs:395 alloc/src/task.rs:204,or,50000,100000,50000,50000,250000,250000,1.000000
+Notify task,tokio,runtime/task/state.rs:526 runtime/task/state.rs:216,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Search and recruit,after,mark_steps.rs:67 marks.rs:273 duty.rs:617,or,11172,24640,10779,12037,58628,250000,0.234512
+Search and recruit,after,mark_steps.rs:67 marks.rs:273 duty.rs:617 runtime.rs:1053 runtime.rs:1327 runtime.rs:2229,or,38,78,38,33,187,250000,0.000748
+Search and recruit,after,mark_steps.rs:75 marks.rs:282 duty.rs:620,and,17,8,8,17,50,250000,0.000200
+Search and recruit,after,mark_steps.rs:75 marks.rs:282 duty.rs:620 runtime.rs:1053 runtime.rs:1327 runtime.rs:2229,and,11,19,16,7,53,250000,0.000212
+Search and recruit,after,mark_steps.rs:75 marks.rs:289 duty.rs:633 duty.rs:242 duty.rs:229,and,297,2703,207,1000,4207,250000,0.016828
+Search and recruit,after,mark_steps.rs:75 marks.rs:289 duty.rs:633 duty.rs:311 duty.rs:222,and,343,380,233,152,1108,250000,0.004432
+Search and recruit,after,mark_steps.rs:75 marks.rs:289 duty.rs:633 runtime.rs:1325 runtime.rs:2229,and,10542,21608,10353,10893,53396,250000,0.213584
+Search and recruit,after,marks.rs:238 duty.rs:603,load,31564,63697,31150,30943,157354,250000,0.629416
+Search and recruit,after,marks.rs:238 duty.rs:603 runtime.rs:1053 runtime.rs:1327 runtime.rs:2229,load,20063,38857,20055,19996,98971,250000,0.395884
+Search and recruit,after,marks.rs:243 duty.rs:608,load,30442,43841,30304,27147,131734,250000,0.526936
+Search and recruit,after,marks.rs:243 duty.rs:608 runtime.rs:1053 runtime.rs:1327 runtime.rs:2229,load,9216,14502,9327,8117,41162,250000,0.164648
+Search and recruit,after,marks.rs:249 duty.rs:572 runtime.rs:1051,load,31556,63653,31150,30926,157285,250000,0.629140
+Search and recruit,after,marks.rs:249 duty.rs:572 runtime.rs:1051 runtime.rs:1327 runtime.rs:2229,load,20063,38857,20055,19996,98971,250000,0.395884
+Search and recruit,after,marks.rs:255 duty.rs:574 runtime.rs:1051,or,21517,39377,21116,20474,102484,250000,0.409936
+Search and recruit,after,marks.rs:255 duty.rs:574 runtime.rs:1051 runtime.rs:1327 runtime.rs:2229,or,0,1,0,0,1,250000,0.000004
+Search and recruit,after,marks.rs:261 duty.rs:583 runtime.rs:444 runtime.rs:1065,load,9075,16588,9311,8122,43096,250000,0.172384
+Search and recruit,after,marks.rs:261 duty.rs:583 runtime.rs:444 runtime.rs:1077,load,11958,17841,11442,10833,52074,250000,0.208296
+Search and recruit,after,marks.rs:261 duty.rs:583 runtime.rs:444 runtime.rs:1171,load,43691,90494,43123,44903,222211,250000,0.888844
+Search and recruit,after,marks.rs:264 duty.rs:584 runtime.rs:444 runtime.rs:1065,and,9071,16538,9306,8080,42995,250000,0.171980
+Search and recruit,after,marks.rs:264 duty.rs:584 runtime.rs:444 runtime.rs:1077,and,11958,17841,11442,10833,52074,250000,0.208296
+Search and recruit,after,marks.rs:264 duty.rs:584 runtime.rs:444 runtime.rs:1171,and,488,4999,368,1561,7416,250000,0.029664
+Search and recruit,after,marks.rs:270 duty.rs:267 duty.rs:224,load,32027,67707,31343,33145,164222,250000,0.656888
+Search and recruit,after,marks.rs:270 duty.rs:593 runtime.rs:1098 runtime.rs:1305 runtime.rs:2229,load,53919,104905,52722,53714,265260,250000,1.061040
+Search and recruit,after,marks.rs:286 duty.rs:632 duty.rs:242 duty.rs:229,load,21002,45256,20683,21772,108713,250000,0.434852
+Search and recruit,after,marks.rs:286 duty.rs:632 duty.rs:311 duty.rs:222,load,32027,67707,31343,33145,164222,250000,0.656888
+Search and recruit,after,marks.rs:286 duty.rs:632 runtime.rs:1229 runtime.rs:2229,load,0,19,1,16,36,250000,0.000144
+Search and recruit,after,marks.rs:286 duty.rs:632 runtime.rs:1325 runtime.rs:2229,load,50000,100000,50000,50000,250000,250000,1.000000
+Search and recruit,after,token.rs:27 sleep.rs:46 marks.rs:277 duty.rs:618,and,11172,24640,10779,12037,58628,250000,0.234512
+Search and recruit,after,token.rs:27 sleep.rs:46 marks.rs:277 duty.rs:618 runtime.rs:1053 runtime.rs:1327 runtime.rs:2229,and,38,78,38,33,187,250000,0.000748
+Search and recruit,stock,mark_steps.rs:67 marks.rs:273 duty.rs:615,or,11628,25070,11588,12259,60545,250000,0.242180
+Search and recruit,stock,mark_steps.rs:67 marks.rs:273 duty.rs:615 runtime.rs:1050 runtime.rs:1319 runtime.rs:2221,or,8,43,9,14,74,250000,0.000296
+Search and recruit,stock,mark_steps.rs:75 marks.rs:282 duty.rs:618,and,41,2,22,2,67,250000,0.000268
+Search and recruit,stock,mark_steps.rs:75 marks.rs:282 duty.rs:618 runtime.rs:1050 runtime.rs:1319 runtime.rs:2221,and,0,13,4,7,24,250000,0.000096
+Search and recruit,stock,mark_steps.rs:75 marks.rs:289 duty.rs:631 duty.rs:242 duty.rs:229,and,739,2890,446,1116,5191,250000,0.020764
+Search and recruit,stock,mark_steps.rs:75 marks.rs:289 duty.rs:631 duty.rs:311 duty.rs:222,and,339,292,315,155,1101,250000,0.004404
+Search and recruit,stock,mark_steps.rs:75 marks.rs:289 duty.rs:631 runtime.rs:1226 runtime.rs:2221,and,0,0,1,0,1,250000,0.000004
+Search and recruit,stock,mark_steps.rs:75 marks.rs:289 duty.rs:631 runtime.rs:1317 runtime.rs:2221,and,10515,21915,10809,10993,54232,250000,0.216928
+Search and recruit,stock,marks.rs:238 duty.rs:601,load,31718,64307,31867,30959,158851,250000,0.635404
+Search and recruit,stock,marks.rs:238 duty.rs:601 runtime.rs:1050 runtime.rs:1319 runtime.rs:2221,load,20095,39680,20071,20065,99911,250000,0.399644
+Search and recruit,stock,marks.rs:243 duty.rs:606,load,29961,47186,30340,27406,134893,250000,0.539572
+Search and recruit,stock,marks.rs:243 duty.rs:606 runtime.rs:1050 runtime.rs:1319 runtime.rs:2221,load,8781,15051,8798,7972,40602,250000,0.162408
+Search and recruit,stock,marks.rs:249 duty.rs:570 runtime.rs:1048,load,31698,64270,31867,30945,158780,250000,0.635120
+Search and recruit,stock,marks.rs:249 duty.rs:570 runtime.rs:1048 runtime.rs:1319 runtime.rs:2221,load,20095,39680,20071,20065,99911,250000,0.399644
+Search and recruit,stock,marks.rs:255 duty.rs:572 runtime.rs:1048,or,21661,40625,21825,20582,104693,250000,0.418772
+Search and recruit,stock,marks.rs:261 duty.rs:581 runtime.rs:444 runtime.rs:1062,load,9259,16841,9050,8236,43386,250000,0.173544
+Search and recruit,stock,marks.rs:261 duty.rs:581 runtime.rs:444 runtime.rs:1074,load,11457,19432,11885,10952,53726,250000,0.214904
+Search and recruit,stock,marks.rs:261 duty.rs:581 runtime.rs:444 runtime.rs:1168,load,43378,90193,43879,44935,222385,250000,0.889540
+Search and recruit,stock,marks.rs:264 duty.rs:582 runtime.rs:444 runtime.rs:1062,and,9232,16780,9043,8191,43246,250000,0.172984
+Search and recruit,stock,marks.rs:264 duty.rs:582 runtime.rs:444 runtime.rs:1074,and,11457,19432,11885,10952,53726,250000,0.214904
+Search and recruit,stock,marks.rs:264 duty.rs:582 runtime.rs:444 runtime.rs:1168,and,972,4413,897,1439,7721,250000,0.030884
+Search and recruit,stock,marks.rs:270 duty.rs:267 duty.rs:224,load,32416,67408,32658,33333,165815,250000,0.663260
+Search and recruit,stock,marks.rs:270 duty.rs:591 runtime.rs:1095 runtime.rs:1297 runtime.rs:2221,load,53779,106375,54473,54069,268696,250000,1.074784
+Search and recruit,stock,marks.rs:286 duty.rs:630 duty.rs:242 duty.rs:229,load,21366,44552,21356,21844,109118,250000,0.436472
+Search and recruit,stock,marks.rs:286 duty.rs:630 duty.rs:311 duty.rs:222,load,32416,67408,32658,33333,165815,250000,0.663260
+Search and recruit,stock,marks.rs:286 duty.rs:630 runtime.rs:1226 runtime.rs:2221,load,2,13,3,13,31,250000,0.000124
+Search and recruit,stock,marks.rs:286 duty.rs:630 runtime.rs:1317 runtime.rs:2221,load,50000,100000,50000,50000,250000,250000,1.000000
+Search and recruit,stock,token.rs:27 sleep.rs:46 marks.rs:277 duty.rs:616,and,11628,25070,11588,12259,60545,250000,0.242180
+Search and recruit,stock,token.rs:27 sleep.rs:46 marks.rs:277 duty.rs:616 runtime.rs:1050 runtime.rs:1319 runtime.rs:2221,and,8,43,9,14,74,250000,0.000296
+Search and recruit,tokio,idle.rs:161 idle.rs:61,add,48310,92959,48654,49086,239009,250000,0.956036
+Search and recruit,tokio,idle.rs:161 idle.rs:69,add,20076,42606,19865,20966,103513,250000,0.414052
+Search and recruit,tokio,idle.rs:176 idle.rs:109 worker.rs:1187 worker.rs:1156 worker.rs:631,load,38562,80445,38947,40500,198454,250000,0.793816
+Search and recruit,tokio,idle.rs:180 idle.rs:75,add,19870,41272,19719,20415,101276,250000,0.405104
+Search and recruit,tokio,idle.rs:184 idle.rs:117 worker.rs:1187 worker.rs:1156 worker.rs:631,add,37190,78638,37862,39515,193205,250000,0.772820
+Search and recruit,tokio,idle.rs:189 idle.rs:126 worker.rs:1487 worker.rs:1199 worker.rs:677,sub,28323,56274,28727,29323,142647,250000,0.570588
+Search and recruit,tokio,idle.rs:66,compare_exchange,20076,42606,19865,20966,103513,250000,0.414052
+Search and recruit,tokio,idle.rs:66,lock,20076,42606,19865,20966,103513,250000,0.414052
+Search and recruit,tokio,idle.rs:82,swap,20076,42606,19865,20966,103513,250000,0.414052
+Unpark,after,condvar/futex.rs:23,add,10073,20770,10071,10231,51145,250000,0.204580
+Unpark,after,condvar/futex.rs:45 condvar/futex.rs:33,swap,10072,20768,10070,10230,51140,250000,0.204560
+Unpark,after,condvar/futex.rs:45 condvar/futex.rs:37,swap,1001,2018,996,1009,5024,250000,0.020096
+Unpark,after,condvar/futex.rs:52 condvar/futex.rs:33,compare_exchange,10073,20770,10071,10231,51145,250000,0.204580
+Unpark,after,condvar/futex.rs:52 condvar/futex.rs:33,lock,10073,20770,10071,10231,51145,250000,0.204580
+Unpark,after,condvar/futex.rs:52 condvar/futex.rs:37,compare_exchange,1000,2016,995,1008,5019,250000,0.020076
+Unpark,after,condvar/futex.rs:52 condvar/futex.rs:37,lock,1000,2016,995,1008,5019,250000,0.020076
+Unpark,after,driver.rs:392,swap,10072,20768,10070,10230,51140,250000,0.204560
+Unpark,after,driver.rs:60 driver.rs:392,compare_exchange,10072,20768,10070,10230,51140,250000,0.204560
+Unpark,after,driver.rs:60 driver.rs:392,lock,10072,20768,10070,10230,51140,250000,0.204560
+Unpark,after,driver.rs:74 driver.rs:445,compare_exchange,10072,20768,10070,10230,51140,250000,0.204560
+Unpark,after,driver.rs:74 driver.rs:445,lock,10072,20768,10070,10230,51140,250000,0.204560
+Unpark,after,driver.rs:74 driver.rs:445,swap,10072,20768,10070,10230,51140,250000,0.204560
+Unpark,after,sleep.rs:67 marks.rs:348 duty.rs:530 driver.rs:450 driver.rs:310,load,1,14,0,2,17,250000,0.000068
+Unpark,after,sleep.rs:67 marks.rs:348 duty.rs:530 runtime.rs:772 runtime.rs:1055,load,10309,23130,10255,11160,54854,250000,0.219416
+Unpark,after,sleep.rs:67 marks.rs:348 duty.rs:530 runtime.rs:772 runtime.rs:1055 runtime.rs:1327 runtime.rs:2229,load,0,0,0,1,1,250000,0.000004
+Unpark,after,token.rs:50 marks.rs:330 duty.rs:453,swap,31185,66459,30799,32306,160749,250000,0.642996
+Unpark,after,token.rs:57 sleep.rs:54 marks.rs:333 marks.rs:337 duty.rs:529 driver.rs:450 driver.rs:310,swap,1,14,0,2,17,250000,0.000068
+Unpark,after,token.rs:57 sleep.rs:54 marks.rs:333 marks.rs:337 duty.rs:529 runtime.rs:772 runtime.rs:1055,swap,11154,24618,10771,12018,58561,250000,0.234244
+Unpark,after,token.rs:57 sleep.rs:54 marks.rs:333 marks.rs:337 duty.rs:529 runtime.rs:772 runtime.rs:1055 runtime.rs:1327 runtime.rs:2229,swap,27,59,22,26,134,250000,0.000536
+Unpark,stock,condvar/futex.rs:23,add,10074,20687,10064,10235,51060,250000,0.204240
+Unpark,stock,condvar/futex.rs:45 condvar/futex.rs:33,swap,10073,20685,10063,10234,51055,250000,0.204220
+Unpark,stock,condvar/futex.rs:45 condvar/futex.rs:37,swap,1012,2018,996,1005,5031,250000,0.020124
+Unpark,stock,condvar/futex.rs:52 condvar/futex.rs:33,compare_exchange,10074,20687,10064,10235,51060,250000,0.204240
+Unpark,stock,condvar/futex.rs:52 condvar/futex.rs:33,lock,10074,20687,10064,10235,51060,250000,0.204240
+Unpark,stock,condvar/futex.rs:52 condvar/futex.rs:37,compare_exchange,1011,2016,995,1004,5026,250000,0.020104
+Unpark,stock,condvar/futex.rs:52 condvar/futex.rs:37,lock,1011,2016,995,1004,5026,250000,0.020104
+Unpark,stock,driver.rs:392,swap,10073,20685,10063,10234,51055,250000,0.204220
+Unpark,stock,driver.rs:60 driver.rs:392,compare_exchange,10073,20685,10063,10234,51055,250000,0.204220
+Unpark,stock,driver.rs:60 driver.rs:392,lock,10073,20685,10063,10234,51055,250000,0.204220
+Unpark,stock,driver.rs:74 driver.rs:445,compare_exchange,10073,20685,10063,10234,51055,250000,0.204220
+Unpark,stock,driver.rs:74 driver.rs:445,lock,10073,20685,10063,10234,51055,250000,0.204220
+Unpark,stock,driver.rs:74 driver.rs:445,swap,10073,20685,10063,10234,51055,250000,0.204220
+Unpark,stock,sleep.rs:67 marks.rs:348 duty.rs:528 driver.rs:450 driver.rs:310,load,3,10,0,4,17,250000,0.000068
+Unpark,stock,sleep.rs:67 marks.rs:348 duty.rs:528 runtime.rs:768 runtime.rs:1052,load,10760,23239,10411,11204,55614,250000,0.222456
+Unpark,stock,token.rs:50 marks.rs:330 duty.rs:453,swap,31592,65869,31568,32410,161439,250000,0.645756
+Unpark,stock,token.rs:57 sleep.rs:54 marks.rs:333 marks.rs:337 duty.rs:527 driver.rs:450 driver.rs:310,swap,3,11,0,4,18,250000,0.000072
+Unpark,stock,token.rs:57 sleep.rs:54 marks.rs:333 marks.rs:337 duty.rs:527 runtime.rs:768 runtime.rs:1052,swap,11584,25057,11566,12253,60460,250000,0.241840
+Unpark,stock,token.rs:57 sleep.rs:54 marks.rs:333 marks.rs:337 duty.rs:527 runtime.rs:768 runtime.rs:1052 runtime.rs:1319 runtime.rs:2221,swap,8,30,5,7,50,250000,0.000200
+Unpark,tokio,condvar/futex.rs:23,add,10078,21439,10064,10509,52090,250000,0.208360
+Unpark,tokio,condvar/futex.rs:45 condvar/futex.rs:33,swap,10078,21439,10064,10509,52090,250000,0.208360
+Unpark,tokio,condvar/futex.rs:52 condvar/futex.rs:33,compare_exchange,10078,21439,10064,10509,52090,250000,0.208360
+Unpark,tokio,condvar/futex.rs:52 condvar/futex.rs:33,lock,10078,21439,10064,10509,52090,250000,0.208360
+Unpark,tokio,idle.rs:134,compare_exchange,19677,42353,19655,20231,101916,250000,0.407664
+Unpark,tokio,idle.rs:134,lock,19677,42353,19655,20231,101916,250000,0.407664
+Unpark,tokio,idle.rs:149,swap,19677,42353,19655,20231,101916,250000,0.407664
+Unpark,tokio,idle.rs:180 idle.rs:142,add,10239,24171,10220,11177,55807,250000,0.223228
+Unpark,tokio,park.rs:217,compare_exchange,10078,21439,10064,10509,52090,250000,0.208360
+Unpark,tokio,park.rs:226,swap,10078,21439,10064,10509,52090,250000,0.208360
+Unpark,tokio,park.rs:283 park.rs:126,swap,19870,41272,19719,20415,101276,250000,0.405104
+Unpark,tokio,park.rs:304 park.rs:286 park.rs:126,compare_exchange,10078,21439,10064,10509,52090,250000,0.208360
+Unpark,tokio,park.rs:304 park.rs:286 park.rs:126,lock,10078,21439,10064,10509,52090,250000,0.208360
+Unpark,tokio,park.rs:304 park.rs:286 park.rs:126,swap,10078,21439,10064,10509,52090,250000,0.208360
+Steal and poll,after,runtime.rs:1079,swap,30967,53786,30690,28691,144134,250000,0.576536
+Steal and poll,after,runtime.rs:1085,swap,21892,37198,21379,20569,101038,250000,0.404152
+Steal and poll,after,runtime.rs:1291 runtime.rs:2229,swap,50697,100431,50477,50292,251897,250000,1.007588
+Steal and poll,after,runtime.rs:175 runtime.rs:504 runtime.rs:1064,compare_exchange,30967,53786,30690,28691,144134,250000,0.576536
+Steal and poll,after,runtime.rs:175 runtime.rs:504 runtime.rs:1064,lock,30967,53786,30690,28691,144134,250000,0.576536
+Steal and poll,after,runtime.rs:175 runtime.rs:504 runtime.rs:1081,compare_exchange,21892,37198,21379,20569,101038,250000,0.404152
+Steal and poll,after,runtime.rs:175 runtime.rs:504 runtime.rs:1081,lock,21892,37198,21379,20569,101038,250000,0.404152
+Steal and poll,after,runtime.rs:175 runtime.rs:504 runtime.rs:1282 runtime.rs:2229,compare_exchange,50697,100431,50477,50292,251897,250000,1.007588
+Steal and poll,after,runtime.rs:175 runtime.rs:504 runtime.rs:1282 runtime.rs:2229,lock,50697,100431,50477,50292,251897,250000,1.007588
+Steal and poll,stock,runtime.rs:1076,swap,30622,55808,30865,28972,146267,250000,0.585068
+Steal and poll,stock,runtime.rs:1082,swap,21363,38967,21815,20736,102881,250000,0.411524
+Steal and poll,stock,runtime.rs:1284 runtime.rs:2221,swap,103779,206375,104473,104069,518696,250000,2.074784
+Steal and poll,stock,runtime.rs:175 runtime.rs:504 runtime.rs:1061,compare_exchange,30622,55808,30865,28972,146267,250000,0.585068
+Steal and poll,stock,runtime.rs:175 runtime.rs:504 runtime.rs:1061,lock,30622,55808,30865,28972,146267,250000,0.585068
+Steal and poll,stock,runtime.rs:175 runtime.rs:504 runtime.rs:1078,compare_exchange,21363,38967,21815,20736,102881,250000,0.411524
+Steal and poll,stock,runtime.rs:175 runtime.rs:504 runtime.rs:1078,lock,21363,38967,21815,20736,102881,250000,0.411524
+Steal and poll,stock,runtime.rs:175 runtime.rs:504 runtime.rs:1275 runtime.rs:2221,compare_exchange,103779,206375,104473,104069,518696,250000,2.074784
+Steal and poll,stock,runtime.rs:175 runtime.rs:504 runtime.rs:1275 runtime.rs:2221,lock,103779,206375,104473,104069,518696,250000,2.074784
+Steal and poll,tokio,queue.rs:390 worker.rs:1147 worker.rs:1086 worker.rs:618,compare_exchange_weak,309,1019,304,497,2129,250000,0.008516
+Steal and poll,tokio,queue.rs:390 worker.rs:1147 worker.rs:1088 worker.rs:618,compare_exchange_weak,11519,18324,11175,8964,49982,250000,0.199928
+Steal and poll,tokio,queue.rs:506 queue.rs:439,compare_exchange_weak,19290,37912,19356,20177,96735,250000,0.386940
+Steal and poll,tokio,queue.rs:555 queue.rs:439,compare_exchange_weak,18747,37833,19141,20133,95854,250000,0.383416
+Steal and poll,tokio,runtime/scheduler/inject.rs:46,compare_exchange,40812,86333,40649,41981,209775,250000,0.839100
+Steal and poll,tokio,runtime/scheduler/inject.rs:46,lock,40812,86333,40649,41981,209775,250000,0.839100
+Steal and poll,tokio,runtime/scheduler/inject.rs:48,swap,40812,86333,40649,41981,209775,250000,0.839100
+Task storage,after,alloc/src/task.rs:193,add,50000,100000,50000,50000,250000,250000,1.000000
+Task storage,after,alloc/src/task.rs:217,sub,50000,100000,50000,50000,250000,250000,1.000000
+Task storage,stock,alloc/src/task.rs:193,add,50000,100000,50000,50000,250000,250000,1.000000
+Task storage,stock,alloc/src/task.rs:217,sub,50000,100000,50000,50000,250000,250000,1.000000
+Task storage,tokio,runtime/task/state.rs:491 runtime/task/waker.rs:77,add,50000,100000,50000,50000,250000,250000,1.000000
+Task storage,tokio,runtime/task/state.rs:501 runtime/task/harness.rs:58 runtime/task/harness.rs:84 runtime/task/harness.rs:89,sub,50000,100000,50000,50000,250000,250000,1.000000
+Run,after,task.rs:452,add,50000,100000,50000,50000,250000,250000,1.000000
+Run,after,task.rs:460,sub,50000,100000,50000,50000,250000,250000,1.000000
+Run,after,task/word.rs:26 task/rights.rs:252 task.rs:443,load,50000,100000,50000,50000,250000,250000,1.000000
+Run,after,task/word.rs:34 task/rights.rs:502 task.rs:459,and,50000,100000,50000,50000,250000,250000,1.000000
+Run,after,task/word.rs:43 task/rights.rs:264 task.rs:443,compare_exchange_weak,50000,100000,50000,50000,250000,250000,1.000000
+Run,stock,task.rs:452,add,50000,100000,50000,50000,250000,250000,1.000000
+Run,stock,task.rs:460,sub,50000,100000,50000,50000,250000,250000,1.000000
+Run,stock,task/word.rs:26 task/rights.rs:252 task.rs:443,load,50000,100000,50000,50000,250000,250000,1.000000
+Run,stock,task/word.rs:34 task/rights.rs:502 task.rs:459,and,50000,100000,50000,50000,250000,250000,1.000000
+Run,stock,task/word.rs:43 task/rights.rs:264 task.rs:443,compare_exchange_weak,50000,100000,50000,50000,250000,250000,1.000000
+Run,tokio,runtime/task/state.rs:526 runtime/task/state.rs:118,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Run,tokio,runtime/task/state.rs:526 runtime/task/state.rs:152,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,after,driver.rs:645,load,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,after,readiness.rs:262 readiness.rs:508,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,after,readiness.rs:262 readiness.rs:508,lock,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,after,readiness.rs:270 readiness.rs:460,swap,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,after,readiness.rs:283 readiness.rs:301 readiness.rs:528 readiness.rs:509,load,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,after,readiness.rs:283 readiness.rs:426 source/attempt.rs:79 source.rs:450 source.rs:401 split.rs:148,load,150000,300000,150000,150000,750000,250000,3.000000
+Socket loop,after,readiness.rs:283 readiness.rs:426 source/attempt.rs:79 source.rs:450 source.rs:401 split.rs:161,load,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,after,readiness.rs:310 readiness.rs:528 readiness.rs:509,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,stock,driver.rs:645,load,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,stock,readiness.rs:262 readiness.rs:504,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,stock,readiness.rs:262 readiness.rs:504,lock,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,stock,readiness.rs:270 readiness.rs:456,swap,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,stock,readiness.rs:283 readiness.rs:298 readiness.rs:524 readiness.rs:505,load,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,stock,readiness.rs:283 readiness.rs:422 source/attempt.rs:77 source.rs:450 source.rs:401 split.rs:148,load,150000,300000,150000,150000,750000,250000,3.000000
+Socket loop,stock,readiness.rs:283 readiness.rs:422 source/attempt.rs:77 source.rs:450 source.rs:401 split.rs:161,load,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,stock,readiness.rs:306 readiness.rs:524 readiness.rs:505,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,tokio,runtime/io/scheduled_io.rs:219 runtime/io/scheduled_io.rs:379 runtime/io/registration.rs:104 io/poll_evented.rs:254 io/poll_evented.rs:169 net/tcp/stream.rs:1462,compare_exchange_weak,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,tokio,runtime/io/scheduled_io.rs:333,compare_exchange,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,tokio,runtime/io/scheduled_io.rs:333,lock,50000,100000,50000,50000,250000,250000,1.000000
+Socket loop,tokio,runtime/io/scheduled_io.rs:366,swap,50000,100000,50000,50000,250000,250000,1.000000
+Back to sleep,after,mark_steps.rs:75 marks.rs:157 duty.rs:493,and,32027,67707,31343,33145,164222,250000,0.656888
+Back to sleep,after,marks.rs:168 duty.rs:553 runtime.rs:1128,load,17696,34797,17643,17448,87584,250000,0.350336
+Back to sleep,after,marks.rs:168 duty.rs:559 runtime/lookout.rs:360,load,11,56,16,27,110,250000,0.000440
+Back to sleep,after,marks.rs:219 duty.rs:494,load,32027,67707,31343,33145,164222,250000,0.656888
+Back to sleep,after,runtime/lookout.rs:371,swap,11,56,16,27,110,250000,0.000440
+Back to sleep,after,runtime/lookout.rs:379,compare_exchange,11,56,16,27,110,250000,0.000440
+Back to sleep,after,runtime/lookout.rs:379,lock,11,56,16,27,110,250000,0.000440
+Back to sleep,stock,mark_steps.rs:75 marks.rs:157 duty.rs:491,and,32416,67408,32658,33333,165815,250000,0.663260
+Back to sleep,stock,mark_steps.rs:75 marks.rs:161 duty.rs:459,and,21366,44552,21356,21844,109118,250000,0.436472
+Back to sleep,stock,marks.rs:168 duty.rs:551 runtime.rs:1125,load,17824,34921,17780,17512,88037,250000,0.352148
+Back to sleep,stock,marks.rs:168 duty.rs:557 runtime/lookout.rs:360,load,21,56,2,26,105,250000,0.000420
+Back to sleep,stock,marks.rs:219 duty.rs:492,load,32416,67408,32658,33333,165815,250000,0.663260
+Back to sleep,stock,runtime/lookout.rs:371,swap,21,56,2,26,105,250000,0.000420
+Back to sleep,stock,runtime/lookout.rs:379,compare_exchange,21,56,2,26,105,250000,0.000420
+Back to sleep,stock,runtime/lookout.rs:379,lock,21,56,2,26,105,250000,0.000420
+Shared readiness change,after,readiness.rs:283 readiness.rs:301,load,100000,200000,100000,100000,500000,250000,2.000000
+Shared readiness change,after,readiness.rs:310,compare_exchange,150000,300000,150000,150000,750000,250000,3.000000
+Shared readiness change,stock,readiness.rs:283 readiness.rs:298,load,150000,300000,150000,150000,750000,250000,3.000000
+Shared readiness change,stock,readiness.rs:306,compare_exchange,150000,300000,150000,150000,750000,250000,3.000000
+Mutex slow path,after,mutex/futex.rs:48,compare_exchange,4210,4927,3496,3019,15652,250000,0.062608
+Mutex slow path,after,mutex/futex.rs:58,swap,129,129,180,65,503,250000,0.002012
+Mutex slow path,stock,mutex/futex.rs:48,compare_exchange,4023,5433,4414,3184,17054,250000,0.068216
+Mutex slow path,stock,mutex/futex.rs:58,swap,171,103,180,95,549,250000,0.002196
+Mutex slow path,tokio,mutex/futex.rs:48,compare_exchange,484,3677,286,1596,6043,250000,0.024172
+Mutex slow path,tokio,mutex/futex.rs:58,swap,0,35,2,3,40,250000,0.000160

@@ -1,12 +1,102 @@
 # ARM64 burst CPU with two work-sharing runtimes
 
-**The shared candidate cost 6.78% more CPU per reply than Tokio. Most of the
-extra cycles were in user space.** Turning off periodic help removed the
-switch excess but left 5.14% extra CPU. Compiling just the candidate crate
-for inline ARM Large System Extensions (LSE) saved more than expected.
-Even that build cost 1.044× Tokio and missed 1.03 on **every** host. Keep
-the portable build, immediate rings and the 3 ms help requirement. No
-repair, freeze or paid run.
+**Do not promote the five changes as a repair.** The shared candidate ran
+about **41** atomic read-modify-writes per reply, not 50–80. Tokio ran
+about **28**. The changes removed roughly five but left ARM64 burst CPU at
+**1.044× Tokio** against 1.03. All five hosts missed. One Xeon also had a
+much worse single-arrival tail on both starts. Keep the present core,
+portable targeting, immediate rings and the 3 ms help requirement.
+
+The [original comparison](#paired-results) found a 6.78% CPU gap, mostly
+user cycles. Disabling regular help removed the switch excess but left
+5.14%. The follow-up compares [operation counts](#operations-by-reply-step),
+[equal builds](#equal-arm64-targeting), [sampled functions](#where-user-cycles-land)
+and a [portable pilot](#portable-pilot-results).
+They use new hosts, not one additive breakdown.
+
+## Operations by reply step
+
+**The 50–80 lead was wrong.** Before the edits, the candidate made 13.37
+more RMW attempts than Tokio. The largest differences were scheduling a wake,
+popping and stealing, and entering sleep. Tokio did **more** RMWs when
+searching and recruiting. Even a similar number of successful steals does
+not imply a similar number of queue locks.
+
+[Exact integers by source line, operation and host](../perf/tokio-sites-53270741288.csv)
+from [run 53270741288](https://github.com/mkusaka/ritsu/actions/runs/53270741288)
+at `a74f9ceb`. Each cell is **RMW attempts / successful locks / SC loads**
+per reply. Locks include Linux mutex acquisitions and exclusive driver
+claims; their atomic attempts are already in the first column of each triple.
+Failed and weak CAS attempts count, plain stores do not. For this inventory
+sum integers across complete triplets, divide by 250,000 replies per arm,
+round only for display. This is not the host-median timing judgment.
+
+| [Step](#follow-one-reply) | Tokio 1.55.0 | Shared `f3638d87` | After `dee4cf9d` |
+| --- | ---: | ---: | ---: |
+| Idle | 3.924 / 1.241 / 0 | 6.028 / 2.359 / 1.072 | 5.970 / 2.335 / 1.066 |
+| First packet | 3.219 / 1.308 / 0.436 | 2.969 / 1.702 / 7.165 | 2.974 / 1.704 / 7.156 |
+| Resolve edge | 3 / 1 / 0 | 3.807 / 1.404 / 1 | 3.816 / 1.408 / 1 |
+| Notify task | 1 / 0 / 0 | 5 / 1 / 0 | 3 / 1 / 0 |
+| Search and recruit | 3.947 / 0.414 / 0.794 | 1.565 / 0 / 7.888 | 1.526 / 0 / 7.821 |
+| Unpark | 2.902 / 0.824 / 0 | 2.358 / 0.633 / 0.223 | 2.350 / 0.634 / 0.219 |
+| Steal and poll | 2.657 / 0.839 / 0 | 6.143 / 3.071 / 0 | 3.977 / 1.988 / 0 |
+| Task storage | 2 / 0 / 0 | 2 / 0 / 0 | 2 / 0 / 0 |
+| Run | 2 / 0 / 0 | 4 / 0 / 1 | 4 / 0 / 1 |
+| Socket loop | 3 / 1 / 0 | 3 / 1 / 6 | 3 / 1 / 6 |
+| Back to sleep | 0 / 0 / 0 | 1.101 / <0.001 / 1.016 | 0.658 / <0.001 / 1.008 |
+| Lifetime and written lines | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| Shared readiness change | 0 / 0 / 0 | 3 / 0 / 3 | 3 / 0 / 2 |
+| Mutex slow path | 0.024 / 0 / 0 | 0.070 / 0 / 0 | 0.065 / 0 / 0 |
+| **Total per reply** | **27.673 / 6.627 / 1.230** | **41.040 / 11.170 / 28.363** | **36.335 / 10.070 / 27.271** |
+| **Integer check** | 6,918,218 / 1,656,789 / 307,449 | 10,260,083 / 2,792,537 / 7,090,771 | 9,083,628 / 2,517,457 / 6,817,704 |
+
+- **Locks.** Mutex wins alone: 6.191 / 10.734 / 9.635. The driver added
+  109,051 / 109,149 / 108,756 wins on 162,094 / 109,250 / 108,858 attempts
+  (`util/try_lock.rs:49,55` vs `marks.rs:306`). Counting all attempts as
+  acquisitions would particularly distort Tokio. The futex mutex CAS and
+  swap sites contributed 12.406 / 21.538 / 19.334 RMWs, including the
+  shared bell guard releases inlined to `driver.rs:392` (0.204 / 0.205).
+  That's **9.13 of the original 13.37 extra attempts (68%)**, not 68% of
+  CPU. Only 0.046 extra attempts came from `Mutex::lock_contended`.
+- **What disappeared.** The local home clone at `runtime.rs:530,532` cost
+  exactly two RMWs. The pop at `runtime.rs:1275` took 2.075 locks/reply,
+  falling to 1.008 at `:1282`; the locked `has_work` check stayed at
+  1.015→1.007. The extra clear at `marks.rs:161` went from 0.436 to zero.
+  `readiness.rs:283` lost one SC load on the shared change path; the
+  eliminated `OnceLock` lookup was not an SC load. In all **4.706 fewer
+  RMWs** (35.2% of the excess); other rates can change with the schedule.
+- **Attribution.** Count each PC once using its inline chain, not once per
+  frame. Idle includes the sleep gate and `has_work` (also used by patrol);
+  First packet includes role checks, event gates and timer reads. Charge
+  offer masks to Search and recruit, condition-variable calls to Unpark,
+  injection checks to Steal and poll, stored waker references to Task storage
+  and poll references to Run. The lifetime row has no separate steady-state
+  site. Tokio's return to sleep is already in Idle. Keep the non-inlined
+  readiness `change` used by both edge and clear, and the mutex retry path,
+  separate rather than guessing callers. These are source buckets, not a
+  temporal trace or measurements of line transfers.
+
+**Coverage and reproduction.** Dispatch `prototype.yml` with `groups=[]`,
+`checks=false` and `replacement_pilot=tokio-lines` at the linked revision.
+All five jobs finished counting, but four failed validation: six launch
+p99s were 150–323 µs against 100. Keep only host:round 2:0, 3:0, 3:1,
+4:1, 5:0 (zero-based rounds; 2 and 4 V3, 3 and 5 N2). Host 1 had no
+complete triplet. For every included `sites-{arm}-{n}.sites` sum each
+`0xPC operation count` by operation and check against `samples.jsonl`.
+The CSV keeps source frames inside out, omitting generic wrappers and the
+Tokio `runtime/scheduler/multi_thread/` prefix. `load` means SC; `lock`,
+`try_lock` and `driver_claim` are successes; every other key is an RMW.
+Use the [instrumented std](../perf/atomic_sites.py) for futex line numbers.
+The counter self-test must also match before collecting any window.
+
+The [earlier line run](https://github.com/mkusaka/ritsu/actions/runs/53263940044)
+at `1916a8d8` counted only mutex successes, not exclusive driver wins. It
+independently found host medians of **28.13 / 41.07 / 36.43 RMWs** and
+1.27 / 28.39 / 27.37 SC loads. All five N2s contributed, eight complete
+triplets (400,000 replies per arm); host 4 round 0 and host 5 round 1
+failed launch p99 (119 and 179 µs). No pooling across runs. These counts
+are exact for the [probed Rust operations](#counting-the-operations-before-the-second-run),
+not claims about native timing or every instruction executed inside libc.
 
 ## Equal ARM64 targeting
 
@@ -94,6 +184,70 @@ median host RMW counts were **41.04 vs 28.07**, mutex acquisitions 10.73
 vs 6.32, SC loads 28.42 vs 1.26. No host approached 50 RMWs. This build
 retained symbols but Cargo stripped source lines. Use it for totals only;
 the line run explicitly keeps release DWARF and checks its presence.
+
+## Portable pilot results
+
+[Eight-host pilot](https://github.com/mkusaka/ritsu/actions/runs/53260469556)
+on `dee4cf9d` (After) versus `f3638d87` (Before), present Ritsu and Tokio
+1.55.0. This is the measured revision, not the later merge of main's HTTP
+cancellation changes. The [five edits](#portable-changes-under-test) together saved a
+median **1.13% of Before** on ARM64 (−2.01% to +2.72%). The per-host share
+`(After − Tokio) / (Before − Tokio)` left **77.9%** of the gap (60.9–173.5%).
+This is the unremoved share in this pilot, not an estimate of the price of
+one RMW. The second After start missed on four of five hosts too. Do not
+combine this saving with the original clock or one-sided build effects.
+
+| Burst CPU, µs/reply | Before | After | Restart | Present | Tokio | Before/Tokio | After/Tokio | Restart/Tokio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ARM 1 N2 | 11.067 | 10.766 | 11.102 | 10.329 | 10.297 | 1.075 | 1.046 | 1.078 |
+| ARM 2 V3 | 6.955 | 6.862 | 6.844 | 5.972 | 6.574 | 1.058 | 1.044 | 1.041 |
+| ARM 3 V3 | 7.105 | 7.044 | 7.032 | 6.101 | 6.748 | 1.053 | 1.044 | 1.042 |
+| ARM 4 N2 | 11.699 | 11.934 | 11.714 | 11.086 | 11.380 | 1.028 | 1.049 | 1.029 |
+| ARM 5 N2 | 11.929 | 11.794 | 11.807 | 10.816 | 11.319 | 1.054 | 1.042 | 1.043 |
+| x64 1 EPYC 9V45 | 11.332 | 11.317 | 11.245 | 11.357 | 11.386 | 0.995 | 0.994 | 0.988 |
+| x64 2 EPYC 7763 | 18.581 | 18.450 | 18.486 | 17.752 | 18.441 | 1.008 | 1.000 | 1.002 |
+| x64 3 Xeon 6975P-C | 7.358 | 7.604 | 7.494 | 8.193 | 7.017 | 1.049 | 1.084 | 1.068 |
+
+Median of first-start host ratios, with identical valid rounds across
+arms per cell. **The workflow failed**: EPYC 7763 single After restart,
+round 7 (zero-based), reported 50,001 completions for 50,000 timed sends.
+The client bins completions by finish time and latency by send time; do
+not change its count or claim a duplicate response. Exclude that round
+for all arms. 79 single, 80 burst and 80 HTTP paired rounds remained;
+all 320 HTTP windows checked 4,000 requests each. Restarts diagnose
+spread; they are not extra hosts or a choice of faster result.
+
+| After divided by | ARM Before | ARM present | ARM Tokio | x64 Before | x64 present | x64 Tokio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Burst CPU | 0.989 | **1.090** | **1.044** | 0.999 | 0.996 | 1.000 |
+| Burst p99 | 0.990 | 1.007 | 0.914 | 0.994 | **1.177** | 0.913 |
+| Single CPU | 0.993 | 0.992 | 1.005 | 1.003 | 0.948 | 1.011 |
+| Single p99, before duplicate test | 0.989 | 0.981 | 0.991 | 0.941 | 0.869 | 1.066 |
+| HTTP/1.1 CPU | 0.997 | 0.924 | 0.851 | 0.992 | 0.932 | 0.645 |
+| HTTP/1.1 p99 | 0.990 | 1.012 | 1.012 | 0.997 | 0.999 | 0.988 |
+| HTTP/1.1 requests/s (higher better) | 1.002 | 1.005 | 0.996 | 0.999 | 0.993 | 1.012 |
+
+**No clean non-regression result.** The Xeon single p99 went from 39.4 µs
+Before to **143.35 / 114.8 µs** After, versus 31.35 / 29.15 present and
+34.05 Tokio. Single CPU was 1.038× Before there, 1.095× Tokio; ARM 1 was
+1.043× Tokio. EPYC 9V45 burst p99 rose 40.3→60.0 / 51.6 µs. Don't erase
+these observations because the medians look better. With the [single-tail
+vote](task-core-swap-checks.md#single-arrival-p99-votes-for-attempt-2),
+all five ARM pairs agree within 1.10 (median 0.977× present), **no** x64
+pair does: After disagrees on 1 and 3, present on 2. Neither stratum has
+enough votes. The pilot cannot distinguish a change in the Xeon wake path
+from run-to-run variation or attribute it to any one edit. HTTP CPU and
+p99 stayed within 1.03× Before and rates above 0.98× Before on each host.
+
+**Held help survived this sample.** Across 24 After windows (4,800 blocks),
+no losses. Worst held p99 for two CPUs / one / half quota: ARM64
+2.008 / 1.990 / 1.526 ms, x64 1.993 / 1.984 / 1.524 ms. All half-quota
+runs throttled. Every disabled-help plant on both shared arms reached at
+least 45.99 ms median. Present was a negative comparison (93–101 ms held
+p99), not the 3 ms target. One window per host and placement is not a
+latency guarantee. Reject the package. Individual edits remain experiments:
+no separate timing here establishes which helped or hurt. No limit change,
+freeze, paid run or replacement approval.
 
 ## Paired results
 
@@ -348,6 +502,30 @@ entered before the park CAS and left before callbacks. Fusing them across
 an event batch would either span callbacks or move a boundary shared with
 alarm registration. Neither is justified by an echo count; timer and lookout
 attendance work belongs to the separate sleep investigation.
+
+### Checks on the removals
+
+Each edit is a separate commit. On stable macOS ARM64, use `cargo +stable
+test --locked -p ritsu-core-proto` with the named tests. Run the named
+Verus targets via `scripts/run-proofs.py` and their wrong-edit controls.
+Counts below are test cases or verifier results including generated items,
+not degrees of concurrent coverage.
+
+| Commit | Evidence and negative control |
+| --- | --- |
+| `dcd0a655` local borrow | 116 library, 24 runtime, 5 call-Loom, 3 runtime-Loom, 8 task-Loom, 4 offer-Shuttle and 30 runtime-Shuttle passed. Dropping runtime identity in a disposable copy failed `a_foreign_worker_cannot_lend_its_runtime_to_a_wake`. |
+| `6cfb0219` registration | `proofs/source_attempt.rs` 23 verified. `scripts/readiness-proof.py` rejected skipping the fresh attempt on a cached miss. 11 source, 6 readiness, 4 readiness-check and 21 socket tests passed. |
+| `5962ba86` clear | `proofs/readiness.rs` 131 verified. Same tests passed. The controls also rejected treating failed CAS as success, using the current generation or refreshing after observing empty. |
+| `d846aab8` direct return | `proofs/watch.rs` 206 verified; `scripts/duty-proof.py` rejected omitting the single-park final clear. 5 call-Loom, 13 lookout, 4 offer-Shuttle, 3 runtime-Loom and 14 shutdown passed. |
+| `dee4cf9d` speculative pop | Queue proof reused with identical inputs; `scripts/{queue-proof,gapclose-control,duty-proof}.py` passed. 117 library, 24 runtime, 5 call-Loom, 3 runtime-Loom, 4 offer-Shuttle, 30 runtime-Shuttle, 14 shutdown, 9 shutdown-Shuttle, 8 counter tests and 1 turn-count test passed. Skipping the locked recheck in a disposable copy timed out in `a_stale_empty_hint_cannot_authorize_sleep`. |
+
+The first library run with counters failed the process-total assertion
+(40,011 polls vs 40,000). `metrics::observations` passed alone; run the
+ordinary concurrent suites without global counters. No expectation changed.
+The proofs cover their stated transitions and scalar adapters. They do not
+prove `Arc`, `OnceLock`, OS scheduling, bounded progress or an absence of
+races throughout the runtime. Loom and Shuttle exercise selected executions.
+No runtime unsafe block or weakened ordering was added.
 
 ## Before measuring
 

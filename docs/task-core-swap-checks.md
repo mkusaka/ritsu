@@ -1188,7 +1188,13 @@ The [shared ARM64 comparison](tokio-burst-gap.md#paired-results) on
 `8e048a96` found 1.068× Tokio on `burst-5000-64`. Removing regular looks
 left 1.051×; targeting only the candidate crate for inline LSE with help
 intact left 1.044×. These separate diagnostics neither combine nor rejudge
-attempt 1. No repair qualified for a pilot.
+attempt 1. None of those four interventions qualified for a repair pilot.
+
+In the [separate portable pilot](tokio-burst-gap.md#portable-pilot-results)
+on `dee4cf9d`, five edits removed roughly five RMWs per ARM64 reply, but
+burst CPU was still 1.044× Tokio and 1.090× present. Held p99 reached at
+most 2.008 ms. The Xeon single tail worsened on both restarts and no x64
+host supplied a repeatable single-tail vote. Not a stage 1 result.
 
 For x86-64 singles, five of ten host medians missed (all four sampled Xeon
 6975P-C hosts and one EPYC 9V45); p50 was within 2% on those five. The count

@@ -6073,3 +6073,28 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Count and reduce shared-core burst operations
+
+**No replacement.** The [five-change pilot](tokio-burst-gap.md#portable-pilot-results)
+left ARM64 burst CPU at 1.044× Tokio (five misses), x64 at 1.000× (one
+miss). Held p99 reached at most 2.008 ms without loss in 4,800 After
+blocks. The Xeon single p99 rose on both starts. These are observations
+on `dee4cf9d`, not the subsequent main merges or an adoption screen.
+
+Use `prototype.yml`, `groups=[]`, `checks=false`, `replacement_pilot` set
+to `tokio-sites` at `306bb729`, `tokio-trace` and `tokio-sum` at `dee4cf9d`,
+and `tokio-lines` at `a74f9ceb`. The [report](tokio-burst-gap.md) retains
+failed jobs, exclusions, repeats and receipt links. Matched LSE targeting
+including std left 5.97% extra CPU. The [source counts](tokio-burst-gap.md#operations-by-reply-step)
+refute 50–80 RMWs: 41.04 vs 27.67 before and 36.33 after in five complete
+triplets. Counts trust the Rust wrapper coverage, probe, stop barrier and
+inline line tables; they perturb scheduling. User samples locate excess
+in mutex-shaped helpers, not the causal price of each site.
+
+[Separate checks](tokio-burst-gap.md#checks-on-the-removals) cover source
+attempts, readiness and duty in Verus, selected Loom and Shuttle schedules,
+native regressions and negative controls. They do not prove the integrated
+runtime or bounded help. Next: isolate the surviving queue and gate costs
+without weakening pre-park publication or spanning callbacks, and repeat
+the Xeon tail before considering any edit separately.
