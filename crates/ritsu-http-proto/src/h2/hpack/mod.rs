@@ -40,6 +40,10 @@ impl Default for Decoder {
 }
 
 impl Decoder {
+    pub(super) fn exhausted(&self) -> bool {
+        matches!(self.failure, Some(Error::Limit))
+    }
+
     /// Decode through END_HEADERS. On any error earlier insertions may already
     /// have taken effect; all further calls return the same error. Synchronous:
     /// there is no partial result to cancel or resume.

@@ -49,6 +49,23 @@ where
 }
 
 #[test]
+fn configured_header_deadline_caps_a_fragmented_field_block() {
+    for (finish_at, expected) in [(24, Ok(())), (25, Err(FULL))] {
+        let (_rt, mut d) = setup();
+        let mut config = ServeConfig::default();
+        config.connection.header_timeout = Duration::from_millis(25);
+        d.configure(&config.connection);
+        let h = Arc::new(hang);
+        // One valid request, split between HEADERS and CONTINUATION.
+        d.wire.io.frame(1, 1, 1, &GET[..3]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(9, 4, 1, &GET[3..]);
+        assert_eq!(d.turn(&mut cx(), finish_at, &h).map(drop), expected);
+        assert_eq!(d.tasks.len(), usize::from(expected.is_ok()));
+    }
+}
+
+#[test]
 fn connect_releases_its_head_after_the_501_flushes_without_a_child() {
     let (_rt, mut d) = setup();
     let base = d.budget.used.load(Relaxed);
@@ -1960,6 +1977,21 @@ fn one_byte_before_each_write_deadline_does_not_hold_a_connection() {
     }
 }
 
+pub(crate) fn model_burst(
+    name: &str,
+    spent: usize,
+) -> impl ExactSizeIterator<Item = (u8, u32, &'static [u8])> {
+    let (limit, ty, id, body): (_, _, u32, &'static [u8]) = match name {
+        "FloodPing" => (16, 6, 0, &[0; 8]),
+        "FloodSettings" => (8, 4, 0, &[]),
+        "FloodReset" => (64, 3, 1, &[0; 4]),
+        "FloodEmpty" => (4096, 0, 1, &[]),
+        "FloodRefused" => (64, 1, 201, GET),
+        _ => panic!("not a model burst"),
+    };
+    (spent..limit + 1).map(move |i| (ty, if ty == 1 { id + 2 * i as u32 } else { id }, body))
+}
+
 #[test]
 fn system_model_http2() {
     // Everything owed has to go out in one drain, in this order.
@@ -2010,12 +2042,13 @@ fn system_model_http2() {
                 panic!("{line}")
             };
             // Expand the model's single token to the native burst at one instant.
-            let mut flood = |spent: usize, limit: usize, ty, flags, id: u32, body: &[u8]| {
-                for i in spent..=limit {
-                    let id = if ty == 1 { id + 2 * i as u32 } else { id };
-                    d.wire.io.frame(ty, flags, id, body);
+            let mut flood = |spent| {
+                let frames = model_burst(op, spent);
+                let last = frames.len() - 1;
+                for (i, (ty, id, body)) in frames.enumerate() {
+                    d.wire.io.frame(ty, if ty == 1 { 4 } else { 0 }, id, body);
                     let turn = d.turn(&mut cx(), now, &h);
-                    if i == limit {
+                    if i == last {
                         assert_eq!(turn, Err(FULL), "{line}");
                     } else {
                         turn.unwrap();
@@ -2060,11 +2093,9 @@ fn system_model_http2() {
                     drained = true;
                 }
                 "Write" => (),
-                "FloodPing" => flood(pings, 16, 6, 0, 0, &[0; 8]),
-                "FloodSettings" => flood(settings, 8, 4, 0, 0, &[]),
-                "FloodReset" => flood(1, 64, 3, 0, 1, &[0; 4]),
-                "FloodEmpty" => flood(1, 4096, 0, 0, 1, &[]),
-                "FloodRefused" => flood(1, 64, 1, 4, 201, GET),
+                "FloodPing" => flood(pings),
+                "FloodSettings" => flood(settings),
+                "FloodReset" | "FloodEmpty" | "FloodRefused" => flood(1),
                 "FloodQueue" => {
                     // Both kinds at their own rate still fill the 128 places.
                     let end = 'full: loop {
@@ -2175,4 +2206,173 @@ fn a_stopped_connection_closes_once_it_is_empty() {
     );
     let run = ritsu::time::timeout(Duration::from_secs(5), run);
     assert_eq!(rt.block_on(run).expect("still open"), (Ok(()), 0));
+}
+
+/// A socket that the test feeds and reads while the connection runs.
+#[derive(Clone, Default)]
+struct Peer(Arc<std::sync::Mutex<Socket>>);
+impl ritsu::io::PollRead for Peer {
+    fn poll_read(
+        &mut self,
+        s: &mut ritsu::io::PollState,
+        cx: &mut std::task::Context<'_>,
+        dst: &mut [u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.0.lock().unwrap().poll_read(s, cx, dst)
+    }
+}
+impl ritsu::io::PollWrite for Peer {
+    fn poll_write(
+        &mut self,
+        s: &mut ritsu::io::PollState,
+        cx: &mut std::task::Context<'_>,
+        src: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.0.lock().unwrap().poll_write(s, cx, src)
+    }
+    fn poll_write_vectored(
+        &mut self,
+        s: &mut ritsu::io::PollState,
+        cx: &mut std::task::Context<'_>,
+        v: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.0.lock().unwrap().poll_write_vectored(s, cx, v)
+    }
+    fn poll_close_write(
+        &mut self,
+        s: &mut ritsu::io::PollState,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.0.lock().unwrap().poll_close_write(s, cx)
+    }
+}
+impl Peer {
+    fn send(&self, ty: u8, flags: u8, id: u32, data: &[u8]) {
+        self.0.lock().unwrap().frame(ty, flags, id, data);
+    }
+    /// The frames of one type that the server has written: stream and payload.
+    fn got(&self, ty: u8) -> Vec<(u32, Vec<u8>)> {
+        let socket = self.0.lock().unwrap();
+        let frames = socket.frames().into_iter().filter(|f| f.0 == ty);
+        frames.map(|f| (f.2, f.3.to_vec())).collect()
+    }
+    fn cuts(&self) -> Vec<u32> {
+        let cuts = self.got(7).into_iter();
+        cuts.map(|(_, b)| u32::from_be_bytes(b[..4].try_into().unwrap()))
+            .collect()
+    }
+}
+
+const AGE: u64 = 5_000;
+fn aged() -> ServeConfig {
+    let mut config = ServeConfig::default();
+    config.connection.max_connection_age = Duration::from_millis(AGE);
+    config
+}
+
+#[test]
+fn an_old_connection_serves_what_crossed_its_notice_and_then_closes() {
+    let rt = test_runtime(256);
+    let peer = Peer::default();
+    peer.send(4, 0, 0, &[]);
+    peer.send(1, 5, 1, GET);
+    let d = Driver::new(peer.clone(), rt.spawner(), Arc::default(), 1).unwrap();
+    let gate = CancellationToken::new();
+    let opened = gate.clone();
+    let h = Arc::new(move |x: Endpoint| {
+        let gate = gate.clone();
+        async move {
+            gate.cancelled().await;
+            ok(x).await
+        }
+    });
+    let clock = Clock::default();
+    let mut run = std::pin::pin!(d.run(clock.clone(), CancellationToken::new(), aged(), h));
+    let mut turns = || {
+        for _ in 0..8 {
+            assert!(run.as_mut().poll(&mut cx()).is_pending());
+        }
+    };
+    turns();
+    peer.send(4, 1, 0, &[]);
+    clock.advance(AGE - 1);
+    turns();
+    assert_eq!(peer.cuts(), []);
+    clock.advance(1);
+    turns();
+    assert_eq!(peer.cuts(), [0x7fff_ffff]);
+    let (_, ping) = peer.got(6).pop().unwrap();
+    // A request that left before the notice arrived, then the reply to the PING.
+    peer.send(1, 5, 3, GET);
+    peer.send(6, 1, 0, &ping);
+    turns();
+    assert_eq!(peer.cuts(), [0x7fff_ffff, 3]);
+    peer.send(1, 5, 5, GET);
+    turns();
+    assert_eq!(peer.got(3), []);
+    opened.cancel();
+    let run = ritsu::time::timeout(Duration::from_secs(5), run);
+    assert_eq!(rt.block_on(run).unwrap(), (Ok(()), 0));
+    let mut heads: Vec<u32> = peer.got(1).into_iter().map(|f| f.0).collect();
+    heads.sort_unstable();
+    assert_eq!(heads, [1, 3]);
+}
+
+/// A client that never answers the PING and keeps sending whatever might extend the
+/// connection: requests, resets, pings, settings and window updates.
+#[test]
+fn a_client_cannot_postpone_the_end_of_an_old_connection() {
+    let rt = test_runtime(256);
+    let peer = Peer::default();
+    peer.send(4, 0, 0, &[]);
+    peer.send(1, 5, 1, GET);
+    let d = Driver::new(peer.clone(), rt.spawner(), Arc::default(), 1).unwrap();
+    let clock = Clock::default();
+    let mut run = std::pin::pin!(d.run(
+        clock.clone(),
+        CancellationToken::new(),
+        aged(),
+        Arc::new(hang),
+    ));
+    let (mut now, mut next, mut last) = (0, 3u32, None);
+    // The age, the longest round trip and the stream age of what crossed the notice.
+    let end = AGE + 10_000 + 300_000;
+    while now < end {
+        if now == 1_000 {
+            peer.send(4, 1, 0, &[]);
+        }
+        peer.send(1, 5, next, GET);
+        peer.send(3, 0, next, &8u32.to_be_bytes());
+        next += 2;
+        peer.send(1, 5, next, GET);
+        next += 2;
+        peer.send(6, 0, 0, &[7; 8]);
+        peer.send(4, 0, 0, &[]);
+        peer.send(8, 0, 0, &1000u32.to_be_bytes());
+        peer.send(8, 0, 1, &1000u32.to_be_bytes());
+        for _ in 0..16 {
+            assert!(run.as_mut().poll(&mut cx()).is_pending(), "closed at {now}");
+        }
+        let cuts = peer.cuts();
+        if now < AGE {
+            assert_eq!(cuts, [], "at {now}");
+        } else if now < AGE + 10_000 {
+            assert_eq!(cuts, [0x7fff_ffff], "at {now}");
+        } else {
+            assert_eq!(cuts.len(), 2, "at {now}");
+            // No later request changes the final cut.
+            assert_eq!(*last.get_or_insert(cuts[1]), cuts[1]);
+        }
+        // Few enough streams to stay under the limit of 100 while they are young.
+        let step = if now < AGE + 10_000 { 1_000 } else { 50_000 };
+        now += step;
+        clock.advance(step);
+    }
+    assert_eq!(now, end);
+    // Every admitted stream has reached its age. The joins need the worker, not the clock.
+    let run = ritsu::time::timeout(Duration::from_secs(5), run);
+    assert_eq!(rt.block_on(run).unwrap(), (Ok(()), 0));
+    let last = last.unwrap();
+    assert!(peer.got(1).iter().all(|f| f.0 <= last));
+    assert!(peer.got(3).iter().all(|f| f.0 <= last));
 }

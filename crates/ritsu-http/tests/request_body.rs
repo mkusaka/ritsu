@@ -1,10 +1,14 @@
 //! A handler must not see a complete body or its trailers after discarding bytes.
-use ritsu::{io::TcpListener, sync::CancellationToken, Runtime};
-use ritsu_http_replay::{
+use facade::{
     proto::Status,
     requests::{serve_requests, Protocol},
     Error, Response, ServeConfig,
 };
+use ritsu::{io::TcpListener, sync::CancellationToken, Runtime};
+#[cfg(feature = "unstable-h2")]
+use ritsu_http as facade;
+#[cfg(not(feature = "unstable-h2"))]
+use ritsu_http_replay as facade;
 use std::{io::Write, net::TcpStream, sync::mpsc, time::Duration};
 
 #[test]

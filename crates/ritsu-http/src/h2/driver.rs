@@ -11,6 +11,10 @@ use ritsu_http_proto::h2::{
 };
 use std::{future::Future, pin::pin, sync::Arc, time::Duration};
 
+#[path = "header_limits.rs"]
+mod header_limits;
+pub(crate) use header_limits::HeaderPolicy;
+
 // The replay clock counts milliseconds here, not the nanoseconds of time::Clock.
 pub(crate) trait Millis {
     fn ticks(&self) -> u64;
@@ -33,6 +37,9 @@ impl Millis for ritsu::sim::Clock {
         self.sleep_until(due)
     }
 }
+
+/// The payload of the PING that times the round trip of a retiring connection.
+const AGE_PING: [u8; 8] = *b"ritsuage";
 
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
@@ -163,10 +170,15 @@ pub(crate) struct Driver<S> {
     pub(super) wire: Wire<S>,
     streams: Streams,
     pace: (Pace, Pace),
+    header_timeout: u64,
+    pub(crate) headers: Option<HeaderPolicy>,
     live: VecDeque<Stream>,
     pub tasks: JoinSet<Key>,
     goaway: Option<u32>,
     stopped: bool,
+    age: routes::Age,
+    pub(crate) requests_left: Option<u64>,
+    ponged: bool,
     alternate: bool,
     return_credit: bool,
     pub frames: usize,
@@ -182,10 +194,15 @@ impl<S: PollRead + PollWrite> Driver<S> {
             budget,
             streams,
             pace: (PACE, PACE),
+            header_timeout: 10_000,
+            headers: None,
             live: VecDeque::new(),
             tasks: spawner.join_set(),
             goaway: None,
             stopped: false,
+            age: routes::Age::Young(u64::MAX),
+            requests_left: None,
+            ponged: false,
             alternate: false,
             return_credit: false,
             frames: 0,
@@ -201,6 +218,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             rate: rate.map_or(0, |r| r.bytes_per_second),
         };
         self.wire.patience = ticks(config.idle_timeout);
+        self.header_timeout = ticks(config.header_timeout).min(10_000);
         self.pace = (
             pace(config.body_timeout, config.min_body_rate),
             pace(config.write_timeout, config.min_response_rate),
@@ -229,6 +247,36 @@ impl<S: PollRead + PollWrite> Driver<S> {
         routes::reset_row(&mut self.live, id, false);
         self.wire.controls.push_back(Action::Reset(id, error));
     }
+    /// The configured limit that these trailers exceed, if any.
+    fn refused_trailers(
+        headers: &Option<HeaderPolicy>,
+        fields: &Option<Fields>,
+    ) -> Option<ritsu_http_proto::ParseError> {
+        match (fields, headers) {
+            (Some(Fields::Trailers(t)), Some(policy)) => policy.fields(t, 0, true).err(),
+            _ => None,
+        }
+    }
+
+    /// Discard the stream without publishing its trailers.
+    fn refuse_trailers(
+        &mut self,
+        key: Key,
+        error: ritsu_http_proto::ParseError,
+    ) -> Result<(), Error> {
+        let i = routes::keyed(&self.live, key).unwrap();
+        if let Some(policy) = &self.headers {
+            (policy.rejected)(key.id(), Some(error));
+        }
+        self.return_credit = true;
+        if let Action::Reset(id, e) = self.streams.discard_data(key)? {
+            self.reset(id, e);
+        } else {
+            routes::retire_row(&mut self.live, i);
+        }
+        Ok(())
+    }
+
     fn input(&mut self, cx: &mut Context<'_>, now: u64) -> Result<(), Error> {
         // Read a window remainder now, but keep the collection turn before a
         // large payload so consumed credit can go out before the next stall.
@@ -263,7 +311,16 @@ impl<S: PollRead + PollWrite> Driver<S> {
             };
             let reset = matches!(f.payload, Payload::Reset(_)).then_some(f.stream);
             let data = matches!(f.payload, Payload::Data(_));
-            let (action, fields) = self.streams.receive(f, charge.is_some())?;
+            self.ponged |=
+                f.flags & 1 != 0 && matches!(f.payload, Payload::Ping(b) if b == AGE_PING);
+            let stream = f.stream;
+            let (action, fields) = self.streams.receive(f, charge.is_some()).inspect_err(|_| {
+                if let Some(policy) = &self.headers {
+                    if self.streams.decoded_budget_exhausted() {
+                        (policy.rejected)(stream, None);
+                    }
+                }
+            })?;
             match action {
                 Action::None if let Some(id) = reset => {
                     // The protocol can retire the ID at selection, before the terminal flush.
@@ -275,21 +332,50 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 Action::Pong(b) => self.wire.controls.push_back(Action::Pong(b)),
                 Action::Ack => self.wire.controls.push_back(Action::Ack),
                 Action::Open(key, _) | Action::NotImplemented(key) => {
-                    let request = match fields {
-                        Some(Fields::Head(r)) => Some(r),
-                        _ => None,
+                    let (request, command) = if let Some(Fields::Head(r)) = fields {
+                        let denied = self.headers.as_ref().and_then(|policy| {
+                            let error = policy.head(&r).err()?;
+                            (policy.rejected)(key.id(), Some(error));
+                            Some(Command::fixed(
+                                if error == ritsu_http_proto::ParseError::StartLineTooLong {
+                                    b"\x08\x03414"
+                                } else {
+                                    b"\x08\x03431"
+                                },
+                            ))
+                        });
+                        if denied.is_some() {
+                            (None, denied)
+                        } else {
+                            (Some(r), None)
+                        }
+                    } else {
+                        (None, Some(Command::fixed(b"\x08\x03501")))
                     };
                     let mail = Mail::new(
                         charge.take().unwrap(),
                         request.as_ref(),
                         matches!(action, Action::Open(_, true)),
                     );
-                    let command = request.is_none().then(|| Command::fixed(b"\x08\x03501"));
+                    let admitted = request.is_some();
                     routes::admit(
                         &mut self.live,
                         routes::open(key, mail, request, command, now + 300000),
                     );
                     self.wire.idle = None;
+                    if admitted {
+                        if let Some(left) = &mut self.requests_left {
+                            *left -= 1;
+                            if *left == 0 {
+                                self.stop();
+                            }
+                        }
+                    }
+                }
+                Action::Trailers(key)
+                    if let Some(error) = Self::refused_trailers(&self.headers, &fields) =>
+                {
+                    self.refuse_trailers(key, error)?;
                 }
                 Action::Data(key, _, _) | Action::Trailers(key) => {
                     let i = routes::keyed(&self.live, key).unwrap();
@@ -354,6 +440,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let endpoint = Endpoint {
                 request,
                 mail: mail.clone(),
+                stream_id: key.id(),
                 started: false,
                 wait_for_page: Default::default(),
             };
@@ -441,6 +528,9 @@ impl<S: PollRead + PollWrite> Driver<S> {
         ) {
             routes::First::GoAway(last) => {
                 self.wire.goaway(last, Error::NoError);
+                if last == routes::NOTICE {
+                    self.wire.send(6, 0, 0, &AGE_PING);
+                }
                 return Ok(true);
             }
             routes::First::Control(action) => {
@@ -628,10 +718,23 @@ impl<S: PollRead + PollWrite> Driver<S> {
         H: Fn(Endpoint) -> F + Send + Sync + 'static,
         F: Future<Output = Result<(), ()>> + Send + 'static,
     {
+        if self.header_timeout < 10_000
+            && now >= self.streams.field_block_deadline(self.header_timeout)
+        {
+            return Err(Error::EnhanceYourCalm);
+        }
         while let Action::Reset(id, e) = self.streams.tick_with(now, self.pace.0, self.pace.1)? {
             self.reset(id, e);
         }
         self.input(cx, now)?;
+        routes::retire(
+            &mut self.age,
+            &mut self.streams,
+            &mut self.stopped,
+            &mut self.goaway,
+            now,
+            std::mem::take(&mut self.ponged),
+        );
         if self.wire.pos == self.wire.end {
             self.launch(handler)?;
         }
@@ -712,6 +815,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
         F: Future<Output = Result<(), ()>> + Send + 'static,
     {
         self.configure(&config.connection);
+        // The same age as on HTTP/1.1, from the start of the connection.
+        let mut age = Some(millis(config.connection.max_connection_age));
         let mut grace = None;
         let mut clean = false;
         let mut timer = pin!(None);
@@ -729,6 +834,9 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 }
                 if routes::expired(now, grace, config.abort.is_cancelled()) {
                     break Err(Error::Cancel);
+                }
+                if let Some(age) = age.take() {
+                    self.age = routes::Age::Young(now.saturating_add(age));
                 }
                 let turn = poll_fn(|cx| {
                     if self.step(cx, now, &handler)? {
@@ -768,6 +876,12 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 {
                     break Ok(());
                 }
+                // Retired by age and every stream has ended: nothing is owed. What is still
+                // unwritten answers the peer, which must not keep the connection with it.
+                if matches!(self.age, routes::Age::Cut) && self.live.is_empty() {
+                    let drain = millis(config.connection.drain_timeout);
+                    grace.get_or_insert(now.saturating_add(drain));
+                }
                 // At most two completions and one input/output turn per poll.
                 if std::mem::take(&mut reaped) && !self.tasks.is_empty() {
                     ritsu::coop::yield_now().await;
@@ -798,8 +912,14 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         let due = now
                             .saturating_add(1000)
                             .min(wire_due)
-                            .min(grace.unwrap_or(u64::MAX));
+                            .min(grace.unwrap_or(u64::MAX))
+                            .min(routes::age_due(self.age, self.stopped));
                         let bound = if now < alarm { due.min(alarm) } else { due };
+                        let bound = if self.header_timeout < 10_000 {
+                            bound.min(self.streams.field_block_deadline(self.header_timeout))
+                        } else {
+                            bound
+                        };
                         let due = self.streams.deadline(self.pace.0, self.pace.1, bound);
                         if now >= alarm || due < alarm {
                             timer.set(Some(clock.until(due)));

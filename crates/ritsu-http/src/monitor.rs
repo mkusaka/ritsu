@@ -21,6 +21,9 @@ pub enum Stage {
     /// Receiving a request line and its fields. [Error::Parse] is a malformed
     /// request and [Error::Unsupported] a refused one.
     Head,
+    /// The HTTP/2 connection failed outside an individual application exchange.
+    #[cfg(feature = "unstable-h2")]
+    Protocol,
     /// Receiving a request body, whether or not the handler returned that
     /// error unchanged.
     Body,
@@ -50,6 +53,17 @@ pub enum Event {
         /// Address of the client.
         peer: SocketAddr,
     },
+    /// An HTTP/2 header budget rejected a field block. No field values are included.
+    /// For a hard decoder budget this precedes the connection failure event.
+    #[cfg(feature = "unstable-h2")]
+    HeaderRejected {
+        /// Address of the client.
+        peer: SocketAddr,
+        /// Stream that sent the field block.
+        stream: u32,
+        /// Configured limit, or the wire error for an exhausted HPACK budget.
+        error: Error,
+    },
     /// A recoverable accept error. The server can retry unless stopped.
     AcceptFailed {
         /// The reason.
@@ -76,6 +90,8 @@ pub struct Stats {
     pub aborted: u64,
     /// Accept errors reported for retry, excluding a terminal listener error.
     pub accept_errors: u64,
+    /// Field sections rejected by a reported size or count limit.
+    pub header_limit_rejections: u64,
     /// Events that found the queue full or the receiver gone.
     pub lost_events: u64,
 }
@@ -89,6 +105,7 @@ struct Shared {
     failed: AtomicU64,
     aborted: AtomicU64,
     accept_errors: AtomicU64,
+    header_limit_rejections: AtomicU64,
     lost_events: AtomicU64,
     events: Option<channel::Sender<Event>>,
 }
@@ -142,6 +159,7 @@ impl Monitor {
             failed: shared.failed.load(Relaxed),
             aborted: shared.aborted.load(Relaxed),
             accept_errors: shared.accept_errors.load(Relaxed),
+            header_limit_rejections: shared.header_limit_rejections.load(Relaxed),
             lost_events: shared.lost_events.load(Relaxed),
         }
     }
@@ -164,7 +182,24 @@ impl Monitor {
 
     pub(crate) fn report(&self, event: Event) {
         let counter = match &event {
-            Event::Failed { .. } => &self.0.failed,
+            Event::Failed { error, .. } => {
+                use crate::proto::ParseError::*;
+                if matches!(
+                    error,
+                    Error::Parse(
+                        StartLineTooLong
+                            | HeaderTooLong
+                            | TooManyHeaders
+                            | HeadTooLarge
+                            | TrailersTooLarge
+                    )
+                ) {
+                    self.0.header_limit_rejections.fetch_add(1, Relaxed);
+                }
+                &self.0.failed
+            }
+            #[cfg(feature = "unstable-h2")]
+            Event::HeaderRejected { .. } => &self.0.header_limit_rejections,
             Event::Aborted { .. } => &self.0.aborted,
             Event::AcceptFailed { .. } => &self.0.accept_errors,
         };

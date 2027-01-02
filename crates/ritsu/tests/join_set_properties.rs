@@ -3,7 +3,7 @@
 use proptest::prelude::*;
 use ritsu::{
     channel::oneshot,
-    runtime::{AbortHandle, JoinSet},
+    runtime::{AbortHandle, JoinKey, JoinSet},
     time::timeout,
     Cancelled, LocalExecutor, Runtime,
 };
@@ -14,7 +14,6 @@ use std::{
     task::{Context, Wake, Waker},
     time::Duration,
 };
-use verus_memory::Key;
 
 struct Parent;
 impl Wake for Parent {
@@ -38,7 +37,7 @@ enum State {
 
 struct Member {
     id: usize,
-    key: Key,
+    key: JoinKey,
     abort: AbortHandle,
     trigger: Option<oneshot::Sender<()>>,
     state: State,
@@ -48,7 +47,7 @@ fn collect(
     ex: &LocalExecutor,
     set: &mut JoinSet<usize>,
     live: &mut Vec<Member>,
-    stale: &mut Vec<(Key, AbortHandle)>,
+    stale: &mut Vec<(JoinKey, AbortHandle)>,
 ) {
     let (key, result) = ex
         .run_until(timeout(Duration::from_secs(30), set.join_next()))
@@ -70,7 +69,7 @@ fn history(ops: Vec<(u8, usize, bool)>) {
     let ex = LocalExecutor::new();
     let mut set = runtime.join_set();
     let mut live: Vec<Member> = Vec::new();
-    let mut stale: Vec<(Key, AbortHandle)> = Vec::new();
+    let mut stale: Vec<(JoinKey, AbortHandle)> = Vec::new();
     let drops = Arc::new(Mutex::new(Vec::new()));
     let mut spawned = Vec::new();
     for (id, (op, pick, compact)) in ops.into_iter().enumerate() {

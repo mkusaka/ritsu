@@ -1,7 +1,7 @@
 # A native HTTP/2 server after the task core
 
-Proposal for public support after the [stage 2 replacement](task-core.md#goals-for-stages-1-and-2).
-The [private replay driver](http2-api.md) already runs the native server in checks.
+Proposal for stable support after the [stage 2 replacement](task-core.md#goals-for-stages-1-and-2).
+The [one-server prototype](one-server.md) exposes the native driver only under an unstable feature.
 For applications use hyper through `ritsu-compat` ([decision 0119](decisions.md));
 keep it as the fallback and for clients. No scheduler changes, new unsafe or production
 HTTP dependencies. Numbers below are starting budgets, not measurements.
@@ -12,14 +12,15 @@ Today [Exchange<S>](../crates/ritsu-http/src/server.rs) takes a boxed HTTP/1
 core, including the transport, and returns it through `Desk` on drop. Waiting for
 that return before dispatching another request is correct only on HTTP/1.
 Keep `serve`, `serve_with`, `ServerConnection<S>` and typed `upgrade` intact.
-Add `serve_requests` with a protocol selector and `Fn(RequestExchange) -> F`
+Add `serve_requests` with a protocol selector and `Fn(RequestExchange<S>) -> F`
 where the function is Send + Sync and F is a Send future returning `Result<(), Error>`;
 both are 'static. One function can now be called concurrently on the same connection.
 
 ```rust
-use ritsu_http::{Error, RequestExchange, Response, proto::Status};
+use ritsu::io::{PollRead, PollWrite};
+use ritsu_http::{Error, requests::RequestExchange, Response, proto::Status};
 
-async fn handle(mut x: RequestExchange) -> Result<(), Error> {
+async fn handle<S: PollRead + PollWrite>(mut x: RequestExchange<S>) -> Result<(), Error> {
     if x.request().path() != "/echo" {
         return x.respond(Response::new(Status::NOT_FOUND)).await;
     }
@@ -29,12 +30,11 @@ async fn handle(mut x: RequestExchange) -> Result<(), Error> {
 }
 ```
 
-- `RequestExchange` is a concrete facade. Its private variants are an existing
-  `Exchange<ErasedIo>` or a stream endpoint for H2, later H3. For the new H1
-  entry point wrap a boxed PollRead + PollWrite transport in an AsyncRead +
-  AsyncWrite adapter before parsing; keep the direct H1 path for comparison.
-  This avoids boxing each read future. No raw socket, `close`
-  or 101 upgrade on the facade. H3 would supply its own QUIC credit and QPACK.
+- `RequestExchange<S>` keeps the transport type while hiding the wire variant.
+  The H1 arm adapts PollRead + PollWrite into AsyncRead + AsyncWrite and uses
+  the existing exchange. Keep the direct H1 path for comparison. The facade
+  cannot close the connection or take a raw socket except through an H1
+  WebSocket upgrade. H3 would supply its own QUIC credit and QPACK.
 - `request()` returns a view with method, raw target, path/query, scheme,
   authority, `Headers`, optional declared length and a non-exhaustive protocol
   tag. Do not extend the exhaustive H1 `Version` or invent `Framing::Chunked`.
@@ -51,8 +51,8 @@ async fn handle(mut x: RequestExchange) -> Result<(), Error> {
 - Dropping a pending read consumes nothing; cancelling `read_to_end` loses the
   prefix already returned by reads. A cancelled write poisons the exchange;
   never replay a possible prefix. Close H1, reset only that stream on H2.
-  Ok plus endpoint return finishes a started response; missing response gives
-  500. Error/panic after commit truncates it. Keep the endpoint live if handed
+  Explicitly finish a started response; missing response gives 500.
+  Error/panic after commit can truncate it. Keep the endpoint live if handed
   off, but bound it by the scope deadline. Reset wakes both halves with error
   and requests child cancellation; a racing success cannot reopen the stream.
 
@@ -95,7 +95,7 @@ Replay the same inputs in simulation. Use plain Rust functions with contracts.
    scope (§6.9); overflow from a SETTINGS change is a connection error.
 
 **`ritsu-http`** selects H1 or H2 by TLS ALPN (`h2`) or explicit cleartext
-prior knowledge, never Upgrade or fallback after a bad preface. One movable
+prior knowledge, never h2c Upgrade or fallback after a bad preface. One movable
 connection task owns both directions of the poll transport, TLS, machine and
 write cursor. Splitting reads and writes would require coordinating SETTINGS,
 resets and two windows on the hottest path. One scoped Send child per admitted
@@ -556,15 +556,9 @@ opt-in; each step brings its own tests, proof boundary and decision log entries.
 | 4 | HPACK decoder and literal encoder, vectors, budget proofs and fuzzing | 2,000 |
 | 5 | Stream machine, field checks, limits, credit proofs and trace simulator | 2,500 |
 | 6 | Scoped mailbox and driver on simulated transport, race and cleanup checks | 1,600 |
-| 7 | Opt-in TCP/TLS server, h2spec, differential and soak runs, native benchmark arm. Before exposure, verify [connection-age drain](http2-api.md#limits-that-applications-meet): GOAWAY, no admission after expiry, and an already-admitted stream can finish under its own limits | 1,200 |
+| 7 | Opt-in TCP/TLS server, h2spec, differential and soak runs, native benchmark arm. [Connection-age drain](http2-api.md#limits-that-applications-meet) is in the driver: GOAWAY, no admission one round trip after expiry, and an already-admitted stream finishes under its own limits | 1,200 |
 
 ## Questions for the owner
 
-1. Replace `Exchange<S>` outright? **Add the facade first.** Keep typed upgrades
-   and the measured H1 path until the migration cost and H1 result are known.
-2. Which workloads set the budgets? **Start with bounded web requests.** Make
-   long-lived RPC and bulk-transfer limits explicit profiles after measuring;
-   do not silently grow windows to match a download benchmark.
-3. Is parity enough? **Only with a demonstrated resource guarantee.** Apply the
-   gate above before investing in dynamic response compression, priority policy,
-   a native client or a switch of defaults.
+See the [one-server decisions](one-server.md#decisions-before-stabilization).
+Parity is sufficient only with a demonstrated resource guarantee; the gate above still applies.

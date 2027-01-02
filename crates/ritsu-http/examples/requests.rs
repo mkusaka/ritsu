@@ -1,12 +1,16 @@
-//! Replay-only example: `--example requests [-- http1|h2c [port]]`.
-use ritsu::{io::TcpListener, sync::CancellationToken, Runtime};
-use ritsu_http_replay::{
+//! Experimental server: `--features unstable-h2 --example requests [-- http1|h2c [port]]`.
+use ritsu::{
+    io::{TcpListener, TcpStream},
+    sync::CancellationToken,
+    Runtime,
+};
+use ritsu_http::{
     proto::Status,
     requests::{serve_requests, Protocol, RequestExchange},
     Error, Response, ServeConfig,
 };
 
-async fn echo(mut x: RequestExchange) -> Result<(), Error> {
+async fn echo(mut x: RequestExchange<TcpStream>) -> Result<(), Error> {
     if x.request().path() != "/echo" {
         return x.respond(Response::new(Status::NOT_FOUND)).await;
     }

@@ -1,5 +1,5 @@
 use super::*;
-use ritsu_http_replay::{Event, Monitor, Stage};
+use ritsu_http::{Event, Monitor, Stage};
 use ritsu_tls::{rustls, Acceptor};
 use std::{
     io,
@@ -180,7 +180,7 @@ fn close_at_request_and_response_boundaries() {
             };
             let prefix = CancellationToken::new();
             let seen = prefix.clone();
-            let handle = move |mut x: RequestExchange| {
+            let handle = move |mut x: RequestExchange<ritsu_tls::TlsStream<TcpStream>>| {
                 let seen = seen.clone();
                 async move {
                     assert_eq!(x.request().protocol, protocol);
@@ -451,7 +451,7 @@ fn setup_deadline_reclaims_the_only_slot() {
                     events.try_recv(),
                     Some(Event::Failed {
                         stage: Stage::Setup,
-                        error: Error::Timeout("connection setup"),
+                        error: Error::Timeout(Phase::ConnectionSetup),
                         ..
                     })
                 ));

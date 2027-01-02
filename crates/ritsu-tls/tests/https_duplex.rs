@@ -57,7 +57,7 @@ async fn exchange(connector: Connector, port: u16, client: usize) {
     let mut config = ConnectionConfig::default();
     config.response_timeout = long;
     config.body_timeout = long;
-    config.write_timeout = long;
+    config.write_stall_timeout = long;
     let mut c = ClientConnection::new(stream, config);
     let headers = Headers::from_pairs([("Host", "localhost")]).unwrap();
     for _ in 0..2 {

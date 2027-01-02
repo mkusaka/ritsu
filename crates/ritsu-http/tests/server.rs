@@ -2,6 +2,7 @@
 mod common;
 use common::{within, Output, Script, Step};
 use ritsu::sync::CancellationToken;
+use ritsu_http::Phase;
 use ritsu_http::{
     proto::{Headers, ParseError, Status},
     BodyRate, Error, Exchange, Response, ServerConfig, ServerConnection,
@@ -181,13 +182,13 @@ fn a_timed_out_read_stays_failed_when_the_body_becomes_available() {
     ]);
     let (_, result) = run(input, limits, |mut exchange| async move {
         let error = exchange.read_to_end(8).await.unwrap_err();
-        assert!(matches!(error, Error::Timeout("body")));
+        assert!(matches!(error, Error::Timeout(Phase::Body)));
         exchange.start(Status::OK, Headers::new(), Some(0)).await?;
         assert!(exchange.read(&mut [0; 8]).await.is_err());
         assert!(exchange.read_to_end(8).await.is_err());
         Err(error)
     });
-    assert!(matches!(result, Err(Error::Timeout("body"))));
+    assert!(matches!(result, Err(Error::Timeout(Phase::Body))));
 }
 
 #[test]
@@ -921,7 +922,7 @@ fn ready_fragments_do_not_extend_head_or_drain_deadlines() {
         "x".repeat(256)
     );
     let (text, result) = run(Script::new(split(head)), limits, echo);
-    assert!(matches!(result, Err(Error::Timeout("request head"))));
+    assert!(matches!(result, Err(Error::Timeout(Phase::RequestHead))));
     assert!(text.starts_with("HTTP/1.1 408 "), "{text}");
 
     let mut limits = config();
@@ -946,7 +947,7 @@ fn ready_pieces_do_not_renew_the_body_total_timeout() {
         Step::Data(b"b".into()),
     ]);
     let (text, result) = run(input, limits, echo);
-    assert!(matches!(result, Err(Error::Timeout("body"))));
+    assert!(matches!(result, Err(Error::Timeout(Phase::Body))));
     assert!(text.starts_with("HTTP/1.1 408 "), "{text}");
 }
 
@@ -1001,7 +1002,9 @@ fn loopback_ready_upload_hits_the_body_total_timeout() {
                     };
                     let result = ritsu::time::timeout(Duration::from_millis(500), read)
                         .await
-                        .unwrap_or(Err(Error::Timeout("measurement watchdog")));
+                        .unwrap_or(Err(Error::Timeout(Phase::Application(
+                            "measurement watchdog",
+                        ))));
                     elapsed.store(start.elapsed().as_micros() as usize, Ordering::Relaxed);
                     result
                 }
@@ -1011,7 +1014,7 @@ fn loopback_ready_upload_hits_the_body_total_timeout() {
     sender.join().unwrap();
     let (bytes, micros) = (bytes.into_inner(), elapsed.into_inner());
     eprintln!("{bytes} bytes in {micros} us; {result:?}");
-    assert!(matches!(result, Err(Error::Timeout("body"))));
+    assert!(matches!(result, Err(Error::Timeout(Phase::Body))));
     assert!(bytes < SIZE);
 }
 
@@ -1136,7 +1139,7 @@ fn a_reader_that_trickles_loses_its_response() {
             let result = serving.await.unwrap();
             match complete {
                 true => result.unwrap(),
-                false => assert!(matches!(result, Err(Error::Timeout("write")))),
+                false => assert!(matches!(result, Err(Error::Timeout(Phase::Write)))),
             }
         };
         executor
@@ -1172,7 +1175,10 @@ fn one_byte_before_each_write_deadline_does_not_hold_a_response() {
     };
     let server = ServerConnection::new(far, config);
     let (result, total) = within(ritsu::future::join(server.run(&handler), client));
-    assert!(matches!(result, Err(Error::Timeout("write"))), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::Timeout(Phase::Write))),
+        "{result:?}"
+    );
     // The grace covers three waits. Without the rate the peer gets all of it.
     assert!(total < 8, "{total}");
 }

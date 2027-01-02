@@ -330,8 +330,8 @@ async fn ritsu_peer(
     }
     Ok(())
 }
-async fn native_reply(
-    mut x: RequestExchange,
+async fn native_reply<S: ritsu::io::PollRead + ritsu::io::PollWrite>(
+    mut x: RequestExchange<S>,
     cell: Cell,
     counts: Arc<Counts>,
 ) -> std::result::Result<(), ritsu_http::Error> {
@@ -489,7 +489,6 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
         config_serve.monitor = monitor;
         config_serve.max_connections = MAX_CONNECTIONS as usize;
         let stop = ritsu::sync::CancellationToken::new();
-        let handler = move |x| native_reply(x, cell, counts.clone());
         line(port);
         if let Some(cfg) = config {
             rt.block_on(serve_requests(
@@ -504,7 +503,7 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
                         Ok((acceptor.accept(s).await?, Protocol::H2))
                     }
                 },
-                handler,
+                move |x| native_reply(x, cell, counts.clone()),
             ))?;
         } else {
             rt.block_on(serve_requests(
@@ -516,7 +515,7 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
                     s.set_nodelay(true)?;
                     Ok((s, Protocol::H2))
                 },
-                handler,
+                move |x| native_reply(x, cell, counts.clone()),
             ))?;
         }
         return Err("native server stopped".into());

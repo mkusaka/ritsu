@@ -7,6 +7,7 @@ use ritsu::{
     sync::CancellationToken,
     Runtime,
 };
+use ritsu_http::Phase;
 use ritsu_http::{
     proto::{Headers, Method, Status},
     serve_with, Client, ClientConfig, ClientConnection, ConnectionConfig, Error, Exchange,
@@ -387,7 +388,10 @@ fn a_silent_server_fails_the_connect_timeout() {
         let connector = HttpsConnector::new(TcpConnector::new(), Authority::new().client());
         let client: Client<HttpsConnector> = Client::new(connector, config);
         let error = client.get(&format!("https://localhost:{port}/")).await;
-        assert!(matches!(error.map(drop), Err(Error::Timeout("connect"))));
+        assert!(matches!(
+            error.map(drop),
+            Err(Error::Timeout(Phase::Connect))
+        ));
     });
 }
 

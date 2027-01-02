@@ -64,6 +64,7 @@ mod self_wait;
 pub(crate) use self_wait::{begin_poll, defer_alarm};
 #[cfg(all(test, not(ritsu_model)))]
 mod retirement;
+pub use crate::group::JoinKey;
 pub use inspect::Inventory;
 
 /// The most tasks taken from another worker at once, half of its queue otherwise. Busy workers

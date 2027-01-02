@@ -5615,6 +5615,45 @@ then 34,975 and 34,925. The 16 KiB upload changes sign with the order, and in
 the first run the charge and page functions counted the same on both sides: no
 difference is established beyond the scheduling noise.
 
+## 2027-01-02 — Mini-Redis application port
+
+Ported the pinned upstream default application to the present Ritsu core.
+The [comparison](mini-redis-port.md) records eight ranked findings: native
+adds 106 production code lines and compat adds 73, without changing a Ritsu
+crate. In particular, a rejected `Send` handler future need not be `Sync`,
+and the TTL fixture must scope both worker tasks that read its clock.
+
+On macOS arm64 with stable 1.101.0, all-target checking and Clippy passed
+both variants. Targeted tests passed for TTL, subscribed/idle shutdown, and a
+16 KiB frame with pipelined commands on both arms, and blocking hostname
+resolution on native. Linux Checks runs the full upstream suite and the
+added cases for both arms. This is functional evidence, not a proof or timing
+result. It depends on OS loopback, the present scheduler and the locked
+libraries. Next: run the same suite on the signature-preserving core switch;
+review rejection diagnostics before freezing the API.
+
+## 2027-01-02 — The private HTTP/2 driver retires old connections
+
+At `max_connection_age` the driver sends GOAWAY with the largest stream ID and a
+PING, and on the reply or 10 s later the final GOAWAY. Proved: the two deadlines
+and the cut, for any state of the stream machine ([proof](http2-output-proof.md#connection-age)).
+Tested only: a client that crosses the notice is served, and one that never
+answers and keeps sending requests, resets, PING, SETTINGS and WINDOW_UPDATE is
+closed by the age plus 10 s, 300 s, a patrol and `drain_timeout` (virtual time).
+The `h2_driver` fuzz target now reaches the notice and the cut, with the rule that
+the server sends that one PING behind it. Trusted: the clock, wake delivery,
+handlers that return from a poll. No timing was measured.
+
+[Instruction counts](https://github.com/mkusaka/ritsu/actions/runs/53204546825)
+(`perf/h2_count.py`, Linux ARM64, stable 1.101.0, `a89fb573` against `ed66420e`,
+one run), late slope per request before and after: `get1-serial` 35,442 and
+35,585, `get30-serial` 57,893 and 58,076, `reply1k-serial` 39,489 and 39,804,
+`post16k-serial` 48,752 and 50,031, `get1-train` 27,477 and 27,854,
+`burst100-window` 30,968 and 30,674. The serial GETs rose by 0.3 to 0.8%. The
+last three are within what this count has varied between identical sources, so
+no difference is established for them. Open before exposure:
+[unread bodies](http2-window-sharing.md) and the owner's [questions](http2-design.md#questions-for-the-owner).
+
 ## 2027-01-02 — Record the core replacement trials
 
 Keep the fixed runtime. [Stage 1](task-core-swap-checks.md#stage-1-attempt-1-no-replacement)
@@ -5633,7 +5672,6 @@ mutation replay](security-runtime.md#rows-checked-again-on-the-new-core) at
 proofs; they do not prove native wake delivery or all pin/drop paths.
 Next: attribute ARM64 burst cost and replay the deadline-safe alarm path;
 freeze a revision only for a fresh stage 1 run under the same limits.
-
 
 ## 2027-01-01 — Linux code counts for the integrated candidate
 
@@ -5780,7 +5818,7 @@ this evidence. The Xeon tail and ARM64 burst CPU remain separate questions.
 
 Merged `9ff4d30d`: the [Xeon trace](single-tail.md) locates most slow time
 before the waiter became runnable and reproduces the tail with present.
-[Decision 0467](task-core-swap-checks.md#single-arrival-p99-votes-for-attempt-2)
+[Decision 0491](task-core-swap-checks.md#single-arrival-p99-votes-for-attempt-2)
 keeps 1.10 and prepares symmetric duplicates, nine votes and a twenty-host
 cap without filtering CPU. Untimed plants exercise a pass, a stable-host
 miss, an excluded-stratum false pass and no verdict with too few votes.
@@ -5791,7 +5829,7 @@ idle-protocol lane before measuring attempt 2. No runtime behavior changed.
 
 ## 2027-01-02 — Add the non-voter restart confirmation
 
-[Decision 0468](task-core-swap-checks.md#restart-confirmation-for-non-voting-cpu-models)
+[Decision 0492](task-core-swap-checks.md#restart-confirmation-for-non-voting-cpu-models)
 compares three hosts of each excluded CPU model in the affected cell.
 The planted 15% median and doubled-share losses are both rejected; a
 weak or unidentified receipt cannot pass. Disagreeing controls print a
@@ -5877,3 +5915,127 @@ jobs exited 1; 48 concurrent count slopes and two echo counts were invalid,
 not the timing windows. The locked `affected` check passed 52/52 on the
 measured code. Can the saving survive tight deadlines and busy queues
 without a tax on every poll? No change of limits or freeze.
+
+## 2027-01-02 — Mini-Redis migration follow-up
+
+After merging `82d49303`, the named native flood trial failed: two command
+replies arrived before a queued publication. The subscription loop now
+switches first poll after each completed command or publication; the
+[two-frame regression](mini-redis-port.md#follow-up) passes on both arms.
+The boxed rejection test also passes: it keeps the typed cause without
+requiring the submitted future to be `Sync`. These are loopback and API
+checks, not fairness or scheduling proofs. Sustained-load latency and the
+replacement core remain unmeasured.
+
+## 2027-01-02 — Four changes for the API freeze
+
+The [API review](api-review.md) shows before/after callers and the source breaks.
+Counts are edited calls, assignments, patterns or annotations, not diff lines
+added by formatting: 9 file writes (including examples in docs), 50 HTTP
+phase sites (16 production, 33 assertions or test setups, 1 README), 8 client
+field assignments, and 7 explicit join-key annotations. Three source-check
+anchors for HTTP and the prototype checker's internal key import also changed.
+Mini-Redis has no affected sites: its writes are TCP writes, it uses neither HTTP
+configuration nor HTTP errors, and it does not use `JoinSet`.
+
+On macOS arm64 with stable Rust, targeted tests passed for `ritsu`'s `fs`,
+`blocking_shared`, and `join_set`; `ritsu-core-proto`'s `groups`; and HTTP's
+`age`, `client`, `close`, `duplex`, `server`, and doctests. The HTTP phase tests
+passed before the field rename, and the same duplex tests hit the real-time
+`a_ready_response_can_win_the_expiry_poll_but_not_a_later_turn` pending-poll
+assertion in the parallel run after the rename (101). The serial duplex rerun
+passed all 16 (0); no deadline or assertion changed. The TLS `https_duplex`
+test passed; the changed TLS `https` and compat `new_core` and `requests` tests
+compiled. `group_check` compiled, but the modeling cases were not run in the
+targeted pass. The first affected check rejected the changed `join_next`
+wrapper at the arena source link (30/31, exit 1). The updated link pins the
+key conversion, including a control that drops the joined output; the targeted
+arena replay verified 136 items and rejected the wrapper and JoinSet controls
+(exit 0). The model still uses the raw arena key; this does not add a proof
+of the scheduler or establish timing or full cross-platform compatibility.
+The first full Checks caught three remaining arena-key annotations in
+`join_set_properties` (build exit 101 on Windows, stable, Ohm and ring).
+The follow-up changes only those types and the import; the property test
+passes locally (0) with its original history generator and assertions.
+[Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53220810737)
+passed on the follow-up.
+
+## 2027-01-02 — The larger HTTP/2 connection grant does not pass its gate
+
+A grant of 100 stream windows (`e39e8ae2`) gave the hundredth stream a full
+window beside 99 unread bodies, with the proof and a driver test. The [paired
+upload gate](http2-window-sharing.md#the-larger-grant-is-dropped) on hosted x86-64 and ARM64,
+two runs (53217068380, 53217513254), missed under the fixed rule: x86-64 p99 at
+100 streams, median ratio 0.897 and then 1.064, limit 1.05. No slowdown is shown.
+The tree keeps 1 MiB.
+Counted charges show 52 such connections fill the [server
+budget](http2-window-sharing.md#when-the-server-budget-is-full); about 111 to
+143 can do so at 1 MiB. The grant was later dropped.
+
+## 2027-01-02 — The oldest unread upload gives way to a waiting sibling
+
+The [larger grant is dropped](http2-window-sharing.md#the-larger-grant-is-dropped):
+52 instead of 111 connections would fill the server budget. Within 1 MiB, a
+[new rule](http2-window-sharing.md#what-ends-a-stall) cancels the oldest stream
+that has not been read for `body_timeout` once the connection's credit is all
+unread and another stream waits. The choice and the credit sum are proved on the
+running code, with six wrong edits refused; the scenarios are unit tests. Held
+streams can still fill the server budget: a [known
+limit](http2-api.md#held-streams-can-fill-the-servers-budget).
+
+## 2027-01-02 — One-server integration trial
+
+The [proposal](one-server.md) keeps the typed H1 server as control. On
+stable 1.101.0, macOS arm64, `cargo test --locked -p ritsu-compat --features
+hyper --test requests` passed 11 cases, including a 96 KiB record sent only
+after its predecessor was echoed, final trailers over both versions, two
+TLS handlers draining together, and a one-request retirement cut. The
+`ritsu-http` configured-header, request-body, idle-memory and KV soak tests
+passed with `unstable-h2`. All 16 demo service tests passed on the opt-in
+server, including an upgraded TLS chat that exchanges messages and drains. The [curl check](../scripts/one-server.py) passed all three HTTP
+examples and TLS paste round trips with H2, H1 and no ALPN. The h2spec gate
+matched its seven predefined differences (139/146 accepted, no skips), and
+its existing wrong-protocol and live-stream controls passed through the
+public feature as well as the replay tests.
+
+Trial misses: the first count-cut change kept a frame borrow live across a
+wire update; move the last frame use before that update. The first interactive
+client failed Hyper's H2 `Unpin` bound; pin the test body. One perf closure
+inferred only the TLS transport; give each arm a closure for the same generic
+handler. The TLS chat fixture initially passed the signal name without its
+required dash. The erased transport would need a second splitter; keep the typed
+transport instead. No limits or conformance expectations were relaxed.
+
+These checks trust the OS, scheduler and protocol dependencies, and are not
+end-to-end proofs or performance results. Next: decide the receive-window
+policy, strengthen the H2 child-cleanup boundary, and repeat the adoption
+screen on the replacement core before stabilizing the entry point.
+
+## 2027-01-02 — Accept the four API freeze changes
+
+The owner accepted [all four changes](api-review.md#accepted-for-the-10-freeze-2027-01-02).
+After merging the one-listener server and receive-window rule, three new
+call sites use `Phase::Body`; the shared TLS fixture now takes its error
+from the exported facade. On stable macOS arm64, `cargo +stable test --locked
+-p ritsu-compat --features hyper --test requests -- --test-threads=1` passed
+11 cases and `cargo +stable test --locked -p ritsu-http-proto --features
+unstable-h2 --lib h2::streams` passed 38 cases. These are tests of the merged
+code, not new scheduling proofs or timing results. Stabilizing the opt-in
+listener remains a separate decision.
+
+## 2027-01-02 — One listener: handlers, header limits and replays
+
+The unstable listener reports unfinished handlers by connection and stream, applies configured head limits to HTTP/2 and has a [compiled TLS example](serve-both.md). Tests through the public entry cover the grace cut, a vanished peer, a panicking handler and a handler that blocks its poll, on both versions. Seven flood and field-budget fixtures run on a test transport and five peer replays on loopback, each beside a healthy loopback neighbour that must answer 32 of 32 requests with p99 at most 500 ms. These are tests on one shared host, not proofs or timings. A replay first sent its SETTINGS acknowledgement before reading the server's SETTINGS and was refused as it should be; it now waits for them. An empty-DATA burst sized for the model's single instant did not trip the allowance in real time and is sent twice. The trailer refusal first sat inside the delivery arm that a proof reads, and merging the window rule left duplicate decision rows; both were corrected. The first handler book kept its entry in the future of each connection and failed the Linux count limits by about 290 bytes a connection. The entry now lives beside that future and the HTTP/1.1 registration inside the boxed handler; locally (macOS, `perf/baseline`, `counts http`) that is 48 to 57 bytes above main. A copy of the peer address in that handler future then cost 16 bytes a request, over the limit; it is read from the exchange now. The first full run also refused an unnamed table type in a test under Clippy, which the local affected check does not run over tests.
+
+Observed on an Apple M1 Max, macOS arm64, stable 1.101.0, debug build: p99 of the healthy neighbour between 0.4 and 44 ms. Commands: `cargo test --locked -p ritsu-compat --features hyper --test requests` (17 passed) and `--test h2_driver public_entry -- --nocapture`. Not replayed against the public entry: the queued-control flood, the tiny-frame stream and the control-queue case. Open: the [adoption gate](http2-design.md#is-it-worth-maintaining).
+
+## 2027-01-02 — Integrate the API freeze with listener supervision and core findings
+
+The merge keeps the typed HTTP timeout and the new handler identity exports.
+The [listener guide](serve-both.md) explains body and application timeouts,
+and the listener test distinguishes the body deadline from a later read on
+that failed body. `cargo +stable test --locked -p ritsu-compat --features
+hyper --test requests -- --test-threads=1` passed all 18 tests on macOS arm64.
+This exercises the public facade and trusts the scheduler and loopback; it is
+not a proof or a timing comparison. The moving-core [diagnostics](task-core-swap-checks.md)
+land as documentation, not a core replacement.

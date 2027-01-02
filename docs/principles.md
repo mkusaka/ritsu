@@ -67,6 +67,14 @@ A loop that refills each slot as soon as it is free, against one that waits for 
 **Elsewhere.** A [study of io_uring in databases](https://arxiv.org/pdf/2512.04859) refills as well and flushes early if few operations are pending (read). For `connect_any`
 the known answer is Happy Eyeballs, [RFC 8305](https://www.rfc-editor.org/rfc/rfc8305): start the next address after a short delay and keep the first.
 
+**Share policy at the owner of the resource.** The [one-server trial](one-server.md)
+can share connection seats across HTTP versions because one listener owns them.
+An H2 stream stall and a blocked transport are different owners; resetting the
+stream cannot unblock the transport. A WebSocket handed elsewhere no longer
+belongs to the connection handler. A common timeout or report does not erase
+those differences. The trial tested those API boundaries, not fairness across
+clients or a shared bound on all application memory.
+
 ## 3. Try it in place, and hand over only what waits
 
 A handover costs a queue, a wake and often another thread. Many operations would have been ready at once.
@@ -394,3 +402,11 @@ future at last release. Boxing alone and locking the transfer had different cost
 - The programs and the channel method were a trial on a branch that is deleted. They are not in this repository.
 - The instructions for tasks were counted on a Mac with arm64 and one worker, as the difference between runs of 100,000 and 2,100,000 tasks.
 - Files of other systems were read at the revisions in the links, most of them only in the files that are linked. Claims about their speed are theirs.
+
+**Count the cost of keeping work local.** [Returning a wake to the previous worker](task-core-sticky.md#fewer-moves-almost-the-same-cpu) replaced steals with remote publications. On ARM64, worker changes fell from 0.569 to 0.116 per reply but CPU fell by less than 1%. Check both sides of the split: a successful remote wake does not advertise a singleton left behind a blocking callback.
+
+**Time the wake itself.** On [Xeon guests](single-tail.md#where-the-time-went), the shared arm's slow replies spent about 159 µs between `sched_waking` and `sched_wakeup`, before the worker was reported runnable. A trace starting at `sched_wakeup` misses it. Repeat the same binary and count consecutive uses of the same waiter.
+
+A scheduled look before a deadline can save a signal, not the obligation. [A 1 ms look](task-core-idle.md#one-active-clock-trial) just before expiry must retain the request or commit another wait: the next ordinary look can already be 999 µs late.
+
+**Price regular help separately from the rest of the runtime.** The [fixed-build sweep](help-cost.md#results) left the ARM64 burst CPU floor and the serial sleep excess even with regular looks disabled. A longer period is not a repair for either.

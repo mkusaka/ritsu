@@ -364,6 +364,154 @@ fn unread_bodies_and_a_reading_sibling() {
     }
 }
 
+// Fill the 1 MiB connection window with 17 streams, the last holding 16 bytes.
+fn holders(s: &mut Streams, whole: bool) {
+    let body = vec![0; INITIAL as usize];
+    for i in 0..17 {
+        let id = 2 * i + 1;
+        s.open(id, false);
+        let n = INITIAL.min(s.receive.free);
+        let mut chunks = body[..n as usize].chunks(16_384).peekable();
+        while let Some(data) = chunks.next() {
+            let end = u8::from(whole && chunks.peek().is_none());
+            s.feed(id, end, Payload::Data(data)).unwrap();
+        }
+    }
+    assert_eq!(s.receive.held, MIB);
+}
+
+fn cancellations(s: &mut Streams, now: u64) -> Vec<u32> {
+    let mut reset = Vec::new();
+    loop {
+        match s.tick(now).unwrap() {
+            Action::None => return reset,
+            Action::Reset(id, Error::Cancel) => {
+                reset.push(id);
+                s.control_sent();
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+// Unfinished holders stall themselves. A sibling that waits for their credit does not,
+// also when it was opened at the same instant.
+#[test]
+fn stalled_holders_are_reset_and_the_waiting_sibling_survives() {
+    for opened in [0, 1_000] {
+        let mut s = upload_connection(MIB);
+        holders(&mut s, false);
+        assert_eq!(s.tick(opened), Ok(Action::None));
+        let reader = s.open(35, false);
+        // The 17th holder has 16 bytes and waits for credit too.
+        let reset = cancellations(&mut s, 30_000);
+        assert_eq!(reset.len(), 16);
+        assert!(!reset.contains(&reader.id), "{reset:?}");
+        // Their bytes are the connection's credit again.
+        assert!(s.grant_coalesced(None, true) > 0);
+    }
+}
+
+// Whole uploads are not paced. With the connection used up and a sibling waiting, the
+// oldest unread one goes, and no other.
+#[test]
+fn unread_whole_uploads_give_way_to_the_waiting_sibling() {
+    // The sibling opens at the holders' instant or after it.
+    for opened in [0, 1_000] {
+        let mut s = upload_connection(MIB);
+        holders(&mut s, true);
+        s.tick(opened).unwrap();
+        let reader = s.open(35, false);
+        assert_eq!(s.deadline(PACE, PACE, u64::MAX), 30_000);
+        assert_eq!(s.tick(29_999), Ok(Action::None));
+        assert_eq!(cancellations(&mut s, 30_000), [1]);
+        assert_eq!(s.grant_coalesced(None, false), INITIAL);
+        assert_eq!(
+            s.feed(35, 0, Payload::Data(b"x")),
+            Ok(Action::Data(reader, b"x", false))
+        );
+    }
+    // All open at one instant, the sibling first, and the bodies come later. It waits
+    // from the moment the credit is gone, not from its opening.
+    let mut s = upload_connection(MIB);
+    let reader = s.open(1, false);
+    for i in 1..=17 {
+        s.open(2 * i + 1, false);
+    }
+    s.tick(10_000).unwrap();
+    let body = vec![0; INITIAL as usize];
+    for i in 1..=17 {
+        let n = INITIAL.min(s.receive.free);
+        let mut chunks = body[..n as usize].chunks(16_384).peekable();
+        while let Some(data) = chunks.next() {
+            let end = u8::from(chunks.peek().is_none());
+            s.feed(2 * i + 1, end, Payload::Data(data)).unwrap();
+        }
+    }
+    assert_eq!(cancellations(&mut s, 30_000), []);
+    assert_eq!(cancellations(&mut s, 40_000), [3]);
+    assert!(s.grant_coalesced(None, false) > 0);
+    assert_eq!(
+        s.feed(1, 0, Payload::Data(b"x")),
+        Ok(Action::Data(reader, b"x", false))
+    );
+}
+
+#[test]
+fn a_slow_handler_keeps_its_body_while_the_connection_has_credit() {
+    let mut s = upload_connection(MIB);
+    let body = vec![0; INITIAL as usize];
+    let mut first = None;
+    // 16 whole uploads leave 16 bytes of connection credit.
+    for i in 0..16 {
+        let key = s.open(2 * i + 1, false);
+        first.get_or_insert(key);
+        let mut chunks = body.chunks(16_384).peekable();
+        while let Some(data) = chunks.next() {
+            let end = u8::from(chunks.peek().is_none());
+            s.feed(2 * i + 1, end, Payload::Data(data)).unwrap();
+        }
+    }
+    s.open(33, false);
+    assert_eq!(s.receive.free, 16);
+    for now in [30_000, 100_000, 299_999] {
+        // The unfinished sibling is stalled by its own peer, and it alone.
+        assert!(cancellations(&mut s, now).iter().all(|&id| id == 33));
+    }
+    assert_eq!(s.consume(first.unwrap(), 1), 1);
+}
+
+// A handler that reads late but steadily is never the one to go, whatever the peer
+// does with the rest of the window.
+#[test]
+fn a_steadily_read_stream_is_not_cancelled_for_a_waiting_sibling() {
+    let mut s = upload_connection(MIB);
+    holders(&mut s, true);
+    let read = Key {
+        connection: 0,
+        id: 1,
+    };
+    let (mut through, mut next) = (0, 35);
+    let mut gone = Vec::new();
+    for now in (29_000..300_000).step_by(29_000) {
+        gone.extend(cancellations(&mut s, now));
+        through += 1;
+        assert_eq!(s.consume(read, through), 1);
+        // The peer spends every byte of credit again on a stream of its own.
+        s.grant(None);
+        while s.receive.free != 0 {
+            let n = s.receive.free.min(16_384) as usize;
+            s.open(next, false);
+            s.feed(next, 0, Payload::Data(&[0; 16_384][..n])).unwrap();
+            next += 2;
+        }
+        s.open(next, false);
+        next += 2;
+    }
+    gone.extend(cancellations(&mut s, 299_999));
+    assert!(gone.contains(&3) && !gone.contains(&1), "{gone:?}");
+}
+
 #[test]
 fn upload_window_update_counts() {
     let chunk = [0; 16_384];
@@ -515,14 +663,17 @@ fn window_scopes_and_settings_in_order() {
 
 #[test]
 fn continuation_limits_and_deadlines() {
+    #[allow(dead_code)]
+    mod fixtures {
+        include!("../../../tests/common/field_budget_inputs.rs");
+    }
+    let pieces = fixtures::CONTINUATION_PIECES;
+    let data = [0; 16384];
     let mut s = Streams::new(0);
     for id in [1, 3] {
-        s.feed(id, 0, Payload::Headers(&[0; 16384])).unwrap();
-        for _ in 0..3 {
-            s.feed(id, 0, Payload::Continuation(&[0; 16384])).unwrap();
-        }
-        for _ in 0..12 {
-            s.feed(id, 0, Payload::Continuation(&[])).unwrap();
+        s.feed(id, 0, Payload::Headers(&data[..pieces[0]])).unwrap();
+        for &len in &pieces[1..16] {
+            s.feed(id, 0, Payload::Continuation(&data[..len])).unwrap();
         }
         assert!(matches!(
             s.feed(id, 4, Payload::Continuation(&[])),
@@ -532,14 +683,9 @@ fn continuation_limits_and_deadlines() {
     for (count, bytes, age) in [(17, 0, 0), (16, 1, 0), (16, 0, 10_000)] {
         let mut s = Streams::new(0);
         s.tick(1).unwrap();
-        s.feed(1, 0, Payload::Headers(&[0; 16384])).unwrap();
-        for i in 1..count {
-            s.feed(
-                1,
-                0,
-                Payload::Continuation(if i <= 3 { &[0; 16384] } else { &[] }),
-            )
-            .unwrap();
+        s.feed(1, 0, Payload::Headers(&data[..pieces[0]])).unwrap();
+        for &len in &pieces[1..count] {
+            s.feed(1, 0, Payload::Continuation(&data[..len])).unwrap();
         }
         s.tick(10_000).unwrap();
         let a = if age > 0 {

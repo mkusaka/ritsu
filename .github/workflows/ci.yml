@@ -30,6 +30,46 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.full }}
 jobs:
+  mini-redis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: native
+            features: ''
+          - variant: compat
+            features: compat
+    name: Mini-Redis (${{ matrix.variant }})
+    env:
+      MINI_REDIS_FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --manifest-path examples/mini-redis/Cargo.toml -- --check
+      - run: cargo +stable clippy --locked --manifest-path examples/mini-redis/Cargo.toml --all-targets --features "$MINI_REDIS_FEATURES" -- -D warnings
+      - run: cargo +stable test --locked --manifest-path examples/mini-redis/Cargo.toml --features "$MINI_REDIS_FEATURES"
+
+  one-server:
+    name: One server (curl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y curl openssl
+      - run: cargo +stable build --locked -p ritsu-demo --features unstable-h2
+      - run: cargo +stable build --locked -p ritsu-http --features unstable-h2 --examples
+      - run: python3 scripts/one-server.py target/debug/examples target/debug/ritsu-demo
+      - run: cargo +stable test --locked -p ritsu-demo --features unstable-h2 --test service
+
   # Both the quick checks and the suite queue can start as soon as we know what to run.
   first:
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}

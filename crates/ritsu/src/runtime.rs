@@ -1099,7 +1099,7 @@ impl<T: Send + 'static> TaskGroup<T> {
 
 mod join_set;
 mod ready;
-pub use join_set::JoinSet;
+pub use join_set::{JoinKey, JoinSet};
 
 #[cfg(test)]
 mod tests {

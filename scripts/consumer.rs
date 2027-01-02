@@ -43,7 +43,7 @@ async fn http() {
             let fs = ritsu::fs::FileSystem::shared();
             let mut file = fs.create("body").await?;
             snippets::download::upload(&mut ex, &mut file).await?;
-            file.write_all(b"done".to_vec()).await?;
+            file.write_all(b"done").await?;
             file.close().await?;
             snippets::download::download(ex, fs.open("body").await?).await
         },

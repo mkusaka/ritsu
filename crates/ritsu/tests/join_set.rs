@@ -1,6 +1,6 @@
 #[path = "support/runtimes.rs"]
 mod runtimes;
-use ritsu::{Cancelled, LocalExecutor, Runtime};
+use ritsu::{runtime::JoinKey, Cancelled, LocalExecutor, Runtime};
 use std::{
     future::{pending, Future},
     sync::{
@@ -59,7 +59,7 @@ fn abandoned_join_removes_parent_then_abort_retains_key() {
     for rt in pools() {
         let ex = LocalExecutor::new();
         let mut set = rt.join_set();
-        let keys: Vec<_> = (0..8)
+        let keys: Vec<JoinKey> = (0..8)
             .map(|_| set.spawn(pending::<usize>()).unwrap())
             .collect();
         let one = Arc::new(Counter::default());
@@ -445,7 +445,7 @@ fn finish_during_a_budget_split_scan_keeps_the_exact_generation() {
 
         // Refill the retired slot before settling an original peer. The
         // old generation must stay stale and peer observers must survive.
-        let fresh = ex.run_until(set.spawn_wait(pending::<usize>())).unwrap();
+        let fresh: JoinKey = ex.run_until(set.spawn_wait(pending::<usize>())).unwrap();
         assert_ne!(fresh, target);
         assert!(set.abort_handle(target).is_none());
         keys.push(fresh);

@@ -1,7 +1,9 @@
-//! Usage: hello_server [address] [seconds]
+//! Usage: hello_server [address] [seconds] [--h2-prior-knowledge]
 //!
 //! Serves a greeting at / and returns request bodies at /echo. Runs until
 //! killed, or shuts down gracefully after the given number of seconds.
+mod common;
+use common::{serve, Exchange};
 use ritsu::{
     io::{TcpListener, TcpStream},
     sync::CancellationToken,
@@ -10,7 +12,7 @@ use ritsu::{
 };
 use ritsu_http::{
     proto::{Headers, Method, Status},
-    serve, Error, Exchange, Response, ServeConfig,
+    Error, Response, ServeConfig,
 };
 use std::{net::SocketAddr, time::Duration};
 
@@ -57,8 +59,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
     });
     let config = ServeConfig::default();
-    let report =
-        executor.run_until(serve(listener, runtime.spawner(), config, shutdown, handle))?;
+    let report = executor.run_until(serve(
+        listener,
+        runtime.spawner(),
+        config,
+        shutdown,
+        handle,
+        args.next(),
+    ))?;
     println!("{report:?}");
     Ok(())
 }

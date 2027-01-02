@@ -38,7 +38,7 @@ use ritsu::{
 };
 use ritsu_http::{
     proto::{Headers, ResponseHead, Status},
-    ClientConnection, Error as HttpError, Exchange, Response, Upgrade,
+    ClientConnection, Error as HttpError, Exchange, Response, Upgrade, Upgraded,
 };
 use std::{fmt, time::Instant};
 
@@ -76,19 +76,61 @@ pub async fn accept<S: AsyncRead + AsyncWrite>(
     let upgrade = match answer {
         Ok(upgrade) => upgrade,
         Err(rejection) => {
-            let status = Status::new(rejection.status()).unwrap_or(Status::BAD_REQUEST);
-            let mut response = Response::text(status, format!("{rejection}\n"));
-            for (name, value) in rejection.headers() {
-                response = response.header(name, value)?;
-            }
-            exchange.respond(response).await?;
+            exchange.respond(refusal(rejection)?).await?;
             return Ok(Err(rejection));
         }
     };
     let headers = Headers::from_pairs(upgrade.headers())?;
-    let (stream, early) = exchange.upgrade(headers).await?.into_parts();
-    let socket = WebSocket::new(stream, Role::Server, config, early)?;
-    Ok(Ok(socket.with_protocol(upgrade.protocol)))
+    let io = exchange.upgrade(headers).await?;
+    Ok(Ok(upgraded(io, config, upgrade)?))
+}
+
+fn refusal(rejection: Rejection) -> Result<Response, HttpError> {
+    let status = Status::new(rejection.status()).unwrap_or(Status::BAD_REQUEST);
+    Ok(Response::text(status, format!("{rejection}\n")).headers(rejection.headers())?)
+}
+
+fn upgraded<S: AsyncRead + AsyncWrite>(
+    io: Upgraded<S>,
+    config: Config,
+    upgrade: crate::handshake::Upgrade,
+) -> Result<WebSocket<S>, Error> {
+    let (stream, early) = io.into_parts();
+    Ok(WebSocket::new(stream, Role::Server, config, early)?.with_protocol(upgrade.protocol))
+}
+
+/// Like [`accept`], for the `unstable-h2` request facade.
+/// An HTTP/2 request gets an ordinary 400 response; extended CONNECT is not supported.
+#[cfg(feature = "unstable-h2")]
+pub async fn accept_request<S>(
+    mut exchange: ritsu_http::requests::RequestExchange<S>,
+    options: &ServerOptions,
+    config: Config,
+) -> Result<Result<WebSocket<S>, Rejection>, HttpError>
+where
+    S: AsyncRead + AsyncWrite + ritsu::io::PollRead + ritsu::io::PollWrite,
+{
+    config.check()?;
+    let request = exchange.request();
+    let answer = if request.protocol == ritsu_http::requests::Protocol::Http11 {
+        options.respond(&UpgradeRequest::new(
+            request.method.as_str(),
+            request.target,
+            request.headers.iter(),
+        ))
+    } else {
+        Err(Rejection::Header("Upgrade"))
+    };
+    let upgrade = match answer {
+        Ok(upgrade) => upgrade,
+        Err(rejection) => {
+            exchange.respond(refusal(rejection)?).await?;
+            return Ok(Err(rejection));
+        }
+    };
+    let headers = Headers::from_pairs(upgrade.headers())?;
+    let io = exchange.upgrade_websocket(headers).await?;
+    Ok(Ok(upgraded(io, config, upgrade)?))
 }
 
 /// An ordinary response to an upgrade request, such as a redirect or a demand

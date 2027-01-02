@@ -76,7 +76,7 @@ fn vectored_and_positioned_io_preserve_cursor() -> io::Result<()> {
         let n = file
             .write_vectored(vec![b"ab".to_vec(), b"cd".to_vec()])
             .await?;
-        file.write_all(b"abcd"[n..].to_vec()).await?;
+        file.write_all(&b"abcd"[n..]).await?;
         assert_eq!(file.write(b"e").await?, 1);
         file.flush().await?;
         file.sync_data().await?;
@@ -171,7 +171,7 @@ fn independent_loans_outlive_cursor_close() -> io::Result<()> {
     let result = LocalExecutor::new().run_until(async {
         fs.create_dir_all(&root.0).await?;
         let file = fs.create(root.0.join("bytes")).await?;
-        file.write_all(b"abcd".to_vec()).await?;
+        file.write_all(b"abcd").await?;
         let pool = ritsu::io::BufferPool::new(2, 2)?;
         let a = pool.try_acquire().unwrap();
         let b = pool.try_acquire().unwrap();
@@ -220,7 +220,7 @@ fn a_full_queue_delays_operations_instead_of_failing_them() -> io::Result<()> {
                     let (fs, path) = (&fs, root.0.join(n.to_string()));
                     Box::pin(async move {
                         let file = fs.create(&path).await?;
-                        file.write_all(vec![n; 3]).await?;
+                        file.write_all_owned(vec![n; 3]).await?;
                         file.close().await?;
                         assert_eq!(fs.read(&path).await?, [n; 3]);
                         Ok::<_, io::Error>(())

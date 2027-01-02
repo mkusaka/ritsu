@@ -41,6 +41,30 @@ pub(crate) fn offered(parts: &[IoSlice<'_>]) -> usize {
 /// shutdown send EOF without waiting for the peer. One task can read while another writes
 /// through the split helpers of either ecosystem, or through a wrapper for
 /// each half of [Stream::into_split](ritsu::io::TcpStream::into_split).
+///
+/// With `tokio-io`, keep a Tokio `BufWriter` over a Ritsu socket. Flush at
+/// protocol boundaries. These I/O utilities do not start a Tokio runtime.
+///
+/// ```
+/// # #[cfg(feature = "tokio-io")]
+/// # {
+/// use ritsu::io::{TcpListener, TcpStream};
+/// use ritsu_compat::Compat;
+/// use tokio::io::{AsyncWriteExt, BufWriter};
+///
+/// ritsu::LocalExecutor::new().run_until(async {
+///     let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+///     let stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+///     let mut writer = BufWriter::new(Compat::new(stream));
+///     writer.write_all(b"ping").await.unwrap();
+///     writer.flush().await.unwrap();
+///     let (mut peer, _) = listener.accept().await.unwrap();
+///     let mut buf = [0; 4];
+///     peer.read_exact(&mut buf).await.unwrap();
+///     assert_eq!(&buf, b"ping");
+/// });
+/// # }
+/// ```
 #[derive(Debug)]
 pub struct Compat<T> {
     pub(crate) inner: T,

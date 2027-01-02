@@ -18,7 +18,7 @@ roll back a frame. The proof starts at codec events, not at wire bytes.
 | Queued total equals live sum; at most 1 MiB and 65,536 per stream | `queue`, `writable`, `commit`, `close`, `remove` | `changed` and `swapped` prove both sums on the same vector. Successful end commits debit before possible removal. | Bypassed backpressure or underflow |
 | Send windows equal initial credit plus grants and SETTINGS deltas minus commits | `new`, `head`, `process`, `stream_control`, `apply_settings`, `apply_window`, `commit` | `ledger`, `adjusted`, `settings_result`, `committed` and `rows` check the deltas for every surviving row. Connection range [0, 2³¹−1], stream range [−(2³¹−1), 2³¹−1]. | Excess transmission or blocked responses |
 | Neither GOAWAY cut increases | `stop`, `process`, all intervening calls | `interval` treats the absent local cut as LAST; an installed cut stays installed. | Inconsistent retry boundary |
-| Frame costs and control count | `pay`, `process`, `append`, `data`, `reject`, `control`, `control_sent`, `tick` | `cost`, `paid`, `action_slots` and `passive`; at most 128 outstanding. The owner retires one reservation per control. | CPU or control queue exhaustion |
+| Frame costs and control count | `pay`, `process`, `append`, `data`, `reject`, `control`, `control_sent`, `tick` | `cost`, `paid`, `action_slots`, `passive` and, for the upload cancelled when the connection window is used up, `cancels_unread`; at most 128 outstanding. The owner retires one reservation per control. | CPU or control queue exhaustion |
 | One bounded encoded field block | `append`, `field_block`, `tick` | 65,536 bytes and 16 continuations. Appending preserves the exact preceding bytes. Decoded fields and allocator capacity are separate contracts. | Retained memory growth |
 | No bad index, arithmetic overflow or failed assertion on legal calls | All above plus `settings_written`, `written` | Verus checks the production indexing, casts with guards, progress clocks and loop bounds. The caller supplies nondecreasing time and a positive control count to `control_sent`. | Connection or worker failure |
 
@@ -212,7 +212,7 @@ and `cargo +stable test --locked -p ritsu-http --lib h2::`.
 `scripts/h2-output-control.sh` rejects wrong tail growth, partial publication
 on failure, replay of a page prefix, missing progress, waiting at EOF, ignored
 closure, false EOF on discard and late expiry.
-`scripts/streams-control.sh` specifies 47 production mutations
+`scripts/streams-control.sh` specifies 53 production mutations
 and five false assertions, including withholding the last byte at a stall
 and losing a deferred byte on a forced grant. The negative cases include a second dispatch for
 trailers, a second terminal commitment, a wrong cleanup code, DATA on a

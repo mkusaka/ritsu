@@ -373,7 +373,11 @@ def set_steps(exact, join_set, children, ready, others):
     for name, wanted in (("get", "self.tasks.get(key)"), ("get_mut", "self.tasks.get_mut(key)"),
                          ("values", "self.tasks.values()")):
         exact(children, name, wanted)
-    exact(join_set, "join_next", "self.tasks.join_next()")
+    exact(join_set, "join_next", """
+        crate::future::map(self.tasks.join_next(), |joined| {
+            joined.map(|(key, result)| (JoinKey(key), result))
+        })
+    """)
     exact(join_set, "poll_member", "reply::Handle::poll_member(self, make)")
     exact(join_set, "signal", "Completion::signal(self);")
     for text, field in ((join_set, "tasks: ReadySet<reply::Handle<T, Completion>>,"),
@@ -400,9 +404,9 @@ def set_steps(exact, join_set, children, ready, others):
             None=>Poll::Pending,
         }
     """)
-    exact(join_set, "abort_handle", "self.tasks.get(key).map(reply::Handle::abort_handle)")
+    exact(join_set, "abort_handle", "self.tasks.get(key.0).map(reply::Handle::abort_handle)")
     exact(join_set, "compact_abort_handle",
-          "self.tasks.get_mut(key).map(reply::Handle::compact_abort_handle)")
+          "self.tasks.get_mut(key.0).map(reply::Handle::compact_abort_handle)")
     push = exact(children, "push", """
         let waiter={
             let mut guard=self.0.lock().unwrap();
@@ -419,13 +423,13 @@ def set_steps(exact, join_set, children, ready, others):
         self.ready.push(key);
         key
     """)
-    exact(join_set, "spawn<F>", "Ok(self.tasks.insert(self.spawner.spawn_observed(future)?))")
+    exact(join_set, "spawn<F>", SPAWN)
     # The same synchronous suffix after the worker accepts or rejects
     # the child. The wait and the cancellation of a waiting submission are
     # verified separately by the worker admission client.
     exact(join_set, "spawn_wait<F>", """
         let admission=self.spawner.spawn_observed_wait(future);
-        crate::future::map(admission, |task| Ok(self.tasks.insert(task?)))
+        crate::future::map(admission, |task| Ok(JoinKey(self.tasks.insert(task?))))
     """)
     # The proof knows insert only as a part of these two spawns.
     if join_set.count("self.tasks.insert(") != 2 or children.count("fn insert(") != 1:
@@ -435,7 +439,8 @@ def set_steps(exact, join_set, children, ready, others):
         if text.count("ReadySet") != (name == "internal.rs"):
             raise ValueError(f"the arena proof does not cover the ReadySet in {name}")
     # A rejection returns before the call of insert, because the argument comes first. So the
-    # body of a spawn is that of insert with the argument in its place and the result in Ok.
+    # body of a spawn is that of insert with the argument in its place. The public
+    # wrapper only changes the returned key's type; the proof uses the raw key.
     if not insert.endswith("key") or insert.count("(task)") != 1:
         raise ValueError("review the composition of spawn and insert")
     immediate = insert.replace("(task)", "(self.spawner.spawn_observed(future)?)")
@@ -466,13 +471,15 @@ def set_steps(exact, join_set, children, ready, others):
 
 
 # Changes that set_steps has to refuse: the file, the text and what replaces it.
-SPAWN = "Ok(self.tasks.insert(self.spawner.spawn_observed(future)?))"
-WAITED = "Ok(self.tasks.insert(task?))"
+SPAWN = """Ok(JoinKey(
+            self.tasks.insert(self.spawner.spawn_observed(future)?),
+        ))"""
+WAITED = "Ok(JoinKey(self.tasks.insert(task?)))"
 PUBLISH = "        self.ready.push(key);\n        key\n"
 SET_CHANGES = (
     ("set", SPAWN, "self.tasks.insert(self.spawner.spawn_observed(future)?);\n" + SPAWN),
     ("set", SPAWN, "let task = self.spawner.spawn_observed(future)?;\nself.abort_all();\n"
-                   "Ok(self.tasks.insert(task))"),
+                   "Ok(JoinKey(self.tasks.insert(task)))"),
     ("set", SPAWN, "if self.is_empty() { return Err(full(future)); }\n" + SPAWN),
     ("set", SPAWN, SPAWN.replace("future", "other")),
     ("set", SPAWN, SPAWN.replace("?", ".unwrap()")),
@@ -480,6 +487,7 @@ SET_CHANGES = (
     ("set", "impl<T: Send + 'static> JoinSet<T> {",
      "impl<T: Send + 'static> JoinSet<T> {\nfn adopt(&mut self, task: Task<T>) { self.tasks.insert(task); }"),
     ("set", "self.tasks.join_next()", "self.tasks.join_other()"),
+    ("set", "joined.map(|(key, result)| (JoinKey(key), result))", "None"),
     ("set", "reply::Handle::poll_member(self, make)", "Poll::Pending"),
     ("set", "Completion::signal(self);", "drop(self);"),
     ("set", "task.abort();", ""),
