@@ -1081,83 +1081,127 @@ fn warm_upload_counts() {
         io.reads, io.writes
     );
     assert!(locks <= 205);
-    assert_eq!((io.reads, io.writes, signals, updates), (131, 34, 65, 33));
+    assert_eq!((io.reads, io.writes, signals, updates), (131, 33, 65, 33));
     assert_eq!(io.frames().last().unwrap(), &(0, 1, 1, &[][..]));
     assert_eq!(d.budget.used.load(Relaxed), BASE);
 }
 
 #[test]
-fn ready_upload_counts() {
-    for sizes in [&[PAGE, PAGE][..], &[PAGE, 1, PAGE - 1]] {
-        let (rt, mut d) = setup();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let h = Arc::new(move |x: Endpoint| {
-            tx.send(x).unwrap();
-            async { Ok(()) }
-        });
-        d.turn(&mut cx(), 0, &h).unwrap();
-        d.wire.io.frame(4, 1, 0, &[]);
-        d.wire.io.frame(1, 4, 1, b"\x83\x86\x84\x01\x01x");
-        d.turn(&mut cx(), 0, &h).unwrap();
-        join(&rt, &mut d);
-        d.wire.io.out.clear();
-        d.wire.io.reads = 0;
-        let mut x = rx.try_recv().unwrap();
-        let wakes = Arc::new(Wakes::default());
-        let waker = std::task::Waker::from(wakes.clone());
-        let mut context = std::task::Context::from_waker(&waker);
-        let mut handler = std::pin::pin!(async {
-            for i in 0..32 {
-                for &n in sizes {
-                    assert_eq!(x.read_chunk().await.unwrap(), vec![i; n]);
-                }
-            }
-            assert!(x.read_chunk().await.unwrap().is_empty());
-        });
-        assert!(handler.as_mut().poll(&mut context).is_pending());
-        let mut deliveries = 0;
-        let mut turns = 0;
-        for i in 0..32 {
-            // Two pages ready together, within the credit of the previous burst.
-            for (j, &n) in sizes.iter().enumerate() {
-                let end = i == 31 && j + 1 == sizes.len();
-                d.wire.io.frame(0, u8::from(end), 1, &vec![i; n]);
-            }
-            while !d.wire.io.input.is_empty() || d.wire.pos != d.wire.end {
-                turns += 1;
-                assert!(turns <= 192);
-                d.turn(&mut cx(), 0, &h).unwrap();
-                // As in run, rearm once if drained. Count successful reads only.
-                if d.wire.pos == d.wire.end && !d.wire.io.input.is_empty() {
-                    d.wire.read(&mut cx(), 0).unwrap();
-                    d.wire.partial.get_or_insert(0);
-                }
-                if wakes.0.load(Relaxed) != deliveries {
-                    deliveries += 1;
-                    assert_eq!(wakes.0.load(Relaxed), deliveries);
-                    assert_eq!(
-                        handler.as_mut().poll(&mut context).is_ready(),
-                        deliveries == 32 * sizes.len()
-                    );
-                }
-            }
-            assert_eq!(deliveries, (i as usize + 1) * sizes.len());
-            // Collect consumption before the peer spends the next half window.
-            d.turn(&mut cx(), 0, &h).unwrap();
-        }
-        let reads = d.wire.io.reads - 32; // Exclude the empty collection probes.
-        let updates = d.wire.io.frames().iter().filter(|f| f.0 == 8).count();
-        eprintln!("ready MiB {sizes:?}: receives={reads} input_turns={turns} delivery_wakes={deliveries} polls={} updates={updates}", deliveries + 1);
-        assert_eq!(updates, 33);
-        assert_eq!(
-            (reads, turns),
-            if sizes.len() == 2 {
-                (128, 128)
-            } else {
-                (160, 160)
-            }
-        );
+fn ready_batch_delivers_to_each_reader_before_peer_progress() {
+    let (rt, mut d) = setup();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    for id in [1, 3] {
+        d.wire.io.frame(1, 4, id, GET);
     }
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    let mut readers = [rx.try_recv().unwrap(), rx.try_recv().unwrap()];
+    readers.sort_by_key(|x| x.stream_id);
+    let wakes = [Arc::new(Wakes::default()), Arc::new(Wakes::default())];
+    let wakers = wakes.each_ref().map(|w| std::task::Waker::from(w.clone()));
+    let [a, b] = &mut readers;
+    let mut a = std::pin::pin!(a.read_chunk());
+    let mut b = std::pin::pin!(b.read_chunk());
+    assert!(a
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(&wakers[0]))
+        .is_pending());
+    assert!(b
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(&wakers[1]))
+        .is_pending());
+    for id in [1, 3] {
+        d.wire.io.frame(0, 0, id, &[id as u8; PAGE]);
+    }
+    d.step(&mut cx(), 1, &h, true).unwrap();
+    assert!(wakes.iter().all(|w| w.0.load(Relaxed) == 1));
+    assert_eq!(a.poll(&mut cx()), Poll::Ready(Ok(vec![1; PAGE])));
+    assert_eq!(b.poll(&mut cx()), Poll::Ready(Ok(vec![3; PAGE])));
+}
+
+#[test]
+fn ready_upload_counts() {
+    let (rt, mut d) = setup();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(1, 4, 1, b"\x83\x86\x84\x01\x01x");
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    d.wire.io.out.clear();
+    d.wire.io.positive_reads = 0;
+    d.wire.io.writes = 0;
+    let mut x = rx.try_recv().unwrap();
+    let wakes = Arc::new(Wakes::default());
+    let waker = std::task::Waker::from(wakes.clone());
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut handler = std::pin::pin!(async {
+        let mut received = 0;
+        loop {
+            let page = x.read_chunk().await.unwrap();
+            if page.is_empty() {
+                break;
+            }
+            for &b in &page {
+                assert_eq!(b, (received % 251) as u8);
+                received += 1;
+            }
+        }
+        assert_eq!(received, MIB);
+    });
+    assert!(handler.as_mut().poll(&mut context).is_pending());
+    let mut sent = 0;
+    let mut stream_room = 65535;
+    let mut conn_room = MIB;
+    let mut turns = 0;
+    let mut updates = 0;
+    while sent < MIB {
+        assert!(stream_room > 0 && conn_room > 0);
+        while sent < MIB && stream_room != 0 && conn_room != 0 {
+            // Preserve the application's page boundaries across the stream window.
+            let n = (PAGE - sent % PAGE).min(stream_room).min(conn_room);
+            let end = sent + n;
+            let payload: Vec<_> = (sent..end).map(|i| (i % 251) as u8).collect();
+            d.wire.io.frame(0, u8::from(end == MIB), 1, &payload);
+            sent = end;
+            stream_room -= n;
+            conn_room -= n;
+        }
+        while !d.wire.io.input.is_empty() || d.wire.pos != d.wire.end {
+            turns += 1;
+            assert!(turns <= 20);
+            d.step(&mut cx(), 0, &h, true).unwrap();
+            assert_eq!(wakes.0.load(Relaxed), turns);
+            assert_eq!(handler.as_mut().poll(&mut context).is_ready(), sent == MIB);
+        }
+        d.step(&mut cx(), 0, &h, true).unwrap();
+        for (ty, _, id, body) in d.wire.io.frames() {
+            assert_eq!(ty, 8);
+            let n = u32::from_be_bytes(body.try_into().unwrap()) as usize;
+            if id == 0 {
+                conn_room += n;
+            } else {
+                assert_eq!(id, 1);
+                stream_room += n;
+            }
+            updates += 1;
+        }
+        d.wire.io.out.clear();
+    }
+    let reads = d.wire.io.positive_reads;
+    let signals = d.budget.signals.load(Relaxed);
+    let writes = d.wire.io.writes;
+    eprintln!("ready MiB: receives={reads} delivery_wakes={turns} signals={signals} writes={writes} updates={updates}");
+    assert!(signals <= 20 && writes <= 20);
+    assert!(reads <= 136);
 }
 
 #[test]

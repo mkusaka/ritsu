@@ -23,6 +23,7 @@ pub(super) struct Socket {
     pause_read: bool,
     read_over: bool,
     reads: usize,
+    positive_reads: usize,
     writes: usize,
     vectors: usize,
     fail_write: bool,
@@ -45,6 +46,7 @@ impl Default for Socket {
             pause_read: false,
             read_over: false,
             reads: 0,
+            positive_reads: 0,
             writes: 0,
             vectors: 0,
             fail_write: false,
@@ -103,6 +105,7 @@ impl PollRead for Socket {
         if n == 0 {
             return Poll::Pending;
         }
+        self.positive_reads += 1;
         for (d, b) in dst.iter_mut().zip(self.input.drain(..n)) {
             *d = b
         }

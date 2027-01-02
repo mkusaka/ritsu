@@ -168,10 +168,12 @@ windows** (H1 reuse uses a 32-minus-16 slope).
 
 ## Isolated HTTP/2 upload repair
 
-- [0615](decisions.md#decisions): ready-only batching saved 15.5% cleartext
-  upload CPU, but ten hosts still do not qualify the other-cell p99 guard.
-- [0616](decisions.md#decisions): the smaller live table reduces idle RSS,
-  but the clear duplex CPU/p99 guard does not pass.
+- [0615](decisions.md#decisions): batching saved 15.5% cleartext and 5.1%
+  TLS upload CPU. Retest unresolved p99 with [paired host intervals and exact
+  counts](http2-upload-2.md#follow-up-guard); an underpowered duplicate is not
+  evidence against the candidate.
+- [0616](decisions.md#decisions): reject the four-row start; it reduced idle
+  RSS but raised cleartext duplex CPU 4.8%. Test only a 16-row start.
 - [0617](decisions.md#decisions): quiet buffers do not lower idle RSS in the
   isolated comparison; immediate parked RSS still crosses 3%.
   [Pilot and host counts](http2-upload-2.md#ten-host-verdict).

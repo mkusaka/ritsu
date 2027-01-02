@@ -13,13 +13,15 @@ bundle for the allocation/RSS attribution, not as the candidate or duplicate.
 [Hosted pilot 53300177220](https://github.com/mkusaka/ritsu/actions/runs/53300177220)
 completed on five hosts per architecture. [Full Checks 53300176804](https://github.com/mkusaka/ritsu/actions/runs/53300176804)
 passed on the measured revision `63360bf3`; correctness does not qualify a
-performance change. No trial enters the next train: the three product changes
-are removed from the tip, and the pinned subjects remain reproducible.
+performance change. The three trials stayed out of that train. Batching is
+still a candidate: the upload CPU win is real, but the p99 guard lacked power.
+The four-row table and quiet buffers are rejected as built. Pinned subjects
+remain reproducible.
 
 | Change (adjacent control) | Upload outcome | Resident / table outcome | Disposition |
 | --- | --- | --- | --- |
-| Batching (`8f4d2197` vs base) | Local ready replay 17 wakes, 17 signals, 16 grant writes, 129 reads/MiB. Hosted CPU median −15.5% clear / −5.1% TLS; p99 −6.5% / −1.1%, not calibrated. | Idle RSS medians 0.0% clear / −0.6% TLS; incremental parked −0.1% / +0.1%. | Inconclusive beyond upload CPU: the other-cell p99 guard is unproved. Remove from tip. |
-| Table (`bf136c90` vs batch) | CPU +0.3% clear / −0.3% TLS; p99 −1.4% / −0.1%, descriptive. | Idle RSS −10.8% clear / −7.7% TLS; incremental parked −0.3% / −1.3%. 484/1,936/12,100 requested table bytes at 1/16/100 slots, vs 12,100 fixed; no old block remains live in the local site census. | Memory win, but not a performance pass: clear duplex CPU medians hit +4.8% and p99 is not calibrated. Remove from tip. |
+| Batching (`8f4d2197` vs base) | Local ready replay 17 wakes, 17 signals, 16 grant writes, 129 reads/MiB. Hosted CPU median −15.5% clear / −5.1% TLS; p99 −6.5% / −1.1%, not calibrated. | Idle RSS medians 0.0% clear / −0.6% TLS; incremental parked −0.1% / +0.1%. | Retest batching with a guard that can decide; this is not a p99 miss. |
+| Table (`bf136c90` vs batch) | CPU +0.3% clear / −0.3% TLS; p99 −1.4% / −0.1%, descriptive. | Idle RSS −10.8% clear / −7.7% TLS; incremental parked −0.3% / −1.3%. 484/1,936/12,100 requested table bytes at 1/16/100 slots, vs 12,100 fixed; no old block remains live in the local site census. | Reject the four-row start: clear duplex CPU reached +4.8%. |
 | Quiet receivers (`2caeaba6` vs table) | CPU +0.2% clear / +0.5% TLS; p99 −0.4% / −0.3%, descriptive. | Idle RSS +0.25% clear / +0.08% TLS; immediate incremental parked +2.4% / +0.9%, with a calibrated clear host at +3.01%. Quiet requested bytes are not the immediate RSS guard. | Drop: no measurable idle RSS win and the original parked-memory guard still does not pass. |
 
 Valid hosts below are x86-64/ARM64 (at least five of six valid pairs in the
@@ -60,6 +62,37 @@ including setup. Price how many separate credit publications and flushes
 cause driver and peer turns after matching reads. Keep the 1 MiB connection
 window and single-page progress; do not repeat eager grants or the dropped
 Arc changes.
+
+## Follow-up guard
+
+Use ten independent free GitHub-hosted runners, five per architecture, with
+stable 1.101.0. Keep the same checked replies, at least five of six valid
+pairs per host, 500 µs paced launch-lag cutoff and 80% busiest peer-thread
+cutoff. Burst100 remains in the dedicated gate. Compare batching to base and
+both additional interventions to batching; compare candidate upload timing
+to both Hyper runtimes. Duplicate the batch binary against itself on the
+same hosts, with separate executions and the same pairing and validity rules.
+
+For each cell and transport, take the median p99 ratio of its valid paired
+rounds on each host, then report the median over hosts and a two-sided exact
+95% sign-test interval for that median. Use sorted host ratios and the largest
+rank `k` with `2 × P(Binomial(n, 0.5) < k) ≤ 0.05`; the endpoints are ranks
+`k` and `n + 1 − k` (2 and 9 at 10 hosts, 6 and 15 at 20). Require ten valid
+hosts before judging. An upper endpoint strictly below 1.03 passes, a lower
+endpoint strictly above 1.03 misses, and all other outcomes are inconclusive.
+The duplicate must itself pass this rule for the cell. Add balanced hosts up
+to 20 total if inconclusive; do not substitute pooled requests or relax 3%.
+
+Use costgate's fixed-clock Callgrind instructions, executed RMWs and counted
+heap allocations and bytes in both recorded `h2-stream` cores and one added
+native duplex and mixed window each. Recorded cells allow no growth beyond
+the ledger tolerance against the matched base (and also compare each added
+intervention to batching); new windows use zero tolerance against the matched
+control until recorded. Keep each capture; unstable counts are inconclusive,
+not a license to raise the tolerance. The 3% CPU, idle and incremental parked
+RSS limits and the ready replay limits (20 wakes, 20 signals, 20 grant writes,
+136 positive reads per MiB) stay in force. Keep separate replay targets and
+require old and new fixture markers on the corresponding binaries.
 
 ## Fixed criteria
 
