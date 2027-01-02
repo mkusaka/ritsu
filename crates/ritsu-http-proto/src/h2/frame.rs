@@ -1,8 +1,12 @@
 //! Server-side HTTP/2 wire framing. One input event and one committed
 //! output batch at a time. No stream table, clocks, HPACK or transport.
-use super::frame_bytes::{advance, gather, magic, pending, size};
+use super::frame_bytes::size;
+#[cfg(not(ritsu_http_core_only))]
+use super::frame_bytes::{advance, gather, magic, pending};
 use super::settings::{self, Changes, Peer};
-#[cfg(kani)]
+#[cfg(feature = "alloc")]
+use alloc::{vec, vec::Vec};
+#[cfg(all(kani, feature = "alloc"))]
 #[path = "kani_frame.rs"]
 mod kani_frame;
 #[cfg(verus_only)]
@@ -178,6 +182,7 @@ impl Header {
     }
 }
 
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) struct Input {
     pub(super) magic: usize,
@@ -188,6 +193,7 @@ pub(super) struct Input {
     pub(super) skipped: usize,
 }
 
+#[cfg(not(ritsu_http_core_only))]
 impl Input {
     #[cfg_attr(verus_only, verus_spec(r =>
         requires self.buf.len() == 9,
@@ -292,7 +298,7 @@ impl Input {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod storage_tests {
     use super::*;
 
@@ -318,6 +324,7 @@ mod storage_tests {
 
 /// Wire order state for one server connection. Dropping it discards any
 /// incomplete input and output; never resume that connection with a new codec.
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_verify)]
 pub struct Codec {
     input: Input,
@@ -505,12 +512,14 @@ impl Codec {
 }
 }
 
+#[cfg(not(ritsu_http_core_only))]
 impl Default for Codec {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_verify)]
 impl Codec {
     /// Commit the server preface first: 100 concurrent streams and
@@ -521,6 +530,7 @@ impl Codec {
     }
 }
 
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_spec(c => ensures c.valid(), c.owed == 0, c.failed.is_none(),
     c.input.first, c.input.magic == 0, c.input.block.is_none(), c.out_block.is_none(),
     c.local_limit == 16384, c.sending == Some(16384usize),
@@ -551,6 +561,7 @@ fn initial_codec() -> Codec {
     }
 }
 
+#[cfg(not(ritsu_http_core_only))]
 impl Codec {
     /// Current outgoing constraints.
     #[cfg_attr(verus_only, verus_spec(r => ensures r == self.outgoing_limits()))]
@@ -963,7 +974,7 @@ fn decode<'a>(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod wire_tests {
     use super::*;
 

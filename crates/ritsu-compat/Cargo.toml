@@ -14,6 +14,9 @@ keywords = ["async", "io", "ritsu", "compatibility"]
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_candidate_soak)", 'cfg(feature, values("scripted-peer"))'] }
 
+[lints.clippy]
+implicit_clone = "warn"
+
 [features]
 futures-io = ["dep:futures-io", "dep:ritsu"]
 tokio-io = ["dep:tokio", "dep:rustix", "dep:ritsu"]
@@ -33,6 +36,8 @@ rustix = { version = "1", features = ["net"], optional = true }
 
 [dev-dependencies]
 bytes = "1"
+# The native driver test also compiles the HTTP/2 pipeline tests.
+scopebudget = { path = "../scopebudget" }
 futures-util = { version = "0.3", default-features = false, features = ["io"] }
 # Only the HPACK differential test needs direct access to hyper's frame codec.
 h2 = { version = "0.4", features = ["unstable"] }

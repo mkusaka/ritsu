@@ -1,6 +1,8 @@
 //! The part of a line that needs no decision, copied in bulk. The contract is
 //! checked with proofs/framing.rs, which shows that the line scanner would do the
 //! same byte by byte.
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -72,6 +74,7 @@ pub(super) fn copy_plain(bytes: &mut Vec<u8>, input: &[u8], limit: usize) -> usi
 #[cfg(test)]
 mod tests {
     use super::copy_plain;
+    use alloc::vec;
 
     #[test]
     fn copy_plain_returns_the_entire_available_prefix() {

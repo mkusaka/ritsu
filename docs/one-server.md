@@ -23,7 +23,7 @@ WebSocket upgrades. HTTP/2 extended CONNECT is not part of this trial.
 - No new production dependency or unsafe code, no widening existing wire limits,
   and no default change to the stable HTTP/1.1 server. Do not infer a performance
   win or an adoption verdict from these functional runs. Production migration
-  still requires the [predefined HTTP/2 gate](http2-design.md#is-it-worth-maintaining).
+  still requires the [stable-server adoption gate](http2-gate.md).
 
 The alternative is to return a streaming response from the handler, as hyper
 and axum do. That is convenient for a static reply but adds a second producer

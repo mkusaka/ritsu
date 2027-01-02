@@ -1,0 +1,14 @@
+diff --git a/crates/ritsu-http/src/server.rs b/crates/ritsu-http/src/server.rs
+--- a/crates/ritsu-http/src/server.rs
++++ b/crates/ritsu-http/src/server.rs
+@@ -10,3 +10,3 @@
+     },
+-    transport::{attempt, guarded, Stopwatch, Transport},
++    transport::{attempt, guarded_inline, Stopwatch, Transport},
+     upgrade::Upgraded,
+@@ -1091,4 +1091,4 @@
+             let failure = steps::failure(
+-                guarded(|| async {
++                guarded_inline(|| async {
+                     // Refused only once the listener has cut this connection off.
+                     let Some(_registered) = Registered::enter(exchange.peer) else {

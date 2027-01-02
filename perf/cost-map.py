@@ -8,13 +8,16 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = Path("perf/connmem/Cargo.toml")
-HARNESS = (MANIFEST, MANIFEST.with_name("Cargo.lock"), MANIFEST.parent / "src/bin/cost_work.rs")
+HARNESS = (MANIFEST, MANIFEST.with_name("Cargo.lock"), MANIFEST.parent / "src/bin/cost_work.rs",
+           *(path.relative_to(ROOT) for path in sorted((ROOT / "crates/scopebudget/src").glob("*.rs"))),
+           Path("crates/scopebudget/Cargo.toml"), Path("perf/lse-probe.rs"))
 CORES = ("ritsu", "proto-lazy", "tokio")
 OPS = ("spawn", "wake", "channel", "timer", "echo", "h1", "ws", "h2")
 SYSCALLS = re.compile(r"^(?:__libc_|__)?(?:futex\w*|epoll_\w+|eventfd2?|readv?|writev?|close|accept4?|recv\w*|send\w*|mmap64?|munmap|mprotect|madvise|[gs]etsockopt|socket|connect|bind|listen|shutdown|fcntl64?|ioctl|clock_\w+|nanosleep|sched_\w+|getrandom|syscall|pipe2?|poll|ppoll|clone3?)$")
@@ -241,6 +244,7 @@ def callgrind(lines, code, *, lock_calls=None, ordered_access=None):
                     if ordered_access is not None and inst.op.startswith(("ldar", "ldapr", "ldaxr", "ldaxp", "stlr")):
                         ordered_access[label] += cost
     summary = summary or totals
+    summary = summary or totals
     if not summary or abs(summary - self_cost.total()) > max(100, summary * .001):
         raise ValueError(f"incomplete Callgrind data: {self_cost.total()} self Ir, summary {summary}")
     if code and not any(isinstance(key, int) and value for key, value in self_cost.items()):
@@ -269,14 +273,27 @@ def toolchain():
     return os.environ.get("COST_TOOLCHAIN", "stable")
 
 
-def build(root, out, counted=False, *, feature=None, gate=False):
-    env = os.environ | {"CARGO_INCREMENTAL": "0", "RUSTFLAGS": "-C force-unwind-tables=yes",
-                        "CARGO_PROFILE_RELEASE_DEBUG": "0"}
+def build_command(root, out, counted=False, gate=False, toolchain=None):
+    env = {"CARGO_INCREMENTAL": "0", "RUSTFLAGS": "-C force-unwind-tables=yes",
+           "CARGO_PROFILE_RELEASE_DEBUG": "0"}
     # Non-PIE applies only to the executable, not to proc macros (shared libraries).
-    run("cargo", "+" + toolchain(), "rustc", "--locked", "--release", "--manifest-path", root / MANIFEST,
-        "--target-dir", out, "--no-default-features", "--features", (feature or ("cost-counts" if counted else "cost-map")) + (",cost-gate" if gate else ""),
-        "--bin", "cost-work", "--", "-C", "relocation-model=static", "-C", "link-arg=-no-pie",
-        env=env, stdout=2)
+    args = ["cargo", "+" + (toolchain or os.environ.get("COST_TOOLCHAIN", "stable")), "rustc",
+            "--locked", "--release", "--manifest-path", str(root / MANIFEST),
+            "--no-default-features", "--features", ("cost-counts" if counted else "cost-map") + (",cost-gate" if gate else ""),
+            "--bin", "cost-work"]
+    if out is not None:
+        args += ["--target-dir", str(out)]
+    args += ["--", "-C", "relocation-model=static", "-C", "link-arg=-no-pie"]
+    if gate:
+        args += ["--cfg", "costgate_clock", "-C", "link-arg=-Wl,--wrap=clock_gettime"]
+    return args, env
+
+
+def build(root, out, counted=False, gate=False, *, feature=None):
+    args, env = build_command(root, out, counted, gate, toolchain())
+    if feature is not None:
+        args[args.index("--features") + 1] = feature + (",cost-gate" if gate else "")
+    run(*args, env=os.environ | env, stdout=2)
     return out / "release/cost-work"
 
 
@@ -400,7 +417,7 @@ def comparison(old, new, top):
             print(*key, name, *(f"{x:+.2f}" for x in delta), sep="\t")
 
 
-def archived(ref, source, *, legacy=True):
+def archived(ref, source, *, legacy=True, extra=()):
     # Archive, not checkout: this never changes refs, the index or another worktree.
     sha = run("git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}", stdout=subprocess.PIPE).stdout.strip()
     source.mkdir()
@@ -412,7 +429,7 @@ def archived(ref, source, *, legacy=True):
         raise RuntimeError(f"cannot archive {sha}")
     if not legacy:
         return sha
-    for path in HARNESS:
+    for path in (*HARNESS, *extra):
         target = source / path
         if not target.resolve().is_relative_to(source.resolve()):
             raise ValueError(f"harness path escapes the archive: {path}")
@@ -448,6 +465,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cost-map-") as tmp:
         work = Path(tmp)
         results = []
+        states = []
+        lse = runpy.run_path(str(ROOT / 'perf/lse-receipt.py')) if platform.machine() == 'aarch64' else None
+        if lse is not None and args.compare and not args.wake_counts:
+            os.environ['COST_TOOLCHAIN'] = lse['COMPARE_RUST']
         for i, ref in enumerate(args.compare or [None]):
             source = work / "source" if ref else ROOT
             sha = archived(ref, source) if ref else run("git", "-C", ROOT, "rev-parse", "HEAD", stdout=subprocess.PIPE).stdout.strip() + "+worktree"
@@ -462,11 +483,22 @@ def main():
                             env=os.environ | {"COST_PATROL_MS": str(args.patrol_ms)})
             else:
                 binary = build(source, work / f"target-{i}")
+                if lse is not None:
+                    state = lse['receipt'](binary)
+                    print(f'# outlined-atomic LSE: {state}', flush=True)
+                    states.append(state)
+                    if args.compare:
+                        lse['require_match'](states)
                 # Keep the uninstrumented executable while reusing the dependency artifacts.
                 saved = work / "cost-work"
                 shutil.copyfile(binary, saved)
                 saved.chmod(0o755)
                 counted = build(source, work / f"target-{i}", counted=True)
+                if lse is not None and args.compare:
+                    counted_state = lse['receipt'](counted)
+                    print(f'# allocation-counting LSE: {counted_state}', flush=True)
+                    states.append(counted_state)
+                    lse['require_match'](states)
                 results.append(cost_map(saved, counted, work, args))
             shutil.rmtree(work / f"target-{i}")
             if ref:

@@ -4,6 +4,7 @@
 //! queue adds an order that the word of the task has to provide itself. The cells of
 //! the task and `data` are those of Loom, which reports unordered accesses.
 #![cfg(not(miri))]
+#![deny(clippy::undocumented_unsafe_blocks)]
 use loom::{
     cell::UnsafeCell,
     sync::atomic::{
@@ -53,14 +54,20 @@ struct Job {
 struct Output(Arc<Shared>, UnsafeCell<u32>);
 impl Drop for Output {
     fn drop(&mut self) {
-        self.1.with(|own| assert_eq!(unsafe { *own }, 5));
+        self.1.with(|own| {
+            // SAFETY: the exclusive drop borrow owns the initialized output cell.
+            assert_eq!(unsafe { *own }, 5);
+        });
         self.0.outputs.fetch_add(1, Relaxed);
     }
 }
 impl Future for Job {
     type Output = Output;
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Output> {
-        self.own.with_mut(|own| unsafe { *own += 1 });
+        self.own.with_mut(|own| {
+            // SAFETY: the task's execution right grants exclusive access for this poll.
+            unsafe { *own += 1 }
+        });
         // Only the first poll, which is before all threads.
         self.waker
             .lock()
@@ -69,15 +76,19 @@ impl Future for Job {
         if !self.shared.ready.load(Acquire) {
             return Poll::Pending;
         }
-        self.shared
-            .data
-            .with(|data| assert_eq!(unsafe { *data }, 7));
+        self.shared.data.with(|data| {
+            // SAFETY: acquire of ready observes the sole publisher's completed write.
+            assert_eq!(unsafe { *data }, 7);
+        });
         Poll::Ready(Output(self.shared.clone(), UnsafeCell::new(5)))
     }
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        self.own.with_mut(|own| unsafe { *own += 1 });
+        self.own.with_mut(|own| {
+            // SAFETY: the exclusive drop borrow owns the initialized job cell.
+            unsafe { *own += 1 }
+        });
         self.shared.drops.fetch_add(1, Relaxed);
     }
 }
@@ -119,7 +130,10 @@ fn waiting() -> Setup {
 
 impl Shared {
     fn publish(&self, waker: Waker) {
-        self.data.with_mut(|data| unsafe { *data = 7 });
+        self.data.with_mut(|data| {
+            // SAFETY: this is the only publisher, and readers require its release below.
+            unsafe { *data = 7 }
+        });
         self.ready.store(true, Release);
         waker.wake();
     }

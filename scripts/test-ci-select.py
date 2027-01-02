@@ -200,6 +200,8 @@ class Table(unittest.TestCase):
         self.check({"liveness"}, edit=["scripts/temporal.sh"], add=["scripts/brand-new.py"],
                    texts={"scripts/temporal.sh": "python3 scripts/brand-new.py"})
         self.check({"stable"}, edit=["scripts/tcb.py"])
+        # The artifact corpus always runs in quick, not in a cached workspace build.
+        self.check(NONE, edit=["scripts/test-ir-debug.py"])
         self.check(WEAK, edit=["scripts/weak-parallel.sh"])
         self.check(WEAK | {"models", "genmc"}, edit=["scripts/memory.sh"])
         self.check({"fuzz"}, edit=["scripts/fuzz.sh"])

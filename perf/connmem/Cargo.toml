@@ -7,8 +7,10 @@ edition = "2021"
 publish = false
 
 [dependencies]
+scopebudget = { path = "../../crates/scopebudget" }
 bytes = "1"
 http-body-util = "0.1"
+libc = { version = "0.2", optional = true }
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rcgen = { version = "0.14", default-features = false, optional = true }
@@ -30,7 +32,11 @@ census = ["rcgen/aws_lc_rs", "ritsu-tls/default", "dep:tokio-rustls"]
 cost-map = ["dep:ritsu-compat", "dep:ritsu-http-proto", "ritsu-core-proto/lazy-role", "tokio/sync"]
 echo-cost = ["cost-map", "ritsu-core-proto/own-event-queues"]
 cost-counts = ["cost-map", "ritsu-core-proto/counters"]
-cost-gate = ["cost-map", "rcgen/ring", "rcgen/pem", "ritsu-tls/ring", "dep:ritsu-http-proto", "ritsu-core-proto/test-clock"]
+cost-sites = ["cost-map", "rcgen/ring", "rcgen/pem", "ritsu-tls/ring"]
+cost-gate = ["cost-map", "dep:libc", "rcgen/ring", "rcgen/pem", "ritsu-tls/ring", "ritsu-core-proto/test-clock"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(costgate_clock)"] }
 
 [[bin]]
 name = "connmem"

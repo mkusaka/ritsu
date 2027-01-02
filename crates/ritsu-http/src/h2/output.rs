@@ -1,5 +1,6 @@
 //! One irrevocable selection, transport attempt or flush. The codec owns
 //! the prefix; two DATA frames can follow it without copying their bodies.
+#![deny(clippy::cast_possible_truncation, clippy::unwrap_used)]
 pub(super) use super::Codec as Batch;
 #[cfg(verus_only)]
 pub(super) use crate::wire_header as header;
@@ -94,6 +95,10 @@ pub(super) trait Transport: Sized {
         *final(selected) == *old(selected) + 9 + data.len(),
         *final(selected) - prefix(*final(c)).len() == *old(selected) - prefix(*old(c)).len(),
 ))]
+#[expect(
+    clippy::expect_used,
+    reason = "send's verified entry and shape preconditions certify the reserved frame and batch"
+)]
 pub(super) fn send(c: &mut Batch, selected: &mut u64, ty: u8, flags: u8, id: u32, data: &[u8]) {
     if c.pending().is_empty() {
         c.send(ty, flags, id, data).expect("reserved output");
@@ -128,6 +133,10 @@ pub(super) fn data<P: Payload>(
     len: usize,
 ) {
     let flags = if end { 1 } else { 0 };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "data proves the emitted header equals wire_header byte for byte"
+    )]
     let head = [
         (len >> 16) as u8,
         (len >> 8) as u8,
@@ -230,6 +239,10 @@ fn advance<P>(part: &mut Option<Part<P>>, n: usize) -> Option<Part<P>> {
     if n == 0 {
         return None;
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "advance's verified tail bound rules out None when n > 0"
+    )]
     let a = part.as_mut().expect("over-reported write");
     let h = n.min(9 - a.sent);
     a.sent += h;
