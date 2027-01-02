@@ -5742,3 +5742,9 @@ The [second attempt](https://github.com/mkusaka/ritsu/actions/runs/53297089922)
 matched four controls and saw the default 1.101.0 add helper take `off`,
 but GDB lost the CAS probe name from inside that Rust helper. Resolve all
 three executable probe addresses at main, before entering any helper.
+[Run 53298271471](https://github.com/mkusaka/ritsu/actions/runs/53298271471)
+then passed all five controls on Neoverse N2: 1.100 default `on`, 1.101
+default `off`, 1.101 static CRT and mold `on`, and `+lse` `inline-lse`.
+Each had three native timing samples. The ARM64 cost ledger still needs
+fresh receipts from its plain and allocation-counting executables; these
+controls are not replacement timing qualifications.
