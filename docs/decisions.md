@@ -526,6 +526,7 @@ row itself only when new evidence confirms or refines it.
 | 0492 | 2027-01-02 | Reject demo refill rates above one token per nanosecond | adopted | A rate of 1,000,000,001 per second rounded its period to zero and could panic on bucket construction, while zero still disables limiting. | [CLI regression](../crates/ritsu-demo/src/config.rs), [demo](demo.md#behavior) |
 | 0493 | 2027-01-02 | Refuse HTTP/1.1 response finish after cancelled output | adopted | A fixed write owed four bytes, sent two and was dropped after debiting all four, so a zero balance cannot certify completion. | [Cancellation cut](http-server-proof.md#dropping-a-suspended-connection) |
 | 0494 | 2027-01-02 | Check heap budgets with a test-only scoped allocator | open | A named window needs to distinguish an unrelated test thread from an explicitly measured worker and account for the block even if another thread frees it. | [Memory assertions trial](memory-assertions.md) |
+| 0495 | 2027-01-02 | Check recorded heap sites and sample worker poll watermarks | open | The warmed HTTP/1.1 and spawn fixtures distinguish five request sites and five macOS spawn sites, but the 37,056-byte optimized stack observation does not bound worker requirements. | [Heap sites](memory-assertions.md#heap-sites-on-hot-paths), [stack evidence](memory-assertions.md#stack-evidence-not-a-proof-of-an-upper-bound) |
 
 ## Core experiment decisions by branch
 

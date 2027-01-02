@@ -1212,6 +1212,7 @@ dependencies = [
 name = "ritsu-tls"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rcgen",
  "ritsu",
  "ritsu-http",

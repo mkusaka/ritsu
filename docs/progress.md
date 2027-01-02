@@ -5651,3 +5651,17 @@ check. The readiness and task-cost controls pass on stable macOS ARM64; a
 lazy test barrier was found and moved out of the measured window. These are
 executed paths, not proof of the absence of other allocations. The next cuts
 are optimized protocol poll stacks and the allocation-site inventory.
+
+## 2027-01-02 — Record warmed heap sites and native poll watermarks
+
+The [memory diagnostics](memory-assertions.md#heap-sites-on-hot-paths) found
+five HTTP/1.1 sites and five worker-spawn sites on macOS ARM64, including two
+lazy pthread mutexes. Optimized HTTP/1.1, HTTP/2 handler, TLS and WebSocket
+polls wrote no deeper than 37,056 bytes from the worker stack top in this
+fixture; debug TLS reached 158,688. These are observations, not stack bounds.
+Debug and release fixtures passed (0), as did six strict-provenance Miri heap
+controls (0). The first normalized spawn inventory missed the name of the
+signal mutex (101); its allocation stack identified the transition that
+initialized it. The original retained-size limits are unchanged. The next
+question is whether the recorded sites and controls transfer to both Linux
+runner architectures.
