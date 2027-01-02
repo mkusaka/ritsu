@@ -27,6 +27,7 @@ signatures, so an incompatible rustls upgrade is a breaking change for
 Use this process for architecture changes and performance work. For a small
 fix, reproduce the problem, add a regression test, make the change and run
 the relevant checks. Keep the evidence proportional to the decision.
+A repaired defect or performance finding [names its guard](docs/finding-guards.md), or says why none fits.
 Update the [performance guide](docs/performance-guide.md) with each performance trial result in the same commit as its decision row.
 
 A commit that removes tests or assertions, weakens what one expects, or touches

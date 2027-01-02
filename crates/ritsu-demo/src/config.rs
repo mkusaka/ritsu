@@ -32,7 +32,7 @@ Command run for each stored paste
 
 Clients
   --rate N                 Requests per second and client address, default 100.
-                           0 disables the limit
+                           0 disables the limit; maximum 1,000,000,000.
   --burst N                Default 200
 
 Runtime
@@ -204,6 +204,9 @@ impl Config {
     }
 
     fn check(&self) -> Result<(), String> {
+        if self.rate.is_some_and(|rate| rate.get() > 1_000_000_000) {
+            return Err("--rate cannot exceed 1,000,000,000 requests per second".into());
+        }
         if self.http.is_none() && self.https.is_none() {
             return Err("no listener is configured".into());
         }
@@ -255,6 +258,13 @@ mod tests {
         let config = parse("").unwrap().unwrap();
         assert!(config.http.unwrap().ip().is_loopback());
         assert!(config.https.is_none() && config.hook.is_none());
+    }
+
+    #[test]
+    fn rate_needs_a_representable_refill_period() {
+        assert!(parse("--rate 0").unwrap().unwrap().rate.is_none());
+        assert!(parse("--rate 1000000000").is_ok());
+        assert!(parse("--rate 1000000001").is_err());
     }
 
     #[test]

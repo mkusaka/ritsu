@@ -229,7 +229,8 @@ One shows a weakness that is not repaired yet: a cancelled call of `RwLock` drop
 [concurrent-types.txt](../concurrent-types.txt) names every public type that uses locks or
 atomics, or lies in a channel or sync module. Each has a derived check, or a date and a
 reason why not. [concurrent-types.py](../../scripts/concurrent-types.py) compares the list with
-the sources in the stable suite and before each push. A new type without an entry fails,
+the sources in the stable suite. It was also part of the former local push gate;
+[full Checks on CI](../ci.md#before-pushing-and-landing) now gates landing. A new type without an entry fails,
 and so does an entry whose check or type is gone.
 
 It reads the sources and not the compiled interface. It sees structs, not type aliases or

@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -526,37 +527,52 @@ class Coverage(unittest.TestCase):
         self.assertIn('if: always()', job)
         self.assertIn('path: results', job)
 
-    def test_checks_counts_uses_short_runner_except_in_audit(self):
+    def test_checks_counts_uses_short_runner_except_in_audit_hosted_and_forks(self):
         workflows = select["ROOT"] / ".github/workflows"
         suites = (workflows / "suites.yml").read_text()
-        self.assertIn("runs-on: ${{ inputs.audit && 'ubuntu-24.04' || matrix.suites == 'counts' "
-                      "&& (vars.SHORT_RUNNER || 'ubuntu-24.04') ||", suites)
+        self.assertIn("runs-on: ${{ (inputs.hosted || inputs.audit || github.event.pull_request.head.repo.fork) && 'ubuntu-24.04' "
+                      "|| matrix.suites == 'counts' && (vars.SHORT_RUNNER || 'ubuntu-24.04') ||", suites)
+        for name in ('ci', 'suites', 'workflow-lint'):
+            text = (workflows / f'{name}.yml').read_text()
+            for line in re.findall(r'(?m)^    runs-on:.*vars\..*$', text):
+                if 'matrix.prover' not in line:  # Only a schedule or manual dispatch can start it.
+                    self.assertIn('github.event.pull_request.head.repo.fork', line, name)
+                if name != 'workflow-lint':
+                    self.assertIn('inputs.audit', line, name)
+                    self.assertIn('inputs.hosted', line, name)
         prototype = (workflows / "prototype.yml").read_text()
-        self.assertRegex(prototype, r"(?m)^  counts:\n    if: inputs.checks\n    runs-on: ubuntu-24.04$")
+        self.assertRegex(prototype, r"(?m)^  counts:\n    # Includes timings[^\n]*\n    if: inputs.checks && inputs.arm_mode != 'pilot'\n    runs-on: ubuntu-24.04$")
         self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring", "kani"})
 
     def test_paid_runners(self):
         """Only multicore.yml names the largest runners, only a person can start it, and it cannot run for long.
 
-        ARM measurements use ARM_RUNNER unless the prototype explicitly requests GitHub-hosted ARM."""
+        Qualifying ARM timings use GitHub-hosted runners; only manual pilots use paid ARM timing."""
         root = select["ROOT"]
-        paid = [p.name for p in (root / ".github").rglob("*") if p.is_file() and "ubicloud" in p.read_text(errors="replace").lower()]
+        paid = [p.name for p in (root / ".github").rglob("*") if p.is_file() and "ubicloud-standard-30" in p.read_text(errors="replace").lower()]
         self.assertEqual(paid, ["multicore.yml"])
+        for name in ('baseline', 'dissect', 'http1-cost', 'http2-cost', 'multicore', 'prototype', 'websocket-cost'):
+            workflow = (root / f'.github/workflows/{name}.yml').read_text()
+            self.assertIn('options: [qualifying, pilot]\n        default: qualifying', workflow)
+            self.assertIn('perf/arm-host.py', workflow)
+            if name not in ('dissect', 'multicore'):
+                self.assertRegex(workflow, r'perf/arm-host\.py review[^\n]+--pilot')
         for name in ("prototype", "dissect"):
             workflow = (root / f".github/workflows/{name}.yml").read_text()
-            free = name == "prototype"
-            extra_choice = ", github-arm64" if free else ""
+            extra_choice = ", github-arm64" if name == 'prototype' else ""
             self.assertIn(f"type: choice\n        options: [ubuntu-24.04, ubuntu-24.04-arm{extra_choice}]", workflow)
-            # API dispatch must not pass a label through even if it bypasses the menu.
-            force_free = "inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || " if free else ""
-            expected = ["${{ " + force_free +
-                        "inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}"]
             if name == 'prototype':
-                expected.append("${{ " + force_free +
-                                "inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}")
-                protocols = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
-                self.assertIn('timeout-minutes: 55', protocols)
-            self.assertEqual(re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow), expected)
+                timed = workflow.split('\n  measure:\n')[1].split('\n  protocols:')[0]
+                self.assertIn("(inputs.runner == 'github-arm64' || inputs.runner == 'ubuntu-24.04-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04'", timed)
+                untimed = "inputs.protocol_work == 'smoke'"
+            else:
+                untimed = "inputs.group == 'instructions'"
+            # Dispatch input is compared to fixed names, never used as a runner label.
+            for line in re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow):
+                self.assertNotRegex(line, r"(?:\|\||&&|\$\{\{)\s*inputs\.runner\s*(?:\|\||&&|\}\})")
+                if 'vars.ARM_RUNNER' in line:
+                    self.assertIn(f"{untimed} && vars.ARM_RUNNER", line)
+                    self.assertIn(f"{untimed} && vars.SHORT_RUNNER", line)
         text = (root / ".github/workflows/multicore.yml").read_text()
         code = re.sub(r"(?m)^\s*#.*\n|\s#.*$", "", text)
         top = dict(re.findall(r"(?m)^(\w+):(.*(?:\n .*)*)", code))
@@ -568,6 +584,21 @@ class Coverage(unittest.TestCase):
         limits = re.findall(r"(?m)^    timeout-minutes: (.*)$", code)
         self.assertEqual(len(limits), code.count("runs-on:"))
         self.assertTrue(all(limit.isdigit() and int(limit) <= 60 for limit in limits), limits)
+
+    def test_paid_sample_cannot_qualify(self):
+        review = runpy.run_path(str(select['ROOT'] / 'perf/arm-host.py'))['report']
+        with tempfile.TemporaryDirectory() as directory, mock.patch('sys.stdout', new=io.StringIO()):
+            folder = Path(directory)
+            (folder / 'samples.csv').touch()
+            with self.assertRaises(FileNotFoundError):
+                review(folder, ['samples.csv'], False)
+            record = folder / 'runner.json'
+            record.write_text(json.dumps(dict(arch='aarch64', environment='self-hosted', seconds=20)))
+            with self.assertRaisesRegex(SystemExit, 'cannot qualify'):
+                review(folder, ['samples.csv'], False)
+            review(folder, ['samples.csv'], True)
+            record.write_text(json.dumps(dict(arch='aarch64', environment='github-hosted', seconds=20)))
+            review(folder, ['samples.csv'], False)
 
 
 if __name__ == "__main__":

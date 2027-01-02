@@ -529,6 +529,27 @@ fn main() {
     let rt = Runtime::new(core);
     let setup_peers = |op, size| (0..size).map(|_| setup(&rt, op)).collect::<Vec<_>>();
     match op.as_str() {
+        "host" => {
+            const HOSTS: [(&[u8], bool); 6] = [
+                (b"localhost", true),
+                (b"example.test:443", true),
+                (b"[::1]:1", true),
+                (b"example.test:", true),
+                (b"example.test:4:3", false),
+                (b"[::1]suffix", false),
+            ];
+            #[cfg(feature = "cost-counts")]
+            let before = counts::snapshot();
+            for i in 0..n {
+                let (host, valid) = HOSTS[i % HOSTS.len()];
+                assert_eq!(
+                    ritsu_http_proto::valid_host(std::hint::black_box(host)),
+                    valid
+                );
+            }
+            #[cfg(feature = "cost-counts")]
+            counts::print(before);
+        }
         "spawn" | "wake" | "channel" | "timer" => {
             #[cfg(feature = "cost-counts")]
             let before = counts::snapshot();

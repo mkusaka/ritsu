@@ -11,6 +11,17 @@ on:
         description: Qualify deterministic costs on four free runners per architecture
         type: boolean
         default: false
+      msrv_trials:
+        description: Space-separated independent trial commits; with base, run only the Rust version screen
+        type: string
+      msrv_spawn:
+        description: Attribute spawn/join across Rust 1.95 to 1.101 on both cores
+        type: boolean
+        default: false
+      msrv_lse:
+        description: Diagnostic restoring runtime LSE selection without requiring a newer CPU
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -24,19 +35,48 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: |
+      - if: inputs.msrv_trials == '' && !inputs.msrv_spawn && !inputs.msrv_lse
+        run: |
           sudo apt-get update -q
           sudo apt-get install -qy valgrind strace binutils
           rustup toolchain install "$COST_TOOLCHAIN" --profile minimal
           python3 perf/test_cost_map.py -v
+      - name: Compare compiler versions and source trials
+        if: inputs.msrv_trials != '' || inputs.msrv_spawn || inputs.msrv_lse
+        env:
+          BASE: ${{ inputs.base }}
+          TRIALS: ${{ inputs.msrv_trials }}
+          MSRV_SPAWN: ${{ (inputs.msrv_spawn || inputs.msrv_lse) && '1' || '0' }}
+          MSRV_LSE: ${{ inputs.msrv_lse && '1' || '0' }}
+        run: |
+          set -o pipefail
+          sudo apt-get update -q
+          sudo apt-get install -qy valgrind binutils
+          versions=(1.95.0 "$COST_TOOLCHAIN")
+          if [[ $MSRV_LSE == 1 ]]; then
+            versions+=(1.100.0)
+          elif [[ $MSRV_SPAWN == 1 ]]; then
+            versions+=(1.96.0 1.97.0 1.98.0 1.99.0 1.100.0)
+          fi
+          rustup toolchain install "${versions[@]}" --profile minimal
+          { git rev-parse HEAD; valgrind --version; lscpu; } | tee host.txt
+          read -ra trials <<< "$TRIALS"
+          for trial in "$BASE" "${trials[@]}"; do
+            if [[ ! $trial =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+              echo 'Use commit IDs with 40 or 64 hexadecimal digits.' >&2
+              exit 2
+            fi
+          done
+          bash perf/msrv-counts.sh "$BASE" "${trials[@]}" | tee msrv.tsv
       - name: Map all eight operations per core
+        if: inputs.msrv_trials == '' && !inputs.msrv_spawn && !inputs.msrv_lse
         env:
           BASE: ${{ inputs.base }}
           N: ${{ inputs.n }}
@@ -48,6 +88,7 @@ jobs:
             python3 perf/cost-map.py --n "$N" --compare "$BASE" HEAD | tee comparison.tsv
           fi
       - name: Count activations, lookout trips and worker parks
+        if: inputs.msrv_trials == '' && !inputs.msrv_spawn && !inputs.msrv_lse
         run: |
           set -o pipefail
           python3 perf/cost-map.py --wake-counts --n 100 | tee wake-counts.txt
@@ -58,6 +99,9 @@ jobs:
           name: cost-map-${{ matrix.os }}
           path: |
             host.txt
+            msrv.tsv
+            msrv-functions.tsv
+            msrv-asm/
             cost-map.tsv
             comparison.tsv
             wake-counts.txt

@@ -143,6 +143,11 @@ seconds for cold build and capture). The four x86-64 qualification jobs took
 73–76 seconds each for cold build and one round; the longer qualification
 workflow repeats the round six times and is not the normal CI budget.
 
+The [external artifact follow-up](static-cost-checks.md) can report concrete
+machine-code witnesses without source annotations. It did not qualify as a
+replacement for these gates: indirect edges and absent stack metadata remain
+unknown, and counting code sites is not counting executed work.
+
 ## The trial
 
 Of 2026-12-29 in a throwaway copy, on an arm64 Mac.

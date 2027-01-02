@@ -1,0 +1,66 @@
+name: Build paired screen binaries
+on:
+  workflow_call:
+    inputs:
+      benchmark:
+        type: string
+        required: true
+      candidate:
+        type: string
+        required: true
+      present:
+        type: string
+        required: true
+      hosts:
+        type: number
+        required: true
+      pilot:
+        type: boolean
+        default: false
+      rust:
+        type: string
+        required: true
+    outputs:
+      hosts:
+        value: ${{ jobs.build.outputs.hosts }}
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.pilot && '["aarch64"]' || '["x86_64","aarch64"]') }}
+    runs-on: ${{ matrix.arch == 'aarch64' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ inputs.pilot && 60 || 210 }}
+    outputs:
+      hosts: ${{ steps.build.outputs.hosts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 perf/arm-host.py start .
+      - id: build
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          PRESENT: ${{ inputs.present }}
+          BENCHMARK: ${{ inputs.benchmark }}
+          HOSTS: ${{ inputs.hosts }}
+          SCREEN_RUST: ${{ inputs.rust }}
+          ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          rustup toolchain install "$SCREEN_RUST" --profile minimal
+          bash perf/screen-binaries.sh build "$BENCHMARK" "$HOSTS" "$ARCH"
+          echo "hosts=$(seq "$HOSTS" | jq -sc .)" >> "$GITHUB_OUTPUT"
+      - if: always()
+        run: python3 perf/arm-host.py finish .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries-${{ inputs.benchmark }}-${{ matrix.arch }}
+          path: screen-binaries.tar.xz
+          compression-level: 0
+          if-no-files-found: error
