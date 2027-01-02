@@ -410,7 +410,7 @@ fn half_queue_steal_keeps_abort_drop_and_panic_on_one_right() {
                 ready.send(()).unwrap();
                 wait_for_work.recv_timeout(LONG).unwrap();
                 let shared = shared.shared();
-                assert!(shared.steal(other, home));
+                assert!(shared.steal(other, home, &mut Vec::new()));
                 let sizes = (
                     shared.workers[home].lock().queue.movable(),
                     shared.workers[other].lock().queue.movable(),

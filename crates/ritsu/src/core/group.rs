@@ -101,6 +101,7 @@ impl<T: Send + 'static> JoinSet<T> {
     }
 }
 
+#[path = "group/ordered.rs"]
 mod ordered;
 
 trait Unregister {

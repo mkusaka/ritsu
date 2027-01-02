@@ -91,7 +91,9 @@ fn system_model_core() {
                 "Poll" => completed.push(queue.pop().unwrap()),
                 "Steal" => {
                     let mut thief = Queue::new(());
-                    thief.haul(1, queue.take_half(1)).by_itself();
+                    let mut taken = Vec::with_capacity(1);
+                    queue.take_into(queue.half(1), &mut taken);
+                    thief.keep(1, &mut taken).by_itself();
                     completed.push(thief.pop().unwrap());
                 }
                 "Ready" => {

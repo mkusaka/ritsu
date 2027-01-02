@@ -956,6 +956,12 @@ same placement into a job; stop at the budget or an unsupported topology
 and report the missing cell, do not substitute a free-run pass or raise a
 limit. No paid run is authorized here.
 
+The public rehearsal branch retains `a105ab10`'s public admission and
+moved-core adapters on top of this base. The public copy also uses immediate
+wake offers and the preallocated steal buffer. Its alarm path is still the
+public rehearsal's path, not an exact public port of the prototype alarm
+experiments. Repeat the public gates on the actual selected replacement.
+
 ## Attempt 2 execution checklist
 
 **Do not dispatch from this page until the owner selects a repaired hash.**
