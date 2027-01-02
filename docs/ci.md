@@ -581,10 +581,12 @@ secrets, and run targeted tests or the proof module changed. Do not wait for
 the local-check lock. `bash scripts/check.sh affected` remains an optional
 diagnostic; it is not required before a branch push or before landing.
 
-After pushing, dispatch full Checks on the branch with the normal runner
-policy. Only an exact candidate revision with green full Checks may land on
-main. If CI fails, read the failed job log and repair the cause before pushing
-again. A local result does not replace full Checks.
+A working branch does not need its own full dispatch when it goes into a
+[train](way-of-working.md#people-and-trains). The integrator dispatches full
+Checks on the combined integration branch with the normal runner policy.
+Only the exact green candidate may land on main. If CI fails, read the failed
+job log and repair the cause before pushing again. A local result does not
+replace full Checks.
 
 ```sh
 gh workflow run ci.yml --ref "$BRANCH" -f full=true

@@ -13,7 +13,10 @@ default; a pilot on it is not a result on released Ritsu.
    host CPU model, topology, affinity and quota. Choose the baseline, unit
    (e.g. server CPU per checked reply, client p99 or held-work p99), adoption
    limit and minimum valid pairs before dispatch. Check reply count, progress,
-   launch lag and client headroom. See the [replacement screen](task-core-swap-checks.md#stage-1-attempt-1-no-replacement)
+   launch lag and client headroom. Use several hosts even for the first screen:
+   [one host misled us twice](http2-cpu.md). If a replay's calibration error is
+   as large as the predicted miss, leave it open and improve the calibration.
+   See the [replacement screen](task-core-swap-checks.md#stage-1-attempt-1-no-replacement)
    for an example, not limits to import into another workload.
 2. **Run the same binary twice.** Give identical executables separate labels
    and process starts. Rotate arms, pair rounds within each host, then report
@@ -41,7 +44,7 @@ default; a pilot on it is not a result on released Ritsu.
    adoption limit. Record what changed, what did not and what remains unknown.
    Distinguish measured results on the implementation, controlled replicas,
    tests and proofs. A count can bound work without bounding time.
-   Follow the [contributor process](../CONTRIBUTING.md#how-we-make-design-decisions)
+   Follow the [contributor process](way-of-working.md#take-one-question-from-idea-to-main)
    and name the [guard](finding-guards.md) that can detect a recurrence, or
    say why none fits.
 
