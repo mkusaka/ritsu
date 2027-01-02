@@ -523,6 +523,7 @@ row itself only when new evidence confirms or refines it.
 | 0489 | 2027-01-02 | Keep small conveniences off the 1.0 critical path | adopted | The owner chose to build only small additive changes with a repository caller and keep the remaining proposals in one inventory. | [Candidates](feature-candidates.md) |
 | 0490 | 2027-01-02 | Construct an HTTP JSON response from encoded bytes | adopted | Two repository callers can replace a fallible fixed header and body chain with one constructor without choosing a serializer or copying a moved buffer. | [Test](../crates/ritsu-http/tests/server.rs), [candidates](feature-candidates.md#small-api-additions) |
 | 0491 | 2027-01-02 | Split a TCP WebSocket without passing a splitter | adopted | The relay and client can use the owned TCP halves directly while TLS and custom streams retain the same generic splitting path. | [Loopback test](../crates/ritsu-ws/tests/loopback.rs), [candidates](feature-candidates.md#small-api-additions) |
+| 0492 | 2027-01-02 | Reject demo refill rates above one token per nanosecond | adopted | A rate of 1,000,000,001 per second rounded its period to zero and could panic on bucket construction, while zero still disables limiting. | [CLI regression](../crates/ritsu-demo/src/config.rs), [demo](demo.md#behavior) |
 
 ## Core experiment decisions by branch
 
