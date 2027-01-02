@@ -249,7 +249,7 @@ HTTP/2 does not ask whether the wire is empty before starting another stream.
 Its connection driver must keep reading: DATA for another stream and connection
 control frames may legitimately be pending. Responses are matched to streams,
 and the driver and peer's GOAWAY govern whether a new stream can start. The
-native HTTP/2 deadline changes apply to the private server driver; the HTTP/2
+native HTTP/2 deadline changes apply to the experimental server driver; the HTTP/2
 clients used through `ritsu-compat` run their own drivers and do not use the
 HTTP/1.1 pool's idle probe.
 

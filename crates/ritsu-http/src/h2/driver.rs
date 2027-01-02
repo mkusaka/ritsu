@@ -166,11 +166,13 @@ pub(crate) struct Driver<S> {
     pub(super) wire: Wire<S>,
     streams: Streams,
     pace: (Pace, Pace),
+    header_timeout: u64,
     live: VecDeque<Stream>,
     pub tasks: JoinSet<Key>,
     goaway: Option<u32>,
     stopped: bool,
     age: routes::Age,
+    pub(crate) requests_left: Option<u64>,
     ponged: bool,
     alternate: bool,
     return_credit: bool,
@@ -187,11 +189,13 @@ impl<S: PollRead + PollWrite> Driver<S> {
             budget,
             streams,
             pace: (PACE, PACE),
+            header_timeout: 10_000,
             live: VecDeque::new(),
             tasks: spawner.join_set(),
             goaway: None,
             stopped: false,
             age: routes::Age::Young(u64::MAX),
+            requests_left: None,
             ponged: false,
             alternate: false,
             return_credit: false,
@@ -208,6 +212,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             rate: rate.map_or(0, |r| r.bytes_per_second),
         };
         self.wire.patience = ticks(config.idle_timeout);
+        self.header_timeout = ticks(config.header_timeout).min(10_000);
         self.pace = (
             pace(config.body_timeout, config.min_body_rate),
             pace(config.write_timeout, config.min_response_rate),
@@ -293,12 +298,21 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         request.as_ref(),
                         matches!(action, Action::Open(_, true)),
                     );
-                    let command = request.is_none().then(|| Command::fixed(b"\x08\x03501"));
+                    let admitted = request.is_some();
+                    let command = (!admitted).then(|| Command::fixed(b"\x08\x03501"));
                     routes::admit(
                         &mut self.live,
                         routes::open(key, mail, request, command, now + 300000),
                     );
                     self.wire.idle = None;
+                    if admitted {
+                        if let Some(left) = &mut self.requests_left {
+                            *left -= 1;
+                            if *left == 0 {
+                                self.stop();
+                            }
+                        }
+                    }
                 }
                 Action::Data(key, _, _) | Action::Trailers(key) => {
                     let i = routes::keyed(&self.live, key).unwrap();
@@ -640,6 +654,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
         H: Fn(Endpoint) -> F + Send + Sync + 'static,
         F: Future<Output = Result<(), ()>> + Send + 'static,
     {
+        if self.header_timeout < 10_000
+            && now >= self.streams.field_block_deadline(self.header_timeout)
+        {
+            return Err(Error::EnhanceYourCalm);
+        }
         while let Action::Reset(id, e) = self.streams.tick_with(now, self.pace.0, self.pace.1)? {
             self.reset(id, e);
         }
@@ -832,6 +851,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
                             .min(grace.unwrap_or(u64::MAX))
                             .min(routes::age_due(self.age, self.stopped));
                         let bound = if now < alarm { due.min(alarm) } else { due };
+                        let bound = if self.header_timeout < 10_000 {
+                            bound.min(self.streams.field_block_deadline(self.header_timeout))
+                        } else {
+                            bound
+                        };
                         let due = self.streams.deadline(self.pace.0, self.pace.1, bound);
                         if now >= alarm || due < alarm {
                             timer.set(Some(clock.until(due)));

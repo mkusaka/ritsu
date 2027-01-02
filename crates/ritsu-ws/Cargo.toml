@@ -16,6 +16,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(kani)"]
 [features]
 # WebSocket over connections of ritsu-http.
 http = ["dep:ritsu-http"]
+# WebSocket upgrades on the experimental dual-protocol HTTP server.
+unstable-h2 = ["http", "ritsu-http/unstable-h2"]
 # Only for tests with exact timing.
 test-clock = ["ritsu/test-clock"]
 

@@ -1,6 +1,6 @@
 # Ritsu 1.0: release evidence
 
-**Not ready.** The moving core missed [attempt 1](task-core-swap-checks.md#candidate-2-dispatch-record), and the native HTTP/2 server is private. HTTP/3 remains experimental. This is the release checklist. The [roadmap](plan.md#goal) defines scope and acceptance rules; the linked reports give the detailed tests and thresholds. Packaging steps are release preparation, not new performance or feature requirements.
+**Not ready.** The moving core missed [attempt 1](task-core-swap-checks.md#candidate-2-dispatch-record), and the [native HTTP/2 server](one-server.md) is an unstable prototype. HTTP/3 remains experimental. This is the release checklist. The [roadmap](plan.md#goal) defines scope and acceptance rules; the linked reports give the detailed tests and thresholds. Packaging steps are release preparation, not new performance or feature requirements.
 
 | Condition | State and evidence | Next step |
 | --- | --- | --- |
@@ -8,8 +8,8 @@
 | File I/O | **Open** — [shared cancellation and teardown tests](files.md#before-core-replacement) passed on the present runtime and prototype (pool and strict Linux ring) | Repeat cancellation and teardown on the replacement, separately for the pool and [strict ring](uring.md). |
 | Network I/O | **Open** — [readiness checks](io.md#registration-proof-boundary) stop at the kernel | Exercise cancellation, stale events and shutdown on each driver after migration. |
 | HTTP/1.1 | **Open** — [client and server](../crates/ritsu-http/README.md) work today | Replay framing, body limits, pool reuse and graceful drain on the candidate. |
-| HTTP/2 | **Open** — the request-cost redesign passed its screen; the [server](http2-api.md) is still private | Finish [integration](status.md#in-work), agree on the handler and budgets, and pass the public-server adoption gate. |
-| TLS | **Waits for the owner** — [loopback checks](tls-proof.md#loopback-release-checks) cover 25 ALPN pairs, handshake deadlines, close and drain on HTTP/1.1 and private HTTP/2 | Choose server preference and absent-ALPN policy before shipping HTTP/2. Repeat on the release candidate. |
+| HTTP/2 | **Open** — the request-cost redesign passed its screen; the [one-server facade](one-server.md) is opt-in and not stable | Finish [integration](status.md#in-work), agree on the handler and budgets, and pass the public-server adoption gate. |
+| TLS | **Waits for the owner** — [loopback checks](tls-proof.md#loopback-release-checks) cover 25 ALPN pairs, handshake deadlines, close and drain on HTTP/1.1 and experimental HTTP/2 | Choose server preference and absent-ALPN policy before shipping HTTP/2. Repeat on the release candidate. |
 | WebSocket | **Open** — [bounded frames and writes](../crates/ritsu-ws/README.md) | Repeat upgrade, slow-reader, cancellation and close tests over plain and encrypted streams. |
 | Client isolation | **Waits for the owner** — [admission policy](fair-admission.md) unresolved | Choose pre-authentication and tenant limits; test excess tasks, bytes, jobs and time against a healthy neighbour. |
 | Attack review | **Open** — [runtime](security-runtime.md) and [protocol](security-protocols.md) reviews predate replacement | Repeat both on shipping code and dependencies; close every applicable finding and rerun [controls](audit-rehearsal.md). |

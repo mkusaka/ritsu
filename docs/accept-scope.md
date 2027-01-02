@@ -3,7 +3,7 @@
 **Keep the current defaults.** The proposal to cancel detached work on disconnect
 and cut connections at 900 s was withdrawn. Work a handler detaches can outlive
 its connection. `max_connection_age` stays one hour: HTTP/1.1 announces close at
-a response boundary; the private native HTTP/2 driver sends GOAWAY at that age,
+a response boundary; the experimental native HTTP/2 driver sends GOAWAY at that age,
 [refuses new streams after one round trip](http2-api.md#limits-that-applications-meet)
 and lets admitted streams finish under their existing limits. WebSockets are not subject to this age. This is a retirement policy,
 not a deadline for active work.
@@ -55,13 +55,13 @@ waiting. Bounds require a polled supervisor independent of stuck workers.
 | Path | What its defaults bound |
 | --- | --- |
 | Public HTTP/1.1 | [Server phases](../crates/ritsu-http/src/server.rs) and [wait budgets](../crates/ritsu-http/src/server_wait.rs): 60 s awaiting the next request's first byte, 10 s for a partial head, and 30 s per body piece with 600 s cumulative read time and a minimum body rate. The body stopwatch excludes handler time between reads. A running read gets at most one cooperative budget after expiry; later reads do not refill. Partial writes and flushes have 30 s stalls and a minimum response rate charged against write/flush time, not handler time. Drain is bounded separately (64 KiB/1 s). |
-| Private native HTTP/2 | [Driver](../crates/ritsu-http/src/h2/driver.rs) and [stream machine](../crates/ritsu-http-proto/src/h2/streams/machine.rs): wire idle and fixed 10 s frame, field-block, preface and SETTINGS deadlines, body and write stall/rate checks, and a separate 300 s stream age. Read and write pace use real time while demand is pending; at connection age it sends GOAWAY and, at most 10 s later, admits nothing more. |
+| Experimental native HTTP/2 | [Driver](../crates/ritsu-http/src/h2/driver.rs) and [stream machine](../crates/ritsu-http-proto/src/h2/streams/machine.rs): wire idle and fixed 10 s frame, field-block, preface and SETTINGS deadlines, body and write stall/rate checks, and a separate 300 s stream age. Read and write pace use real time while demand is pending; at connection age it sends GOAWAY and, at most 10 s later, admits nothing more. |
 | WebSocket after upgrade | The HTTP exchange ends. [WebSocket deadlines](../crates/ritsu-ws/README.md) govern its own I/O, not the total session age. |
 
 **Still open:** HTTP/1.1 has no whole-exchange or handler deadline. A handler
 can wait indefinitely without doing I/O, and a productive response with no end
 can run indefinitely. An H2 stream gets no time bound from connection age
-alone; the private driver's separate stream limit requests cancellation, not
+alone; the HTTP/2 driver's separate stream limit requests cancellation, not
 preemption. None of these limits ends forgotten detached work, interrupts a
 non-returning poll or running blocking job, or caps an entire upgraded session.
 See the [phase audit](http-deadlines.md#where-the-deadlines-live).

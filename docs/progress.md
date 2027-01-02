@@ -5438,3 +5438,31 @@ The boxed rejection test also passes: it keeps the typed cause without
 requiring the submitted future to be `Sync`. These are loopback and API
 checks, not fairness or scheduling proofs. Sustained-load latency and the
 replacement core remain unmeasured.
+
+## 2027-01-02 — One-server integration trial
+
+The [proposal](one-server.md) keeps the typed H1 server as control. On
+stable 1.101.0, macOS arm64, `cargo test --locked -p ritsu-compat --features
+hyper --test requests` passed 11 cases, including a 96 KiB record sent only
+after its predecessor was echoed, final trailers over both versions, two
+TLS handlers draining together, and a one-request retirement cut. The
+`ritsu-http` configured-header, request-body, idle-memory and KV soak tests
+passed with `unstable-h2`. All 16 demo service tests passed on the opt-in
+server, including an upgraded TLS chat that exchanges messages and drains. The [curl check](../scripts/one-server.py) passed all three HTTP
+examples and TLS paste round trips with H2, H1 and no ALPN. The h2spec gate
+matched its seven predefined differences (139/146 accepted, no skips), and
+its existing wrong-protocol and live-stream controls passed through the
+public feature as well as the replay tests.
+
+Trial misses: the first count-cut change kept a frame borrow live across a
+wire update; move the last frame use before that update. The first interactive
+client failed Hyper's H2 `Unpin` bound; pin the test body. One perf closure
+inferred only the TLS transport; give each arm a closure for the same generic
+handler. The TLS chat fixture initially passed the signal name without its
+required dash. The erased transport would need a second splitter; keep the typed
+transport instead. No limits or conformance expectations were relaxed.
+
+These checks trust the OS, scheduler and protocol dependencies, and are not
+end-to-end proofs or performance results. Next: decide the receive-window
+policy, strengthen the H2 child-cleanup boundary, and repeat the adoption
+screen on the replacement core before stabilizing the entry point.

@@ -65,6 +65,14 @@ A loop that refills each slot as soon as it is free, against one that waits for 
 **Elsewhere.** A [study of io_uring in databases](https://arxiv.org/pdf/2512.04859) refills as well and flushes early if few operations are pending (read). For `connect_any`
 the known answer is Happy Eyeballs, [RFC 8305](https://www.rfc-editor.org/rfc/rfc8305): start the next address after a short delay and keep the first.
 
+**Share policy at the owner of the resource.** The [one-server trial](one-server.md)
+can share connection seats across HTTP versions because one listener owns them.
+An H2 stream stall and a blocked transport are different owners; resetting the
+stream cannot unblock the transport. A WebSocket handed elsewhere no longer
+belongs to the connection handler. A common timeout or report does not erase
+those differences. The trial tested those API boundaries, not fairness across
+clients or a shared bound on all application memory.
+
 ## 3. Try it in place, and hand over only what waits
 
 A handover costs a queue, a wake and often another thread. Many operations would have been ready at once.

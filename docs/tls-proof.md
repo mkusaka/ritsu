@@ -46,7 +46,7 @@ clock time or a claim about the behavior of foreign packet processing.
 
 The [request tests](../crates/ritsu-compat/tests/common/tls_requests.rs) use
 `Connector`, `Acceptor` and `serve_requests` built from the production HTTP
-sources by the private replay manifest. The 25 ALPN pairs cross absence, each
+sources (initially via the replay manifest; now the package's unstable feature). The 25 ALPN pairs cross absence, each
 singleton and both orders. The server's first common protocol wins. Disjoint
 nonempty lists produce `NoApplicationProtocol`, not a retry. If either list
 is empty, no protocol is selected. The dual server maps that to HTTP/1.1;
@@ -56,7 +56,7 @@ client's response version and bytes. Unknown selections are setup errors.
 No default changed. Generic TLS leaves ALPN to the caller. `HttpsConnector`
 replaces offers with HTTP/1.1 because its client cannot drive HTTP/2.
 Keeping absence compatible serves old HTTP/1.1 peers. Preferring `h2` on a
-dual server moves capable clients to the private driver; preferring HTTP/1.1
+dual server moves capable clients to the experimental driver; preferring HTTP/1.1
 keeps dual clients there. A strict h2 endpoint must reject absence explicitly:
 an h2-only offer alone does not do that. The owner must choose the release policy.
 
