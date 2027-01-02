@@ -117,28 +117,32 @@ fn exposed_descriptor_survives_registration_migration() {
     assert_eq!(byte, *b"a");
 }
 
-#[cfg(all(test, unix, not(ritsu_model), not(verus_only)))]
-#[test]
-fn refusing_registration_releases_the_accepted_seat() {
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+#[cfg(all(test, unix, not(ritsu_model)))]
+mod accepted_tests {
+    use super::*;
 
-    struct Refused;
-    impl Watch for Refused {
-        fn watch(&self, _: &Queue, _: u64) -> io::Result<()> {
-            Err(io::ErrorKind::PermissionDenied.into())
+    #[test]
+    fn refusing_registration_releases_the_accepted_seat() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+        struct Refused;
+        impl Watch for Refused {
+            fn watch(&self, _: &Queue, _: u64) -> io::Result<()> {
+                Err(io::ErrorKind::PermissionDenied.into())
+            }
+            fn forget(&self, _: &Queue) {}
         }
-        fn forget(&self, _: &Queue) {}
-    }
 
-    let releases = Arc::new(AtomicUsize::new(0));
-    let counted = releases.clone();
-    let held = readiness::Held(crate::net::Release::new(move || {
-        counted.fetch_add(1, SeqCst);
-    }));
-    assert!(
-        matches!(Io::own_held(Refused, held), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
-    );
-    assert_eq!(releases.load(SeqCst), 1);
+        let releases = Arc::new(AtomicUsize::new(0));
+        let counted = releases.clone();
+        let held = readiness::Held(crate::net::Release::new(move || {
+            counted.fetch_add(1, SeqCst);
+        }));
+        assert!(
+            matches!(Io::own_held(Refused, held), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(releases.load(SeqCst), 1);
+    }
 }
 
 fn nearest(socket: bool) -> io::Result<(Owner, Option<usize>)> {
@@ -229,9 +233,10 @@ impl<S: Watch> Io<S> {
         io
     }
 
-    #[cfg(all(unix, not(ritsu_model), not(verus_only)))]
+    #[cfg(all(unix, not(ritsu_model)))]
     pub(crate) fn own_held(source: S, held: readiness::Held) -> io::Result<(Self, Arc<Readiness>)> {
-        let readiness = Arc::new(Readiness::holding(held));
+        let table = crate::waiters::Table::holding(held);
+        let readiness = Arc::new(Readiness::with_table(std::sync::Mutex::new(table)));
         let io = Self::own(source);
         io.enter_with(readiness.clone(), |place| io.place.set(place).is_ok())?;
         if io.place.get().is_none() {

@@ -121,9 +121,10 @@ def accepted_seat_cut():
     cuts = {
         "net.rs": ("let kept = match admit(peer)", "Io::own_held(socket, Held(release))?",
                    "(TcpStream(Async(io)), Keep(registration))"),
-        "readiness.rs": ("table: Mutex::new(Table::holding(held))", "self.0.run();"),
+        "readiness.rs": ("fn with_table(table: Mutex<Table<W>>) -> Self", "self.0.run();"),
         "waiters.rs": ("held: Option<crate::readiness::Held>", "read.held = Some(held);"),
-        "source.rs": ("let readiness = Arc::new(Readiness::holding(held)); let io = Self::own(source);",
+        "source.rs": ("let table = crate::waiters::Table::holding(held);",
+                      "Arc::new(Readiness::with_table(std::sync::Mutex::new(table)))",
                       "io.enter_with(readiness.clone(), |place| io.place.set(place).is_ok())?;",
                       "Ok((io, readiness))", "readiness: readiness.clone()",
                       "let registration = self.unregister(); drop(self.source.take()); drop(registration);"),
