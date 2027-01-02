@@ -5642,3 +5642,12 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Measure Rust heap use in named test windows
+
+The [memory assertions trial](memory-assertions.md) adds a zero-allocation
+macro, separate budgets for requested/live/peak bytes, and a future-size
+check. The readiness and task-cost controls pass on stable macOS ARM64; a
+lazy test barrier was found and moved out of the measured window. These are
+executed paths, not proof of the absence of other allocations. The next cuts
+are optimized protocol poll stacks and the allocation-site inventory.
