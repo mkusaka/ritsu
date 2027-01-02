@@ -1,4 +1,18 @@
 # Mutations that no test notices, with a verdict and a reason. Checked by scripts/mutation-gaps.py, see its head for the form.
+# Candidate 3 ordinary mutations, run 53337590487: same behavior or diagnostics only.
+accepted  crates/ritsu-core-proto/src/driver.rs  replace Driver::before_wait with ()  let timer = events  Reports the reason for entering an existing wait; does not choose where or whether to wait.
+accepted  crates/ritsu-core-proto/src/driver.rs  replace && with || in Driver::before_wait  [&&] self  Changes the timer counter bucket, not the arm or wait decision.
+accepted  crates/ritsu-core-proto/src/driver.rs  replace <= with > in Driver::before_wait  .is_some_and(|due| limit.is_none_or(|end| due [<=] end));  Changes the timer counter bucket, not the actual deadline.
+accepted  crates/ritsu-core-proto/src/driver.rs  replace Driver::after_wait with ()  use crate::metrics::{wake, Wake};  Omits the recorded wake reason after the wait has returned.
+accepted  crates/ritsu-core-proto/src/driver.rs  replace || with && in Driver::after_wait  } else if scratch.returned_events [||] !scratch.events.is_empty() {  Changes the recorded event bucket without consuming any event.
+accepted  crates/ritsu-core-proto/src/driver.rs  delete ! in Driver::after_wait  } else if scratch.returned_events || !scratch.events.is_empty() {  Changes the recorded event bucket without consuming any event.
+accepted  crates/ritsu-core-proto/src/driver.rs  replace >= with < in Driver::after_wait  } else if limit.is_some_and(|end| sys::time::now() [>=] end) {  Changes the recorded patrol bucket, not when a worker patrols.
+accepted  crates/ritsu-core-proto/src/room.rs  replace <impl fmt::Display for NoRoom>::fmt -> fmt::Result with Ok(Default::default())  f.write_str(match self {  Changes error text only, not the refusal or its credit.
+same  crates/ritsu-core-proto/src/runtime/lookout.rs  replace | with ^ in Lookout::enter_owner  .store(self.parked_owners.load(Relaxed) [|] (1 << worker), Relaxed);  The worker sets its previously clear bit under the gate and clears it before its next entry.
+same  crates/ritsu-core-proto/src/task.rs  replace Schedule::finished -> Later with Default::default()  Later::default()  The default implementation already returns the same empty Later.
+accepted  crates/ritsu-core-proto/src/task.rs  replace <impl fmt::Debug for AbortHandle>::fmt -> fmt::Result with Ok(Default::default())  f.write_str("AbortHandle")  Drops the type label only.
+accepted  crates/ritsu-core-proto/src/task.rs  replace <impl fmt::Debug for Handle<T>>::fmt -> fmt::Result with Ok(Default::default())  f.debug_struct("Handle")  Omits the debug snapshot; it does not observe or consume the result through poll.
+accepted  crates/ritsu-core-proto/src/task.rs  replace <impl fmt::Debug for JoinError>::fmt -> fmt::Result with Ok(Default::default())  match self {  Changes debug text only, not the stored result or error kind.
 # Replacement candidate Deep checks: equivalent swaps and independently checked controls.
 accepted  crates/ritsu-core-proto/src/runtime.rs  swap with the statement before in call  self.wake(call); [}]  With counters off the count is a no-op. With counters on moving it past the internal wake changes intermediate samples, not the count or wake sequence. duty-proof.py tests the original order.
 accepted  crates/ritsu-core-proto/src/runtime/lookout.rs  swap with the statement before in sweep  drop(gate); [let wakers = own.scratch.pending_wakers();]  The sweep must detach events before releasing the gate that acknowledges stop. duty-proof.py rejects this reversal even without a native few-cpus test.

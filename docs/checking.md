@@ -106,6 +106,9 @@ need a reason in [mutation-gaps.txt](mutation-gaps.txt). See the
 
 ### Candidate 3 ordinary mutations
 
+See the [Linux triage and native controls](trials/candidate-3-mutations.md)
+for run 53337590487 and the remaining gaps.
+
 The existing areas mutate `ritsu`'s channel, sync, primitives and time, and
 `ritsu-http-proto` (`area=http`). HTTP and WebSocket tests are clients in the
 latter area; `ritsu-ws`, `ritsu-tls`, and `ritsu-http` themselves were not

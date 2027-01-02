@@ -8069,3 +8069,19 @@ without raising a fixed-window limit. Both hosted counts suites and
 fixed-window checks passed in [run 53346056699](https://github.com/mkusaka/ritsu/actions/runs/53346056699).
 The four legacy instruction ceilings remain x86-64-only; ARM64 reports those
 counts separately. Next: qualify the combined train with full Checks.
+
+## 2027-01-03 — Triage candidate 3 wake and ownership mutations
+
+The [function inventory and native controls](trials/candidate-3-mutations.md)
+separate Linux detections, equivalent and diagnostic edits, independent proof
+or source-link refusals, and open test gaps. The artifacts are for `3bce7727`;
+the native replays use the branch after merging `647cd1af`. Targeted Rust tests
+run one edit at a time and check the failure with the source restored. The
+controls do not prove arbitrary thread schedules or qualify the core.
+
+The earlier timer-attendance High remains with its repair lane. A separate
+ignored regression confirms the existing trace suspicion: a due timer and a
+readable descriptor are detached together when the event wait returns, then
+delivery mislabels the readiness wake as a timer wake. The runtime is unchanged
+by the triage. Next: close the remaining live-path gaps and repeat the focused
+Linux pass at the exact revision to be frozen.
