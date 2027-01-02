@@ -106,6 +106,8 @@ fn spans_follow_polls_on_both_cores_and_manual_guard_leaks_are_visible() {
     let trace = String::from_utf8(trace).unwrap();
     assert!(trace.contains("\"request\",\"17\""));
     assert!(!trace.contains("not in a trace") && !trace.contains("do not copy this"));
+    assert!(trace.contains("\"file\":\"propagation.rs\""));
+    assert!(!trace.contains("tests/propagation.rs"));
     let value: serde_json::Value = serde_json::from_str(&trace).unwrap();
     let events = value["traceEvents"].as_array().unwrap();
     for phase in ["enter", "exit"] {

@@ -7,6 +7,10 @@ license = "MIT OR Apache-2.0"
 description = "Experimental local task timelines and flight recorder for Ritsu"
 publish = false
 
+[features]
+# The tracing bridge uses larger inline records; the runtime-only recorder keeps its compact layout.
+inline-application = []
+
 [dependencies]
 pin-project-lite = "0.2"
 serde = { version = "1", features = ["derive"] }

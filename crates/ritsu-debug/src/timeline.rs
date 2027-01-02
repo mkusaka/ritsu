@@ -1,7 +1,14 @@
 use super::*;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
+#[cfg(not(feature = "inline-application"))]
+use std::sync::Arc;
+
+#[cfg(feature = "inline-application")]
+type AppRecord = Application;
+#[cfg(not(feature = "inline-application"))]
+type AppRecord = Arc<Application>;
 
 #[derive(Clone)]
 pub(super) enum Record {
@@ -19,7 +26,7 @@ pub(super) enum Record {
     End,
     Driver(Event),
     Name(&'static str),
-    App(Arc<Application>),
+    App(AppRecord),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -31,24 +38,52 @@ pub enum AppPhase {
 }
 
 /// Metadata only by default. The tracing adapter may add explicitly allowed, bounded fields.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Application {
     pub phase: AppPhase,
     pub span: u64,
+    #[serde(serialize_with = "application_name")]
     pub name: &'static str,
     pub target: &'static str,
+    #[serde(serialize_with = "application_file")]
     pub file: Option<&'static str>,
     pub line: Option<u32>,
     pub level: &'static str,
     pub fields: Vec<(&'static str, String)>,
 }
 
+fn application_label(name: &str) -> &str {
+    let Some(site) = name.strip_prefix("event ") else {
+        return name;
+    };
+    let file = basename(site);
+    if file == site {
+        name
+    } else {
+        file
+    }
+}
+
+fn application_name<S: serde::Serializer>(name: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(application_label(name))
+}
+
+fn application_file<S: serde::Serializer>(
+    file: &Option<&str>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    file.map(basename).serialize(serializer)
+}
+
 #[doc(hidden)]
 pub fn application(mut event: Application) {
-    if current_task() == 0 {
+    let Some(rec) = RECORDER.get() else {
+        return;
+    };
+    let task = current_task();
+    if task == 0 {
         return;
     }
-    event.file = event.file.map(basename);
     event.fields.truncate(8);
     for (_, field) in &mut event.fields {
         field.truncate(field.floor_char_boundary(field.len().min(128)));
@@ -56,7 +91,9 @@ pub fn application(mut event: Application) {
             field.shrink_to_fit();
         }
     }
-    note(Record::App(Arc::new(event)));
+    #[cfg(not(feature = "inline-application"))]
+    let event = Arc::new(event);
+    rec.event((rec.now)(), lane(), task, 0, Record::App(event));
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -272,11 +309,11 @@ fn build(
                             task: event.task,
                             worker: *lane,
                             at_us: event.us,
-                            span: app.name,
-                            span_site: app
-                                .file
-                                .zip(app.line)
-                                .map(|(file, line)| Site { file, line }),
+                            span: application_label(app.name),
+                            span_site: app.file.zip(app.line).map(|(file, line)| Site {
+                                file: basename(file),
+                                line,
+                            }),
                             await_site: wait.and_then(|hint| hint.at).map(Into::into),
                         });
                     }
@@ -656,9 +693,11 @@ impl History {
                     Record::Wake { by, .. } => ("wake", by.kind),
                     Record::Spawn(_) => ("spawn", ""),
                     Record::App(app) => {
+                        #[cfg(not(feature = "inline-application"))]
+                        let app = app.as_ref();
                         if let Some(tid) = task_track(e.task) {
                             emit(
-                                json!({"name":app.name,"cat":"application","ph":"i","s":"t","pid":1,"tid":tid,"ts":e.us,"args":app.as_ref()}),
+                                json!({"name":application_label(app.name),"cat":"application","ph":"i","s":"t","pid":1,"tid":tid,"ts":e.us,"args":app}),
                             )?;
                             match app.phase {
                                 AppPhase::Enter => spans
@@ -674,7 +713,7 @@ impl History {
                                         .and_then(Vec::pop)
                                     {
                                         emit(
-                                            json!({"name":app.name,"cat":"application span","ph":"X","pid":1,"tid":tid,"ts":start.us,"dur":e.us.saturating_sub(start.us),"args":app.as_ref()}),
+                                            json!({"name":application_label(app.name),"cat":"application span","ph":"X","pid":1,"tid":tid,"ts":start.us,"dur":e.us.saturating_sub(start.us),"args":app}),
                                         )?;
                                     }
                                 }

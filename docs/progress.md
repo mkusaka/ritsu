@@ -5909,3 +5909,20 @@ so it is not default telemetry. These are tests and local observations, not
 scheduler proofs or Linux throughput evidence. Next: read the six paired
 Linux hosts, including the sampled fallback if necessary; do not infer that
 an active bridge meets the runtime-only CPU target.
+
+## 2027-01-02 — Recheck the debugger's proof cuts
+
+The [first Checks failure and six repairs](runtime-debug.md#first-checks-repair)
+separate gate/inventory drift from actual model execution. The channel, duty
+and gap-close proof/control drivers passed locally, and the FIFO and
+observer source controls still reject their negative cases. The relaxed mutex
+owner annotation is a recorded proof gap, with an explicit atomic review and
+a feature-on Miri test; no runtime proof row was removed. Native herd7 and
+GenMC results are left to CI; local checks compiled the herd inputs and
+generated the GenMC cuts.
+
+The local IR probe located a 128-byte Arc at each application boundary.
+Using inline storage in the subscriber-only feature removed all warmed
+allocations in nine release starts. CPU was 0.81 µs median (0.35–1.35 µs),
+above the 0.5 µs threshold. This is a span microprobe; the runtime-only
+Linux screen still uses the prior compact record and remains applicable.

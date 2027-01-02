@@ -219,7 +219,27 @@ def check_delivery():
             "cadence.sampled(help != 0, retry, FAST_LOOKS); first = false;",
             "Action::Collect if !first && self.driver.duty.is_used() => { "
             "let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
-            "let wakers = self.driver.rescue(batch); drop(gate); task::deliver(wakers);",
+            "let _wakers = self.driver.rescue(batch); drop(gate); "
+            '#[cfg(feature = "runtime-debug")] batch.deliver_traced(); '
+            '#[cfg(not(feature = "runtime-debug"))] task::deliver(_wakers);',
+        ],
+        "driver.rs": [
+            '''self.collect(scratch);
+            #[cfg(feature = "runtime-debug")] scratch.deliver_traced();
+            #[cfg(not(feature = "runtime-debug"))] crate::task::deliver(&mut scratch.wakers);''',
+            '''#[cfg(feature = "runtime-debug")] pub(crate) fn deliver_traced(&mut self) {
+                use crate::debug::{self, Event};
+                if self.observed_readiness {
+                    let _source = debug::from(Event::Readiness, 0);
+                    debug::event(Event::Readiness);
+                    for waker in self.wakers.drain(..self.readiness_wakes) { crate::task::call(waker); }
+                }
+                if !self.wakers.is_empty() {
+                    let _source = debug::from(Event::Timer, 0);
+                    debug::event(Event::Timer);
+                    crate::task::deliver(&mut self.wakers);
+                }
+            }''',
         ],
         "marks.rs": [
             "token::arm(&mut &self.asleep, me.worker);", "token::sees(&self.asleep, me.worker)",

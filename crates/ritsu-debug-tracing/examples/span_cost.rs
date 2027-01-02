@@ -46,7 +46,7 @@ fn task() -> impl Future<Output = ()> {
         }
     })
 }
-fn run(label: &str, traced: bool) {
+fn run(label: &str, traced: bool) -> u64 {
     const N: u64 = 200_000;
     let sample = |n| {
         for id in 0..n {
@@ -64,6 +64,7 @@ fn run(label: &str, traced: bool) {
     let ns = start.elapsed().as_nanos() as f64 / N as f64;
     let allocations = ALLOCS.load(Relaxed) - before;
     println!("{label}: {ns:.2} ns/span, {allocations}/{N} allocations across two polls and drop");
+    allocations
 }
 fn main() {
     run("no span", false);
@@ -81,7 +82,7 @@ fn main() {
             ritsu_debug::start();
             let task = ritsu_debug::Task::spawn();
             let turn = task.poll();
-            run("enabled bridge, active recording", true);
+            assert_eq!(run("enabled bridge, active recording", true), 0);
             turn.ready();
         },
     );

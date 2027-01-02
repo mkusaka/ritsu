@@ -1127,7 +1127,10 @@ mod tests {
         let ring = rec.lanes[0].get().unwrap().ring.lock().unwrap();
         assert_eq!(ring.events.len(), EVENTS);
         assert_eq!(ring.overwritten, (TASKS + 5 - EVENTS) as u64);
+        #[cfg(not(feature = "inline-application"))]
         assert!(std::mem::size_of::<Entry>() <= 96);
+        #[cfg(feature = "inline-application")]
+        assert!(std::mem::size_of::<Entry>() <= 160);
         drop(ring);
         replacement.retire();
         worker();

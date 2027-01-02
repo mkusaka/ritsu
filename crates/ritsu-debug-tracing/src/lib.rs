@@ -110,11 +110,14 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Timeline {
             return;
         }
         if let Some(span) = cx.span(id) {
-            let fields = span
-                .extensions()
-                .get::<Fields>()
-                .cloned()
-                .unwrap_or_default();
+            let fields = if self.fields.is_empty() {
+                Fields::default()
+            } else {
+                span.extensions()
+                    .get::<Fields>()
+                    .cloned()
+                    .unwrap_or_default()
+            };
             put(AppPhase::Enter, Some(id.clone()), span.metadata(), fields);
         }
     }
