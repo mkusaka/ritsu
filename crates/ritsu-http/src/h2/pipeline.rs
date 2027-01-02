@@ -1054,9 +1054,16 @@ fn warm_upload_counts() {
         d.wire
             .io
             .frame(0, u8::from(i == MIB / PAGE), 1, &[42; PAGE]);
-        for _ in 0..2 {
-            d.turn(&mut cx(), 0, &h).unwrap();
-        }
+        ritsu::internal::assert_wakes!(
+            "ritsu-http::h2::Driver::turn::body_delivery",
+            wakes.0.load(Relaxed),
+            1,
+            {
+                for _ in 0..2 {
+                    d.turn(&mut cx(), 0, &h).unwrap();
+                }
+            }
+        );
         assert_eq!(wakes.0.load(Relaxed), i);
         assert!(handler.as_mut().poll(&mut context).is_pending());
     }

@@ -282,8 +282,8 @@ scopes, not elsewhere. Existing stock-race Loom evidence remains separate.
 
 ### Observer wake budget
 
-`assert_wakes!` in the `native_sync` test target measures the change in one
-fixture observer's counter across a block that completes synchronously. A
+`assert_wakes!` under Ritsu's off-by-default `internals` feature measures the
+change in one fixture observer's counter across a synchronous block. A
 budget assertion is a `deny` policy: returning within the budget is a
 `pass`; a failing message names the scope and `over`. It does not measure
 wakes to uninstrumented observers, asynchronous deliveries, or thread
@@ -301,6 +301,14 @@ The paired next-seat control still requires its one legitimate wake and
 correct FIFO result. Strict Clippy on the test target passed (0). This is a
 count on a deterministic test history, not timing, native notification
 accounting or a new proof.
+
+The same assertion now guards distinct production cuts in deterministic
+fixtures: a virtual timer advance (budget from each generated schedule),
+`Notify` selection and cancellation redelivery (one each), the original
+channel retry, and H2 upload delivery (one wake per page and none extra
+across its two turns). The existing exact counts, FIFO outcomes and byte
+checks remain. Stable targeted tests passed (2 channel, 1 notify, 2 timer
+property tests and 1 H2 upload). No runtime or native timing claim follows.
 
 ### Leading empty-read guard
 

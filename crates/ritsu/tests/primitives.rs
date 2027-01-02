@@ -1,4 +1,5 @@
 use ritsu::{
+    internal::assert_wakes,
     sync::{Event, Semaphore},
     LocalExecutor,
 };
@@ -194,12 +195,30 @@ fn notify_coalesces_unused_signals_and_redirects_grants() {
     let mut selected = signal.notified();
     let mut next = signal.notified();
     assert!(poll(&mut signal.notified(), Waker::noop()).is_ready());
-    assert!(poll(&mut selected, Waker::noop()).is_pending());
-    assert!(poll(&mut next, Waker::noop()).is_pending());
-    signal.notify_one();
-    assert!(poll(&mut next, Waker::noop()).is_pending());
-    drop(selected);
-    assert!(poll(&mut next, Waker::noop()).is_ready());
+    let counter = Arc::new(Count::default());
+    let waker = Waker::from(counter.clone());
+    assert!(poll(&mut selected, &waker).is_pending());
+    assert!(poll(&mut next, &waker).is_pending());
+    assert_wakes!(
+        "ritsu::sync::Notify::notify_one",
+        counter.0.load(Ordering::Relaxed),
+        1,
+        {
+            signal.notify_one();
+        }
+    );
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    assert!(poll(&mut next, &waker).is_pending());
+    assert_wakes!(
+        "ritsu::sync::Notified::drop::redirect",
+        counter.0.load(Ordering::Relaxed),
+        1,
+        {
+            drop(selected);
+        }
+    );
+    assert_eq!(counter.0.load(Ordering::Relaxed), 2);
+    assert!(poll(&mut next, &waker).is_ready());
     assert!(poll(&mut signal.notified(), Waker::noop()).is_pending());
 }
 

@@ -1,7 +1,10 @@
 #![cfg(feature = "test-clock")]
 //! Compare stopped clocks with a list of live registrations after every call.
 use proptest::prelude::*;
-use ritsu::time::{timeout_at, Elapsed, Interval, MissedTick, TestClock, Timer};
+use ritsu::{
+    internal::assert_wakes,
+    time::{timeout_at, Elapsed, Interval, MissedTick, TestClock, Timer},
+};
 use std::{
     future::Future,
     pin::{pin, Pin},
@@ -173,7 +176,14 @@ fn periodic(period: Duration, ops: Vec<(u8, u64, u64, bool)>) {
                 let mut race = pin!(timeout_at(until, ticks.tick()));
                 let first = race.as_mut().poll(&mut cx);
                 assert_eq!(first.is_pending(), pending);
-                clock.advance(Duration::from_millis(jump));
+                assert_wakes!(
+                    "ritsu::time::TestClock::advance::periodic_race",
+                    log.lock().unwrap().len(),
+                    wake_count,
+                    {
+                        clock.advance(Duration::from_millis(jump));
+                    }
+                );
                 if pending && !cancel {
                     race.as_mut().poll(&mut cx)
                 } else {
