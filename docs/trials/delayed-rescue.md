@@ -104,3 +104,40 @@ So the 18.5% saving and +24% p99 mix staying put with uneven placement and a
 shared event queue. They are not the price of staying on one worker alone.
 Present, evenly placed, used 10.47 µs against moving's 11.67 with equal or
 better p99 than moving at 64.
+
+### Do
+
+Not built. No prototype, model run, host run or timing. The prediction used
+the [round four](../tokio-burst-gap.md#round-four-where-the-cpu-goes)
+artifacts: per-thread `sendto` counts and switch episodes from the traces,
+and the timed `samples.jsonl`.
+
+### Check
+
+| Cell and unit | Control | Trial | Duplicate spread | Verdict |
+| --- | --- | --- | --- | --- |
+| ARM64 burst CPU, µs/reply | Present, Tokio | not recorded | not recorded | unpriced |
+| ARM64 echo p99, shared event queue | Moving | 1.23–1.24×, predicted from pinning | not recorded | predicted miss |
+| ARM64 echo p99, own event queues | Moving | 0.97–1.03×, predicted from present | not recorded | predicted pass, even placement only |
+| Held p99 | 3 ms | about 2 ms, predicted | not recorded | undecided |
+| Calls per sleep | 2.7 | not recorded | not recorded | undecided |
+
+**Is the gap specific to N2?** No. On the one V3 host of run 53314051854,
+moving was 1.17 / 1.12 times present at 64 / 1,000, against about 1.10 on
+N2, and pinned still 1.12 / 1.04 times present. N2 pinned was at or below
+present. [The earlier V3 hosts](../task-core-sticky.md#control-readout) also
+missed by more than N2. So on V3 the excess is larger and moving connections
+explains less of it. One V3 host in this run cannot say what explains the
+rest. That needs at least five V3 hosts with paired present, moving and
+evenly placed pinned arms, recorded per-worker placement and refill counts.
+
+### Act
+
+Do not build. The brief's form has a predicted p99 miss. The own event queue
+form is not a small prototype: present keeps started tasks in a thread-local
+executor and driver that no peer can take from, and the moving base has one
+shared event queue. It is a third core, and the archive does not price it.
+Whether both properties are possible is therefore **not known**. No
+production change. Reopen after two measurements: the CPU cost of a takeable
+started task in present, and of a timed idle sleep that own events cancel.
+A repeated pinned control must place connections evenly and record it.
