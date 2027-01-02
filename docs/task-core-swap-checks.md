@@ -149,6 +149,39 @@ placement is a scout, not a pass for the wider placement. The
 [8/12-worker ARM64 gate](multicore.md#owner-options-for-the-arm64-812-worker-gate)
 is separate and remains open.
 
+#### Stage 2 checklist: the calibrated protocol slice
+
+- [ ] After Stage 1 and Deep pass on the reviewed exact candidate, review the
+  focused controls replay. It must reproduce the usable ARM64 paced
+  `ws-tls/download` placement. Keep the other 38 cells open; do not schedule
+  them on the same free topology. The first calibration could not establish
+  90% unconditional detection on the 15-host plan, so check that risk before
+  paying for a full candidate screen.
+- [ ] Budget **15 free ARM64 measurement jobs + 1 free report job**, zero x64
+  jobs for these 39 cells, ten two-second rounds per host. At three jobs in
+  parallel, five waves at a budgeted 4–6 minutes per job are **20–30 minutes
+  plus queue and report**. The controls-only ARM job measured 2m51s of runner
+  steps; the budget includes a cold candidate archive build. The unchanged
+  nonprotocol Stage 2 planner adds **190 free measurement jobs** and **20
+  report jobs** (the reports follow ordinary runner policy). Thus the
+  eligible measurement budget is **205 jobs**. At the six-slot cap, a
+  provisional mean of 14–24 job-minutes gives **8–14 hours plus queue and
+  report time** for those measurements, not an observed end-to-end bound.
+- [ ] Dispatch only on the checked predecessor ref with this harness and a
+  published exact `SHA`. Keep the two server cores, separate I/O and pacer
+  cores, 175 µs lead, 16 lanes, compiler and atomic receipts. Retain at least
+  eight common valid rounds on at least 14 of the 15 hosts. Use the candidate
+  acceptance rules and raw replies, not the report job's success or the
+  calibration comparison against Tokio.
+
+```sh
+gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=[]' \
+  -f protocol_work=protocol-stage2 -f runner=github-arm64 -f rounds=10 \
+  -f 'hosts=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]' -f protocol_candidate="$SHA"
+```
+
+The general protocol workflow below is useful for plumbing and diagnosis.
+It is not a substitute for the calibrated placement on the 39-cell backlog.
 From the reviewed **present/predecessor** tree that contains the harness, set `REF`
 to its published ref and `SHA` to a reviewed, published replacement commit that
 is reachable in the workflow checkout. The second and third rehearsals can

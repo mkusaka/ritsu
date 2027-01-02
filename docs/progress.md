@@ -7003,3 +7003,19 @@ No full Checks or candidate measurement was dispatched. The replay trusts
 host topology and the executable receipts; a narrow placement cannot pass
 for a wide one. Next: review the completed artifacts once and leave any
 unfit or missing cell open.
+
+## 2027-01-04 — One protocol placement clears the free calibration
+
+The [39-cell readout](trials/protocol-control-headroom.md#check) replays
+all eight artifacts from run 53340383167. Only ARM64 paced WSS/1 MiB download
+passes: 37 common rounds across four hosts, 12.5% peak client occupancy and
+all planted losses rejected. The 38 remaining cells lack the required
+physical placement. The closed samples are saturation scouts; x64 paced
+was not measured. Present/Tokio ratios are calibration, not adoption evidence.
+
+A paired bootstrap with the recorded invalid rounds estimates that 36.22%
+of 15-host screens retain enough eligible hosts; it does not establish a
+90%-detected loss unconditionally. It trusts the four recorded hosts as a
+pool and does not price new binaries. The [Stage 2 checklist](task-core-swap-checks.md#stage-2-checklist-the-calibrated-protocol-slice)
+keeps the original limits. Next: check whether the focused controls replay
+preserves the isolated pacer path without repeating the unfit placements.
