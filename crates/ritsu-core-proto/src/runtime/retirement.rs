@@ -35,6 +35,86 @@ impl Drop for Observe {
 }
 
 #[test]
+fn system_model_worker_start_park_exit_and_join() {
+    type ExitGuard = OnDrop<Box<dyn FnOnce()>>;
+    thread_local! {
+        static AT_EXIT: std::cell::RefCell<Option<ExitGuard>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let mut previous = None;
+    for stop_at in ["Spawned", "Running", "Parked", "Parked"] {
+        let (started, start) = mpsc::channel();
+        let (entered, enter) = mpsc::channel();
+        let (exiting, exit) = mpsc::channel();
+        let (returning, wait) = mpsc::channel();
+        let returned = Arc::new(AtomicUsize::new(0));
+        let receipt = returned.clone();
+        crate::sys::thread::before_next_spawn(move || {
+            AT_EXIT.with(|at| {
+                *at.borrow_mut() = Some(OnDrop(Some(Box::new(move || {
+                    let _ = exiting.send(());
+                    if wait.recv_timeout(LONG).is_ok() {
+                        receipt.fetch_add(1, SeqCst);
+                    }
+                }))));
+            });
+            let _ = started.send(thread::current().id());
+            let _ = enter.recv_timeout(LONG);
+        });
+        let runtime = Builder::new(1).watch(None).build().unwrap();
+        // Release the gates before Runtime::drop even if an assertion fails.
+        let (entered, returning) = (entered, returning);
+        let id = start.recv_timeout(LONG).unwrap();
+        assert_ne!(previous, Some(id), "the successor has a fresh OS thread");
+        previous = Some(id);
+        let spawner = runtime.spawner();
+        let shared = spawner.shared();
+        if stop_at == "Spawned" {
+            spawner.close();
+        }
+        entered.send(()).unwrap();
+        match stop_at {
+            "Running" => {
+                let (polling, poll) = mpsc::channel();
+                let (release, gate) = mpsc::channel();
+                let task = runtime.spawn(async move {
+                    polling.send(()).unwrap();
+                    gate.recv_timeout(LONG).unwrap();
+                });
+                poll.recv_timeout(LONG).unwrap();
+                spawner.close();
+                release.send(()).unwrap();
+                assert!(matches!(block_on(task), Ok(()) | Err(JoinError::Cancelled)));
+            }
+            "Parked" => {
+                let end = std::time::Instant::now() + LONG;
+                while !shared.driver.duty.is_parked(0) {
+                    assert!(std::time::Instant::now() < end, "first park not reached");
+                    thread::sleep(Duration::from_millis(1));
+                }
+                spawner.close();
+            }
+            _ => {}
+        }
+        exit.recv_timeout(LONG).unwrap();
+        assert!(shared
+            .exits
+            .workers(&[0], Some(std::time::Instant::now()))
+            .is_empty());
+        assert_eq!(returned.load(SeqCst), 0, "TLS teardown is still held");
+        assert!(shared.driver.is_closed());
+        assert_eq!(block_on(spawner.spawn(async {})), Err(JoinError::Closed));
+        returning.send(()).unwrap();
+        drop(runtime);
+        assert_eq!(
+            returned.load(SeqCst),
+            1,
+            "drop must join the retired worker"
+        );
+    }
+}
+
+#[test]
 fn releasing_the_role_does_not_release_the_watcher() {
     crate::marks::check_role_and_watcher();
 }

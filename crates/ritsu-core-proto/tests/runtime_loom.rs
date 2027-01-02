@@ -58,6 +58,16 @@ fn a_wake_reaches_a_task_whose_worker_goes_to_sleep() {
 }
 
 #[test]
+fn shutdown_races_the_first_park() {
+    model(1, || {
+        let runtime = Builder::new(1).watch(None).build().unwrap();
+        let old = runtime.spawner();
+        drop(runtime);
+        assert_eq!(block_on(old.spawn(async {})), Err(JoinError::Closed));
+    });
+}
+
+#[test]
 fn the_end_races_with_a_spawn() {
     model(2, || {
         let runtime = Builder::new(1).watch(None).build().unwrap();
