@@ -6236,3 +6236,35 @@ These are diagnostic counts and paired observations on stable 1.101.0, not
 an adoption result. Socket tracing perturbs batching; the untraced CPU data
 are separate. Next: measure whether coalescing already-ready deliveries can
 reduce wakes and total CPU without putting the live credit paths at risk.
+
+## 2027-01-03 — Morning integration train
+
+### Paired lock replay
+
+The guard merge (`5c9b15f9`) and the integrated measurement code (`bd87fb82`)
+were compared with the night train (`92242e46`) in the same Linux ARM64 VM
+using official Rust 1.101.0, Callgrind 3.24.0 and glibc 2.41. On each revision:
+
+```sh
+python3 perf/costgate.py sample --operation lock --repeats 2 --validate 2 --out lock.json
+```
+
+All twelve default-runtime observations matched at **5,354 instructions per
+16 lock operations**, including the gated per-symbol profile, with the same
+105 RMWs and zero allocations or syscalls. Both fixed clock phases ran twice
+per revision and all ARM64 receipts reported `off`. Moving-core observations
+were 5,801–5,810 before the guards, 5,801–5,806 after the guards and 5,801 on
+the integrated run; the spread came from outlined atomic helpers. The
+present-core comparison found no repeatable product cost to repair on this
+host. This is neither an x86-64 replay of the earlier unpaired +1 reading
+nor hosted ledger qualification. No tolerance, baseline or gate was changed.
+
+The scoped assertions erased from the ordinary release fixture; the native
+Linux copy control ran once and detected both copy and balanced-Arc faults.
+The Rust wake tests, public HTTP/2 harness smoke, strict Clippy and attribution
+unit tests passed locally. HTTP adapter proof projections also verified and
+rejected their planted wrong versions; those checks do not measure runtime
+costs. The upload intervention, source path checker, and unselected product
+branches are not part of the train. Next, accept a later night-train head
+when available and dispatch full Checks only after the current night-train
+head passes or reaches `main`.

@@ -590,6 +590,7 @@ row itself only when new evidence confirms or refines it.
 | 0556 | 2027-01-02 | Return stream credit immediately as an upload CPU repair | rejected | Under the same 1 MiB connection grant this produced hundreds of one-byte DATA fragments and 536–561 updates per MiB instead of 33, with 11–18% more CPU on the two fully paired hosts. | [Upload retry](http2-attribution.md#upload-retry-settings-credit-and-subdivision) |
 | 0557 | 2027-01-02 | Halve the peer's 16 KiB DATA subdivisions for this upload | rejected | This increased DATA from 96 to 160 and positive receives from about 160 to 256 per MiB without changing grant count, with 33–37% more CPU on the two fully paired hosts. | [Upload retry](http2-attribution.md#upload-retry-settings-credit-and-subdivision) |
 | 0558 | 2027-01-02 | Explain the native upload gap with a single payload pass | rejected | Adding one whole copy cost 2.6–3.9% server CPU, far below the 35–56% native excess over Hyper/Tokio on the same hosts. | [Upload retry](http2-attribution.md#upload-retry-settings-credit-and-subdivision) |
+| 0559 | 2027-01-03 | Supersede older manual full Checks on the same non-main branch | adopted | Use one concurrency group per branch for full manual dispatches only; main, partial dispatches, and other event groups keep their previous behavior. | [Checks](ci.md) |
 
 ## Core experiment decisions by branch
 
