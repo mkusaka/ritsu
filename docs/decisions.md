@@ -562,6 +562,7 @@ row itself only when new evidence confirms or refines it.
 | 0528 | 2027-01-02 | Batch ready HTTP/2 DATA deliveries and paired receive grants within a bounded turn | open | A 65,535 B ready peer can share one mailbox notice without waiting for a second page, while the 1 MiB connection grant and control priority stay fixed. | [Repair pilot](http2-repair.md) |
 | 0529 | 2027-01-02 | Compact quiet HTTP/2 and TLS receive storage and grow the live stream table on demand | open | A quiet connection need not retain two 16–18 KiB receive regions and 100 stream rows when 256 B in each receiver and four rows are enough for small requests. | [Repair pilot](http2-repair.md) |
 | 0530 | 2027-01-02 | Do not register the H2 driver for a nonblocking join probe | open | The earlier 16 KiB echo attributed 3.75 increments per request to join polling. Keep the true park registered; a poll that must return to the driver loop only needs to inspect the ready queue. | [Arc pilot](http2-repair.md#arc-pilot-on-the-repaired-driver) |
+| 0531 | 2027-01-02 | Retain an equivalent registered cancellation waker | open | The prior H2 trace found 3.25 cancellation-observer increments per request. A live matching ticket under the registration lock can stutter without cloning; a changed observer still uses the sticky retry. | [Arc pilot](http2-repair.md#arc-pilot-on-the-repaired-driver) |
 
 ## Core experiment decisions by branch
 

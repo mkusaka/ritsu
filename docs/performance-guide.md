@@ -118,7 +118,9 @@ default; a pilot on it is not a result on released Ritsu.
 
 - [Arc pilot](http2-repair.md#arc-pilot-on-the-repaired-driver): a join probe
   that cannot sleep does not need the driver's waker. Keep the parking
-  path and checked completion queue as the control.
+  path and checked completion queue as the control. A cancellation waiter
+  with a live ticket can retain an equivalent waker without cloning under
+  the lock; the changed-waker path still needs the sticky recheck.
 
 | Row | What it means for the next comparison |
 | --- | --- |

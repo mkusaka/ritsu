@@ -97,6 +97,14 @@ impl<W> TicketQueue<W> {
     }
 }
 
+impl RegisteredTickets {
+    pub(crate) fn wakes(&self, ticket: Ticket, waker: &Waker) -> bool {
+        self.pending
+            .get(&ticket)
+            .is_some_and(|old| old.will_wake(waker))
+    }
+}
+
 impl Tickets {
     pub(crate) fn insert(&mut self, waker: Option<Waker>) -> Ticket {
         book(&mut self.pending, &mut self.next, waker)

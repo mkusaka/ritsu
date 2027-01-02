@@ -107,3 +107,11 @@ because the budget is exhausted also returns to the driver loop. This keeps
 the [join ownership](http2-design.md) and the [output proof](http2-output-proof.md)
 unchanged. The 98 H2 tests passed, including parked deadline, cancellation,
 child join, stream handoff and large upload replays.
+
+A cancellation wait now checks a live registered ticket for the same waker
+under the queue lock. This is a stutter of the existing cancellation
+protocol; publication either already raised the sticky flag or still owes a
+wake to the retained registration. On a miss, clone outside the lock and
+use the original locked sticky recheck. The runtime test polls both with an
+unchanged observer and with a replacement, then verifies exactly the live
+observer wakes. This does not pin a user callback to an executor worker.

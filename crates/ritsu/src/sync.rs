@@ -125,6 +125,17 @@ impl Future for WaitCancelled<'_> {
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
+        if let Some(ticket) = this.ticket {
+            let queue = this.flag.waiting.lock().unwrap();
+            if read_token(&this.flag.cancelled) {
+                return Poll::Ready(());
+            }
+            if queue.wakes(ticket, cx.waker()) {
+                return Poll::Pending;
+            }
+        }
+        // A foreign clone can call back into the token. Retry the sticky
+        // check after cloning, under the registration lock as before.
         let observer = cx.waker().clone();
         let (ready, retired) = {
             let mut queue = this.flag.waiting.lock().unwrap();
@@ -145,5 +156,52 @@ impl Drop for WaitCancelled<'_> {
             let old = self.flag.waiting.lock().unwrap().remove(ticket);
             crate::primitives::retire_observer(old);
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cancellation_reuses_a_live_ticket_but_refreshes_a_changed_waker() {
+    use std::{
+        pin::pin,
+        sync::atomic::AtomicUsize,
+        task::{Wake, Waker},
+    };
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    for replaced in [false, true] {
+        let token = CancellationToken::new();
+        let first = Arc::new(Count::default());
+        let next = if replaced {
+            Arc::new(Count::default())
+        } else {
+            first.clone()
+        };
+        let first_waker = Waker::from(first.clone());
+        let next_waker = Waker::from(next.clone());
+        let mut wait = pin!(token.cancelled());
+        assert!(wait
+            .as_mut()
+            .poll(&mut Context::from_waker(&first_waker))
+            .is_pending());
+        assert!(wait
+            .as_mut()
+            .poll(&mut Context::from_waker(&next_waker))
+            .is_pending());
+        assert!(token.cancel());
+        assert_eq!(next.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(
+            first.0.load(std::sync::atomic::Ordering::Relaxed),
+            usize::from(!replaced)
+        );
+        assert!(wait
+            .as_mut()
+            .poll(&mut Context::from_waker(&next_waker))
+            .is_ready());
     }
 }
