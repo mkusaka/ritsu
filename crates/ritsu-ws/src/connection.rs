@@ -9,7 +9,7 @@ use crate::{
 };
 use ritsu::{
     coop::unconstrained,
-    io::{append_some, AsyncRead, AsyncWrite, Transfer},
+    io::{append_some, AsyncRead, AsyncWrite, OwnedReadHalf, OwnedWriteHalf, TcpStream, Transfer},
     time::timeout_at,
 };
 use std::{
@@ -391,6 +391,19 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
             self.inbound,
             self.protocol,
         )
+    }
+}
+
+type TcpReadHalf = OwnedReadHalf<TcpStream>;
+type TcpWriteHalf = OwnedWriteHalf<TcpStream>;
+
+impl WebSocket<TcpStream> {
+    /// Split a TCP WebSocket into owned receiving and sending halves.
+    ///
+    /// This preserves the same state as [`Self::into_split`]. Keep polling the
+    /// receiver so the connection can process control frames.
+    pub fn into_tcp_split(self) -> (Receiver<TcpReadHalf, TcpWriteHalf>, Sender<TcpWriteHalf>) {
+        self.into_split(TcpStream::into_split)
     }
 }
 

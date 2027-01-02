@@ -74,6 +74,102 @@ impl Keys {
 
 enum Sent { Bytes(usize), Flushed }
 
+// One poll of the stream. Pending accepts no bytes of this offer, and only
+// a completed flush can discharge the flush debt.
+struct Writer {
+    write: Poll<Result<usize, ErrorKind>>,
+    flush: Poll<Result<(), ErrorKind>>,
+    offered: Ghost<Seq<u8>>,
+}
+impl Writer {
+    fn write(&mut self, rest: &[u8]) -> (r: Poll<Result<Sent, ErrorKind>>)
+        ensures final(self).offered@ == rest@,
+            r == match old(self).write { Poll::Pending => Poll::Pending,
+                Poll::Ready(Ok(n)) => Poll::Ready(Ok(Sent::Bytes(n))),
+                Poll::Ready(Err(e)) => Poll::Ready(Err(e)) },
+    {
+        proof { self.offered = Ghost(rest@); }
+        match self.write {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(n)) => Poll::Ready(Ok(Sent::Bytes(n))),
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+        }
+    }
+    fn flush(&mut self) -> (r: Poll<Result<Sent, ErrorKind>>)
+        ensures final(self).offered@ == Seq::<u8>::empty(),
+            r == match old(self).flush { Poll::Pending => Poll::Pending,
+                Poll::Ready(Ok(())) => Poll::Ready(Ok(Sent::Flushed)),
+                Poll::Ready(Err(e)) => Poll::Ready(Err(e)) },
+    {
+        proof { self.offered = Ghost(Seq::empty()); }
+        match self.flush {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(Sent::Flushed)),
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+        }
+    }
+}
+
+impl Chunk {
+    fn poll_io(&self, writer: &mut Writer) -> (r: Poll<Result<Sent, ErrorKind>>)
+        requires self.sent <= self.bytes@.len(),
+        ensures final(writer).offered@ == self.rest(),
+            self.rest().len() == 0 ==> match old(writer).flush {
+                Poll::Pending => r is Pending, Poll::Ready(Ok(())) => r == Poll::Ready(Ok(Sent::Flushed)),
+                Poll::Ready(Err(e)) => r == Poll::Ready(Err(e)),
+            },
+            self.rest().len() > 0 ==> match old(writer).write {
+                Poll::Pending => r is Pending, Poll::Ready(Ok(n)) => r == Poll::Ready(Ok(Sent::Bytes(n))),
+                Poll::Ready(Err(e)) => r == Poll::Ready(Err(e)),
+            },
+    {
+        let result = match self.remaining() {
+            /* POLL_IO */
+        };
+        assert(writer.offered@ =~= self.rest());
+        result
+    }
+}
+
+fn poll_cut(out: &mut Outbound, chunk: &mut Chunk, writer: &mut Writer)
+    -> (r: Poll<Result<(), Error>>)
+    requires old(out).wf(old(chunk)),
+    ensures final(out).wf(final(chunk)), final(writer).offered@ == old(chunk).rest(),
+        r is Pending ==> *final(chunk) == *old(chunk) && *final(out) == *old(out),
+        old(chunk).rest().len() > 0 && old(writer).write is Pending ==> r is Pending,
+        old(chunk).rest().len() > 0 ==> match old(writer).write {
+            Poll::Ready(Ok(n)) if 0 < n <= old(chunk).rest().len() => (r matches Poll::Ready(Ok(_)))
+                && final(chunk).rest() == old(chunk).rest().skip(n as int),
+            _ => true,
+        },
+        old(chunk).rest().len() == 0 && old(writer).flush is Pending ==> r is Pending,
+        old(chunk).rest().len() == 0 && (old(writer).flush matches Poll::Ready(Ok(_))) ==>
+            (r matches Poll::Ready(Ok(_))) && final(chunk).done() && final(out).delivered == old(chunk).messages,
+{
+    let io = chunk.poll_io(writer);
+    let ghost before = *chunk;
+    match io {
+        Poll::Pending => Poll::Pending,
+        Poll::Ready(result) => {
+            let result = Some(result);
+            let ghost receipt = result;
+            let committed = { /* COMMIT */ };
+            proof {
+                match receipt {
+                    Some(Ok(Sent::Bytes(n))) if 0 < n <= before.rest().len() => {
+                        assert(chunk.rest() == before.rest().skip(n as int) && committed is Ok);
+                    },
+                    Some(Ok(Sent::Flushed)) => {
+                        assert(chunk.done() && out.delivered == before.messages && committed is Ok);
+                    },
+                    _ => {},
+                }
+            }
+            Poll::Ready(committed)
+        },
+    }
+}
+
 // A kept buffer of an unusually large message is given back.
 #[verifier::external_body]
 fn large(bytes: &Vec<u8>, limit: usize) -> bool { unimplemented!() }

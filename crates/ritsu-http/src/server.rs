@@ -199,6 +199,16 @@ impl Response {
         response
     }
 
+    /// A response with `Content-Type: application/json` and an already encoded body.
+    ///
+    /// This does not serialize or validate the bytes.
+    pub fn json_bytes(status: Status, body: impl Into<Vec<u8>>) -> Self {
+        Self::new(status)
+            .header("Content-Type", "application/json")
+            .expect("fixed JSON content type is valid")
+            .body(body)
+    }
+
     /// Add a header field.
     pub fn header(mut self, name: &str, value: impl AsRef<[u8]>) -> Result<Self, InvalidHeader> {
         self.headers.append(name, value)?;
@@ -552,6 +562,10 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     }
 
     async fn finish(&mut self, trailers: &Headers) -> Result<(), Error> {
+        // The advertised length is debited before writing, not on completion.
+        if self.io.is_broken() {
+            return Err(Error::InvalidState("an earlier write was interrupted"));
+        }
         if self.sending.finish().map_err(Error::InvalidState)? {
             encode_last_chunk(&mut self.io.out, trailers)?;
             self.io.flush(wait::write(&self.config)).await?;
@@ -903,8 +917,9 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
     }
 
     /// Complete a started response. Returning Ok from the handler does the
-    /// same. Returning an error instead leaves the response truncated and
-    /// closes the connection.
+    /// same. This fails after a cancelled or failed output operation, even
+    /// if the declared length was fully debited. Returning an error instead
+    /// leaves the response truncated and closes the connection.
     pub async fn finish(&mut self) -> Result<(), Error> {
         self.core().finish(&Headers::new()).await
     }

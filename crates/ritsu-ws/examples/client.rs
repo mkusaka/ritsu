@@ -9,7 +9,7 @@ async fn talk(address: SocketAddr, messages: Vec<String>) -> Result<(), Box<dyn 
     let request = ClientRequest::new(address.to_string(), "/");
     let socket = connect(stream, &request, Config::default()).await?;
     // Send without waiting for the answers.
-    let (mut receiver, mut sender) = socket.into_split(TcpStream::into_split);
+    let (mut receiver, mut sender) = socket.into_tcp_split();
     let send = async {
         for text in &messages {
             sender.send(text.as_str()).await?;
