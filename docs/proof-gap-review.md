@@ -31,6 +31,9 @@ The [coverage ledger](proof-gaps.txt) records links, not the strength of a theor
 | `direct  crates/ritsu-tls/src/stream/wakers.rs wake` | Detach and routing have checked pieces, not the production lock-to-callback history. |
 | `no-proof  crates/ritsu-tls/src/stream/wakers.rs` | Need identity and reentrancy coverage of the actual fanout adapter, including last callback disposal. |
 | `no-proof  crates/ritsu-tls/src/stream/loan.rs` | The locked decisions are proved, but the real side/lock selection, destructor order, panic and wake delivery are not. |
+| `direct  crates/ritsu-http/src/handlers.rs admit` | The listener's handler book refuses entry after its seal under one mutex. That no handler starts after the forced cut, and that an empty book means none is alive, is covered by [tests](../crates/ritsu-compat/tests/common/request_supervision.rs), not proved. |
+| `direct  crates/ritsu-http/src/handlers.rs drop` | Removal follows the handler future's destruction by drop order in the two server paths; a proof needs that order and the wake of the one waiting supervisor. |
+| `direct  crates/ritsu-http/src/handlers.rs panicked` | A relaxed diagnostic count, read after the book was waited for; a late straggler's panic can be missed. |
 | `direct  crates/ritsu-http/src/transport.rs wake` | The flag settles no race: an interrupted read wakes on the polling thread before it returns, and a wake from elsewhere costs one more poll or a refused connection. Tests cover it. A proof needs the read contract to tell a wait from an interruption. |
 | `direct  crates/ritsu-http/src/pool_open.rs decrement` | A relaxed debit requires a live reservation and exactly one RAII retirement. |
 | `direct  crates/ritsu-http/src/pool_open.rs increment` | A relaxed credit needs unique accounting and a representation bound under concurrent acquisition. |
