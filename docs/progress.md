@@ -5642,3 +5642,28 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Compile HTTP wire rules without an allocator
+
+The [inventory and build recipe](no-alloc-protocol.md) distinguish the
+core-only HTTP compilation from owned codecs and from the source audit of
+WebSocket, TLS and the prototype task core. Rust 1.95 on
+`thumbv7em-none-eabi` accepts the clean feature-off check and rejects the
+planted `vec!` in `is_token` (0 / 101 / 0 with restoration). This is a
+compiler check, not a target execution, a performance result or a check of
+explicit allocator imports/FFI. The `alloc`-only bare-metal build also passes.
+
+Official stable on macOS passed 98 HTTP proto unit tests. Verus checked
+HTTP/1 framing (291), HTTP/2 frames (99) and HTTP/3 frames (60) with zero
+errors. Kani 0.69 checked the HTTP/3 length harness and rejected the planted
+limit defect. The first Kani control failed with a generic assertion instead
+of the named check: importing Kani's `std` macros restores its diagnostic
+without changing the assertions. The first bare-metal warning-denied build
+also found two private H3 stream helpers whose caller disappeared, and
+host test compilation found three unimported stderr macro calls.
+
+The optimized [allocator link trial](no-alloc-protocol.md#link-refusal-trial)
+failed both refusal links, even the empty cut, and a vtable branch hid the
+allocating wake from a direct-call inspection. No refusal ships in the std
+crates. Next: check dynamic instructions and worst-case stack for the bounded
+WebSocket close payload before replacing its temporary buffer.

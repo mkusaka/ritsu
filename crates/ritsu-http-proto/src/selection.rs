@@ -5,6 +5,8 @@ use crate::{
     compact,
     packed::{matches_name, Entries},
 };
+#[cfg(feature = "alloc")]
+use alloc::{boxed::Box, string::String, vec::Vec};
 #[cfg(verus_only)]
 use vstd::{
     prelude::*,

@@ -11,6 +11,10 @@ keywords = ["http", "parser", "ritsu"]
 description = "HTTP/1.1 parser and encoder without I/O, shared by ritsu-http and ritsu-ws"
 
 [features]
+default = ["std"]
+alloc = []
+# Wall clock and thread-local Date cache.
+std = ["alloc"]
 # Opens ritsu_http_proto::h2. Experimental, nothing there is covered by a version. It does not
 # enforce all rules that a server needs, so do not build one on it. See docs/security-design.md.
 unstable-h2 = []

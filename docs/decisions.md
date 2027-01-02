@@ -525,6 +525,9 @@ row itself only when new evidence confirms or refines it.
 | 0491 | 2027-01-02 | Split a TCP WebSocket without passing a splitter | adopted | The relay and client can use the owned TCP halves directly while TLS and custom streams retain the same generic splitting path. | [Loopback test](../crates/ritsu-ws/tests/loopback.rs), [candidates](feature-candidates.md#small-api-additions) |
 | 0492 | 2027-01-02 | Reject demo refill rates above one token per nanosecond | adopted | A rate of 1,000,000,001 per second rounded its period to zero and could panic on bucket construction, while zero still disables limiting. | [CLI regression](../crates/ritsu-demo/src/config.rs), [demo](demo.md#behavior) |
 | 0493 | 2027-01-02 | Refuse HTTP/1.1 response finish after cancelled output | adopted | A fixed write owed four bytes, sent two and was dropped after debiting all four, so a zero balance cannot certify completion. | [Cancellation cut](http-server-proof.md#dropping-a-suspended-connection) |
+| 0494 | 2027-01-02 | Check HTTP wire rules without `std` or `alloc` in the existing crate | open | One Rust 1.95 bare-metal check refuses a planted `vec!` while default features preserve the existing owned API; the branch still needs full Checks and integration. | [Build boundary](no-alloc-protocol.md#build-boundary) |
+| 0495 | 2027-01-02 | Refuse heap use in selected std functions with a linker sentinel | rejected | Both optimized links failed with the same missing symbol even when the selected cut did only `black_box(42)`, and an indirect wake hid the allocator from the local body. | [Link trial](no-alloc-protocol.md#link-refusal-trial) |
+| 0496 | 2027-01-02 | Replace the WebSocket close payload's temporary vector with scratch | open | The payload is bounded at 125 bytes, but non-increasing instructions and the containing stack frame have not been checked. | [Candidates](no-alloc-protocol.md#candidates-not-changed) |
 
 ## Core experiment decisions by branch
 

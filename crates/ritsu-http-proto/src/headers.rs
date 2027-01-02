@@ -2,7 +2,11 @@
 pub use super::packed::is_token;
 pub(crate) use super::packed::trim;
 use super::packed::{matches_name, prefix, Entries, PREFIX};
-use std::fmt;
+#[cfg(all(feature = "alloc", feature = "unstable-h2"))]
+use alloc::vec::Vec;
+#[cfg(feature = "alloc")]
+use alloc::{borrow::ToOwned, string::String};
+use core::{fmt, mem, str};
 #[cfg(verus_only)]
 use vstd::prelude::*;
 #[path = "incoming.rs"]
@@ -26,7 +30,7 @@ impl fmt::Display for InvalidHeader {
         })
     }
 }
-impl std::error::Error for InvalidHeader {}
+impl core::error::Error for InvalidHeader {}
 
 #[path = "selection.rs"]
 mod selection;
@@ -155,7 +159,7 @@ impl Headers {
 
     #[cfg(feature = "unstable-h2")]
     pub(crate) fn uri(&self) -> &str {
-        std::str::from_utf8(&self.text[self.end..]).unwrap()
+        str::from_utf8(&self.text[self.end..]).unwrap()
     }
 
     /// Build a list from names and values in order.
@@ -201,7 +205,7 @@ impl Headers {
     /// Hide the values of this name in Debug output. This covers present and
     /// later fields of this list and of its clones. Case is ignored.
     pub fn mark_sensitive(&mut self, name: &str) {
-        let marks = std::mem::take(&mut self.sensitive).into_vec();
+        let marks = mem::take(&mut self.sensitive).into_vec();
         self.sensitive = marks.into_iter().chain([name.to_owned()]).collect();
     }
 
@@ -214,7 +218,7 @@ impl Headers {
 
     /// First value of this name if it is valid UTF-8.
     pub fn get_str(&self, name: &str) -> Option<&str> {
-        self.get(name).and_then(|v| std::str::from_utf8(v).ok())
+        self.get(name).and_then(|v| str::from_utf8(v).ok())
     }
 
     /// The value of this name if there is exactly one and it is UTF-8.
@@ -223,7 +227,7 @@ impl Headers {
         let (Some(value), None) = (values.next(), values.next()) else {
             return None;
         };
-        std::str::from_utf8(value).ok()
+        str::from_utf8(value).ok()
     }
 
     /// Every value of this name in wire order.
@@ -287,7 +291,7 @@ impl Headers {
 
 /// Names are tokens, so they are ASCII.
 fn as_text(name: &[u8]) -> &str {
-    std::str::from_utf8(name).expect("names are checked when they are added")
+    str::from_utf8(name).expect("names are checked when they are added")
 }
 
 #[cfg(test)]
@@ -297,7 +301,7 @@ mod tests {
         let mut incoming = super::Incoming::new();
         incoming.begin();
         incoming.target(32).0.extend_from_slice(b"secret");
-        let debug = format!("{incoming:?}");
+        let debug = alloc::format!("{incoming:?}");
         assert!(debug.contains("line: 6"));
         assert!(!debug.contains("secret"));
         incoming.finish();

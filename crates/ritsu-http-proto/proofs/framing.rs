@@ -368,13 +368,16 @@ use super::*;
 
 macro_rules! framing {
     ($line:item
+     #[cfg(feature = "alloc")]
      pub(super) fn line_byte($v:ident:&mut Vec<u8>,$cr:ident:&mut bool,$b:ident:u8,$lim:ident:usize)->LineStep $push:block
+     #[cfg(feature = "alloc")]
      pub(super) fn scan_line($bytes:ident:&mut Vec<u8>,$crflag:ident:&mut bool,$input:ident:&[u8],$limit:ident:usize)->(usize,LineStep) {
          let mut $i:ident=$bulk:expr;
          let mut $step:ident=LineStep::More;
          while $index:ident<$src:ident.len() && matches!($current:ident,LineStep::More) $body:block
          $end:expr
      }
+     #[cfg(feature = "alloc")]
      pub(super) fn head_line($buf:ident:&mut Vec<u8>,$pending:ident:&mut bool,$rest:ident:&[u8],
         $width:ident:usize,$seen:ident:&mut usize,$budget:ident:usize)->Option<(usize,LineStep)> $head:block
      $kind:item
@@ -408,6 +411,7 @@ macro_rules! framing {
      pub(super) fn is_text($byte:ident:u8)->bool $text:block
      $length:item
      fn digit_byte($sym:ident:u64)->u8 $show:block
+     #[cfg(feature = "alloc")]
      fn write_number($dst:ident:&mut Vec<u8>,$original:ident:u64,$rad:ident:u64) {
          let mut $buf20:ident=[0u8;20];
          let mut $start20:ident=20usize;
@@ -415,8 +419,11 @@ macro_rules! framing {
          while $remain:ident >= $div:ident $write:block
          $($tail20:tt)*
      }
+     #[cfg(feature = "alloc")]
      pub(super) fn write_length($output:ident:&mut Vec<u8>,$length_arg:ident:BodyLength) $wire:block
+     #[cfg(feature = "alloc")]
      pub(super) fn write_chunk($sink:ident:&mut Vec<u8>,$payload_arg:ident:&[u8]) $chunk_wire:block
+     #[cfg(feature = "alloc")]
      pub(super) fn write_terminator($terminator_dst:ident:&mut Vec<u8>) $stop_wire:block) => {
         verus! {
             $line

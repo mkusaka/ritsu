@@ -1,12 +1,17 @@
 //! Message heads and their small component types.
+#[cfg(any(feature = "alloc", verus_only))]
 use super::{
     headers::is_token,
     parse::{valid_host, Framing},
     Headers,
 };
-use std::fmt;
+#[cfg(feature = "alloc")]
+use alloc::{borrow::ToOwned, boxed::Box, format, string::String};
+#[cfg(any(feature = "alloc", verus_only))]
+use core::fmt;
 
 /// A request method. Names are case-sensitive.
+#[cfg(any(feature = "alloc", verus_only))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Method {
@@ -33,9 +38,11 @@ pub enum Method {
 }
 
 /// The validated name of a method without its own variant.
+#[cfg(any(feature = "alloc", verus_only))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ExtensionMethod(Box<str>);
 
+#[cfg(any(feature = "alloc", verus_only))]
 impl Method {
     /// Recognize a method, or return None if it is not a token.
     pub fn parse(name: &str) -> Option<Self> {
@@ -182,6 +189,7 @@ impl Status {
     }
 
     /// The code as sent. It always has three digits.
+    #[cfg(any(feature = "alloc", verus_only))]
     pub(super) fn digits(self) -> [u8; 3] {
         [self.0 / 100, self.0 / 10 % 10, self.0 % 10].map(|digit| b'0' + digit as u8)
     }
@@ -208,6 +216,7 @@ impl Status {
 /// Debug output leaves out the query of the target and the values that
 /// [Headers] hides. The path is shown, so do not log it if it can contain a
 /// secret.
+#[cfg(any(feature = "alloc", verus_only))]
 #[derive(Clone, PartialEq, Eq)]
 pub struct RequestHead {
     /// Request method.
@@ -224,6 +233,7 @@ pub struct RequestHead {
 }
 
 /// A target or URL for Debug output. Tokens are often in a query.
+#[cfg(any(feature = "alloc", verus_only))]
 pub fn without_query(url: &str) -> String {
     match url.split_once('?') {
         Some((shown, _)) => format!("{shown}?<redacted>"),
@@ -231,6 +241,7 @@ pub fn without_query(url: &str) -> String {
     }
 }
 
+#[cfg(any(feature = "alloc", verus_only))]
 impl fmt::Debug for RequestHead {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RequestHead")
@@ -243,6 +254,7 @@ impl fmt::Debug for RequestHead {
     }
 }
 
+#[cfg(any(feature = "alloc", verus_only))]
 impl RequestHead {
     /// The target without scheme, authority and query. Use this and not
     /// [target](Self::target) to choose or refuse a resource, because a client
@@ -280,6 +292,7 @@ impl RequestHead {
 
 /// The status line and header fields of a received response. Debug output
 /// leaves out the values that [Headers] hides.
+#[cfg(any(feature = "alloc", verus_only))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponseHead {
     /// Status code.
@@ -290,6 +303,7 @@ pub struct ResponseHead {
     pub headers: Headers,
 }
 
+#[cfg(any(feature = "alloc", verus_only))]
 impl ResponseHead {
     /// True if the peer allows another request on the same connection.
     /// The framing of the body can still require closing it.
@@ -298,6 +312,7 @@ impl ResponseHead {
     }
 }
 
+#[cfg(any(feature = "alloc", verus_only))]
 fn wants_keep_alive(version: Version, headers: &Headers) -> bool {
     !headers.has_token("connection", "close")
         && (version == Version::Http11 || headers.has_token("connection", "keep-alive"))
@@ -324,6 +339,7 @@ pub fn target_path(target: &str) -> &str {
 }
 
 /// Each target form belongs to particular methods.
+#[cfg(any(feature = "alloc", verus_only))]
 pub fn valid_target(method: &Method, target: &str) -> bool {
     if !target.bytes().all(|b| b.is_ascii_graphic() && b != b'#') {
         return false;

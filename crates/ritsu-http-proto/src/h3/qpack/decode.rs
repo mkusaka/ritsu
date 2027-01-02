@@ -4,6 +4,8 @@ use super::stream::section;
 use super::Error;
 #[cfg(verus_only)]
 use super::{bounds::size, line::*, spec::*};
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
