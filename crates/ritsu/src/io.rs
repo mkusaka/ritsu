@@ -349,6 +349,7 @@ mod buffered;
 pub use buffered::{AsyncBufRead, BufReader};
 mod append;
 pub use append::{append_from, lend, MOST_LENT};
+use append::{append_window, SOCKET_WINDOW};
 mod buffers;
 pub use buffers::{BufferPool, OwnedBuffer};
 
@@ -563,15 +564,11 @@ macro_rules! byte_stream {
                 limit: usize,
             ) -> io::Result<usize> {
                 self.0
-                    .read_with(|mut socket| {
-                        append::append_window(dst, limit.min(append::SOCKET_WINDOW), |space| {
-                            socket.read(space)
-                        })
-                    })
+                    .read_with(|mut socket| append_window(dst, limit, |space| socket.read(space)))
                     .await
             }
             fn read_append_window(&self) -> usize {
-                append::SOCKET_WINDOW
+                SOCKET_WINDOW
             }
         }
         impl AsyncWrite for $kind {

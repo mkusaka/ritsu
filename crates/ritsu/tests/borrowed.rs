@@ -33,6 +33,10 @@ impl AsyncRead for Noting {
         self.note("read_append");
         Ok(2)
     }
+    fn read_append_window(&self) -> usize {
+        self.note("read_append_window");
+        8192
+    }
     async fn read_owned(&mut self, buffer: OwnedBuffer) -> (io::Result<usize>, OwnedBuffer) {
         self.note("read_owned");
         (Ok(3), buffer)
@@ -146,6 +150,7 @@ fn every_method_reaches_a_borrowed_stream() {
     async fn call(mut stream: impl AsyncRead + AsyncWrite, buffer: OwnedBuffer) {
         assert_eq!(stream.read(&mut [0]).await.unwrap(), 1);
         assert_eq!(stream.read_append(&mut Vec::new(), 1).await.unwrap(), 2);
+        assert_eq!(stream.read_append_window(), 8192);
         let (count, buffer) = stream.read_owned(buffer).await;
         assert_eq!(count.unwrap(), 3);
         assert_eq!(stream.write(b"a").await.unwrap(), 4);

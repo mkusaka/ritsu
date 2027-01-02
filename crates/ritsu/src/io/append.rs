@@ -37,7 +37,7 @@ pub(super) fn append_window(
     if limit == 0 {
         return Ok(0);
     }
-    lend(limit, |space| {
+    lend(limit.min(SOCKET_WINDOW), |space| {
         let count = read(space)?;
         dst.extend_from_slice(space.get(..count).ok_or(io::ErrorKind::InvalidData)?);
         Ok(count)

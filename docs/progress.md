@@ -5658,3 +5658,9 @@ count, and a masked WS payload across short/wide reads followed by a text
 frame. They trust the scripted transport and exercise only named histories.
 The next question is whether the syscall savings pay for the WS copy and
 scratch clearing on both architectures without a small or idle regression.
+
+The [first full Checks run](https://github.com/mkusaka/ritsu/actions/runs/53279274989)
+failed the borrowed-stream method inventory on stable and Ohm and reported
+three new similar method pairs. Exercise the forwarded append window in the
+inventory test and keep the window clamp in the existing append helper,
+where both native read paths share it.
