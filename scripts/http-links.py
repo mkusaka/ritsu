@@ -357,8 +357,16 @@ def server():
                  "F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,")
     cut(serve, "Err(error) => { drop(permit);", ("drop(permit)", "std::mem::forget(permit)"),
         "a failed accept returns its place")
-    cut(serve, "ended: false, _permit: permit, };", ("_permit: permit", "_permit: other"),
-        "the seat of a connection owns its place")
+    cut(serve, "_place: Arc::new(Place { _share: share, _permit: permit, }), }; A::keep(&mut stream, seat._place.clone());",
+        ("seat._place.clone()", "Arc::new(())"), "the socket of a connection holds its place too")
+    cut(body("serve.rs", "fn join(self: &Arc<Self>, peer: IpAddr, limit: NonZeroUsize) -> Option<Share>"),
+        "let mut open = self.0.lock().unwrap(); let count = open.entry(key).or_insert(0); "
+        "count_in(count, limit.get()).then(", ("limit.get()", "usize::MAX"),
+        "an address is counted under the limit and the lock")
+    cut(body("serve.rs", "fn drop(&mut self)", after="impl Drop for Share"),
+        "let mut open = self.addresses.0.lock().unwrap(); let count = open.get_mut(&self.key)"
+        '.expect("a share is counted"); count_out(count);', ("count_out(count);", "std::hint::black_box(count);"),
+        "a dropped share gives its count back")
     cut(serve, "seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); });",
         ("drop(seat)", "std::mem::forget(seat)"), "the connection task destroys its seat")
     dropped = body("h2/charges.rs", "fn drop(&mut self)")

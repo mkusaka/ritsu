@@ -80,7 +80,7 @@ These remove the bound:
 | A response without end | Take it at the smallest rate for ever. The age never cuts a response | End it in the handler |
 | `min_body_rate = None` and `body_total_timeout = MAX` | Send one byte before each `body_timeout` | One of the two is enough |
 | `max_connection_age = MAX` | Send requests for ever | Keep an age |
-| An upgraded connection | Nothing ends it but the handler | Limit it there, see [upgrades](../crates/ritsu-http/README.md#upgrades) |
+| An upgraded connection | It keeps its place until closed, and nothing closes it but the program | Limit its time there, see [upgrades](../crates/ritsu-http/README.md#upgrades) |
 | HTTP/2 with `max_connection_age = MAX`, not public yet | A stream is subject to its 300 s limit, but a new one can follow | Keep an age: it [ends the succession](http2-api.md#limits-that-applications-meet) |
 
 What stands behind this: [a model](system-models.md) in which the client picks any

@@ -17,12 +17,12 @@ use std::{
 };
 
 macro_rules! std_socket {
-    ($socket:ident, $std:ty) => {
+    ($socket:ident, $std:ty, $adopt:expr) => {
         impl $socket {
             /// Adopt a std socket. This sets nonblocking mode, also for
             /// every duplicate of the descriptor.
             pub fn from_std(socket: $std) -> io::Result<Self> {
-                Async::new(socket).map(Self)
+                Async::new(socket).map($adopt)
             }
 
             /// Return the std socket without closing it. It stays in
@@ -79,15 +79,15 @@ macro_rules! std_socket {
         }
     };
 }
-std_socket!(TcpListener, std::net::TcpListener);
-std_socket!(TcpStream, std::net::TcpStream);
-std_socket!(UdpSocket, std::net::UdpSocket);
+std_socket!(TcpListener, std::net::TcpListener, TcpListener);
+std_socket!(TcpStream, std::net::TcpStream, TcpStream::adopt);
+std_socket!(UdpSocket, std::net::UdpSocket, UdpSocket);
 #[cfg(unix)]
-std_socket!(UnixListener, std::os::unix::net::UnixListener);
+std_socket!(UnixListener, std::os::unix::net::UnixListener, UnixListener);
 #[cfg(unix)]
-std_socket!(UnixStream, std::os::unix::net::UnixStream);
+std_socket!(UnixStream, std::os::unix::net::UnixStream, UnixStream);
 #[cfg(unix)]
-std_socket!(UnixDatagram, std::os::unix::net::UnixDatagram);
+std_socket!(UnixDatagram, std::os::unix::net::UnixDatagram, UnixDatagram);
 
 macro_rules! ttl {
     ($socket:ident) => {

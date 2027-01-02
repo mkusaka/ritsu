@@ -3,6 +3,7 @@ use crate::Phase;
 use crate::{
     handlers::{ConnectionHandlers, HandlerBook, Scope},
     monitor::{Event, Monitor, Stage},
+    pool::{count_in, count_out},
     transport::{guarded_inline, now},
     Error, Exchange, HandlerId, ServerConfig, ServerConnection,
 };
@@ -14,13 +15,15 @@ use ritsu::{
     time::{sleep, timeout, timeout_at},
 };
 use std::{
+    any::Any,
     collections::HashMap,
     fmt,
     future::Future,
     io,
-    net::SocketAddr,
+    net::{IpAddr, Ipv6Addr, SocketAddr},
+    num::NonZeroUsize,
     pin::{pin, Pin},
-    sync::Arc,
+    sync::{Arc, Mutex},
     task::{Context, Poll},
     time::Duration,
 };
@@ -31,16 +34,31 @@ use std::{
 pub struct ServeConfig {
     /// Limits for each connection.
     pub connection: ServerConfig,
-    /// Most connections served at once. A stream kept after its connection
-    /// task ends, for example after an upgrade, no longer counts. Further
-    /// clients wait in the listen backlog. Allow this many tasks in the
-    /// runtime. If it is full, an accepted connection waits for a place.
+    /// Most connections open at once. An accepted socket counts until it is
+    /// closed, also after it left HTTP: a WebSocket that a handler handed on
+    /// holds its place, with its TLS stream or split halves, until the last of
+    /// them is dropped. Only [TcpStream::into_std](ritsu::io::TcpStream::into_std)
+    /// takes a socket out of the count. Further clients wait in the listen
+    /// backlog. Allow this many tasks in the runtime. If it is full, an
+    /// accepted connection waits for a place.
     ///
     /// Also keep this below the limit on open files, with room for the files
     /// and connections of the handlers. macOS takes a connection out of the
     /// backlog before accept fails for lack of a descriptor, so such clients
     /// are lost instead of waiting.
     pub max_connections: usize,
+    /// Most connections open at once for one client address, counted like
+    /// [max_connections](Self::max_connections). A connection over it is closed
+    /// at once, before setup, and counted in
+    /// [Stats::peer_limit_rejections](crate::Stats::peer_limit_rejections).
+    /// `None` (default) sets no limit.
+    ///
+    /// The address is that of the TCP peer, an IPv6 one cut to its /64. Clients
+    /// behind one NAT or proxy share a limit, and so does everything behind a
+    /// reverse proxy of your own: no forwarding header is read, so leave this
+    /// unset there and limit at the proxy. A client with many addresses gets
+    /// as many limits.
+    pub max_connections_per_peer: Option<NonZeroUsize>,
     /// Maximum admitted requests per connection for `requests::serve_requests`.
     /// The last request can finish; HTTP/2 drains every admitted stream.
     /// `None` (default) imposes no count limit. Does not count WebSocket messages.
@@ -84,7 +102,8 @@ impl fmt::Debug for ServeConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut f = f.debug_struct("ServeConfig");
         f.field("connection", &self.connection)
-            .field("max_connections", &self.max_connections);
+            .field("max_connections", &self.max_connections)
+            .field("max_connections_per_peer", &self.max_connections_per_peer);
         #[cfg(feature = "unstable-h2")]
         f.field(
             "max_requests_per_connection",
@@ -106,6 +125,7 @@ impl Default for ServeConfig {
         Self {
             connection: ServerConfig::default(),
             max_connections: 1024,
+            max_connections_per_peer: None,
             #[cfg(feature = "unstable-h2")]
             max_requests_per_connection: None,
             #[cfg(feature = "unstable-h2")]
@@ -249,10 +269,15 @@ pub(crate) async fn prepare<S, G: Future<Output = io::Result<S>>>(
 /// A source of connections, replaced in tests to produce rare errors.
 pub(crate) trait Accept {
     type Stream: Send + 'static;
+    /// Let the stream hold its place until it closes.
+    fn keep(_stream: &mut Self::Stream, _place: Arc<dyn Any + Send + Sync>) {}
     fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, SocketAddr)>> + Send;
 }
 impl Accept for TcpListener {
     type Stream = TcpStream;
+    fn keep(stream: &mut TcpStream, place: Arc<dyn Any + Send + Sync>) {
+        stream.keep_until_closed(place);
+    }
     async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
         TcpListener::accept(self).await
     }
@@ -279,7 +304,58 @@ struct Seat {
     monitor: Monitor,
     peer: SocketAddr,
     ended: bool,
+    _place: Arc<Place>,
+}
+
+/// One connection's part of the limits, held by its task and by its socket and
+/// freed when both are gone. The share of the address goes first: a free permit
+/// lets the accept loop look at the addresses again.
+struct Place {
+    _share: Option<Share>,
     _permit: OwnedPermit,
+}
+
+/// Open connections of each address. No entry is zero, so there are at most as
+/// many entries as open connections.
+#[derive(Default)]
+struct Addresses(Mutex<HashMap<IpAddr, usize>>);
+
+/// The address that a limit counts: an IPv4 address, or the /64 of an IPv6 one,
+/// which is commonly what one client owns.
+fn address_key(peer: IpAddr) -> IpAddr {
+    match peer.to_canonical() {
+        IpAddr::V6(v6) => Ipv6Addr::from(u128::from(v6) & (!0 << 64)).into(),
+        v4 => v4,
+    }
+}
+
+/// One connection counted for its address.
+struct Share {
+    addresses: Arc<Addresses>,
+    key: IpAddr,
+}
+
+impl Addresses {
+    fn join(self: &Arc<Self>, peer: IpAddr, limit: NonZeroUsize) -> Option<Share> {
+        let key = address_key(peer);
+        let mut open = self.0.lock().unwrap();
+        let count = open.entry(key).or_insert(0);
+        count_in(count, limit.get()).then(|| Share {
+            addresses: self.clone(),
+            key,
+        })
+    }
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        let mut open = self.addresses.0.lock().unwrap();
+        let count = open.get_mut(&self.key).expect("a share is counted");
+        count_out(count);
+        if *count == 0 {
+            open.remove(&self.key);
+        }
+    }
 }
 impl Drop for Seat {
     fn drop(&mut self) {
@@ -305,6 +381,7 @@ where
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let seats = Semaphore::new(config.max_connections);
+    let addresses = Arc::new(Addresses::default());
     // Also stops connections when the server ends for another reason.
     let closing = CancellationToken::new();
     // Dropping the set cancels its tasks. A result arrives only after the task
@@ -332,7 +409,7 @@ where
         let Either::Right(accepted) = either(stop.requested(), listener.accept()).await else {
             break Ok(());
         };
-        let (stream, peer) = match accepted {
+        let (mut stream, peer) = match accepted {
             Ok(accepted) => accepted,
             Err(error) => {
                 drop(permit);
@@ -356,6 +433,17 @@ where
         };
         backoff = config.min_backoff;
         broken = 0;
+        let share = match config.max_connections_per_peer {
+            Some(limit) => match addresses.join(peer.ip(), limit) {
+                Some(share) => Some(share),
+                None => {
+                    // Closed at once: a wait would hold up every other client.
+                    config.monitor.peer_limit_rejected();
+                    continue;
+                }
+            },
+            None => None,
+        };
         let Some(id) = report.accepted.checked_add(1) else {
             break Err(io::Error::other("connection identities exhausted"));
         };
@@ -366,8 +454,12 @@ where
             monitor: config.monitor.clone(),
             peer,
             ended: false,
-            _permit: permit,
+            _place: Arc::new(Place {
+                _share: share,
+                _permit: permit,
+            }),
         };
+        A::keep(&mut stream, seat._place.clone());
         let (connect, closing) = (connect.clone(), closing.clone());
         let connection = Box::pin(async move {
             // Made here, so that the task has room for it only once.
@@ -773,6 +865,116 @@ mod tests {
             assert_eq!(report.aborted, usize::from(cut_off));
             assert!(report.running.is_empty());
         }
+    }
+
+    /// Yields connections from these addresses, then waits forever.
+    struct Peers(Mutex<VecDeque<(u32, IpAddr)>>);
+    impl Peers {
+        fn new(addresses: &[&str]) -> Self {
+            let numbered = (0..).zip(addresses.iter().map(|a| a.parse().unwrap()));
+            Self(Mutex::new(numbered.collect()))
+        }
+    }
+    impl Accept for Peers {
+        type Stream = u32;
+        async fn accept(&self) -> io::Result<(u32, SocketAddr)> {
+            let next = self.0.lock().unwrap().pop_front();
+            match next {
+                Some((n, address)) => Ok((n, (address, 1).into())),
+                None => pending().await,
+            }
+        }
+    }
+
+    #[test]
+    fn a_greedy_address_leaves_places_for_its_neighbour() {
+        // The greedy client uses one IPv4 address in both of its forms, and
+        // many addresses of one IPv6 network.
+        for greedy in [
+            ["192.0.2.1", "::ffff:192.0.2.1", "192.0.2.1", "192.0.2.1"],
+            [
+                "2001:db8::1",
+                "2001:db8::2",
+                "2001:db8:0:0:ffff::",
+                "2001:db8::1",
+            ],
+        ] {
+            let runtime = Runtime::new(1, 8).unwrap();
+            let neighbours = ["192.0.2.2", "2001:db8:0:1::1"];
+            let listener = Peers::new(&[&greedy[..], &neighbours[..]].concat());
+            let stop = CancellationToken::new();
+            let served = Arc::new(Mutex::new(Vec::new()));
+            let (seen, token) = (served.clone(), stop.clone());
+            let connect = move |n: u32, _, closing: CancellationToken| {
+                let (seen, token) = (seen.clone(), token.clone());
+                async move {
+                    seen.lock().unwrap().push(n);
+                    if n == 5 {
+                        token.cancel();
+                    }
+                    closing.cancelled().await;
+                    Ok(())
+                }
+            };
+            let mut config = config();
+            // Four places: without the limit the greedy client takes them all.
+            config.max_connections = 4;
+            config.max_connections_per_peer = NonZeroUsize::new(2);
+            let monitor = config.monitor.clone();
+            let serving = accept_loop(listener, runtime.spawner(), config, stop, connect);
+            let report = within(serving).unwrap();
+            let mut served = served.lock().unwrap().clone();
+            served.sort_unstable();
+            assert_eq!(served, [0, 1, 4, 5]);
+            assert_eq!((report.accepted, report.failed), (4, 0));
+            assert_eq!(monitor.stats().peer_limit_rejections, 2);
+        }
+    }
+
+    #[test]
+    fn every_exit_of_a_connection_frees_the_count_of_its_address() {
+        let runtime = Runtime::new(1, 8).unwrap();
+        let listener = Peers::new(&["192.0.2.1"; 4]);
+        let stop = CancellationToken::new();
+        let token = stop.clone();
+        let connect = move |n: u32, _, _| {
+            let token = token.clone();
+            async move {
+                match n {
+                    0 => Ok(()),
+                    1 => Err((Stage::Head, Error::UnexpectedEof)),
+                    2 => panic!("a connection fails"),
+                    _ => {
+                        token.cancel();
+                        pending().await
+                    }
+                }
+            }
+        };
+        let mut config = config();
+        // One place, so that the next client is accepted after the last is gone.
+        config.max_connections = 1;
+        config.max_connections_per_peer = NonZeroUsize::new(1);
+        config.grace = Duration::from_millis(5);
+        let monitor = config.monitor.clone();
+        let serving = accept_loop(listener, runtime.spawner(), config, stop, connect);
+        let report = within(serving).unwrap();
+        assert_eq!((report.accepted, report.aborted), (4, 1));
+        assert_eq!(monitor.stats().peer_limit_rejections, 0);
+    }
+
+    #[test]
+    fn the_last_connection_of_an_address_takes_its_entry_along() {
+        let addresses = Arc::new(Addresses::default());
+        let two = NonZeroUsize::new(2).unwrap();
+        let peer = "192.0.2.1".parse().unwrap();
+        let first = addresses.join(peer, two).unwrap();
+        let second = addresses.join(peer, two).unwrap();
+        assert!(addresses.join(peer, two).is_none());
+        drop(first);
+        assert_eq!(addresses.0.lock().unwrap().len(), 1);
+        drop(second);
+        assert!(addresses.0.lock().unwrap().is_empty());
     }
 
     #[test]

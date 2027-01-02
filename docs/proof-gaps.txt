@@ -48,6 +48,7 @@ direct  crates/ritsu-http/src/handlers.rs remove
 direct  crates/ritsu-http/src/monitor.rs connected
 direct  crates/ritsu-http/src/monitor.rs disconnected
 direct  crates/ritsu-http/src/monitor.rs drop
+direct  crates/ritsu-http/src/monitor.rs peer_limit_rejected
 direct  crates/ritsu-http/src/monitor.rs report
 direct  crates/ritsu-http/src/monitor.rs request
 direct  crates/ritsu-http/src/pool_open.rs decrement

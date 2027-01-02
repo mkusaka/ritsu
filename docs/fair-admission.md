@@ -7,7 +7,58 @@ tenant under a server ceiling. In this two-client CPU test that served 1,000
 of 1,000 probes instead of 3, at 0.27% lower flood goodput. It needs no
 new scheduler queue. The prototype is not today's HTTP runtime. Whether to
 expose a key and budget in HTTP, and what to reserve before authentication,
-are owner decisions. No API or default changes here.
+are owner decisions. The measurement below changed no API. Since then
+`ritsu-http` has [an optional limit for each address](#a-limit-for-each-address),
+off by default.
+
+## A limit for each address
+
+Two things let one client take every connection place. Nothing counted the
+connections of an address, and a socket left `max_connections` once its
+handler handed it on, so upgrades were free. What has to hold now, each as a
+test: a client over its limit is refused while a neighbour is served, every end
+of a connection gives the count back, and a handed-out WebSocket, split or
+taken back as a stream, keeps its place until it is dropped.
+
+**The count moves with the socket.** The place is one value that the connection
+task and the `TcpStream` both hold. It goes back when both are gone. A TLS
+stream, a WebSocket and split halves own the `TcpStream`, so no handler has to
+carry a permit. `into_std` leaves the count. This changes what
+`max_connections` counts also where no new setting is used.
+
+**`max_connections_per_peer`, default `None`.** The key is the address of the TCP
+peer, IPv6 cut to /64 and an IPv4-mapped address read as IPv4. An excess
+connection is closed right after accept, without a wait and without a reply, and
+counted in `Stats::peer_limit_rejections`. The map of addresses holds no entry
+without an open connection, so it is no larger than `max_connections`.
+
+| Server | Connections of one address | Default | After an upgrade |
+| --- | --- | --- | --- |
+| nginx 1.28.0 | [`limit_conn`](https://github.com/nginx/nginx/blob/release-1.28.0/src/http/modules/ngx_http_limit_conn_module.c), by a configured key, from the first request head on | Off | Counted until the request that became the tunnel ends (read, not run) |
+| HAProxy 3.2.0 | [`conn_cur`](https://github.com/haproxy/haproxy/blob/v3.2.0/doc/configuration.txt) of a stick table, by `src`, IPv6 by prefix with `ipmask` | Off | Counted while the session is tracked |
+| Envoy 1.36.0 | The [connection limit filter](https://github.com/envoyproxy/envoy/blob/v1.36.0/source/extensions/filters/network/connection_limit/connection_limit.cc) counts a filter chain, not an address | Off | Counted until the connection closes |
+| Go 1.25.0 | No limit; [`netutil.LimitListener`](https://github.com/golang/net/blob/v0.43.0/netutil/listen.go) (x/net 0.43.0) counts all | None | The server [stops tracking a hijacked connection](https://github.com/golang/go/blob/go1.25.0/src/net/http/server.go), the listener wrapper counts until `Close` |
+| hyper 1.7.0 | No accept loop, so no limit | None | [`Upgraded`](https://github.com/hyperium/hyper/blob/v1.7.0/src/upgrade.rs) goes to the caller, and so does its accounting |
+
+No server compared turns on a limit for each address by itself, and an address
+is no identity: one NAT or proxy stands for many users. So the default stays off.
+
+**What it does not do.**
+
+* Behind a reverse proxy every client has the address of the proxy. Ritsu reads
+  no forwarding header and no PROXY protocol, so limit at the proxy.
+* A client with many IPv4 addresses, or more than one /64, gets a limit for each.
+* It counts connections. The shared `protocol_budget` is bounded only through
+  them: one HTTP/2 connection may charge 16 MiB, so to keep one address from
+  using up 512 MiB the limit has to stay below 32. Handlers, their tasks,
+  WebSocket buffers and the rate of new connections are not counted.
+
+**The count is proved in part.** The number of places is the `Semaphore` of
+`max_connections`, whose [permits are conserved](../crates/ritsu/proofs/permits.rs).
+The count of an address is changed, under the lock of the map, by the pool's
+`reserve` and `release`, which [never pass the limit](../crates/ritsu-http/proofs/open_bound.rs);
+[source cuts](../scripts/http-links.py) pin the calls and who holds the place.
+That each owner drops its part once rests on Rust ownership. The map is not proved.
 
 ## Where the probe disappears
 

@@ -41,7 +41,7 @@ fn endpoint(fd: std::net::TcpStream, client: bool, mode: Mode, count: usize) -> 
         // Never label a fallback sample as the private driver.
         assert!(prepared.is_ok());
         return run_endpoint(prepared, |driver| {
-            let socket = TcpStream(Async::register(fd, driver).unwrap());
+            let socket = TcpStream(Async::register(fd, driver).unwrap(), None);
             async move {
                 let work = exchange(socket, client, count);
                 if matches!(mode, Mode::Local) {
@@ -58,7 +58,7 @@ fn endpoint(fd: std::net::TcpStream, client: bool, mode: Mode, count: usize) -> 
         _ => Reactor::create(),
     }
     .unwrap();
-    let socket = TcpStream(Async::register(fd, driver.clone()).unwrap());
+    let socket = TcpStream(Async::register(fd, driver.clone()).unwrap(), None);
     let ex = LocalExecutor::new();
     let done = Rc::new(Cell::new(false));
     let signal = done.clone();
@@ -273,7 +273,7 @@ fn parked_root_handles_timer_socket_and_external_wakes() {
     let mut sender = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let reader = listener.accept().unwrap().0;
     reader.set_nonblocking(true).unwrap();
-    let mut stream = TcpStream(Async::register(reader, driver.clone()).unwrap());
+    let mut stream = TcpStream(Async::register(reader, driver.clone()).unwrap(), None);
     let (tx, rx) = std::sync::mpsc::channel::<Waker>();
     let peer = thread::spawn(move || {
         let wake = rx.recv().unwrap();
@@ -485,12 +485,12 @@ fn loaded_endpoint(
         let prepared = prepare(interrupt_fd);
         assert!(prepared.is_ok());
         run_endpoint(prepared, |driver| {
-            let socket = TcpStream(Async::register(fd, driver).unwrap());
+            let socket = TcpStream(Async::register(fd, driver).unwrap(), None);
             local_tasks(move |ex| loaded_exchange(ex, socket, client, count, peers))
         })
         .unwrap()
     } else {
-        let socket = TcpStream(Async::register(fd, Reactor::get().unwrap()).unwrap());
+        let socket = TcpStream(Async::register(fd, Reactor::get().unwrap()).unwrap(), None);
         let ex = LocalExecutor::new();
         ex.run_until(loaded_exchange(&ex, socket, client, count, peers))
     }

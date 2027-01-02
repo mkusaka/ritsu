@@ -92,6 +92,10 @@ pub struct Stats {
     pub accept_errors: u64,
     /// Field sections rejected by a reported size or count limit.
     pub header_limit_rejections: u64,
+    /// Connections closed at once by
+    /// [ServeConfig::max_connections_per_peer](crate::ServeConfig::max_connections_per_peer).
+    /// They are in no other counter and send no event.
+    pub peer_limit_rejections: u64,
     /// Events that found the queue full or the receiver gone.
     pub lost_events: u64,
 }
@@ -106,6 +110,7 @@ struct Shared {
     aborted: AtomicU64,
     accept_errors: AtomicU64,
     header_limit_rejections: AtomicU64,
+    peer_limit_rejections: AtomicU64,
     lost_events: AtomicU64,
     events: Option<channel::Sender<Event>>,
 }
@@ -160,8 +165,13 @@ impl Monitor {
             aborted: shared.aborted.load(Relaxed),
             accept_errors: shared.accept_errors.load(Relaxed),
             header_limit_rejections: shared.header_limit_rejections.load(Relaxed),
+            peer_limit_rejections: shared.peer_limit_rejections.load(Relaxed),
             lost_events: shared.lost_events.load(Relaxed),
         }
+    }
+
+    pub(crate) fn peer_limit_rejected(&self) {
+        self.0.peer_limit_rejections.fetch_add(1, Relaxed);
     }
 
     pub(crate) fn connected(&self) {

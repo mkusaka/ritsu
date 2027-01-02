@@ -278,7 +278,8 @@ buffered data, and a failed read closes the connection. The decoder and the
 response writes are models with the contracts of their own proofs.
 
 Source cuts, which compare text only: both counters are reset in one place, the
-drain consumes the connection's own input, the seat of `max_connections` owns
-its permit and is destroyed with its task, a failed accept drops the permit, and
+drain consumes the connection's own input, the seat of `max_connections` and
+its socket share its permit, the seat is destroyed with its task, the count of an
+address uses the proved steps under its lock, a failed accept drops the permit, and
 a dropped HTTP/2 charge refunds the counters that it charged. That these return
 exactly once rests on Rust ownership and destructors.
