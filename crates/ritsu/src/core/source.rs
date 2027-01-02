@@ -25,7 +25,11 @@ use crate::moving_core::{
     driver::{Alarm, Driver, Kind},
     readiness::{self, Signs, Ticket},
     runtime,
-    sys::{events::Queue, sync::Arc as Shared, time, Event},
+    sys::{
+        events::Queue,
+        sync::{Arc as Shared, Mutex},
+        time, Event,
+    },
     time::later,
 };
 use std::{
@@ -199,7 +203,7 @@ impl<S: Watch> Io<S> {
     #[cfg(all(unix, not(ritsu_core_model)))]
     pub(crate) fn own_held(source: S, held: readiness::Held) -> io::Result<Self> {
         let table = super::waiters::Table::holding(held);
-        let readiness = Arc::new(Readiness::with_table(std::sync::Mutex::new(table)));
+        let readiness = Arc::new(Readiness::with_table(Mutex::new(table)));
         let io = Self::own(source);
         io.enter_with(readiness.clone(), |place| io.place.set(place).is_ok())?;
         if io.place.get().is_none() {
