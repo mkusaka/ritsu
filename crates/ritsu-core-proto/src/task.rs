@@ -451,7 +451,11 @@ where
         let _measurement = crate::metrics::poll(&self.header);
         let waker = Waker::from(self.clone());
         let mut context = Context::from_waker(&waker);
+        #[cfg(feature = "replacement-candidate")]
+        let poll = crate::runtime::begin_poll::<H>(&waker);
         let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));
+        #[cfg(feature = "replacement-candidate")]
+        drop(poll);
         #[cfg(feature = "metric-times")]
         crate::metrics::end_turn(_measurement);
         match polled {

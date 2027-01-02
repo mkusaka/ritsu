@@ -84,13 +84,57 @@ impl Marks {
 
 pub type Job = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
+// Timestamp the foreign wake, not a resumption of the deliberately blocked worker.
+#[cfg(feature = "proto")]
+fn held_event(socket: bool, marks: Arc<Marks>) -> (Duration, u64, u64) {
+    use std::task::{Context, Wake, Waker};
+    struct Record(Arc<Marks>, Sender<(Instant, (u64, u64))>);
+    impl Wake for Record {
+        fn wake(self: Arc<Self>) {
+            let _ = self.1.send((Instant::now(), self.0.read()));
+        }
+    }
+    let (send, receive) = channel();
+    let waker = Waker::from(Arc::new(Record(marks.clone(), send)));
+    let mut cx = Context::from_waker(&waker);
+    let observed = || {
+        receive
+            .try_recv()
+            .expect("no event while the poll was held")
+    };
+    let (start, before, (at, after)) = if socket {
+        let listener = ritsu_core_proto::net::TcpListener::bind(super::any_port()).unwrap();
+        let mut accept = std::pin::pin!(listener.accept());
+        assert!(accept.as_mut().poll(&mut cx).is_pending());
+        let before = marks.read();
+        let start = Instant::now();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        std::thread::sleep(BLOCK);
+        (start, before, observed())
+    } else {
+        let delay = Duration::from_millis(1);
+        let before = marks.read();
+        let start = Instant::now() + delay;
+        let mut timer = std::pin::pin!(ritsu_core_proto::source::sleep(delay));
+        assert!(timer.as_mut().poll(&mut cx).is_pending());
+        std::thread::sleep(BLOCK);
+        (start, before, observed())
+    };
+    assert!(at >= start);
+    (
+        at.duration_since(start),
+        after.0 - before.0,
+        after.1 - before.1,
+    )
+}
+
 /// How long a short task waits that a turn spawns before it blocks its thread, while another task
 /// computes. Prints a line for each: the wait in ns, the throttled µs and the computing turns in
 /// it. The last line has the short tasks that never ran, all turns, and the ns and the throttled µs
 /// of the whole sample.
 pub fn help(
     count: usize,
-    armed: bool,
+    work: &str,
     start: impl Fn(Job),
     spawn: fn(Job),
     pause: fn(Duration) -> Job,
@@ -103,9 +147,15 @@ pub fn help(
     });
     let (begun, before) = (Instant::now(), marks.read().0);
     // A server always has a timer or a socket. A worker without any reads its clock less often.
-    if armed {
+    if work != "help-bare" {
         start(pause(FAR));
     }
+    #[cfg(feature = "proto")]
+    let event = match work {
+        "held-socket" => Some(true),
+        "held-timer" => Some(false),
+        _ => None,
+    };
     let (stopped, computed) = channel();
     let seen = marks.clone();
     start(Box::pin(async move {
@@ -125,6 +175,11 @@ pub fn help(
         for round in 0..count as u64 {
             pause(Duration::from_millis(round % 7)).await;
             let (ran, seen) = (ran.clone(), seen.clone());
+            #[cfg(feature = "proto")]
+            if let Some(socket) = event {
+                ran.send(held_event(socket, seen)).unwrap();
+                continue;
+            }
             let (throttled, turns) = seen.read();
             let ready = Instant::now();
             spawn(Box::pin(async move {

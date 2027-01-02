@@ -21,7 +21,7 @@ Regenerate with `python3 scripts/checkers/modules.py --update`.
 | ritsu-ws | 19 | 11 | 3 | 1 | 1 | 1 | 0 |
 | ritsu-tls | 20 | 9 | 0 | 0 | 0 | 1 | 0 |
 | ritsu | 222 | 118 | 3 | 9 | 0 | 0 | 0 |
-| ritsu-core-proto | 68 | 31 | 4 | 0 | 0 | 0 | 0 |
+| ritsu-core-proto | 69 | 31 | 4 | 0 | 0 | 0 | 0 |
 
 ## ritsu-http-proto
 
@@ -110,9 +110,9 @@ Regenerate with `python3 scripts/checkers/modules.py --update`.
 | Linked now | Cheap next claim | Source paths under `src/` |
 | --- | --- | --- |
 | — | — | `base.rs`, `closing.rs`, `driver.rs`, `executor.rs`, `group.rs`, `io.rs`, `lib.rs`, `local.rs`, `marks.rs`, `net.rs` |
-| — | — | `park.rs`, `probe.rs`, `room.rs`, `runtime/alarm_look.rs`, `runtime/inspect.rs`, `runtime/lookout.rs`, `runtime.rs`, `scope.rs`, `source/polling.rs`, `source.rs` |
-| — | — | `split.rs`, `supervise.rs`, `sys/alarm.rs`, `sys/epoll.rs`, `sys/kqueue.rs`, `sys/model.rs`, `sys/plain.rs`, `sys.rs`, `task/word.rs`, `term.rs` |
-| — | — | `time.rs`, `timers.rs`, `udp.rs`, `unix.rs` |
+| — | — | `park.rs`, `probe.rs`, `room.rs`, `runtime/alarm_look.rs`, `runtime/inspect.rs`, `runtime/lookout.rs`, `runtime/self_wait.rs`, `runtime.rs`, `scope.rs`, `source/polling.rs` |
+| — | — | `source.rs`, `split.rs`, `supervise.rs`, `sys/alarm.rs`, `sys/epoll.rs`, `sys/kqueue.rs`, `sys/model.rs`, `sys/plain.rs`, `sys.rs`, `task/word.rs` |
+| — | — | `term.rs`, `time.rs`, `timers.rs`, `udp.rs`, `unix.rs` |
 | V | — | `closing_steps.rs`, `group/ordered.rs`, `mark_steps.rs`, `metrics/word.rs`, `park_token.rs`, `place.rs`, `publication.rs`, `room/stock_word.rs`, `runtime/arming.rs`, `runtime/patrol.rs` |
 | V | — | `scope/places.rs`, `seat.rs`, `slab.rs`, `sleep.rs`, `source/attempt.rs`, `source/key.rs`, `sys/alarm/arm.rs`, `task/rights.rs`, `term/steps.rs`, `time/range.rs` |
 | V | — | `timers/detach.rs`, `timers/queue.rs`, `waiters.rs` |

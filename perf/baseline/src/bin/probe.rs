@@ -27,6 +27,15 @@ mod swap;
 const WORKERS: usize = 2;
 const SIZE: usize = 64;
 
+fn population(work: &str) -> Option<usize> {
+    match work {
+        "sleep-1" => Some(1),
+        "sleep-100" => Some(100),
+        "sleep-10000" => Some(10_000),
+        _ => None,
+    }
+}
+
 fn any_port() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
@@ -40,6 +49,61 @@ async fn sleep_lateness<F: Future<Output = ()>>(count: usize, sleep: impl Fn(Dur
         latest = latest.max(std::time::Instant::now().saturating_duration_since(due));
     }
     println!("{}", latest.as_nanos());
+}
+
+// Release a fixed population together. No barrier or messaging per sleep.
+fn sleepers<F: Future<Output = ()> + Send + 'static>(
+    population: usize,
+    turns: usize,
+    spawn: impl Fn(swap::Job),
+    sleep: fn(Duration) -> F,
+) {
+    use std::{future::poll_fn, sync::mpsc, time::Instant};
+    let (ready, wait) = mpsc::channel();
+    let (done, receive) = mpsc::channel();
+    let start = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for _ in 0..population {
+        let (mut ready, done, start) = (Some(ready.clone()), done.clone(), start.clone());
+        spawn(Box::pin(async move {
+            let mut samples = Vec::with_capacity(turns);
+            poll_fn(|cx| {
+                if let Some(tx) = ready.take() {
+                    tx.send(cx.waker().clone()).unwrap();
+                }
+                if start.load(Ordering::Acquire) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            let delay = Duration::from_millis(1);
+            for _ in 0..turns {
+                let due = Instant::now() + delay;
+                sleep(delay).await;
+                samples.push(
+                    Instant::now()
+                        .checked_duration_since(due)
+                        .expect("early sleep")
+                        .as_nanos(),
+                );
+            }
+            done.send(samples).unwrap();
+        }));
+    }
+    drop((ready, done));
+    let wakers: Vec<_> = wait.into_iter().collect();
+    assert_eq!(wakers.len(), population);
+    start.store(true, Ordering::Release);
+    for waker in wakers {
+        waker.wake();
+    }
+    let mut samples: Vec<_> = receive.into_iter().flatten().collect();
+    let n = samples.len();
+    assert_eq!(n, population * turns);
+    let max = samples.iter().max().unwrap().to_owned();
+    let p99 = samples.select_nth_unstable((99 * n).div_ceil(100) - 1).1;
+    println!("{n} {p99} {max}");
 }
 
 fn until_closed() {
@@ -60,7 +124,7 @@ macro_rules! swap_arm {
                         $shutdown,
                     );
                 }
-                "help" | "help-bare" => {
+                "help" | "help-bare" | "held-timer" | "held-socket" => {
                     let runtime = $build;
                     let start = |$job: swap::Job| {
                         let $runtime = &runtime;
@@ -71,9 +135,7 @@ macro_rules! swap_arm {
                             sleep(time).await;
                         })
                     };
-                    swap::help(count, work == "help", start, $inside, pause, || {
-                        Box::pin($turn)
-                    });
+                    swap::help(count, work, start, $inside, pause, || Box::pin($turn));
                     ($shutdown)(runtime);
                 }
                 "idle-sockets" => {
@@ -138,6 +200,15 @@ mod on_ritsu {
     }
 
     pub fn run(work: &str, count: usize) {
+        if let Some(n) = population(work) {
+            let runtime = Runtime::new(WORKERS, n).unwrap();
+            return sleepers(
+                n,
+                count,
+                |job| runtime.spawn(job).ok().unwrap().detach(),
+                sleep,
+            );
+        }
         let runtime = Runtime::new(WORKERS, 1024).unwrap();
         match work {
             "echo" | "accept" => {
@@ -226,6 +297,9 @@ mod on_tokio {
 
     pub fn run(work: &str, count: usize) {
         let runtime = start(WORKERS);
+        if let Some(n) = population(work) {
+            return sleepers(n, count, |job| drop(runtime.spawn(job)), sleep);
+        }
         match work {
             "echo" | "accept" => {
                 runtime.spawn(accept());
@@ -605,6 +679,10 @@ mod on_proto {
 
     pub fn run(work: &str, count: usize) {
         let builder = baseline::prototype_builder(WORKERS).watch(watch());
+        if let Some(n) = population(work) {
+            let runtime = builder.limit(n).build().unwrap();
+            return sleepers(n, count, |job| runtime.spawn(job).detach(), sleep);
+        }
         let runtime = builder.build().unwrap();
         match work {
             "gap" => gap(count, &runtime),
@@ -703,6 +781,9 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let [runtime, work, count, workers] = &args[..] {
         let (count, workers) = (count.parse().unwrap(), workers.parse().unwrap());
+        if work.starts_with("held-") {
+            assert_eq!(runtime, "proto");
+        }
         match runtime.as_str() {
             "ritsu" => on_ritsu::swap(work, count, workers),
             "tokio" => on_tokio::swap(work, count, workers),

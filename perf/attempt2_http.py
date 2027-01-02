@@ -10,8 +10,11 @@ PUBLIC = '43cf6c08d1c58c18e8904a1ce107465a3a93877be453ce019367104b4cc0241b'
 
 def port(public, prototype):
     """Copy the shared alarm path, leaving the public adapters and HTTP fixture unchanged."""
+    trial = (prototype / 'runtime/self_wait.rs').exists()
+
     def moved(text):
-        return (text.replace('ritsu_model', 'ritsu_core_model')
+        return (text.replace('#[cfg(feature = "replacement-candidate")]', '')
+                .replace('ritsu_model', 'ritsu_core_model')
                 .replace('crate::runtime', 'crate::moving_core::runtime')
                 .replace('crate::metrics', 'crate::moving_core::metrics'))
 
@@ -37,6 +40,22 @@ def port(public, prototype):
         } else {
             driver
         });''')
+    if trial:
+        shutil.copy2(prototype / 'runtime/self_wait.rs', public / 'runtime/self_wait.rs')
+        latest = (prototype / 'runtime.rs').read_text()
+        for anchor, stop in [('mod queue;\n', '#[cfg(all(test,'),
+                             ('    woken: Cell<Option<usize>>,\n', '    home: Arc<Home>'),
+                             ('        woken: Cell::new(None),\n', '        home,'),
+                             ('        locked.push_woken(task).by_itself();\n        let pile = locked.pile();\n', '        drop(locked);'),
+                             ('            queued.by_itself();\n', '            shared.offer(pile);'),
+                             ('                again = run(current, task);\n            }\n', '            #[cfg(feature = "metric-times")]')]:
+            text = replace(text, anchor, moved(span(latest, anchor, stop)).replace('Asleep::<SWEEP>', 'Asleep'))
+        anchor = '        let driver = &self.shared.driver;\n'
+        text = replace(text, anchor, anchor + '        self.current.turn.transfer(driver, in_queue);\n')
+        task = public / 'task.rs'
+        anchor = '        let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));'
+        task.write_text(replace(task.read_text(), anchor,
+                                '        let poll = crate::moving_core::runtime::begin_poll::<H>(&waker);\n' + anchor + '\n        drop(poll);'))
     file.write_text(replace(text, 'lookout: lookout::Lookout::new(),', 'lookout,'))
 
     file = public / 'driver.rs'
@@ -67,7 +86,17 @@ def port(public, prototype):
         native = moved(span(latest, '    fn begin_event_wait(&self)', '    pub(crate) fn split_wait'))
         native = native[:native.rindex('    #[cfg(')]
         text = replace(text, '    /// Wait in the queue, or for the bell', native + '    /// Wait in the queue, or for the bell')
-        text = replace(text, wait, '            self.begin_event_wait();\n' + wait)
+        body = wait
+        if trial:
+            body = (span(latest, '            let direct = self', '            #[cfg(not(feature = "replacement-candidate"))]')
+                    + span(latest, '            if let Some(due) = direct', '            #[cfg(feature = "counters")]'))
+            anchor = '    pub(crate) fn alarm('
+            text = replace(text, anchor, moved(span(latest, '    pub(crate) fn has_alarm_lookout', anchor)) + anchor)
+            text = replace(text, '        let mut by = None;',
+                           moved(span(alarm, '        let deferred =', '        let (alarm, first) =')))
+            anchor = '        self.timers.renew(alarm, waker)'
+            text = replace(text, anchor, '        self.cover_first();\n' + anchor)
+        text = replace(text, wait, '            self.begin_event_wait();\n' + body)
         fetched = '            crate::moving_core::metrics::fetched(events.len(), scratch.capacity);'
         text = replace(text, fetched, fetched + '\n            self.end_event_wait(scratch);')
     file.write_text(text)
@@ -118,6 +147,9 @@ def build_pair(scratch, *, deadline_aware=None):
         shutil.copy2(exe, scratch / 'http-before')
         for path, data in zip(paths, saved, strict=True):
             (public / path).write_bytes(data)
-    port(public, b.ROOT.parent / 'crates/ritsu-core-proto/src')
+    prototype = b.ROOT.parent / 'crates/ritsu-core-proto/src'
+    port(public, prototype)
+    if (prototype / 'runtime/self_wait.rs').exists():
+        args.extend(['--features', 'rustix/linux_5_11'])
     subprocess.run(args, cwd=cwd, check=True)
     shutil.copy2(exe, scratch / 'http-after')

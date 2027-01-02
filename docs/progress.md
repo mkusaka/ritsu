@@ -5858,3 +5858,15 @@ ARM64 burst CPU still missed both controls without regular looks. Native
 timings are observations, not scheduling or kernel proofs. Next: separate
 the remaining event and sharing costs before proposing another design.
 No candidate frozen and no limit changed.
+
+## 2027-01-02 — A self wake can wait for Pending
+
+The [floor pilot](sleep-floor.md) starts at `8e048a96`. The boundary model
+(`python3 scripts/models/self_wait.py`) visited 25 alarm states, 12 publication
+orders and 1,101 patrol phases and rejected 11 cuts. Two `self_wait` unit
+tests exercise a changed or second observer and a child with no lookout.
+Linux Clippy and the HTTP port cross-check passed after fixing the worker
+index in the public adapter. The model assumes prompt delivery; the additional
+park, `will_wake` test and transfer are not verified by the duty proof.
+Can a timed event wait plus only the existing adaptive checks close the CPU
+gap without moving the cost to HTTP or to a blocked child?

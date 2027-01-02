@@ -382,7 +382,23 @@ impl Driver {
             }
             #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
             self.begin_event_wait();
-            self.queue.wait(raw, events, false, first, limit);
+            #[cfg(feature = "replacement-candidate")]
+            let direct = self
+                .alarm_lookout
+                .as_ref()
+                .and_then(|_| first())
+                .filter(|due| {
+                    due.saturating_duration_since(sys::time::now())
+                        <= std::time::Duration::from_millis(1)
+                });
+            #[cfg(not(feature = "replacement-candidate"))]
+            let direct: Option<Instant> = None;
+            if let Some(due) = direct {
+                let until = Some(limit.map_or(due, |end| due.min(end)));
+                self.queue.wait(raw, events, false, || None, until);
+            } else {
+                self.queue.wait(raw, events, false, first, limit);
+            }
             #[cfg(feature = "counters")]
             crate::metrics::fetched(events.len(), scratch.capacity);
             #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
@@ -575,8 +591,24 @@ impl Driver {
         }
     }
 
+    #[cfg(feature = "replacement-candidate")]
+    pub(crate) fn has_alarm_lookout(&self) -> bool {
+        self.alarm_lookout.is_some()
+    }
+
+    #[cfg(feature = "replacement-candidate")]
+    pub(crate) fn cover_first(&self) {
+        if let Some(lookout) = &self.alarm_lookout {
+            if let Some(due) = self.timers.first() {
+                lookout.enroll_alarm(due, || self.attend(None));
+            }
+        }
+    }
+
     /// Wake at `due`. Each new store minimum must reach the current waiter.
     pub(crate) fn alarm(&self, current: Option<usize>, due: Instant, waker: Waker) -> Alarm {
+        #[cfg(feature = "replacement-candidate")]
+        let deferred = current.is_some() && crate::runtime::defer_alarm(self, &waker);
         let mut by = None;
         let (alarm, first) = self.timers.add(current, due, waker, || {
             let (one, attend) = self.duty.add();
@@ -598,6 +630,13 @@ impl Driver {
         }
         #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
         if let Some(lookout) = &self.alarm_lookout {
+            #[cfg(feature = "replacement-candidate")]
+            if deferred {
+                return alarm;
+            } else if !first {
+                // A later foreign observer may be hidden behind a deferred minimum.
+                self.cover_first();
+            }
             if first {
                 lookout.enroll_alarm(due, || self.attend(by));
             }
@@ -612,6 +651,9 @@ impl Driver {
 
     /// Replace the waker. Returns false if the timer has fired.
     pub(crate) fn renew(&self, alarm: Alarm, waker: &Waker) -> bool {
+        // Publish independent cover before a new observer can replace a self wake.
+        #[cfg(feature = "replacement-candidate")]
+        self.cover_first();
         self.timers.renew(alarm, waker)
     }
 

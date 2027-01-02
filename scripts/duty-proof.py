@@ -161,6 +161,12 @@ def check_delivery():
             "if sweep { shared.work::<true>(&current, &mut own, &mut me); shared.retire::<true>(&current, &mut own, &mut me); } "
             "else { shared.work::<false>(&current, &mut own, &mut me); shared.retire::<false>(&current, &mut own, &mut me); }",
             "let used = (SWEEP && owned) || driver.duty.is_used();",
+            'let in_queue = in_queue || self.shared.owns_events(); #[cfg(feature = "replacement-candidate")] '
+            'self.current.turn.transfer(driver, in_queue);',
+            'if current.turn.owes_wait() { if let Some(left) = current.ended.take() { current.ended.set(Some(left)); } '
+            'else if again.is_none() { let mut sleeper = Asleep::<SWEEP>::new(self, current, own); '
+            'self.driver.duty.sleep(place, &mut sleeper); (turns, looked) = (0, sys::time::now()); '
+            'if patrol::after_nap(looked, own.patrol) { self.patrol(own, looked, false); } } current.turn.transfer(driver, false); }',
             "let index = if self.shared.owns_events() { me } else { 0 }; driver.wait_private(&self.shared.parks[index], limit, scratch);",
             "fn stop_polling(&self) { self.phase.raise(Stage::Stopping); self.refuse(); }",
             "fn close(&self) { self.stop_polling(); self.phase.raise(Stage::Ending); self.unpark_all(); }",
@@ -202,7 +208,9 @@ def check_delivery():
             "let movable = locked.queue.movable(); self.tell(queued.after_unlock(locked), movable); Ok(())",
             "let Some(queued) = locked.hand(group) else { return false; }; count(Count::Pushed, moved); "
             "let movable = locked.queue.movable(); self.tell(queued.after_unlock(locked), movable); true",
-            "let queued = queued.after_unlock(locked); if here { queued.by_itself(); shared.offer(pile); } "
+            'let queued = queued.after_unlock(locked); if here { queued.by_itself(); #[cfg(feature = "replacement-candidate")] '
+            'let pile = if let Some(c) = current().filter(|c| c.turn.polling()) { Pile::behind(c.home.worker, movable) } '
+            'else { pile }; shared.offer(pile); } '
             "else { shared.tell(queued, movable); }",
             "locked.has_offer(&self.driver.duty) || locked.queue.len() > 0",
             "let found = self.queue.movable() > 0; if !found { "
@@ -210,7 +218,9 @@ def check_delivery():
             "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.wake(call);",
             "if let Some(ring) = self.driver.duty.wake(call) { self.ring(ring); }",
             # The callback's own queue offer is paid after unlocking, before the next waker.
-            "locked.push_woken(task).by_itself(); let pile = locked.pile(); drop(locked); "
+            'locked.push_woken(task).by_itself(); let pile = locked.pile(); #[cfg(feature = "replacement-candidate")] '
+            'let pile = if current.as_ref().is_some_and(|c| c.turn.polling()) { Pile::behind(here, locked.queue.movable()) } '
+            'else { pile }; drop(locked); '
             "if let Some(current) = current { current .woken .set(current.woken.get().map(|count| count + 1)); } self.offer(pile);",
             "fn offer(&self, pile: Pile) { let mut need: Option<Attend> = self.driver.duty.offer(pile); "
             "if need.is_some() { if let Some(call) = self.driver.duty.call(&mut need) { count(Count::Calls, 1); self.wake(call); } } }",
@@ -221,6 +231,12 @@ def check_delivery():
             "self.driver.duty.found(place); self.offer(Pile::behind(me, left)); budget::reset();",
             "let Some(task) = next else { if !self.search(place, &mut own.stolen) {",
             "if self.owns_events() { self.event_driver(ring.worker).interrupt(); } else { self.driver.ring(ring); }",
+        ],
+        "runtime/self_wait.rs": [
+            'if self.deferred.take() && !in_queue { driver.cover_first(); }',
+            'if std::ptr::eq(driver, &*c.home.shared.driver) && worker.queued.load(Relaxed) == 0 '
+            '&& worker.pinned.load(Relaxed) == 0 && c.turn .waker .borrow() .as_ref() .is_some_and(|w| w.will_wake(waker)) '
+            '{ c.turn.deferred.set(true); return true; }',
         ],
         "runtime/lookout.rs": [
             "use crate::sys::{ sync::{atomic::AtomicU64, Condvar}, time::now as watch_now, };",
@@ -353,13 +369,20 @@ def check_delivery():
             "return alarm; } if let Some(waiter) = crate::timers::deadline::hasten(first, current, || self.duty.waiter()) "
             "{ if !self.queue.set_alarm(|| self.timers.first()) { self.unpark(waiter); } } "
             '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] '
-            "if let Some(lookout) = &self.alarm_lookout { if first { lookout.enroll_alarm(due, || self.attend(by)); } return alarm; } "
+            'if let Some(lookout) = &self.alarm_lookout { #[cfg(feature = "replacement-candidate")] '
+            'if deferred { return alarm; } else if !first { self.cover_first(); } '
+            'if first { lookout.enroll_alarm(due, || self.attend(by)); } return alarm; } '
             "if by.is_some() { self.attend(by); }",
             "fn rescue_alarms(&self, scratch: &mut Scratch) -> Option<Instant> { self.collect_timers(scratch); self.timers.first() }",
             "let first = || self.timers.first(); #[cfg(all(not(ritsu_model), target_os = \"linux\", feature = \"own-event-queues\"))] "
             "if self.descriptors.is_some() { self.queue.wait_owned(raw, events, first(), limit);",
             '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] self.begin_event_wait(); '
-            'self.queue.wait(raw, events, false, first, limit); #[cfg(feature = "counters")] '
+            '#[cfg(feature = "replacement-candidate")] let direct = self .alarm_lookout .as_ref() .and_then(|_| first()) '
+            '.filter(|due| { due.saturating_duration_since(sys::time::now()) <= std::time::Duration::from_millis(1) }); '
+            '#[cfg(not(feature = "replacement-candidate"))] let direct: Option<Instant> = None; '
+            'if let Some(due) = direct { let until = Some(limit.map_or(due, |end| due.min(end))); '
+            'self.queue.wait(raw, events, false, || None, until); } else { self.queue.wait(raw, events, false, first, limit); } '
+            '#[cfg(feature = "counters")] '
             'crate::metrics::fetched(events.len(), scratch.capacity); '
             '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] self.end_event_wait(scratch);',
             "self.begin_event_wait(); self.queue.wait_private(",

@@ -58,6 +58,10 @@ mod lookout;
 pub(crate) use lookout::Lookout;
 mod patrol;
 mod queue;
+#[cfg(feature = "replacement-candidate")]
+mod self_wait;
+#[cfg(feature = "replacement-candidate")]
+pub(crate) use self_wait::{begin_poll, defer_alarm};
 #[cfg(all(test, not(ritsu_model)))]
 mod retirement;
 pub use inspect::Inventory;
@@ -294,6 +298,8 @@ struct Current {
     told: Cell<bool>,
     /// While events are delivered: how many movable tasks they have put into the own queue.
     woken: Cell<Option<usize>>,
+    #[cfg(feature = "replacement-candidate")]
+    turn: self_wait::Turn,
     home: Arc<Home>,
     homes: Homes,
     /// A task of this worker that has ended. Its place in the list is cleared with
@@ -640,6 +646,8 @@ impl<const SWEEP: bool> Sleeper for Asleep<'_, SWEEP> {
         let (me, scratch) = (self.own.me, &mut self.own.scratch);
         let driver = self.shared.event_driver(me);
         let in_queue = in_queue || self.shared.owns_events();
+        #[cfg(feature = "replacement-candidate")]
+        self.current.turn.transfer(driver, in_queue);
         #[cfg(feature = "counters")]
         driver.before_wait(in_queue, limit);
         if SWEEP && in_queue {
@@ -811,6 +819,12 @@ impl Shared {
         }
         locked.push_woken(task).by_itself();
         let pile = locked.pile();
+        #[cfg(feature = "replacement-candidate")]
+        let pile = if current.as_ref().is_some_and(|c| c.turn.polling()) {
+            Pile::behind(here, locked.queue.movable())
+        } else {
+            pile
+        };
         drop(locked);
         if let Some(current) = current {
             current
@@ -1327,6 +1341,22 @@ impl Shared {
             {
                 again = run(current, task);
             }
+            #[cfg(feature = "replacement-candidate")]
+            if current.turn.owes_wait() {
+                if let Some(left) = current.ended.take() {
+                    // The next queue turn owes a retirement, even if the timer was cancelled.
+                    current.ended.set(Some(left));
+                } else if again.is_none() {
+                    let mut sleeper = Asleep::<SWEEP>::new(self, current, own);
+                    self.driver.duty.sleep(place, &mut sleeper);
+                    (turns, looked) = (0, sys::time::now());
+                    if patrol::after_nap(looked, own.patrol) {
+                        self.patrol(own, looked, false);
+                    }
+                }
+                // A token, queued work or a self-wake can bypass wait altogether.
+                current.turn.transfer(driver, false);
+            }
             #[cfg(feature = "metric-times")]
             if let Some(task) = &again {
                 task.header().stamp.publish();
@@ -1770,6 +1800,12 @@ impl Spawner {
         let queued = queued.after_unlock(locked);
         if here {
             queued.by_itself();
+            #[cfg(feature = "replacement-candidate")]
+            let pile = if let Some(c) = current().filter(|c| c.turn.polling()) {
+                Pile::behind(c.home.worker, movable)
+            } else {
+                pile
+            };
             shared.offer(pile);
         } else {
             shared.tell(queued, movable);
@@ -2181,6 +2217,8 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
         pinned_count: Cell::new(0),
         told: Cell::new(false),
         woken: Cell::new(None),
+        #[cfg(feature = "replacement-candidate")]
+        turn: self_wait::Turn::default(),
         home,
         homes,
         ended: Cell::new(None),
