@@ -12,6 +12,7 @@ A Rust async runtime built alongside machine-checked specifications. Experimenta
 
 **Changing Ritsu**
 
+- [How we work](docs/way-of-working.md): from a question to main
 - [Security policy](SECURITY.md): how to report a vulnerability in private
 - [Status](docs/status.md), [design](docs/design.md), [roadmap](docs/plan.md), [decision log](docs/decisions.md) and [engineering log](docs/progress.md)
 - [Synchronization primitives](docs/primitives.md) and [performance measurements](docs/performance.md)
