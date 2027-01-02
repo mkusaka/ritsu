@@ -1,5 +1,8 @@
 name: Profile qualification
 on:
+  push:
+    branches: [exp/prof-assert]
+    paths: ['scripts/prof-assert.py', 'scripts/prof_decode.py', 'perf/prof-assert/**', '.github/workflows/prof-assert.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -64,19 +67,21 @@ jobs:
       - name: Record duplicates and doses as the ordinary workload user
         if: always()
         run: python3 perf/prof-assert/screen.py collect fixture/probe evidence
-      - name: Compare unwind methods on the named workload
+      - name: Rank the present and moving cores on the same host
         if: matrix.host == 1 && always()
         run: |
           rustup toolchain install stable --profile minimal
-          for graph in dwarf dwarf-wide lbr fp; do
-            status=0
-            out="evidence/spawn-$graph"
-            { time python3 scripts/prof-assert.py workload --out "$out" --call-graph "$graph" spawn -- 200000; } \
-              > "$out.txt" 2>&1 || status=$?
-            grep -E 'Quality:|capture and decode:|Inconclusive:|^Event:|^real' "$out.txt" | tee -a "$GITHUB_STEP_SUMMARY" || true
-            echo "Named spawn $graph on Linux x86-64: exit $status" | tee -a "$GITHUB_STEP_SUMMARY"
-            rm -f -- "$out/perf.data" "$out/perf-script.txt"
+          mkdir -p evidence/catalog
+          for op in spawn wake h1 h2 ws; do
+            for core in ritsu proto-lazy; do
+              out="evidence/catalog/$op-$core"
+              status=0
+              python3 scripts/prof-assert.py workload --out "$out" --core "$core" "$op" -- 200000 > "$out.txt" 2>&1 || status=$?
+              echo "$op/$core: exit $status" | tee -a "$GITHUB_STEP_SUMMARY"
+              rm -f -- "$out/perf.data" "$out/perf-script.txt"
+            done
           done
+          python3 perf/prof-assert/screen.py catalog evidence/catalog | tee evidence/top-ten.tsv
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

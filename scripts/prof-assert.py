@@ -54,7 +54,7 @@ def cargo_binary(options, cwd=None, frame_pointers=False):
     return Path(executables[0]).resolve(strict=True)
 
 
-CALL_GRAPHS = {"dwarf": "dwarf,16384", "dwarf-wide": "dwarf,32768", "fp": "fp", "lbr": "lbr"}
+CALL_GRAPHS = {"none": None, "dwarf": "dwarf,16384", "dwarf-wide": "dwarf,32768", "fp": "fp", "lbr": "lbr"}
 
 
 def choose_event(probe, requested):
@@ -73,7 +73,9 @@ def choose_event(probe, requested):
 def linux_capture(out, cmd, event, scheduler, graph):
     perf = os.environ.get("PROF_PERF", "perf")
     native = out / "perf.data"
-    capture = [perf, "record", "-F", str(RATE), "--call-graph", CALL_GRAPHS[graph]]
+    capture = [perf, "record", "-F", str(RATE)]
+    if method := CALL_GRAPHS[graph]:
+        capture += ["--call-graph", method]
     env = dict(os.environ, LC_ALL="C")
 
     def probe(opts):
@@ -175,7 +177,7 @@ def mac_capture(out, cmd, event, scheduler):
 
 def capture(args, target_args):
     system = platform.system()
-    if system != "Linux" and args.call_graph != "dwarf":
+    if system != "Linux" and args.call_graph != "none":
         raise ValueError("--call-graph is only supported on Linux")
     fp = args.call_graph == "fp"
     if args.action == "run":
@@ -185,7 +187,7 @@ def capture(args, target_args):
         name = f"cost-work/{args.name}"
         if len(target_args) > 1 or (target_args and int(target_args[0]) <= 0):
             raise ValueError("a named workload takes one positive operation count after --")
-        target_args = ["ritsu", args.name, *(target_args or ["100000"])]
+        target_args = [args.core, args.name, *(target_args or ["100000"])]
         binary = cargo_binary(["--manifest-path", "perf/connmem/Cargo.toml", "--locked", "--no-default-features",
                                "--features", "cost-map", "--bin", "cost-work"], ROOT, frame_pointers=fp)
     else:
@@ -237,15 +239,15 @@ def capture(args, target_args):
     return report(profile)
 
 
-def quality(rows, lost=0):
+def quality(rows, lost=0, *, callers=False):
     total = bad = unresolved = broken = weight = bad_weight = 0
     for _, _, frames, cut, n, w in rows:
-        missing = not frames or not all(frames)
+        missing = not frames or (not all(frames) if callers else not frames[0])
         total += n
         weight += w
         unresolved += n if missing else 0
         broken += n if cut else 0
-        if missing or cut:
+        if missing or (callers and cut):
             bad += n
             bad_weight += w
     ok = total > 0 and weight > 0 and not lost and max(bad / total, bad_weight / weight) <= BAD_LIMIT
@@ -254,18 +256,21 @@ def quality(rows, lost=0):
 
 def report(p):
     ok, n, missing, cut, bad, w, bad_w = quality(p["rows"], p["lost"])
-    print(f"Quality: {n} samples; unresolved {missing}, broken {cut}, either {bad} "
+    stack_ok, _, _, _, stack_bad, _, _ = quality(p["rows"], p["lost"], callers=True)
+    print(f"Self quality: {n} samples; unresolved leaves {missing} "
           f"({bad / max(1, n):.2%} samples, {bad_w / max(1, w):.2%} weight); "
           f"loss reported {p['lost']}; limit {BAD_LIMIT:.0%}")
+    print(f"Caller quality: {'usable' if stack_ok else 'inconclusive'}; {cut} broken, "
+          f"{stack_bad} missing or broken stacks (includes captures without stacks)")
     if not ok:
         print("Inconclusive: no ranking; inspect the native capture, load matching symbols or run a longer workload.")
         return 2
     top = defaultdict(Counter)
-    for thread, mode, frames, cut, _, weight in p["rows"]:
-        top[mode, thread][frames[0] if frames and all(frames) and not cut else "[unattributed]"] += weight
+    for thread, mode, frames, _, _, weight in p["rows"]:
+        top[mode, thread][(frames[0] if frames else "") or "[unattributed]"] += weight
     for (mode, thread), totals in sorted(top.items()):
         print(f"{mode} | {thread} | {totals.total():,} {p['settings'][5]}")
-        for name, weight in totals.most_common(8):
+        for name, weight in totals.most_common(10):
             print(f"  {100 * weight / max(1, totals.total()):6.2f}% {name}")
     return 0
 
@@ -288,15 +293,15 @@ def load(path):
 def eligible(profile, mode):
     rows = [r for r in profile["rows"] if r[1] == mode]
     classified = mode == "unclassified" or not any(r[1] == "unclassified" for r in profile["rows"])
-    return rows, (classified and quality(profile["rows"], profile["lost"])[0] and quality(rows)[0]
+    return rows, (classified and quality(rows, profile["lost"])[0]
                   and sum(r[4] for r in rows) >= MIN_SAMPLES)
 
 
 def shares(rows):
     total, known = 0, Counter()
-    for _, _, frames, broken, _, w in rows:
+    for _, _, frames, _, _, w in rows:
         total += w
-        if not broken and all(frames):
+        if frames and frames[0]:
             known[frames[0]] += w
     return {name: 100 * count / total for name, count in known.items()}, 100 * (total - known.total()) / total
 
@@ -397,7 +402,7 @@ def evaluate(rule, profile, pairs, counts):
         note = (f"limit {limit:g}%; margin {margin:g} pp; measured spread "
                 + ("unavailable" if spread is None else f"≤{spread:.3f} pp"))
         if profile["settings"][2] != "cycles" or not good:
-            return "inconclusive", f"value unavailable; {note}; need {MIN_SAMPLES} classified user cycle samples and good stacks"
+            return "inconclusive", f"value unavailable; {note}; need {MIN_SAMPLES} classified user cycle samples and resolved leaves"
         table = shares(rows)
         lo, hi = bound(table, pat)
         note = f"value {lo:.3f}–{hi:.3f}% user cycles; {note}"
@@ -414,13 +419,15 @@ def evaluate(rule, profile, pairs, counts):
         raise ValueError(f"unknown assertion kind {kind!r}")
     parent = rule["parent"]
     desc = f"{pat} below {parent}; limit 0 observed stacks; spread n/a"
-    ok, n, _, _, bad, _, _ = quality(profile["rows"], profile["lost"])
+    ok, n, _, _, bad, _, _ = quality(profile["rows"], profile["lost"], callers=True)
     if not ok or n < MIN_SAMPLES or profile["settings"][4] != "user+kernel" or not any(r[1] == "kernel" for r in profile["rows"]):
         return "inconclusive", f"value unavailable; {desc}; need {MIN_SAMPLES} samples, good stacks and kernel coverage"
     found = violations = 0
-    for _, _, frames, _, count, _ in profile["rows"]:
+    for _, _, frames, cut, count, _ in profile["rows"]:
+        if cut or not all(frames):
+            continue
         have_child = False
-        for frame in (f for f in frames if f):
+        for frame in frames:
             if fnmatch.fnmatchcase(frame, parent):
                 found += count
                 if have_child:
@@ -469,8 +476,8 @@ def check(args):
         name = rule["name"]
         fallback = "deny" if rule["kind"] == "count" else "warn"
         level = cli.get(name, cli.get("", env.get(name, env.get("", rule.get("level", fallback)))))
-        if level not in LEVELS:
-            raise ValueError(f"invalid level for {name}: {level!r}")
+        if level not in LEVELS or (level == "deny" and rule["kind"] != "count"):
+            raise ValueError(f"invalid level for {name}: {level!r}; sampled rules use allow or warn")
         status, message = evaluate(rule, p, pairs, counts)
         if calibration_error and rule["kind"] == "share":
             message += f"; controls rejected: {calibration_error}"
@@ -500,8 +507,9 @@ def main(argv):
         sub.add_argument("--out", type=Path, required=True, help="new output directory")
         sub.add_argument("--event", choices=("cycles", "cpu-clock"), default="cpu-clock")
         sub.add_argument("--scheduler", action="store_true", help="also ask for off-CPU and wakes (slow mode on macOS)")
-        sub.add_argument("--call-graph", choices=CALL_GRAPHS, default="dwarf", help="Linux unwind method; fp enables frame pointers for Cargo builds")
+        sub.add_argument("--call-graph", choices=CALL_GRAPHS, default="none", help="Linux unwind method for caller rules; fp enables frame pointers for Cargo builds")
     actions.choices["workload"].add_argument("name", choices=WORKLOADS)
+    actions.choices["workload"].add_argument("--core", choices=("ritsu", "proto-lazy"), default="ritsu")
     actions.choices["run"].add_argument("binary", type=Path)
     cargo = actions.choices["cargo"]
     for option in ("bin", "package", "features", "manifest-path"):

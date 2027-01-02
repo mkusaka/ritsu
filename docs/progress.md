@@ -5676,3 +5676,10 @@ instead of the requested cycles; the third cycle profile missed quality.
 On hosted ARM64, counting worked while CPU-clock sampling did not. The
 Ubicloud pilot reported timing only. These observations do not qualify any
 sampled threshold; keep the exact counts and leave the profiler screen manual.
+
+The next profile trial separates the sampled address from its caller chain.
+The corpus covers a resolvable leaf whose broken callers still make a futex
+claim inconclusive. Linux self captures now omit the call graph by default.
+Reproduce the policy tests with `python3 scripts/test-prof-assert.py -v`;
+three-host repeatability and paired runtime rankings remain native measurements,
+not properties established by those tests.

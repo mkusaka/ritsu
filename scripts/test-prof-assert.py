@@ -97,11 +97,28 @@ class Corpus(unittest.TestCase):
         self.assertEqual(P["evaluate"](rule, p, [], {})[0], "not found")
 
     def test_quality_union_and_weight(self):
-        self.assertTrue(P["quality"]([row("good", 95), row("", 5, broken=True)])[0])
-        self.assertFalse(P["quality"]([row("good", 94), row("", 3), row("known", 3, broken=True)])[0])
+        rows = [row("good", 94), row("", 3), row("known", 3, broken=True)]
+        self.assertTrue(P["quality"]([row("good", 95), row("", 5, broken=True)], callers=True)[0])
+        self.assertTrue(P["quality"](rows)[0])
+        self.assertFalse(P["quality"](rows, callers=True)[0])
+        self.assertFalse(P["quality"]([row("good", 94), row("", 6)])[0])
         self.assertFalse(P["quality"]([row("good", 99), row("", 1, weight=50)])[0])
         self.assertFalse(P["quality"]([row("good")], lost=1)[0])
         self.assertFalse(P["quality"]([])[0])
+
+    def test_same_capture_can_find_self_growth_but_not_a_caller(self):
+        rules = dict(kind="share", symbol="hot", max=5, margin=1)
+        control = [(({"hot": 2}, 0), ({"hot": 2.2}, 0))]
+        for dose, status in ((30, "pass"), (70, "over")):
+            p = profile(row("hot", dose, root="", broken=True), row("background", 1000 - dose),
+                        row("futex", 100, "kernel", "wake", broken=True))
+            self.assertEqual(P["evaluate"](rules, p, control, {})[0], status)
+            self.assertEqual(P["evaluate"](dict(kind="below", parent="wake", symbol="futex"), p, [], {})[0], "inconclusive")
+        resolved_k = row("futex", 100, "kernel", "wake")
+        stack_rule = dict(kind="below", parent="wake", symbol="futex")
+        self.assertEqual(P["evaluate"](stack_rule, profile(row("background"), resolved_k), [], {})[0], "over")
+        sibling = row("futex", 100, "kernel", "other")
+        self.assertEqual(P["evaluate"](stack_rule, profile(row("wake"), sibling), [], {})[0], "pass")
 
     def test_counts_and_cli_levels(self):
         rule = dict(name="switches", kind="count", metric="context-switches", max=1)
@@ -138,7 +155,7 @@ class Corpus(unittest.TestCase):
     def test_diff_uses_duplicate_spread_and_never_compares_events(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            paths = [save(root, str(i), profile(row("<work [T; 1]>", n), row("background", 1000 - n)))
+            paths = [save(root, str(i), profile(row("<work [T; 1]>", n, root="", broken=True), row("background", 1000 - n)))
                      for i, n in enumerate((100, 120, 131))]
             cmd = [sys.executable, str(TOOL), "diff", str(paths[0]), str(paths[1]), "--control", *map(str, paths[:2])]
             flat = subprocess.run(cmd, capture_output=True, text=True)
@@ -231,8 +248,8 @@ PERF_RECORD_LOST lost 3
             self.assertEqual(data.wakes.total(), 1)
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 p = profile(*data.records())
-                self.assertEqual(P["report"](p), 2)
-            self.assertIn("no ranking", out.getvalue())
+                self.assertEqual(P["report"](p), 0)
+            self.assertIn("Caller quality: inconclusive", out.getvalue())
 
 
 if __name__ == "__main__":

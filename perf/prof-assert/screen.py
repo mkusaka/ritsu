@@ -36,10 +36,10 @@ def collect(binary, root):
             return p
         return None
 
-    event = "cycles"
-    first = record(event, "first-cycles", 0)
+    event = "cpu-clock"
+    first = record(event, "first-clock", 0)
     if first is None:
-        print("Inconclusive: neither cycles nor CPU clock produced a target receipt and normalized profile")
+        print("Inconclusive: CPU-clock did not produce a target receipt and normalized profile")
         return
     event = first["settings"][2]
     for dose in DOSES:
@@ -100,10 +100,33 @@ def analyze(root):
     print("Keep the sampled CI gate off: a fixture spread does not transfer to a Ritsu workload or bound a false-positive rate.")
 
 
+def catalog(root):
+    print("operation\tcore\tevent\tuser samples\trank\tself % (of all user weight)\tphysical symbol")
+    for op in ("spawn", "wake", "h1", "h2", "ws"):
+        for core in ("ritsu", "proto-lazy"):
+            path = root / f"{op}-{core}"
+            try:
+                p = P["load"](path)
+            except (OSError, ValueError) as error:
+                print(f"{op}\t{core}\tunavailable\t0\t-\t-\t{error.strerror if isinstance(error, OSError) else error}")
+                continue
+            rows, ok = P["eligible"](p, "user")
+            prefix = f"{op}\t{core}\t{p['settings'][2]}\t{sum(r[4] for r in rows)}"
+            if not ok:
+                print(f"{prefix}\t-\t-\tinconclusive: leaf quality, privilege split or sample count")
+                continue
+            shares, unknown = P["shares"](rows)
+            for i, (symbol, share) in enumerate(sorted(shares.items(), key=lambda kv: (-kv[1], kv[0]))[:10], 1):
+                print(f"{prefix}\t{i}\t{share:.2f}\t{symbol}")
+            print(f"{prefix}\t-\t{unknown:.2f}\t[unattributed]")
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "collect":
         collect(Path(sys.argv[2]).resolve(), Path(sys.argv[3]))
     elif sys.argv[1] == "analyze":
         analyze(Path(sys.argv[2]))
+    elif sys.argv[1] == "catalog":
+        catalog(Path(sys.argv[2]))
     else:
-        raise SystemExit("expected collect BINARY DIRECTORY or analyze ARTIFACT_DIRECTORY")
+        raise SystemExit("expected collect BINARY DIRECTORY, analyze ARTIFACT_DIRECTORY, or catalog DIRECTORY")

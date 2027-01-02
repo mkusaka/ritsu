@@ -534,8 +534,10 @@ row itself only when new evidence confirms or refines it.
 
 
 
-| 0500 | 2027-01-02 | Keep 16 KiB DWARF as the Linux default after the unwind screen | adopted | The same named workload refused 23.68% bad samples at 16 KiB, 22.54% at 32 KiB and 100% with frame pointers and shipped std, while LBR could not sample. | [Follow-up results](prof-assert.md#follow-up-results) |
+| 0500 | 2027-01-02 | Keep 16 KiB DWARF as the Linux default after the unwind screen | replaced by 0502 | The same named workload refused 23.68% bad samples at 16 KiB, 22.54% at 32 KiB and 100% with frame pointers and shipped std, while LBR could not sample. | [Follow-up results](prof-assert.md#follow-up-results) |
 | 0501 | 2027-01-02 | Validate the recorded event before launching a Linux workload | adopted | Two perf probes exited 0 but silently substituted task-clock for cycles, so a successful open is not enough to label the profile. | [Follow-up results](prof-assert.md#follow-up-results) |
+
+| 0502 | 2027-01-02 | Gate self shares and caller claims separately | adopted | The 23.68% bad-stack rate cannot decide whether the sampled addresses are usable, so keep the 5% leaf limit for self shares and require caller quality only when the question uses callers. | [Profile criteria](prof-assert.md#criteria-before-collecting-data) |
 
 ## Core experiment decisions by branch
 
