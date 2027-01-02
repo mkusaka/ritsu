@@ -1,5 +1,7 @@
 # Subscription loop refinement
 
+This page checks the fixed driver and its retained-readiness trial. The [switch rehearsal](task-core-stage2.md) uses the [moving-core attempt](core-readiness-proof.md#fresh-read-evidence) instead; the old feature does not select it.
+
 ## Feasibility
 
 The Linux and macOS drivers use the same operation loop. Check the

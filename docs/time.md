@@ -14,42 +14,20 @@ racing every partial result against a fresh timer. See [HTTP deadlines](http-dea
 
 ## Who fires a timer
 
-| Polled on | Waits with | Fired by |
-| --- | --- | --- |
-| A worker or local executor with [IoDriver::Worker](driver.md) | That thread | The thread itself. It sleeps until its next deadline |
-| Anything else, such as a plain `LocalExecutor`, `IoDriver::ReactorThread` or a foreign executor | The process | The timer thread |
-| Any thread, with a [test clock](#testing-with-a-stopped-clock) | The clock | Whoever moves the clock. Once resumed, the timer thread |
-
-Workers of a `Runtime` use the first row by default on Linux and macOS, see the
-[decision](decisions/0017-timers-in-driver.md).
-
-Creating a timer does not register it. Each poll does, and a timer that waited
-elsewhere moves. It is added at the new place before it leaves the old one.
-
-| Case | With IoDriver::Worker |
+| Polled on | Event queue |
 | --- | --- |
-| Polled on one worker, then on another | It moves to the second, every time |
-| Dropped or reset by another thread | Removed at once. The worker is not woken and may wake up once for nothing. As before, a reset timer must be polled again |
-| Busy worker | It checks its deadlines after a turn, at most every 50 µs. A timer is late by less than that plus one turn, and then waits its turn in the run queue |
-| Worker blocked in one poll | Its own tasks cannot run. The shared reactor samples active owners every 10 ms and can deliver notifications to other threads; its scheduling and callback delays are not bounded |
-| A foreign block_on inside a task | Timer notifications may rely on the same reactor help. Prefer awaiting in the task rather than blocking its worker |
-| `LocalExecutor::tick` outside of `run_until` | The timer thread, because nobody sleeps for the executor |
-| `run_until` returns, a worker stops, or its task panics | Every timer left is woken. Its next poll registers it at the new place |
-| Setup of the driver fails | The timer thread |
+| In a runtime | The runtime's shared queue; a worker or lookout delivers the notification |
+| Under `LocalExecutor` | The caller's lazy queue |
+| In a foreign poll without a Ritsu driver | The process's lazy queue |
+| Under a [test clock](#testing-with-a-stopped-clock) | The test clock, relayed to the process queue when resumed |
 
-These hold in both modes:
-
-- A timer never fires early.
-- Timers of one place fire by deadline, then in registration order. Between
-  workers there is no order. While the reactor thread helps a worker that just
-  became free, two wakers can run at the same time.
-- A timer cancelled before its turn does not wake. A wakeup that has already
-  been selected can still arrive.
-- A panic in a waker is contained.
-
-The `internals` feature exposes `ritsu::internal::shutdown_idle_timer` for tests.
-It only concerns the process timer thread; it returns false if no such thread
-is running.
+Creating a timer does not register it. Pending system timers register on
+poll and keep their deadline when repolled elsewhere. A timer never fires
+early. Drop or reset removes its registration, but a wakeup already selected
+can still arrive. A blocked poll cannot be interrupted, and a blocked
+callback or descheduled thread can delay delivery. A panic in a waker is
+contained. `IoDriver` no longer chooses a timer thread. The earlier
+[per-owner decision](decisions/0017-timers-in-driver.md) concerns the fixed core.
 
 ## Testing with a stopped clock
 

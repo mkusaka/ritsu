@@ -1,10 +1,10 @@
 #![feature(allocator_ext, proc_macro_hygiene)]
 use std::collections::{BTreeMap, BTreeSet};
-use vstd::{prelude::*, std_specs::btree::btree_set_wf};
+use vstd::{prelude::*, std_specs::btree::{btree_map_wf, btree_set_wf}};
 use verus_state_machines_macros::tokenized_state_machine;
 #[path = "../../verus-memory/proofs/support/std_specs.rs"]
 mod std_specs;
-#[path = "../src/room/line.rs"]
+#[path = "../../ritsu/src/core/room/line.rs"]
 mod line;
 #[path = "support/handoff.rs"]
 mod handoff;
@@ -96,6 +96,69 @@ spec fn prefix<W>(start:Cut<W>, end:Cut<W>, wake: Seq<W>, trace:Seq<(Cut<W>,u64)
 spec fn served_prefix<W>(start:Cut<W>, end:Cut<W>, wake:Seq<W>) -> bool {
     exists|trace:Seq<(Cut<W>,u64)>| prefix(start,end,wake,trace)
 }
+spec fn owed<W>(s: Cut<W>, target: u64) -> Set<u64> {
+    s.0.dom().filter(|k: u64| k <= target)
+}
+
+// A positive refund on the open, unit-seat line pays a nonempty prefix.
+// A ticket that does not yet get the seat has strictly fewer predecessors.
+fn refund<W>(waiting: &mut BTreeMap<u64, (usize, W)>, served: &mut BTreeSet<u64>,
+    free: &mut usize, units: usize, Ghost(target): Ghost<u64>) -> (wake: Vec<W>)
+    requires btree_map_wf(old(waiting)), btree_set_wf(old(served)),
+        separate(old(waiting)@, old(served)@), old(waiting)@.contains_key(target),
+        *old(free) + units <= usize::MAX, units > 0,
+        forall|k:u64| #[trigger] old(waiting)@.contains_key(k) && k <= target ==> old(waiting)@[k].0 == 1,
+    ensures final(served)@.contains(target) || (
+        final(waiting)@.contains_key(target) &&
+        owed(cut(final(waiting),final(served),*final(free)),target).len() <
+        owed(cut(old(waiting),old(served),*old(free)),target).len()),
+{
+    let wake = line::release(waiting, served, free, units);
+    proof {
+        let start = (old(waiting)@, old(served)@, (*old(free) + units) as usize);
+        let end = cut(waiting, served, *free);
+        let trace = choose|trace: Seq<(Cut<W>,u64)>| prefix(start,end,wake@,trace);
+        if trace.len() == 0 {
+            assert(start == end);
+            assert(!stopped(end.0,end.2)) by {
+                if stopped(end.0,end.2) && !end.0.dom().is_empty() {
+                    let head = choose|k:u64| #[trigger] end.0.contains_key(k) && end.0[k].0 > end.2 &&
+                        forall|i:u64| #[trigger] end.0.contains_key(i) ==> k <= i;
+                    assert(head <= target);
+                }
+            }
+            assert(false);
+        }
+        conservation(start,end,wake@,trace);
+        covering(start,end,wake@,trace,target);
+        if !end.1.contains(target) {
+            assert(end.0.contains_key(target));
+            let k = trace[0].1;
+            assert(k < target);
+            let a = owed(start,target);
+            let b = owed(end,target);
+            assert(b.insert(k).subset_of(a));
+            assert(a.subset_of(start.0.dom()));
+            vstd::set_lib::lemma_len_subset(a,start.0.dom());
+            vstd::set_lib::lemma_len_subset(b.insert(k),a);
+            assert(!b.contains(k));
+            assert(b.insert(k).len() == b.len() + 1);
+        }
+    }
+    wake
+}
+
+proof fn covering<W>(start: Cut<W>, end: Cut<W>, wake: Seq<W>, trace: Seq<(Cut<W>,u64)>, target: u64)
+    requires prefix(start,end,wake,trace), start.0.contains_key(target),
+    ensures end.0.contains_key(target) || end.1.contains(target),
+    decreases trace.len(),
+{
+    if trace.len() > 0 {
+        let (prev,k) = trace.last();
+        covering(start,prev,wake.drop_last(),trace.drop_last(),target);
+    }
+}
+
 spec fn charged<W>(trace:Seq<(Cut<W>,u64)>) -> nat
     decreases trace.len(),
 {

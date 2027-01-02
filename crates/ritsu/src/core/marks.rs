@@ -1,0 +1,395 @@
+//! What the workers write for each other when they sleep. Each function is one atomic
+//! operation.
+//!
+//! All are SeqCst. The rules need that one of two workers in a race sees the other, and
+//! weaker orderings do not promise this.
+use crate::moving_core::sys::sync::atomic::{
+    AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst,
+};
+use std::marker::PhantomData;
+
+/// One worker in the rules of its sleep. Made once for each, and neither cloned nor copied.
+pub(crate) struct Me {
+    worker: usize,
+}
+
+impl Me {
+    pub(crate) fn worker(&self) -> usize {
+        self.worker
+    }
+}
+
+#[path = "publication.rs"]
+mod publication;
+pub(crate) use publication::Queued;
+
+#[path = "sleep.rs"]
+mod sleep;
+pub(crate) use sleep::{Busy, Ring, RingAt, Wake};
+
+/// This worker counts as searching, and the caller is about to take its bit.
+pub(crate) struct Aim {
+    worker: usize,
+}
+
+/// The bit of this worker was gone already.
+pub(crate) struct Missed {
+    pub(crate) worker: usize,
+}
+
+/// One source or timer. Whoever holds it takes it off the count again.
+#[must_use = "it stays in the count"]
+pub(crate) struct Use(());
+
+/// A source or timer was added, and maybe nobody waits for its events. Or spare work was
+/// offered, and maybe nobody looks for it. Ended by the functions below that find somebody, or
+/// call a sleeper.
+#[must_use = "nobody may wait for the events, or look for the work"]
+pub(crate) struct Attend(());
+
+/// The movable tasks of a queue after a change. Work is spare, so others may take it, if there
+/// are two or more tasks, or one that waits behind a turn that has begun. A lone task that is
+/// woken during a turn is not spare yet. It is when the next turn begins.
+#[must_use = "nobody may know of the spare work"]
+pub(crate) struct Pile {
+    worker: usize,
+    spare: bool,
+}
+
+impl Pile {
+    /// After tasks were added.
+    pub(crate) fn grown(worker: usize, movable: usize) -> Self {
+        let spare = movable >= 2;
+        Self { worker, spare }
+    }
+
+    /// Behind a turn that begins now, or in the queue of a worker that is busy.
+    pub(crate) fn behind(worker: usize, movable: usize) -> Self {
+        let spare = movable >= 1;
+        Self { worker, spare }
+    }
+
+    pub(crate) fn is_spare(&self) -> bool {
+        self.spare
+    }
+}
+
+/// A queue without movable tasks, as long as its lock is held.
+pub(crate) struct Empty<'a> {
+    worker: usize,
+    lock: PhantomData<&'a mut ()>,
+}
+
+impl<'a> Empty<'a> {
+    /// Only with the guard of the lock.
+    pub(crate) fn seen<T>(worker: usize, _lock: &'a mut T) -> Self {
+        Self {
+            worker,
+            lock: PhantomData,
+        }
+    }
+}
+
+type Bed<'a> = &'a AtomicBool;
+
+#[path = "token.rs"]
+mod token;
+use token::{EMPTY, PARKED};
+type Word<'a> = &'a AtomicU8;
+type Bits<'a> = &'a AtomicU64;
+type Count<'a> = &'a AtomicUsize;
+#[path = "mark_steps.rs"]
+mod mark_steps;
+use mark_steps::*;
+
+#[path = "seat.rs"]
+mod seat;
+use seat::Seat;
+
+/// Neighbours on one cache line would slow each other down.
+#[repr(align(128))]
+struct OwnLine<T>(T);
+
+pub(crate) struct Marks {
+    /// One bit for each worker that sleeps or is about to.
+    asleep: AtomicU64,
+    /// The sleepers without a limit.
+    deep: AtomicU64,
+    /// How many sleepers have a limit.
+    limited: AtomicUsize,
+    /// The number plus one of the sleeper that keeps its limit, or zero.
+    watcher: AtomicUsize,
+    /// The number plus one of the watcher while it sleeps without a limit, because all
+    /// others sleep as well.
+    resting: AtomicUsize,
+    /// Called for spare work or for events, and not yet back.
+    searching: AtomicU64,
+    /// Sources and timers. Without any, nothing but a waker ends a sleep.
+    used: AtomicUsize,
+    /// The number plus one of the worker that waits in the event queue or looks into it.
+    role: AtomicUsize,
+    /// One bit for each queue that may have spare work. A set bit can be out of date, but none is
+    /// missing. While a queue keeps its work, nobody clears its bit and so nobody has to set it.
+    offered: OwnLine<AtomicU64>,
+    seats: Box<[Seat]>,
+}
+
+impl Marks {
+    /// No worker sleeps.
+    pub(crate) fn new(workers: usize) -> (Self, Vec<Me>) {
+        let marks = Self {
+            asleep: AtomicU64::new(0),
+            deep: AtomicU64::new(0),
+            limited: AtomicUsize::new(0),
+            watcher: AtomicUsize::new(0),
+            resting: AtomicUsize::new(0),
+            searching: AtomicU64::new(0),
+            used: AtomicUsize::new(0),
+            role: AtomicUsize::new(0),
+            offered: OwnLine(AtomicU64::new(0)),
+            seats: (0..workers).map(|_| Seat::new()).collect(),
+        };
+        (marks, (0..workers).map(|worker| Me { worker }).collect())
+    }
+
+    pub(crate) fn set_asleep(&self, me: &mut Me) {
+        token::arm(&mut &self.asleep, me.worker);
+    }
+    pub(crate) fn clear_asleep(&self, me: &mut Me) {
+        mark_clear_bit(&mut &self.asleep, me.worker);
+    }
+    /// By the worker itself, right after its sleep.
+    pub(crate) fn stay_awake(&self, me: &mut Me) {
+        mark_clear_bit(&mut &self.asleep, me.worker);
+    }
+    /// By anyone, after a task was added.
+    pub(crate) fn tell(&self, queued: Queued) -> Result<Wake, Busy> {
+        sleep::tell(&mut &self.asleep, queued)
+    }
+    pub(crate) fn asleep(&self) -> u64 {
+        self.asleep.load(SeqCst)
+    }
+    /// Whether the bit of this worker is still set.
+    pub(crate) fn sees_bit(&self, me: &mut Me) -> bool {
+        token::sees(&self.asleep, me.worker)
+    }
+    pub(crate) fn are_asleep(&self, all: u64, _me: &mut Me) -> bool {
+        self.asleep.load(SeqCst) == all
+    }
+
+    pub(crate) fn set_deep(&self, me: &mut Me) {
+        mark_set_bit(&mut &self.deep, me.worker);
+    }
+    pub(crate) fn clear_deep(&self, me: &mut Me) {
+        mark_clear_bit(&mut &self.deep, me.worker);
+    }
+    pub(crate) fn deep(&self, _me: &mut Me) -> u64 {
+        self.deep.load(SeqCst)
+    }
+
+    pub(crate) fn count(&self, _me: &mut Me) {
+        mark_add(&mut &self.limited);
+    }
+    pub(crate) fn uncount(&self, _me: &mut Me) {
+        mark_sub(&mut &self.limited);
+    }
+    pub(crate) fn counted(&self, _me: &mut Me) -> usize {
+        self.limited.load(SeqCst)
+    }
+    /// Take one off if the count is still `seen`. Otherwise returns what it is.
+    pub(crate) fn try_uncount(&self, seen: usize, _me: &mut Me) -> Result<usize, usize> {
+        mark_try_sub(&mut &self.limited, seen)
+    }
+
+    pub(crate) fn is_watched(&self, _me: &mut Me) -> bool {
+        self.watcher.load(SeqCst) != 0
+    }
+    pub(crate) fn try_watch(&self, me: &mut Me) -> bool {
+        mark_claim(&mut &self.watcher, me.worker)
+    }
+    pub(crate) fn end_watch(&self, _me: &mut Me) {
+        mark_clear(&mut &self.watcher);
+    }
+
+    pub(crate) fn set_resting(&self, me: &mut Me) {
+        mark_rest(&mut &self.resting, me.worker);
+    }
+    pub(crate) fn clear_resting(&self, _me: &mut Me) {
+        mark_clear(&mut &self.resting);
+    }
+    pub(crate) fn is_resting(&self, _me: &mut Me) -> bool {
+        self.resting.load(SeqCst) != 0
+    }
+    pub(crate) fn take_resting(&self, _me: &mut Me) -> Option<usize> {
+        mark_take_rest(&mut &self.resting)
+    }
+
+    // Functions with `by` end it if they show that nobody has to be called for events.
+
+    pub(crate) fn is_used(&self, by: &mut Option<Attend>) -> bool {
+        let used = self.used.load(SeqCst) != 0;
+        end_if(!used, by);
+        used
+    }
+    pub(crate) fn is_waited_for(&self, by: &mut Option<Attend>) -> bool {
+        let waits = self.role.load(SeqCst) != 0;
+        end_if(waits, by);
+        waits
+    }
+    pub(crate) fn is_searched(&self, by: &mut Option<Attend>) -> bool {
+        let searches = self.searching.load(SeqCst) != 0;
+        end_if(searches, by);
+        searches
+    }
+    pub(crate) fn sleepers(&self, by: &mut Option<Attend>) -> u64 {
+        let asleep = self.asleep.load(SeqCst);
+        end_if(asleep == 0, by);
+        asleep
+    }
+    /// Ends the pile if its bit is set.
+    pub(crate) fn see_offer(&self, pile: Pile) -> Result<Attend, Pile> {
+        if self.offered.0.load(SeqCst) & (1 << pile.worker) == 0 {
+            return Err(pile);
+        }
+        Ok(Attend(()))
+    }
+    pub(crate) fn offer(&self, pile: Pile) -> Attend {
+        self.offered.0.fetch_or(1 << pile.worker, SeqCst);
+        #[cfg(feature = "counters")]
+        crate::moving_core::metrics::add(18, 1);
+        Attend(())
+    }
+    pub(crate) fn is_offered(&self, empty: &Empty<'_>) -> bool {
+        self.offered.0.load(SeqCst) & (1 << empty.worker) != 0
+    }
+    pub(crate) fn withdraw(&self, empty: Empty<'_>) {
+        self.offered.0.fetch_and(!(1 << empty.worker), SeqCst);
+        #[cfg(feature = "counters")]
+        crate::moving_core::metrics::add(19, 1);
+    }
+    /// The bits of all others.
+    pub(crate) fn offers(&self, me: &mut Me) -> u64 {
+        self.offered.0.load(SeqCst) & !(1 << me.worker)
+    }
+    pub(crate) fn aim(&self, worker: usize) -> Aim {
+        mark_set_bit(&mut &self.searching, worker);
+        Aim { worker }
+    }
+    pub(crate) fn hit(&self, aim: Aim, by: &mut Option<Attend>) -> Result<Wake, Missed> {
+        let wake = sleep::take_asleep(&mut &self.asleep, aim.worker);
+        end_if(wake.is_some(), by);
+        wake.ok_or(Missed { worker: aim.worker })
+    }
+    pub(crate) fn stop_search(&self, worker: usize) {
+        mark_clear_bit(&mut &self.searching, worker);
+    }
+    /// The worker itself is back.
+    pub(crate) fn is_searching(&self, me: &mut Me) -> bool {
+        self.searching.load(SeqCst) & (1 << me.worker) != 0
+    }
+    pub(crate) fn clear_searching(&self, me: &mut Me) {
+        mark_clear_bit(&mut &self.searching, me.worker);
+    }
+
+    pub(crate) fn add(&self) -> (Use, Attend) {
+        mark_add(&mut &self.used);
+        (Use(()), Attend(()))
+    }
+    pub(crate) fn remove(&self, _one: Use) {
+        mark_sub(&mut &self.used);
+    }
+    pub(crate) fn has_use(&self, _me: &mut Me) -> bool {
+        self.used.load(SeqCst) != 0
+    }
+    pub(crate) fn is_taken(&self, _me: &mut Me) -> bool {
+        self.role.load(SeqCst) != 0
+    }
+    pub(crate) fn try_role(&self, me: &mut Me) -> bool {
+        mark_claim(&mut &self.role, me.worker)
+    }
+    pub(crate) fn end_role(&self, _me: &mut Me) {
+        mark_clear(&mut &self.role);
+    }
+    pub(crate) fn waiter(&self) -> usize {
+        self.role.load(SeqCst)
+    }
+
+    // The token. A waker sets it, and only the one that replaces PARKED has to ring.
+
+    pub(crate) fn make_bed(&self, me: &mut Me, in_queue: bool) {
+        sleep::make_bed(&mut &Seat::at(&self.seats, me.worker).in_queue, in_queue);
+    }
+    /// Fails if the token is set already.
+    pub(crate) fn try_park(&self, me: &mut Me) -> bool {
+        token::try_park(&mut &Seat::at(&self.seats, me.worker).token)
+    }
+    /// Whether the token is not set yet.
+    pub(crate) fn is_parked(&self, worker: usize) -> bool {
+        Seat::parked(&self.seats, worker)
+    }
+    /// Returns whether it was set.
+    pub(crate) fn take_token(&self, me: &mut Me) -> bool {
+        token::take(&mut &Seat::at(&self.seats, me.worker).token)
+    }
+    fn set_token(&self, worker: usize) -> Option<Ring> {
+        sleep::set_token(&mut &Seat::at(&self.seats, worker).token, worker)
+    }
+    /// By the one who took the bit.
+    pub(crate) fn wake(&self, wake: Wake) -> Option<Ring> {
+        self.set_token(wake.worker)
+    }
+    /// By a worker that hands a duty on.
+    pub(crate) fn relieve(&self, _me: &mut Me, sleeper: usize) -> Option<Ring> {
+        self.set_token(sleeper)
+    }
+    /// By anyone for another reason.
+    pub(crate) fn notify(&self, worker: usize) -> Option<Ring> {
+        self.set_token(worker)
+    }
+    pub(crate) fn find(&self, ring: Ring) -> RingAt {
+        sleep::find(&Seat::at(&self.seats, ring.worker).in_queue, ring)
+    }
+
+    #[cfg(any(ritsu_core_model, feature = "diagnostics"))]
+    pub(crate) fn describe_seat(&self, worker: usize) -> String {
+        let seat = &self.seats[worker];
+        format!("{:?} in queue {:?}", seat.token, seat.in_queue)
+    }
+
+    /// Each value is read on its own, so they do not belong to one moment.
+    #[cfg(any(ritsu_core_model, feature = "diagnostics"))]
+    pub(crate) fn describe(&self) -> String {
+        format!(
+            "asleep {:?} searching {:?} limited {:?} deep {:?} watcher {:?} resting {:?} used {:?} role {:?} offered {:?}",
+            self.asleep, self.searching, self.limited, self.deep, self.watcher, self.resting, self.used, self.role,
+            self.offered.0
+        )
+    }
+}
+
+fn end_if(ended: bool, by: &mut Option<Attend>) {
+    if ended {
+        *by = None;
+    }
+}
+
+// The native, Loom, and Shuttle tests each supply their own execution context.
+#[cfg(all(test, not(ritsu_core_model)))]
+pub(crate) fn check_role_and_watcher() {
+    let (marks, mut workers) = Marks::new(2);
+    let [first, second] = &mut workers[..] else {
+        unreachable!()
+    };
+    assert!(marks.try_role(first));
+    assert!(!marks.try_role(second));
+    assert!(marks.try_watch(second));
+    assert_eq!(marks.waiter(), 1);
+    marks.end_role(first);
+    assert!(marks.is_watched(first));
+    assert!(marks.try_role(second));
+    assert_eq!(marks.waiter(), 2);
+    marks.end_watch(second);
+    assert!(!marks.is_watched(first));
+    assert_eq!(marks.waiter(), 2);
+    marks.end_role(second);
+}

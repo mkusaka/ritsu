@@ -88,8 +88,8 @@ KEYS = [
 
 def check_locks(text):
     """The proof says what holds at `unlock`. So a guard may not end in another way."""
-    release = "crate::sys::release(table);"
-    if ("pub(crate) use std::mem::drop as release;" not in (CRATE / "src/sys.rs").read_text()
+    release = "crate::moving_core::sys::release(table);"
+    if ("pub(crate) use std::mem::drop as release;" not in (CRATE.parent / "ritsu/src/core/sys.rs").read_text()
             or text.count(release) != 1 or release not in text.split("    fn unlock(")[1].split(" fn ")[0]):
         raise SystemExit("readiness.rs: unlock must release its guard through std::mem::drop")
     for body in text[text.index("    fn unlock("):].split(" fn ")[1:]:
@@ -103,34 +103,34 @@ def check_locks(text):
 
 
 def observed_empty(reject):
-    reject("src/readiness.rs", [
+    reject("ritsu/src/core/readiness.rs", [
         ("forget the generation before the operation", "Some(Seen(word))", "Some(Seen(word & READY))"),
     ], "--verify-only-module", "readiness", "--verify-function", "snapshot")
-    reject("src/readiness.rs", [
+    reject("ritsu/src/core/readiness.rs", [
         ("refresh the snapshot after observing empty", "self.change(side, Step::NothingLeft(seen))",
          "self.change(side, Step::NothingLeft(Seen(self.read(side))))"),
     ], "--verify-only-module", "readiness", "--verify-function", "*nothing_left")
-    reject("src/readiness.rs", [
+    reject("ritsu/src/core/readiness.rs", [
         ("compare only 26 generation bits", "if word / EDGE == seen.0 / EDGE {",
          "if word / EDGE % (1 << 26) == seen.0 / EDGE % (1 << 26) {"),
     ], "--verify-only-module", "readiness", "--verify-function", "after_nothing_left")
 
 
 def main(only_empty=False):
-    check_locks((CRATE / "src/readiness.rs").read_text())
-    checks = {"src/readiness.rs": WRONG, "src/waiters.rs": STORAGE, "src/source/key.rs": KEYS}
-    support = {"ritsu-core-proto/proofs/support/requests.rs", "ritsu-core-proto/src/task/requests.rs",
+    check_locks((CRATE.parent / "ritsu/src/core/readiness.rs").read_text())
+    checks = {"ritsu/src/core/readiness.rs": WRONG, "ritsu/src/core/waiters.rs": STORAGE, "ritsu/src/core/source/key.rs": KEYS}
+    support = {"ritsu-core-proto/proofs/support/requests.rs", "ritsu/src/core/task/requests.rs",
                "verus-memory/proofs/support/std_specs.rs"}
 
     def reject(path, controls, *options):
-        also = support | {f"ritsu-core-proto/{p}" for p in checks.keys() - {path}}
-        refuse("crates", f"ritsu-core-proto/{path}", "ritsu-core-proto/proofs/readiness.rs",
+        also = support | (checks.keys() - {path})
+        refuse("crates", path, "ritsu-core-proto/proofs/readiness.rs",
                controls, *options, also=also)
 
     observed_empty(reject)
     if only_empty:
         return
-    refuse("crates/ritsu-core-proto", "src/source/attempt.rs", "proofs/source_attempt.rs", [
+    refuse("crates/ritsu-core-proto", "../ritsu/src/core/source/attempt.rs", "proofs/source_attempt.rs", [
         ("skip the fresh attempt on a cached miss", "if look && self.looking() {", "if false {"),
         ("let an interruption stand for WouldBlock", "matches!(error.kind(), io::ErrorKind::WouldBlock)",
          "matches!(error.kind(), io::ErrorKind::Interrupted)"),
@@ -138,20 +138,20 @@ def main(only_empty=False):
     for path, controls in checks.items():
         reject(path, controls)
     refused = "proof! { *store = Ghost(None); }\n        let Some(mut table) = self.enter(side) else {"
-    reject("src/readiness.rs", [
+    reject("ritsu/src/core/readiness.rs", [
         ("lose the ticket on refusal", refused, refused + " *ticket = None;"),
         ("append instead of replacing a live ticket", "table.put(side, number, waiter)", "table.put(side, None, waiter)"),
         ("return a ticket for the opposite row", "Some(Ticket { side, number })", "Some(Ticket { side: Side::Write, number })"),
     ], "--verify-only-module", "readiness", "--verify-function", "*wait")
-    reject("src/readiness.rs", [
+    reject("ritsu/src/core/readiness.rs", [
         ("end a watch without taking writers", "let writers = self.edge(Side::Write, signs);",
          "let writers = self.edge(Side::Read, signs);"),
     ], "--verify-only-module", "readiness", "--verify-function", "*end_watch")
-    reject("src/source/key.rs", [
+    reject("ritsu/src/core/source/key.rs", [
         ("skip the worker key after a later promotion", "!worker && promoted", "promoted"),
         ("withdraw a promoted first key twice", "!worker && promoted", "false"),
     ], "--verify-only-module", "key", "--verify-function", "first_removed")
-    reject("src/waiters.rs", [
+    reject("ritsu/src/core/waiters.rs", [
         ("lose the inline wake on the way to scratch", "Self::One(value) => batch.push(value)", "Self::One(value) => drop(value)"),
         ("reverse promoted wakes on the way to scratch", "row.pop_front()", "row.pop_back()"),
     ], "--verify-only-module", "storage", "--verify-function", "*append")

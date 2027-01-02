@@ -1,14 +1,14 @@
 """One writer, one reader, no retry or wrap. Reuse the release-cut selectors."""
 
 import atomics
-from herd import C, R, op
+from herd import CORE, R, op
 
 
 def sites():
     worker = R / "io/worker.rs"
     bits = R / "runtime.rs"
-    driver = C / "driver.rs"
-    probe = C / "probe.rs"
+    driver = CORE / "driver.rs"
+    probe = CORE / "probe.rs"
     # Replace one ordering only at the publishing or acquiring operation.
     for name, kind, initial, send, read in [
         (
@@ -66,10 +66,10 @@ def sites():
 
     # A completed transfer, not an assertion about a racy diagnostic sample.
     # No concurrent overwrite. The control removes the assumed release.
-    runtime = C / "runtime.rs"
-    inspect = C / "runtime/inspect.rs"
-    metrics = C / "metrics.rs"
-    source = C / "source.rs"
+    runtime = CORE / "runtime.rs"
+    inspect = CORE / "runtime/inspect.rs"
+    metrics = CORE / "metrics.rs"
+    source = CORE / "source.rs"
     turns = op(runtime, "turns.store(turn,", "DATA", **{"turn,": "7,"})
     for name, kind, send, read in [
         (

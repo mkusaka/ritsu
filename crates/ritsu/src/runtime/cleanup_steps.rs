@@ -1,3 +1,4 @@
+#[allow(unused_macros)] // Used by local output, not by collected results.
 macro_rules! cleanup_steps {
     ($wrapper:ident) => {
         $wrapper! {

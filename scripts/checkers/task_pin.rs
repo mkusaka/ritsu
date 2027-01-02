@@ -17,11 +17,11 @@ use task::discard;
 
 #[path = "../../crates/ritsu/src/runtime/join_error.rs"]
 mod join_error;
-#[path = "../../crates/ritsu-core-proto/src/state.rs"]
+#[path = "../../crates/ritsu/src/core/state.rs"]
 mod state;
 #[path = "../../crates/ritsu/src/sys/native.rs"]
 mod sys;
-#[path = "../../crates/ritsu-core-proto/src/task.rs"]
+#[path = "../../crates/ritsu/src/core/task.rs"]
 mod task;
 
 struct Cancelled;
@@ -108,4 +108,9 @@ fn child_ready_boundary() {
         "live child waiter is notified once"
     );
     assert_eq!(ready.take(), None);
+}
+
+// The proof harness supplies these modules at its root.
+mod moving_core {
+    pub(crate) use crate::*;
 }

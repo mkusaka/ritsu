@@ -23,8 +23,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ matrix.arm == 'public-rollback' && '0' || '1' }}
           persist-credentials: false
-      - shell: bash
+      - if: matrix.arm == 'public-rollback'
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          mkdir -p evidence
+          bash scripts/public-core-rehearsal.sh 2>&1 | tee evidence/public-rollback.txt
+      - if: matrix.arm == 'public-mixed'
+        timeout-minutes: 90
+        env:
+          SECONDS_EACH: ${{ inputs.seconds }}
+        shell: bash
+        run: |
+          mkdir -p evidence
+          bash scripts/mixed-public-soak.sh "$SECONDS_EACH" 2>&1 | tee evidence/public-mixed.txt
+      - if: matrix.arm != 'public-rollback' && matrix.arm != 'public-mixed'
+        shell: bash
         env:
           ARM: ${{ matrix.arm }}
           SECONDS_EACH: ${{ inputs.seconds }}

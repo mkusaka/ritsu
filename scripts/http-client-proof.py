@@ -213,7 +213,7 @@ if __name__ == "__main__":
         ("claim that a wrapper preserved the missing mark", "look(read, woken, socket.marked)", "look(read, woken, true)"),
         ("take foreign Pending for fresh evidence", "(Poll::Pending, woken, false)", "(Poll::Pending, woken, true)"),
     ], also=[STEPS, TRANSPORT, POLL, LOOK, "ritsu-core-proto/proofs/support/source_attempt.rs",
-             "ritsu-core-proto/src/source/attempt.rs"])
+             "ritsu/src/core/source/attempt.rs"])
     client(POLL, [
         ("reuse on an unknown answer", "|| report == Outcome::Empty", "|| action == Use::Reuse || report == Outcome::Empty"),
     ], "--verify-only-module", "poll", "--verify-function", "safety")

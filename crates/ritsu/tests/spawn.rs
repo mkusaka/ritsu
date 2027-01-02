@@ -66,7 +66,7 @@ fn rejected_non_sync_future_reports_a_boxed_kind() {
     let _held = runtime.spawn(pending::<()>()).unwrap();
     let err = submit(&runtime).unwrap_err();
     assert_eq!(err.downcast_ref(), Some(&SpawnErrorKind::Full));
-    assert_eq!(err.to_string(), "every eligible worker is at capacity");
+    assert_eq!(err.to_string(), SpawnErrorKind::Full.to_string());
 }
 
 #[test]
@@ -222,23 +222,19 @@ fn a_released_slot_wakes_the_oldest_waiter_and_a_dropped_one_passes_it_on() {
 }
 
 #[test]
-fn a_failed_attempt_keeps_its_place() {
+fn an_immediate_spawn_cannot_take_a_reserved_seat() {
     bounded(|| {
-        for start in runtimes::both() {
-            let rt = start(1, 1).unwrap();
-            let held = Held::new(&rt);
-            let (first, second) = (Arc::<Parent>::default(), Arc::<Parent>::default());
-            let mut a = std::pin::pin!(rt.spawn_wait(async { 1 }));
-            let mut b = std::pin::pin!(rt.spawn_wait(async { 2 }));
-            assert!(first.poll(a.as_mut()).is_pending());
-            assert!(second.poll(b.as_mut()).is_pending());
-            held.finish();
-            // Another submission takes the slot offered to the first waiter.
-            let held = Held::new(&rt);
-            assert!(first.poll(a.as_mut()).is_pending());
-            held.finish();
-            eventually(|| (first.wakes(), second.wakes()), (2, 0));
-        }
+        let rt = Runtime::new(1, 1).unwrap();
+        let held = Held::new(&rt);
+        let parent = Arc::<Parent>::default();
+        let mut wait = Box::pin(rt.spawn_wait(pending::<()>()));
+        assert!(parent.poll(wait.as_mut()).is_pending());
+        held.finish();
+        eventually(|| parent.wakes(), 1);
+        let marker = Arc::new(());
+        recover(rt.spawn(job(&marker)).unwrap_err(), SpawnErrorKind::Full);
+        drop(wait);
+        assert_eq!(rt.block_on(rt.spawn(async { 7 }).unwrap()), Ok(7));
     });
 }
 
@@ -527,6 +523,7 @@ fn waiters_of_every_kind_race_and_all_finish() {
 }
 
 /// Present core only: a task can be tied to a worker.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn pinned_waiters_race_movable_ones_and_all_finish_in_place() {
     race_waiters(true);
@@ -590,6 +587,7 @@ fn race_waiters(in_place: bool) {
 
 // The thief frees a slot on its victim, which only the victim's line can use.
 /// Present core only: a worker has a capacity of its own, and a steal frees a place there.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn a_steal_wakes_a_waiter_for_the_victim() {
     bounded(|| {
@@ -689,29 +687,34 @@ fn graceful_close_allows_synchronous_rescan_inside_the_detached_batch() {
 }
 
 /// Present core only: a worker has a capacity of its own, and a steal frees a place there.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn a_thief_stopped_inside_a_vacancy_callback_never_polls_its_new_job() {
     transfer_callback(TransferEnd::Close);
 }
 
 /// Present core only: a worker has a capacity of its own, and a steal frees a place there.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn abort_during_transfer_leaves_the_refilled_source_untouched() {
     transfer_callback(TransferEnd::Abort);
 }
 
 /// Present core only: a worker has a capacity of its own, and a steal frees a place there.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn withdrawal_during_transfer_drops_the_body_with_an_escaped_abort_handle() {
     transfer_callback(TransferEnd::Withdraw);
 }
 
+#[cfg(any())] // Used only by the fixed-core witnesses.
 enum TransferEnd {
     Close,
     Abort,
     Withdraw,
 }
 
+#[cfg(any())] // Used only by the fixed-core witnesses.
 fn transfer_callback(end: TransferEnd) {
     use std::cell::RefCell;
 
@@ -989,12 +992,15 @@ fn a_release_during_registration_forwards_the_selected_retry() {
             let Poll::Ready(Ok(job)) = result else {
                 panic!("the replacement must acquire the free seat");
             };
-            // Its registration is already gone, so ticket drop must
-            // forward to the younger observer despite successful submit.
-            eventually(|| younger.wakes(), 1);
+            // The claimed reservation cannot be forwarded while the job holds it.
+            assert_eq!(younger.wakes(), 0);
             assert!(younger.poll(later.as_mut()).is_pending());
             job.abort();
             assert!(rt.block_on(job).unwrap_err().is_cancelled());
+            eventually(|| younger.wakes(), 1);
+            let successor = rt.block_on(later).unwrap();
+            successor.abort();
+            assert!(rt.block_on(successor).unwrap_err().is_cancelled());
         }
     });
 }
@@ -1050,6 +1056,34 @@ fn stale_wakes_and_abort_handles_cannot_reclaim_a_reused_seat() {
     });
 }
 
+// Reenter via the notified waiter, the only submission entitled to this seat.
+fn on_release<F>(
+    rt: &Runtime,
+    body: F,
+    action: impl FnOnce(ritsu::runtime::RemoteTask<F::Output>) + Send + 'static,
+) where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let spawner = rt.spawner();
+    let mut waiting = Box::pin(async move { spawner.spawn_wait(body).await });
+    let callback = Arc::new(Repoll(std::sync::Mutex::new(None)));
+    let wake = Waker::from(callback.clone());
+    assert!(waiting
+        .as_mut()
+        .poll(&mut Context::from_waker(&wake))
+        .is_pending());
+    *callback.0.lock().unwrap() = Some(Box::new(move || {
+        let Poll::Ready(Ok(task)) = waiting
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("the notified waiter did not get its seat");
+        };
+        action(task);
+    }));
+}
+
 #[test]
 fn a_release_callback_can_refill_the_lane_after_the_old_join_settled() {
     bounded(|| {
@@ -1067,25 +1101,16 @@ fn a_release_callback_can_refill_the_lane_after_the_old_join_settled() {
             let parent = Arc::<Parent>::default();
             assert!(parent.poll(Pin::new(&mut old)).is_pending());
 
-            let spawner = rt.spawner();
             let (done, delivered) = mpsc::channel();
             let observer = parent.clone();
-            let action = move || {
+            on_release(&rt, async { 41 }, move |next| {
                 let old = observer.poll(Pin::new(&mut old));
-                let job = spawner.spawn(async { 41 }).map_err(|error| error.kind());
-                done.send((old, job)).unwrap();
-            };
-            let repoll = Repoll(std::sync::Mutex::new(Some(Box::new(action))));
-            let wake = Waker::from(Arc::new(repoll));
-            let mut waiting = std::pin::pin!(rt.spawn_wait(pending::<()>()));
-            assert!(waiting
-                .as_mut()
-                .poll(&mut Context::from_waker(&wake))
-                .is_pending());
+                done.send((old, next)).unwrap();
+            });
             abort.abort();
             let (old, next) = delivered.recv_timeout(LIMIT).unwrap();
             assert!(matches!(old, Poll::Ready(Err(error)) if error.is_cancelled()));
-            assert_eq!(rt.block_on(next.unwrap()).unwrap(), 41);
+            assert_eq!(rt.block_on(next).unwrap(), 41);
         }
     });
 }
@@ -1118,6 +1143,7 @@ fn panicking_observers_cannot_strand_the_next_waiter() {
     });
 }
 
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn panic_recovery_skips_a_ticket_rearmed_inside_its_own_callback() {
     bounded(|| {
@@ -1183,37 +1209,25 @@ fn ready_with_abort(during_refill: bool) {
             let parent = Arc::<Parent>::default();
             assert!(parent.poll(Pin::new(&mut old)).is_pending());
 
-            let owner = spawner.clone();
             let inside = stale.clone();
             let (entered, active) = mpsc::channel();
             let (sent, delivered) = mpsc::channel();
-            let action = move || {
-                let next = owner
-                    .spawn(async move {
-                        entered.send(()).unwrap();
-                        pending::<()>().await;
-                    })
-                    .unwrap();
-                // The cell is occupied again. The previous poll has
-                // published its result, but it has not returned yet.
+            let next = async move {
+                entered.send(()).unwrap();
+                pending::<()>().await;
+            };
+            on_release(&rt, next, move |next| {
+                // Abort and wake the retired task while the seat is occupied again.
                 inside.wake_by_ref();
                 inside.wake();
                 if during_refill {
-                    // An abort of the finished task must not reach the new one.
                     old.abort_handle().abort();
                 }
                 let Poll::Ready(output) = parent.poll(Pin::new(&mut old)) else {
                     panic!("the result comes before the wake");
                 };
                 sent.send((output, next)).unwrap();
-            };
-            let repoll = Repoll(std::sync::Mutex::new(Some(Box::new(action))));
-            let wake = Waker::from(Arc::new(repoll));
-            let mut waiting = std::pin::pin!(spawner.spawn_wait(pending::<()>()));
-            assert!(waiting
-                .as_mut()
-                .poll(&mut Context::from_waker(&wake))
-                .is_pending());
+            });
 
             if !during_refill {
                 abort.abort();
@@ -1300,16 +1314,23 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
             if cancel {
                 old.abort();
             }
-            let owner = rt.spawner();
             let parent = Arc::<Parent>::default();
             assert!(parent.poll(Pin::new(&mut old)).is_pending());
             let mask = disposed.clone();
             let (send, recv) = mpsc::channel();
-            let action = move || {
-                let next = owner.spawn(async { 19 }).unwrap();
+            on_release(&rt, async { 19 }, move |next| {
                 old.abort_handle().abort();
                 stale.wake();
-                assert_eq!(mask.load(Ordering::SeqCst), 0);
+                // The unreturned ready value or secondary panic payload is retired before
+                // publication. Only the primary join payload can remain at this point.
+                let retired = if cancel {
+                    0
+                } else if fail_poll {
+                    2
+                } else {
+                    1
+                };
+                assert_eq!(mask.load(Ordering::SeqCst), retired);
                 let reply = if matches!(when, Observation::Before) {
                     drop(old);
                     None
@@ -1317,14 +1338,7 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
                     Some(old)
                 };
                 send.send((reply, next)).unwrap();
-            };
-            let repoll = Repoll(std::sync::Mutex::new(Some(Box::new(action))));
-            let wake = Waker::from(Arc::new(repoll));
-            let mut waiting = std::pin::pin!(rt.spawn_wait(pending::<()>()));
-            assert!(waiting
-                .as_mut()
-                .poll(&mut Context::from_waker(&wake))
-                .is_pending());
+            });
             release.send(()).unwrap();
             let (old, next) = recv.recv_timeout(LIMIT).unwrap();
             // The single worker disposes of the rest before it polls the next
@@ -1537,6 +1551,7 @@ fn graceful_close_attempts_every_detached_observer_despite_reentrant_withdrawal(
     });
 }
 
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn failed_release_observes_the_latest_binding_inside_its_ticket_limit() {
     bounded(|| {
@@ -1597,6 +1612,7 @@ fn failed_release_observes_the_latest_binding_inside_its_ticket_limit() {
 
 /// Present core only: it counts the places of one worker. See
 /// tests/task_properties.rs for the end of queued tasks on either core.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
     struct Receipt {
@@ -1775,10 +1791,10 @@ fn dropping_selected_group_admission_releases_the_body_and_services_the_next_wai
 }
 
 #[test]
-fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
+fn cancelled_group_admission_cannot_overtake_its_successor() {
     struct Refill {
         pool: ritsu::runtime::Spawner,
-        replacement: mpsc::Sender<ritsu::runtime::RemoteTask<()>>,
+        replacement: mpsc::Sender<SpawnErrorKind>,
     }
     impl Future for Refill {
         type Output = ();
@@ -1788,8 +1804,8 @@ fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
     }
     impl Drop for Refill {
         fn drop(&mut self) {
-            let task = self.pool.spawn(pending()).unwrap();
-            self.replacement.send(task).unwrap();
+            let refusal = self.pool.spawn(pending::<()>()).unwrap_err();
+            self.replacement.send(refusal.kind()).unwrap();
         }
     }
 
@@ -1814,16 +1830,10 @@ fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
             held.finish();
             eventually(|| (selected.wakes(), successor.wakes()), (1, 0));
         }
-        let replacement = admitted.recv_timeout(LIMIT).unwrap();
+        assert_eq!(admitted.recv_timeout(LIMIT).unwrap(), SpawnErrorKind::Full);
         assert_eq!(group.len(), 1);
         eventually(|| (selected.wakes(), successor.wakes()), (1, 1));
-        // The forwarded notification is an opportunity to scan. The
-        // cancelled future's destructor has already occupied that slot.
-        assert!(successor.poll(next.as_mut()).is_pending());
         assert_eq!(Arc::strong_count(&marker), 2);
-        replacement.abort();
-        assert!(rt.block_on(replacement).unwrap_err().is_cancelled());
-        eventually(|| (selected.wakes(), successor.wakes()), (1, 2));
         let Poll::Ready(Ok(handle)) = successor.poll(next.as_mut()) else {
             panic!("successor did not reuse returned capacity");
         };
@@ -1885,6 +1895,7 @@ fn busy_abort_and_stale_wakes_consume_join_inside_publication() {
     });
 }
 
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn failed_release_observes_each_rearmed_ticket_once_in_order() {
     bounded(|| {
@@ -1952,6 +1963,7 @@ fn failed_release_observes_each_rearmed_ticket_once_in_order() {
 }
 
 /// Present core only: a worker has a capacity of its own, and a steal frees a place there.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn repeated_returns_route_both_saturated_thieves_to_the_blocked_owner() {
     bounded(|| {

@@ -158,7 +158,7 @@ impl<T> Roll<T> {
 }
 }
 
-include!("../src/closing_steps.rs");
+include!("../../ritsu/src/core/closing_steps.rs");
 
 verus! {
 // Both orders at the bell lock. In the early order an already complete

@@ -99,6 +99,8 @@ class Table(unittest.TestCase):
         http_links = {"library-proofs", "runtime-proofs"}
         self.check(WHOLE | http_links | {"fuzz", "windows"}, edit=["crates/ritsu-compat/src/tokio_io.rs"])
         self.check(http | http_links | {"miri-io"}, edit=["crates/ritsu-http/src/serve.rs"])
+        # The arena input inventory names mod.rs. Proof selection follows the
+        # same basename conservatively through h2/mod.rs to its test pipeline.
         self.check(http | http_links | {"miri-io"}, edit=["crates/ritsu-http/src/h2/pipeline.rs"])
         # The suite selector conservatively matches the HTTP server.rs by basename.
         self.check(WHOLE | DEMO | http_links, edit=["crates/ritsu-demo/src/server.rs"])
@@ -122,10 +124,9 @@ class Table(unittest.TestCase):
         # Cargo does not compile the tests of a package for those that depend on it.
         for path in ("crates/ritsu/tests/spawn.rs", "crates/ritsu/examples/soak.rs"):
             self.check(RITSU - DEMO - {"fuzz", "miri-proto", "comparison", "counts", "stress-thread", "stress-worker"}, edit=[path])
-        # The new core has tests of its own, and the counts do not build it.
-        proto = WHOLE | {"windows", "miri-proto"}
-        self.check(proto | COMPILED | {"kani", "library-proofs", "runtime-proofs"}, edit=["crates/ritsu-core-proto/src/task.rs"])
-        self.check(proto | {"weak-loom"}, edit=["crates/ritsu-core-proto/tests/threads.rs"])
+        # The moved task body serves both the public runtime and the prototype checks.
+        self.check(RITSU | VERIFIED | COMPILED | {"kani"}, edit=["crates/ritsu/src/core/task.rs"])
+        self.check(WHOLE | {"windows", "miri-proto", "weak-loom"}, edit=["crates/ritsu-core-proto/tests/threads.rs"])
         self.check(RITSU | VERIFIED | {"miri-memory", "genmc", "weak-loom", "kani"}, edit=["crates/verus-memory/src/storage.rs"])
         self.check(RITSU | VERIFIED | COMPILED, add=["crates/ritsu/src/new.rs"])
         self.check(RITSU | VERIFIED | COMPILED, remove=["crates/ritsu/src/coop.rs"])
@@ -134,8 +135,10 @@ class Table(unittest.TestCase):
         for path in ("docs/atomic-accesses.md", "scripts/checkers/atomics.py", "scripts/checkers/herd.py"):
             self.check({"atomic-cuts", "genmc"}, edit=[path])
         self.check({"atomic-cuts"}, edit=["scripts/checkers/install-herd.sh"])
-        for path in ("scripts/checkers/genmc.rs", "scripts/checkers/genmc_sites.py", ".github/actions/genmc/action.yml"):
+        for path in ("scripts/checkers/genmc.rs", ".github/actions/genmc/action.yml"):
             self.check({"genmc"}, edit=[path])
+        # The atomic-cut tests now import the GenMC extractor.
+        self.check({"atomic-cuts", "genmc"}, edit=["scripts/checkers/genmc_sites.py"])
         self.check({"models", "weak-loom"}, edit=["crates/ritsu/loom/tests/native_sync.rs"])
         self.check(ALL - WATCHING, edit=["crates/ritsu/loom/Cargo.lock"])
         self.check(NONE, edit=[".github/workflows/genmc.yml", ".github/workflows/weak-memory.yml"])
@@ -144,7 +147,7 @@ class Table(unittest.TestCase):
         source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
         covered = source.inputs('kani')
         for path in ('crates/ritsu-http-proto/src/h2/hpack/bits.rs', 'crates/ritsu-ws/src/frame/mask.rs',
-                     'crates/ritsu-core-proto/src/task/cell.rs', 'scripts/kani_checks.py'):
+                     'crates/ritsu/src/core/task/cell.rs', 'scripts/kani_checks.py'):
             self.assertIn(path, covered)
         self.assertNotIn('crates/ritsu-ws/src/session.rs', covered)
         self.assertEqual([j['needs'] for j in select['pack'](SUITES, True) if j['suites'] == 'kani'], ['kani'])
@@ -157,7 +160,7 @@ class Table(unittest.TestCase):
         self.check({"models", "weak-loom"}, edit=["crates/ritsu/loom/tests/drain.rs"])
         # The proof runner follows the modules of the sources that scripts read.
         source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
-        self.assertIn("crates/ritsu-core-proto/src/task/kani_pin.rs", source.inputs("library-proofs"))
+        self.assertIn("crates/ritsu/src/core/task/kani_pin.rs", source.inputs("library-proofs"))
 
     def test_queue_choice_fixture(self):
         self.check({"stable", "macos"}, edit=["perf/queue_choice.csv"])
@@ -183,6 +186,8 @@ class Table(unittest.TestCase):
 
     def test_scripts(self):
         self.check({"liveness"}, edit=["scripts/temporal.sh"])
+        for link in ("core-service-links", "retire-join-links"):
+            self.check({"liveness"}, edit=[f"scripts/{link}.py"])
         self.check({"storage-controls", "stable"} | WEAK, edit=["crates/verus-memory/check-controls.sh"])
         self.check({"runtime-proofs", "library-proofs", "storage-controls", "stable"} | WEAK, edit=["crates/verus-memory/check-arena.py"])
         self.check({"uring"}, edit=["scripts/soak-report.py"])
@@ -197,11 +202,12 @@ class Table(unittest.TestCase):
         for path in controls:
             self.check({'io-controls'}, edit=[path])
         # A script that a control starts now, although it did not before.
+        temporal = (select['ROOT'] / 'scripts/temporal.sh').read_text()
         self.check({"liveness"}, edit=["scripts/temporal.sh"], add=["scripts/brand-new.py"],
-                   texts={"scripts/temporal.sh": "python3 scripts/brand-new.py"})
+                   texts={"scripts/temporal.sh": temporal + "\npython3 scripts/brand-new.py\n"})
         self.check({"stable"}, edit=["scripts/tcb.py"])
         self.check(WEAK, edit=["scripts/weak-parallel.sh"])
-        self.check(WEAK | {"models", "genmc"}, edit=["scripts/memory.sh"])
+        self.check(WEAK | {"atomic-cuts", "models", "genmc"}, edit=["scripts/memory.sh"])
         self.check({"fuzz"}, edit=["scripts/fuzz.sh"])
         self.check(DEMO, edit=["scripts/demo.sh"])
         self.check({"deny"}, edit=["scripts/deny.sh"])

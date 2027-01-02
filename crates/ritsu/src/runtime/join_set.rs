@@ -2,22 +2,21 @@ use super::{
     children::{Completion, Member, ReadySet},
     *,
 };
+use std::{sync::Arc, task::Waker};
 use verus_memory::Key;
 
-impl Observer for Completion {
-    fn signal(self) {
-        Completion::signal(self);
-    }
-}
-impl<T> Member for reply::Handle<T, Completion> {
+impl<T> Member for RemoteTask<T> {
     type Output = Result<T, JoinError>;
     fn poll_member(&mut self, make: impl FnOnce() -> Completion) -> Poll<Self::Output> {
-        reply::Handle::poll_member(self, make)
+        let waker = if self.0.is_finished() {
+            Waker::noop().clone()
+        } else {
+            Waker::from(Arc::new(make()))
+        };
+        Pin::new(self).poll(&mut Context::from_waker(&waker))
     }
 }
-
-/// An opaque identifier for a child in a [`JoinSet`]. A key is valid only in
-/// the set that issued it, until that child is joined.
+/// An opaque key valid only in the set that issued it, until the child is joined.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct JoinKey(Key);
 
@@ -28,7 +27,7 @@ pub struct JoinKey(Key);
 /// and the capacity of the runtime does not limit how many.
 pub struct JoinSet<T> {
     spawner: Spawner,
-    tasks: ReadySet<reply::Handle<T, Completion>>,
+    tasks: ReadySet<RemoteTask<T>>,
 }
 impl<T> JoinSet<T> {
     pub(super) fn new(spawner: Spawner) -> Self {
@@ -53,9 +52,7 @@ impl<T: Send + 'static> JoinSet<T> {
     where
         F: Future<Output = T> + Send + 'static,
     {
-        Ok(JoinKey(
-            self.tasks.insert(self.spawner.spawn_observed(future)?),
-        ))
+        Ok(JoinKey(self.tasks.insert(self.spawner.spawn(future)?)))
     }
     /// Start a child, waiting for capacity. See [`Spawner::spawn_wait`].
     ///
@@ -69,19 +66,19 @@ impl<T: Send + 'static> JoinSet<T> {
     where
         F: Future<Output = T> + Send + 'static,
     {
-        let admission = self.spawner.spawn_observed_wait(future);
+        let admission = self.spawner.spawn_wait(future);
         crate::future::map(admission, |task| Ok(JoinKey(self.tasks.insert(task?))))
     }
     /// Split off a cancellation right for one child. Unknown or already
     /// joined keys return None.
     pub fn abort_handle(&self, key: JoinKey) -> Option<AbortHandle> {
-        self.tasks.get(key.0).map(reply::Handle::abort_handle)
+        self.tasks.get(key.0).map(RemoteTask::abort_handle)
     }
     /// See RemoteTask::compact_abort_handle. Unknown or retired keys return None.
     pub fn compact_abort_handle(&mut self, key: JoinKey) -> Option<AbortHandle> {
         self.tasks
             .get_mut(key.0)
-            .map(reply::Handle::compact_abort_handle)
+            .map(RemoteTask::compact_abort_handle)
     }
     /// Request cancellation for every child without waiting. Each still
     /// yields one result from join_next, once it has been destroyed. A child

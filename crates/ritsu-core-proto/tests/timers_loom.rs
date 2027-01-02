@@ -12,11 +12,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "../src/timers.rs"]
+#[path = "../../ritsu/src/core/timers.rs"]
 #[allow(dead_code)]
 mod timers;
 use ritsu_core_proto::task;
 // What it takes from the crate.
+mod moving_core {
+    pub(crate) use super::{sys, task};
+}
 mod sys {
     pub use loom::sync;
     pub mod time {

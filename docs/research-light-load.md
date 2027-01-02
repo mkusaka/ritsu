@@ -48,12 +48,12 @@ addresses and a trace, not a sum of store instructions.
 - **P**: [worker](../crates/ritsu-core-proto/src/runtime.rs) locks 5 times
   (post-wait check, publish, pop, empty pop, sleep check), plus sources,
   alarm and two waiter locks. Three clone/drop pairs: home, poll waker,
-  stored waker. SC: [wake/begin/pause](../crates/ritsu-core-proto/src/task/rights.rs)
-  3, [edge/no-waiter/clear/waiter](../crates/ritsu-core-proto/src/readiness.rs)
+  stored waker. SC: [wake/begin/pause](../crates/ritsu/src/core/task/rights.rs)
+  3, [edge/no-waiter/clear/waiter](../crates/ritsu/src/core/readiness.rs)
   4, [park cycle](../crates/ritsu-core-proto/src/duty.rs) 8: role claim,
   park/take token, set/clear deep, arm/stay-awake/leave asleep mask.
   Four locks, two counts, task and readiness words, token and three
-  [marks](../crates/ritsu-core-proto/src/marks.rs) at +0x80/88/b8 on one
+  [marks](../crates/ritsu/src/core/marks.rs) at +0x80/88/b8 on one
   line. A second clear is not another dirty line.
 - **T**: [ScheduledIo](https://github.com/tokio-rs/tokio/blob/5fb19a83dcd29e63fbd1c185c3a478607b67bd67/tokio/src/runtime/io/scheduled_io.rs)
   locks twice; readiness and waiter mutex share +0x10/18 in an aligned

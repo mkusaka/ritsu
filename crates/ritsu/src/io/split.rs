@@ -300,14 +300,7 @@ impl<P: Share> PollRead for ReadHalf<P> {
             return Poll::Ready(Ok(0));
         }
         let source = self.0.source();
-        #[cfg(target_os = "linux")]
-        let asked = dst.len();
         let read = |fd: &_| P::Stream::receive(fd, dst);
-        #[cfg(target_os = "linux")]
-        return source.poll_epoll_stream(state, cx, asked, read);
-        #[cfg(target_os = "macos")]
-        return source.poll_stream_read(state, cx, read);
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         source.poll_read_with(state, cx, read)
     }
 }

@@ -168,7 +168,7 @@ are refused.
 
 | Assumption | Where it is | What supports it |
 | --- | --- | --- |
-| Each function of marks.rs is the one atomic operation that its name says | [marks.rs](../crates/ritsu-core-proto/src/marks.rs) | Review. The proof replaces this file |
+| Each function of marks.rs is the one atomic operation that its name says | [marks.rs](../crates/ritsu/src/core/marks.rs) | Review. The proof replaces this file |
 | Sequential consistency | All operations there are SeqCst | The language |
 | A wait ends after a ring at its place | [driver.rs](../crates/ritsu-core-proto/src/driver.rs): a condition variable, the event queue, on macOS a second one for the bell | Loom for the condition variable, tests with the kernel |
 | Each function of `Asleep` does its one step: `has_work` looks under the lock of the queue, `patrol` and `deliver` add tasks only to the own queue |  [runtime.rs](../crates/ritsu-core-proto/src/runtime.rs) | Review, Loom, simulation |

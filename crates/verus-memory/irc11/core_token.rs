@@ -2,7 +2,7 @@
 // Keep only the AcqRel part of each SeqCst swap. This says nothing about
 // the SC order between the token, asleep bits and the event queue.
 include!("queue.rs");
-#[path = "../../ritsu-core-proto/src/token.rs"]
+#[path = "../../ritsu/src/core/token.rs"]
 mod token;
 
 // As in the SC client, each call acts on one observation. Only the swaps

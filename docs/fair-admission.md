@@ -20,7 +20,7 @@ more requests. The first few flood submissions refill them one at a time.
 A probe later in that same batch sees full. It has no claim on the next
 place. Periodic probes need not sample the average acceptance fraction.
 
-* New checks one runtime [room](../crates/ritsu-core-proto/src/room.rs).
+* New checks one runtime [room](../crates/ritsu/src/core/room.rs).
   The worker can cache units in its part, but a spawn takes one unit,
   not a block reserved by a client. `State::serve` assigns returns to
   waiting calls in order; these callers **never join that line**.
@@ -116,7 +116,7 @@ The [earlier run](overload.md#cpu-rehearsal-29-december-2026) saw 6, 3 and
 
 ## How to apply the cap
 
-In the [prototype](../crates/ritsu-core-proto/src/scope.rs) the outer
+In the [prototype](../crates/ritsu/src/core/scope.rs) the outer
 limit is the runtime, **not** a second `Scope` wrapped around the first.
 Use a dedicated runtime or subtract unrelated work from the budget. For
 two authenticated clients, create this once and reuse it across connections:

@@ -360,7 +360,7 @@ def set_steps(exact, join_set, children, ready, others):
     """The statements of a JoinSet, after a check of all the text between them."""
     # The queue has one owner.
     for name, text in {"join_set.rs": join_set, **others}.items():
-        wanted = ["mod ready;"] if name == "runtime.rs" else []
+        wanted = ["mod ready;"] if name in ("runtime.rs", "runtime/public.rs") else []
         if re.findall(r"\bready\s*::\s*[A-Z{*]|\bready\s+as\b|(?:pub[^;{]*)?\bmod ready\b;?", text) != wanted:
             raise ValueError(f"the arena proof does not cover the ready queue in {name}")
     children = with_queue(exact, children, ready)
@@ -434,9 +434,10 @@ def set_steps(exact, join_set, children, ready, others):
     # The proof knows insert only as a part of these two spawns.
     if join_set.count("self.tasks.insert(") != 2 or children.count("fn insert(") != 1:
         raise ValueError("review every caller of ReadySet::insert")
-    # The module, its one user and the export for the prototype.
+    # Existing moving-core users share the same ReadySet, not the fixed receipt.
+    set_uses = {"internal.rs": 1, "core/mod.rs": 1, "core/group.rs": 4}
     for name, text in others.items():
-        if text.count("ReadySet") != (name == "internal.rs"):
+        if text.count("ReadySet") != set_uses.get(name, 0):
             raise ValueError(f"the arena proof does not cover the ReadySet in {name}")
     # A rejection returns before the call of insert, because the argument comes first. So the
     # body of a spawn is that of insert with the argument in its place. The public
@@ -556,7 +557,17 @@ def join_client(exact):
     control.read_text()
     (HERE / "proofs/strong.rs").read_text()
     (HERE / "proofs/support/strong_steps.rs").read_text()
-    join_set = (runtime / "join_set.rs").read_text()
+    moving_set = (runtime / "join_set.rs").read_text()
+    exact(moving_set, "spawn<F>", "Ok(self.tasks.insert(self.spawner.spawn(future)?))")
+    exact(moving_set, "spawn_wait<F>", """
+        let admission=self.spawner.spawn_wait(future);
+        crate::future::map(admission, |task| Ok(self.tasks.insert(task?)))
+    """)
+    exact(moving_set, "join_next", "self.tasks.join_next()")
+    if moving_set.count("self.tasks.insert(") != 2 or moving_set.count("ReadySet") != 3:
+        raise ValueError("review the moving JoinSet clients of ReadySet")
+    # The executable receipt theorem below still uses the fixed handle.
+    join_set = (control.parent / "support/fixed/join_set.rs").read_text()
     reply = (runtime / "reply.rs").read_text()
     children = without_ghosts((runtime / "children.rs").read_text())
     ready = (runtime / "ready.rs").read_text()

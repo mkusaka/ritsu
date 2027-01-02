@@ -197,13 +197,30 @@ fn main() -> io::Result<()> {
     let mut rounds = 0;
     let mut cancelled = 0;
     let start = Instant::now();
+    let plant_blockers = std::env::var_os("RITSU_SOAK_BLOCK_WORKER").is_some();
     while start.elapsed() < Duration::from_secs(secs) {
+        // Hold a real worker during file traffic without making the batch wait on it.
+        let blocker = (plant_blockers && rounds % 32 == 0).then(|| {
+            let (began, wait) = std::sync::mpsc::channel();
+            let task = rt
+                .spawn(async move {
+                    began.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(50));
+                })
+                .unwrap();
+            wait.recv_timeout(Duration::from_secs(5))
+                .expect("blocker did not start");
+            task
+        });
         cancelled += ex
             .run_until(timeout(
                 Duration::from_secs(5),
                 batch(&rt, &driver, &file, &pool, rounds),
             ))
             .expect("batch timeout")?;
+        if let Some(blocker) = blocker {
+            ex.run_until(blocker).unwrap();
+        }
         rounds += 1;
         if rounds.is_multiple_of(256) {
             if let Some(n) = descriptors() {
@@ -227,13 +244,7 @@ fn main() -> io::Result<()> {
     rt.shutdown();
     driver.shutdown()?;
     assert_eq!(file.metadata()?.len(), (WIDTH * SIZE) as u64);
-    // Worker polling starts a process-wide readiness watchdog. Join it
-    // after its clients stop so both samples include the same services.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        let stopped = ritsu::internal::shutdown_idle_reactor()?;
-        println!("reactor_stopped={stopped}");
-    }
+    drop(ex);
     let after = descriptors();
     let rss_after = rss_kib();
     if let (Some(a), Some(b)) = (before, after) {

@@ -360,8 +360,10 @@ def main(root):
             continue
         raise ValueError(f"missed observer mutation: {operation}")
     print(f"Observer and listener cuts matched, {len(controls)} source mutations rejected")
-    guarded = [sources[0]] + [compact((src / "io" / name).read_text()) for name in
-                              ("readiness.rs", "polling.rs", "edge.rs")]
+    borrowed = src.parent / "proofs/support/fixed/borrowed_event.rs"
+    guarded = [sources[0] + compact(borrowed.read_text())]
+    guarded += [compact((src / "io" / name).read_text()) for name in
+                ("readiness.rs", "polling.rs", "edge.rs")]
     check_guarded(*guarded)
     changes = [
         (0, "Pin::new(&mutself.get_mut().0).poll(cx)", "Poll::Ready(())"),

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOL = ".tools/kani/bundle/bin/kani"
 HTTP = "crates/ritsu-http-proto/src/"
 WS = "crates/ritsu-ws/src/"
-CELL = "crates/ritsu-core-proto/src/task/cell.rs"
+CELL = "crates/ritsu/src/core/task/cell.rs"
 # Harness, production file, original, mutation, required failed check.
 CASES = {
     HTTP + "lib.rs": [
@@ -46,13 +46,13 @@ CASES = {
     ],
     "scripts/checkers/task_pin.rs": [
         ("child_ready_boundary", "crates/ritsu/src/runtime/ready.rs", "self.registered = key.is_none();", "self.registered = false;", "live child waiter is notified once"),
-        ("native_wake_requests", "crates/ritsu-core-proto/src/task/requests.rs", "    waker.wake()", "    drop(waker)", "one call per wake request"),
-        ("projected_future_drops_in_place", "crates/ritsu-core-proto/src/task.rs", "self.with(|stage| *stage = Stage::Empty)", "self.with(|stage| drop(mem::replace(stage, Stage::Empty)))", "task destroyed at its pinned address"),
+        ("native_wake_requests", "crates/ritsu/src/core/task/requests.rs", "    waker.wake()", "    drop(waker)", "one call per wake request"),
+        ("projected_future_drops_in_place", "crates/ritsu/src/core/task.rs", "self.with(|stage| *stage = Stage::Empty)", "self.with(|stage| drop(mem::replace(stage, Stage::Empty)))", "task destroyed at its pinned address"),
     ],
     "scripts/checkers/runtime_words.rs": [
         ("packed_tickets", "crates/verus-memory/src/word_steps.rs", "ticket >= 128", "false", "ticket byte and metadata"),
         ("ticket_revision_and_stamp", "crates/ritsu/src/primitives/version_steps.rs", "(next, next == u64::MAX, true)", "(next, false, true)", "last revision seals"),
-        ("seats_and_credits", "crates/ritsu-core-proto/src/room/line.rs", "*free += units;\n    serve(waiting, served, free)", "*free += 0;\n    serve(waiting, served, free)", "seat refund conserves capacity"),
+        ("seats_and_credits", "crates/ritsu/src/core/room/line.rs", "*free += units;\n    serve(waiting, served, free)", "*free += 0;\n    serve(waiting, served, free)", "seat refund conserves capacity"),
         ("credit_contract", "crates/ritsu/src/permit_steps.rs", "(free + 1, false)", "(free, false)", "has_waiter"),
         ("many_refunds", "scripts/checkers/runtime_words.rs", "let (after, handoff) = credit::release_credit(balance, false);", "let (after, handoff) = credit::release_credit(balance, true);", "refund step preserves the balance"),
         ("arena_layout", "crates/verus-memory/src/arena_lookup.rs", "matches_generation(generation, cell.generation) && ", "", "stale generation cannot edit reused slot"),
@@ -79,6 +79,12 @@ def check(root, cases, *, controls=True):
         cases = [case for case in cases if case[0] not in native_mutex]
         if not cases:
             raise SystemExit("No selected Kani harness can run on this platform")
+        # The chunk round trip passes its unchanged timeout in isolation.
+        if root == HTTP + "lib.rs" and len(cases) > 1:
+            chunk = [case for case in cases if case[0] == "http1_chunks"]
+            if chunk:
+                check(root, chunk, controls=controls)
+                cases = [case for case in cases if case[0] != "http1_chunks"]
     tool = ROOT / TOOL
     if not tool.is_file():
         raise SystemExit("Run bash scripts/bootstrap.sh --kani first")

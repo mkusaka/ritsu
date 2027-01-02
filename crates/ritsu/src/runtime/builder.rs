@@ -39,13 +39,12 @@ impl Default for RuntimeBuilder {
 }
 
 impl RuntimeBuilder {
-    /// Start from the defaults: one worker per unit of
-    /// [`available_parallelism`](thread::available_parallelism), 1024
-    /// outstanding tasks per worker, no work stealing and workers that wait
-    /// for their own sockets.
+    /// Start with available parallelism (at most 64) and 1,024 places per worker.
     pub fn new() -> Self {
         Self {
-            workers: thread::available_parallelism().map_or(1, usize::from),
+            workers: thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(64),
             capacity: DEFAULT_CAPACITY,
             stealing: false,
             name: "ritsu".into(),
@@ -53,13 +52,13 @@ impl RuntimeBuilder {
         }
     }
 
-    /// Number of worker threads. Must be positive.
+    /// Number of worker threads, from 1 to 64.
     pub fn workers(mut self, count: usize) -> Self {
         self.workers = count;
         self
     }
 
-    /// Limit on outstanding tasks for each worker. Must be positive. A task
+    /// The shared limit is this positive number times the worker count. A task
     /// counts from submission until its future is destroyed. Storage
     /// grows with the number of tasks, not with this limit.
     pub fn capacity(mut self, per_worker: usize) -> Self {
@@ -67,9 +66,7 @@ impl RuntimeBuilder {
         self
     }
 
-    /// Let idle workers take tasks that have not started. A started task
-    /// never moves, and [`Spawner::spawn_on`](super::Spawner::spawn_on)
-    /// always pins. Off by default.
+    /// Compatibility option. Workers can always take runnable tasks.
     pub fn work_stealing(mut self, enabled: bool) -> Self {
         self.stealing = enabled;
         self
@@ -81,14 +78,7 @@ impl RuntimeBuilder {
         self
     }
 
-    /// Choose which thread waits for sockets. With [`IoDriver::Worker`] each
-    /// worker does while it is idle, and so does the thread that calls
-    /// [`Runtime::block_on`]. This is the default.
-    /// [`IoDriver::ReactorThread`] selects one thread for the whole process
-    /// instead.
-    ///
-    /// Workers that cannot set this up use the reactor thread without an
-    /// error. See [`Runtime::polling_workers`].
+    /// Compatibility option. Both values use the same event queue.
     pub fn io_driver(mut self, driver: IoDriver) -> Self {
         self.io = driver;
         self
@@ -97,7 +87,7 @@ impl RuntimeBuilder {
     /// Start the workers.
     ///
     /// # Errors
-    /// Returns InvalidInput for zero workers, zero capacity or a thread name
+    /// Returns InvalidInput for an invalid worker count, zero or overflowing capacity, or a name
     /// containing a NUL byte. Returns the operating system's error if a
     /// thread cannot start, after stopping those already running.
     pub fn build(self) -> io::Result<Runtime> {

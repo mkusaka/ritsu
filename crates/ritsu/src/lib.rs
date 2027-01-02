@@ -36,14 +36,23 @@ use verus_async as state;
 #[cfg(feature = "macros")]
 pub use ritsu_macros::{main, test};
 
+// The shell exposes additional experimental entry points and compile-time variants.
 mod executor;
 mod hint_steps;
+#[allow(dead_code, unexpected_cfgs, unused_imports)]
+#[path = "core/mod.rs"]
+mod moving_core;
 pub use executor::{Cancelled, LocalExecutor, Task};
+// The old source remains for its checks until the coverage review.
+#[path = "runtime/public.rs"]
 pub mod runtime;
 pub use runtime::{JoinError, Runtime};
 pub mod blocking;
 #[cfg(feature = "internals")]
 pub mod internal;
+#[cfg(not(feature = "internals"))]
+#[allow(dead_code, unused_imports)]
+mod internal;
 pub mod io;
 pub mod sim;
 pub mod sync;

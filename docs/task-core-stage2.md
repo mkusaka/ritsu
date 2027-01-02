@@ -9,9 +9,12 @@ existing defaults still require approval. The earlier plan, both cores
 behind a feature, is in the history of this page.
 What its [trial](#what-the-trial-showed) found still holds.
 
-The prototype now drives [threads without a runtime](#open-a-thread-without-a-runtime), including `LocalExecutor` (used in 203 files). The public runtime on `main` has not switched. The [public switch rehearsal](task-core-swap-checks.md#public-switch-counts-and-coverage)
-at `912316a0` documents count misses, partial repairs and test successors;
-it does not qualify the replacement.
+On `main` the public runtime has not switched. On the step 1 rehearsal
+branch it selects the shared candidate, and `LocalExecutor` drives its own
+lazy queue. The [public switch rehearsal](task-core-swap-checks.md#public-switch-counts-and-coverage)
+at `912316a0` documents misses, partial repairs and successors; it does not
+qualify the replacement. Fixed sources and the prototype remain available
+for the [coverage review](task-core-swap-checks.md#coverage-to-carry-over).
 
 ## Conditions
 
@@ -65,9 +68,9 @@ None of these changes what a user of `ritsu` gets. Steps 1 to 4 do not depend on
 ### Second rehearsal: placement and capacity tests to replace
 
 Keep these 25 tests on the present core until the switch. Each row names the
-assumption that changes and what to check instead. A replacement below is a
-requirement, not a claim that the new core passes it. In particular, changing
-`HyperExecutor::on_worker` needs owner approval. Ordinary submissions share a
+assumption that changes and what to check instead. The [step 1 ledger](task-core-step1.md)
+records the actual ports and their limits. `HyperExecutor::on_worker` and the
+indexed spawn methods validate but do not choose a worker. Ordinary submissions share a
 runtime limit (workers × capacity); neither a successful submission nor the
 first poll promises a particular thread. Moving a task must not move its pinned
 future in memory.
@@ -135,6 +138,10 @@ One range of commits, pushed together, green at its end. `git revert` of the ran
 
 ## What goes with it
 
+The [step 2 deletion ledger](task-core-step2-deletion.md) inventories the
+current files, mixed cuts, successor checks and gaps. The estimates below
+precede the public rehearsal and are not deletion totals for this tree.
+
 | Part | Goes | Lines |
 | --- | --- | ---: |
 | Scheduler and tasks | runtime.rs, and of `runtime/` reply, vacancy, returns, cleanup, shutdown, context | 2,255 |
@@ -160,8 +167,25 @@ Kept: `JoinSet`, groups, supervisor, channels, locks, files, io_uring, the block
 | `work_stealing`, `io_driver` | Ignored, until they go |
 | More than 64 workers | An error from `build`. The default stops at 64 |
 | `outstanding_tasks`, `outstanding_on` | Tasks that live, by the worker that has listed them |
-| The order of two sources, or of a source and a time limit | That of the events. A source is ready once its driver has seen the event, so code that promises more asks the system, as [signal.rs](../crates/ritsu/src/signal.rs) does |
+| The order of two sources, or of a source and a time limit | Do not infer event chronology from which future wakes or returns first. A source is ready once its driver has seen the event; code that promises more rechecks the system, as [signal.rs](../crates/ritsu/src/signal.rs) does. |
+| `Full` and queued admissions | Match `SpawnErrorKind::Full`, not its message. A notified waiter now owns a reservation; immediate submission cannot take it. A rejected future is still returned unpolled. |
+| Join wake, drop, cancellation and shutdown | Do not infer a global wake order from one job. Join stays pending until future cleanup, cancellation keeps its typed error, and a panicked poll preserves its cause. Unbounded shutdown joins runtime workers, not an unrelated thread already holding cleanup. Use explicit `shutdown_timeout` when that cleanup must be accounted for. |
 | CPU and p99 | No worse than now where the [conditions](#conditions) look. Other loads can be, see the [report](task-core-report.md) |
+
+The fixed and switched builds run the same [public lifecycle probe](../crates/ritsu/tests/public_rehearsal.rs).
+In [the paired run](https://github.com/mkusaka/ritsu/actions/runs/53213787130/job/164788454638),
+the fixed and shared builds both notified join before capacity in that
+schedule and passed panic-cause, cancelled-join, handle-drop and external
+shutdown assertions. Two differences were observed:
+
+| Difference | Migration advice |
+| --- | --- |
+| After notifying the waiter, the fixed core accepted an immediate submit; the shared core returned `Full`. | Await the queued submission or handle backpressure; a vacancy wake now carries a reservation. |
+| The `Full` message changed from worker capacity to occupied or reserved seats. | Downcast or match `SpawnErrorKind::Full`; do not parse the message. |
+
+The probe does not generalize wake order to independent I/O or to every
+callback. The workload check also runs the demo, file and process work, and
+both Mini-Redis backends in CI; a soak is not a timing comparison.
 
 ### Owner decision: capacity handoff
 

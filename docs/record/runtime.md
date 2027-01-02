@@ -1,5 +1,7 @@
 # Worker placement and admission
 
+The placement and return-handshake measurements on this page concern the fixed core. See [runtime](../runtime.md) for the switch rehearsal.
+
 ```rust
 use ritsu::{LocalExecutor, Runtime};
 

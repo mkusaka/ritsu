@@ -198,17 +198,9 @@ impl HyperExecutor {
         }
     }
 
-    /// Run all tasks on the worker with this index, counted from zero.
-    ///
-    /// hyper hands each piece of a body from the task of the connection to the
-    /// one that consumes it. On two workers, each piece can wake a thread. For
-    /// one large download, spawn the consumer with
-    /// [`spawn_on`](Spawner::spawn_on) for the same worker.
-    ///
-    /// The connection and all of its streams then have one worker. Do not use
-    /// this for many large streams at once, or for handlers that compute. This
-    /// may become unnecessary once a spawn stays on its worker by itself. A
-    /// worker that does not exist rejects every task.
+    /// Run tasks through this spawner, validating the zero-based worker index.
+    /// A valid index does not choose a worker. An invalid index rejects every
+    /// task; [`Self::rejected`] counts the refusals.
     pub fn on_worker(spawner: Spawner, worker: usize) -> Self {
         Self {
             worker: Some(worker),
@@ -318,23 +310,26 @@ mod tests {
         assert_eq!(offer.0, Offer::FIRST);
     }
 
-    /// Present core only: `on_worker` charges just the selected queue.
     #[test]
-    fn tasks_stay_on_the_chosen_worker() {
-        let runtime = ritsu::Runtime::new(2, 8).unwrap();
-        let executors = [0, 1].map(|worker| {
+    fn on_worker_uses_the_chosen_runtime_and_rejects_a_bad_index() {
+        let runtime = ritsu::Runtime::builder()
+            .workers(2)
+            .thread_name("chosen-runtime")
+            .build()
+            .unwrap();
+        for worker in [0, 1] {
             let executor = HyperExecutor::on_worker(runtime.spawner(), worker);
-            for _ in 0..3 {
-                executor.execute(std::future::pending::<()>());
-            }
-            assert_eq!(runtime.spawner().outstanding_on(worker), Some(3));
-            assert_eq!(
-                runtime.spawner().outstanding_on(1 - worker),
-                Some(3 * worker)
-            );
-            executor
-        });
-        drop(executors);
+            let (send, receive) = std::sync::mpsc::channel();
+            executor.execute(async move {
+                send.send(std::thread::current().name().unwrap().to_owned())
+                    .unwrap();
+            });
+            let name = receive
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            assert!(name.starts_with("chosen-runtime-"));
+            assert_eq!(executor.rejected(), 0);
+        }
         let executor = HyperExecutor::on_worker(runtime.spawner(), 2);
         executor.execute(async { panic!("there is no such worker") });
         assert_eq!((executor.active(), executor.rejected()), (0, 1));

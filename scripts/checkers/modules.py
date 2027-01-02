@@ -28,14 +28,14 @@ NEXT = {
         'A: transitions': 'stream/steps stream/session_steps',
     },
     'ritsu': {
-        'F: lengths and indices': 'batch_steps fs/cursor io/alignment_steps io/copy_steps io/cursor io/transfer_steps io/window_steps ring_steps ring_budget_steps',
-        'P/C: credit and time arithmetic': 'io/deadline_steps io/interval io/interval_steps io/timer_steps primitives/credit_steps time/rate_steps',
-        'A: transitions': 'exit_steps freeze_steps reaper_steps retry_steps submission_steps writer_steps',
+        'F: lengths and indices': 'batch_steps fs/cursor io/alignment_steps io/copy_steps io/cursor io/transfer_steps io/window_steps ring_steps ring_budget_steps core/readiness core/state',
+        'P/C: credit and time arithmetic': 'io/deadline_steps io/interval io/interval_steps io/timer_steps primitives/credit_steps time/rate_steps core/timers/deadline',
+        'A: transitions': 'exit_steps freeze_steps reaper_steps retry_steps submission_steps writer_steps core/duty',
     },
     'ritsu-core-proto': {
-        'F: indices and packed words': 'metrics readiness state',
-        'P/C: deadline and quota arithmetic': 'timers/deadline runtime/queue',
-        'A: transitions': 'duty token',
+        'F: indices and packed words': 'metrics',
+        'P/C: deadline and quota arithmetic': 'runtime/queue',
+        'A: transitions': 'duty',
     },
 }
 

@@ -28,3 +28,17 @@ fn waiting_for_a_seat_stores_the_body_once() {
     );
     assert!(std::mem::size_of_val(&wait) <= 1024 + 160);
 }
+
+#[cfg(all(test, not(ritsu_model), target_pointer_width = "64"))]
+#[test]
+fn public_wait_and_shield_fit_the_admission_budget() {
+    async fn body() -> u8 {
+        let bytes = [0u8; 1024];
+        std::future::pending::<()>().await;
+        bytes[1]
+    }
+    let runtime = crate::Runtime::new(1, 1).unwrap();
+    let pool = runtime.spawner();
+    assert!(std::mem::size_of_val(&pool.spawn_wait(body())) <= 1096);
+    assert!(std::mem::size_of_val(&pool.shield(body())) <= 1104);
+}

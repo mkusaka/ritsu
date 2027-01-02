@@ -112,7 +112,7 @@ with independent client cores is needed to isolate SMT.
 [Probe](../perf/baseline/src/bin/probe.rs): after 50 ms quiet and one
 discarded rescue, eight children follow 0–6 ms gaps (zero yields), 500
 measured starts per round. The parent spawns one child **inside** its turn
-and blocks on a channel. [A lone local insertion](../crates/ritsu-core-proto/src/marks.rs)
+and blocks on a channel. [A lone local insertion](../crates/ritsu/src/core/marks.rs)
 is not a spare pile. L's idle patrol can steal on its next look. In A and C
 [the lookout](../crates/ritsu-core-proto/src/runtime/lookout.rs) observes a
 new turn or a rearm baseline, needs another unchanged sample, then offers

@@ -20,7 +20,6 @@ use std::{
     collections::{BTreeSet, VecDeque},
     io::{ErrorKind, Read, Write},
     net::Shutdown,
-    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -363,26 +362,11 @@ fn wake<T>(probe: &mut Probe<'_, T>, fresh: bool) -> T {
     }
 }
 
-/// Many idle connections, polled by hand, while other threads try to stop the
-/// shared readiness and timer threads. Data must wake the latest waker.
+/// Transfer idle registrations out of a shutting-down runtime while replacing their wakers.
 #[test]
 fn idle_connections_and_driver_restarts() {
     stress("idle_connections_and_driver_restarts", |rng| {
-        let stop = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            struct Stop<'a>(&'a AtomicBool);
-            impl Drop for Stop<'_> {
-                fn drop(&mut self) {
-                    self.0.store(true, Ordering::SeqCst);
-                }
-            }
-            scope.spawn(|| {
-                while !stop.load(Ordering::SeqCst) {
-                    ritsu::internal::shutdown_idle_reactor().unwrap();
-                    ritsu::internal::shutdown_idle_timer().unwrap();
-                    std::thread::yield_now();
-                }
-            });
             let workers: Vec<_> = (0..rng.range(1, 3))
                 .map(|_| {
                     let mut rng = rng.fork();
@@ -395,7 +379,6 @@ fn idle_connections_and_driver_restarts() {
                     })
                 })
                 .collect();
-            let _stop = Stop(&stop);
             for worker in workers {
                 worker.join().unwrap();
             }
@@ -404,6 +387,7 @@ fn idle_connections_and_driver_restarts() {
 }
 
 fn idle(rng: &mut Rng) {
+    let runtime = ritsu::Runtime::new(1, 8).unwrap();
     let count = rng.range(1, 24);
     note(|| format!("{count} idle connections"));
     let mut near = Vec::new();
@@ -422,9 +406,12 @@ fn idle(rng: &mut Rng) {
         })
     };
     let mut probes: Vec<_> = near.iter().map(read).collect();
-    for probe in &mut probes {
-        assert!(probe.poll(true).is_pending());
-    }
+    runtime.block_on(async {
+        for probe in &mut probes {
+            assert!(probe.poll(true).is_pending());
+        }
+    });
+    let closing = std::thread::spawn(move || runtime.shutdown());
     for value in 0..rng.below(40) as u8 {
         let index = rng.below(count);
         match rng.below(4) {
@@ -462,6 +449,7 @@ fn idle(rng: &mut Rng) {
     for probe in &mut probes {
         assert_eq!(wake(probe, true).0, 0);
     }
+    closing.join().unwrap();
 }
 
 #[test]

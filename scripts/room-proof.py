@@ -44,7 +44,7 @@ WRONG = [
 
 if __name__ == "__main__":
     root = "ritsu-core-proto/proofs/room.rs"
-    line = "ritsu-core-proto/src/room/line.rs"
+    line = "ritsu/src/core/room/line.rs"
     also = ("verus-memory/proofs/support/std_specs.rs", "ritsu-core-proto/proofs/support/handoff.rs")
     refuse("crates", line, root, WRONG, also=also)
     refuse("crates", root, root, [

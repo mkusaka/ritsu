@@ -65,3 +65,155 @@ ritsu-http-proto/incoming.rs:new ~ ritsu-ws/shutdown.rs:new
 # Header lookup and origin checks both prove ASCII case-insensitive equality.
 # Sharing the private comparison across crates would add a public function.
 ritsu-http-proto/packed.rs:matches_name ~ ritsu-http/origin_steps.rs:matches
+
+# Prototype arm controls and the public shared specialization are both kept
+# until their coverage handoff. Their overlapping scheduler and I/O
+# operations must still be comparable with the measured candidate.
+ritsu-core-proto/driver.rs:add_with_limit ~ ritsu/core/driver.rs:add_with_limit
+ritsu-core-proto/driver.rs:after_wait ~ ritsu/core/driver.rs:after_wait
+ritsu-core-proto/driver.rs:alarm ~ ritsu/core/driver.rs:alarm
+ritsu-core-proto/driver.rs:build ~ ritsu/core/driver.rs:build
+ritsu-core-proto/driver.rs:close ~ ritsu/core/driver.rs:close
+ritsu-core-proto/driver.rs:collect ~ ritsu/core/driver.rs:collect
+ritsu-core-proto/driver.rs:look ~ ritsu/core/driver.rs:look
+ritsu-core-proto/driver.rs:poll_once ~ ritsu/core/driver.rs:poll_once
+ritsu-core-proto/driver.rs:remove_with ~ ritsu/core/driver.rs:remove_with
+ritsu-core-proto/driver.rs:wait ~ ritsu/core/driver.rs:wait
+ritsu-core-proto/driver.rs:wait ~ ritsu/core/driver.rs:wait
+ritsu-core-proto/duty.rs:call ~ ritsu/core/duty.rs:call
+ritsu-core-proto/duty.rs:keep_watch ~ ritsu/core/duty.rs:keep_watch
+ritsu-core-proto/duty.rs:leave ~ ritsu/core/duty.rs:leave
+ritsu-core-proto/duty.rs:leave_unless_last ~ ritsu/core/duty.rs:leave_unless_last
+ritsu-core-proto/duty.rs:new ~ ritsu/core/duty.rs:new
+ritsu-core-proto/duty.rs:others_wait ~ ritsu/core/duty.rs:others_wait
+ritsu-core-proto/duty.rs:park ~ ritsu/core/duty.rs:park
+ritsu-core-proto/duty.rs:sleep ~ ritsu/core/duty.rs:sleep
+ritsu-core-proto/duty.rs:sleep_deep ~ ritsu/core/duty.rs:sleep_deep
+ritsu-core-proto/duty.rs:sleep_limited ~ ritsu/core/duty.rs:sleep_limited
+ritsu-core-proto/executor.rs:fallback ~ ritsu/core/executor.rs:fallback
+ritsu-core-proto/executor.rs:turn ~ ritsu/core/executor.rs:turn
+ritsu-core-proto/metrics.rs:begin ~ ritsu/core/metrics.rs:begin
+ritsu-core-proto/metrics.rs:check_pair ~ ritsu/core/metrics.rs:check_pair
+ritsu-core-proto/metrics.rs:end_turn ~ ritsu/core/metrics.rs:end_turn
+ritsu-core-proto/metrics.rs:publish ~ ritsu/core/metrics.rs:publish
+ritsu-core-proto/metrics.rs:register ~ ritsu/core/metrics.rs:register
+ritsu-core-proto/metrics.rs:sleep ~ ritsu/core/metrics.rs:sleep
+ritsu-core-proto/metrics.rs:start ~ ritsu/core/metrics.rs:start
+ritsu-core-proto/metrics.rs:turns ~ ritsu/core/metrics.rs:turns
+ritsu-core-proto/metrics.rs:workers ~ ritsu/core/metrics.rs:workers
+ritsu-core-proto/metrics/word.rs:complete ~ ritsu/core/metrics/word.rs:complete
+ritsu-core-proto/metrics/word.rs:route ~ ritsu/core/metrics/word.rs:route
+ritsu-core-proto/runtime.rs:build ~ ritsu/core/runtime.rs:build
+ritsu-core-proto/runtime.rs:deliver ~ ritsu/core/runtime.rs:deliver
+ritsu-core-proto/runtime.rs:distribute ~ ritsu/core/runtime.rs:distribute
+ritsu-core-proto/runtime.rs:end ~ ritsu/core/runtime.rs:end
+ritsu-core-proto/runtime.rs:enter ~ ritsu/core/runtime.rs:enter
+ritsu-core-proto/runtime.rs:finish ~ ritsu/core/runtime.rs:finish
+ritsu-core-proto/runtime.rs:finished ~ ritsu/core/runtime.rs:finished
+ritsu-core-proto/runtime.rs:give_surplus ~ ritsu/core/runtime.rs:give_surplus
+ritsu-core-proto/runtime.rs:hand ~ ritsu/core/runtime.rs:hand
+ritsu-core-proto/runtime.rs:hand_or_keep ~ ritsu/core/runtime.rs:hand_or_keep
+ritsu-core-proto/runtime.rs:has_to_end ~ ritsu/core/runtime.rs:has_to_end
+ritsu-core-proto/runtime.rs:has_work ~ ritsu/core/runtime.rs:has_work
+ritsu-core-proto/runtime.rs:level ~ ritsu/core/runtime.rs:level
+ritsu-core-proto/runtime.rs:lock_counted ~ ritsu/core/runtime.rs:lock_counted
+ritsu-core-proto/runtime.rs:measure ~ ritsu/core/runtime.rs:measure
+ritsu-core-proto/runtime.rs:nearest_for ~ ritsu/core/runtime.rs:nearest_for
+ritsu-core-proto/runtime.rs:new ~ ritsu/core/runtime.rs:new
+ritsu-core-proto/runtime.rs:new ~ ritsu/core/runtime.rs:new
+ritsu-core-proto/runtime.rs:no_seat ~ ritsu/core/runtime.rs:no_seat
+ritsu-core-proto/runtime.rs:note_turns ~ ritsu/core/runtime.rs:note_turns
+ritsu-core-proto/runtime.rs:patrol ~ ritsu/core/runtime.rs:patrol
+ritsu-core-proto/runtime.rs:place ~ ritsu/core/runtime.rs:place
+ritsu-core-proto/runtime.rs:refuse ~ ritsu/core/runtime.rs:refuse
+ritsu-core-proto/runtime.rs:retry_seat ~ ritsu/core/runtime.rs:retry_seat
+ritsu-core-proto/runtime.rs:run_worker ~ ritsu/core/runtime.rs:run_worker
+ritsu-core-proto/runtime.rs:schedule ~ ritsu/core/runtime.rs:schedule
+ritsu-core-proto/runtime.rs:search ~ ritsu/core/runtime.rs:search
+ritsu-core-proto/runtime.rs:shutdown_graceful ~ ritsu/core/runtime.rs:shutdown_graceful
+ritsu-core-proto/runtime.rs:spawn ~ ritsu/core/runtime.rs:spawn
+ritsu-core-proto/runtime.rs:spawn_charged ~ ritsu/core/runtime.rs:spawn_charged
+ritsu-core-proto/runtime.rs:spawn_seated ~ ritsu/core/runtime.rs:spawn_seated
+ritsu-core-proto/runtime.rs:start_pinned ~ ritsu/core/runtime.rs:start_pinned
+ritsu-core-proto/runtime.rs:state ~ ritsu/core/runtime.rs:state
+ritsu-core-proto/runtime.rs:steal ~ ritsu/core/runtime.rs:steal
+ritsu-core-proto/runtime.rs:tell ~ ritsu/core/runtime.rs:tell
+ritsu-core-proto/runtime.rs:unlist ~ ritsu/core/runtime.rs:unlist
+ritsu-core-proto/runtime/arming.rs:look ~ ritsu/core/runtime/arming.rs:look
+ritsu-core-proto/runtime/arming.rs:sampled ~ ritsu/core/runtime/arming.rs:sampled
+ritsu-core-proto/runtime/inspect.rs:inventory ~ ritsu/core/runtime/inspect.rs:inventory
+ritsu-core-proto/runtime/inspect.rs:metrics ~ ritsu/core/runtime/inspect.rs:metrics
+ritsu-core-proto/runtime/inspect.rs:report ~ ritsu/core/runtime/inspect.rs:report
+ritsu-core-proto/runtime/lookout.rs:keep_watch ~ ritsu/core/runtime/lookout.rs:keep_watch
+ritsu-core-proto/runtime/lookout.rs:leave ~ ritsu/core/runtime/lookout.rs:leave
+ritsu-core-proto/runtime/lookout.rs:wait_timeout ~ ritsu/core/runtime/lookout.rs:wait_timeout
+ritsu-core-proto/runtime/queue.rs:drain ~ ritsu/core/runtime/queue.rs:drain
+ritsu-core-proto/runtime/queue.rs:new ~ ritsu/core/runtime/queue.rs:new
+ritsu-core-proto/runtime/retirement.rs:held ~ ritsu/core/runtime/retirement.rs:held
+ritsu-core-proto/runtime/retirement.rs:is_left_at_the_deadline ~ ritsu/core/runtime/retirement.rs:is_left_at_the_deadline
+ritsu-core-proto/runtime/retirement.rs:within ~ ritsu/core/runtime/retirement.rs:within
+ritsu-core-proto/source.rs:alarm ~ ritsu/core/source.rs:alarm
+ritsu-core-proto/source.rs:enter ~ ritsu/core/source.rs:enter
+ritsu-core-proto/source.rs:leave ~ ritsu/core/source.rs:leave
+ritsu-core-proto/source.rs:nearest ~ ritsu/core/source.rs:nearest
+ritsu-core-proto/source.rs:place ~ ritsu/core/source.rs:place
+ritsu-core-proto/source.rs:place_after ~ ritsu/core/source.rs:place_after
+ritsu-core-proto/source.rs:poll ~ ritsu/core/source.rs:poll
+ritsu-core-proto/source.rs:poll ~ ritsu/core/source.rs:poll
+ritsu-core-proto/source.rs:poll_alone ~ ritsu/core/source.rs:poll_alone
+ritsu-core-proto/source.rs:poll_io ~ ritsu/core/source.rs:poll_io
+ritsu-core-proto/source.rs:poll_until ~ ritsu/core/source.rs:poll_until
+ritsu-core-proto/source.rs:poll_with ~ ritsu/core/source.rs:poll_with
+ritsu-core-proto/source.rs:promote ~ ritsu/core/source.rs:promote
+ritsu-core-proto/source.rs:sleep ~ ritsu/core/source.rs:sleep
+ritsu-core-proto/source.rs:unregister ~ ritsu/core/source.rs:unregister
+ritsu-core-proto/source/polling.rs:poll_registered ~ ritsu/core/source/polling.rs:poll_registered
+ritsu-core-proto/sys/alarm.rs:update ~ ritsu/core/sys/alarm.rs:update
+ritsu-core-proto/sys/alarm/arm.rs:update ~ ritsu/core/sys/alarm/arm.rs:update
+ritsu-core-proto/sys/epoll.rs:fetch ~ ritsu/core/sys/epoll.rs:fetch
+ritsu-core-proto/sys/epoll.rs:new ~ ritsu/core/sys/epoll.rs:new
+ritsu-core-proto/sys/epoll.rs:notify ~ ritsu/core/sys/epoll.rs:notify
+ritsu-core-proto/sys/epoll.rs:translate ~ ritsu/core/sys/epoll.rs:translate
+ritsu-core-proto/sys/epoll.rs:wait ~ ritsu/core/sys/epoll.rs:wait
+ritsu-core-proto/sys/kqueue.rs:add ~ ritsu/core/sys/kqueue.rs:add
+ritsu-core-proto/sys/kqueue.rs:change ~ ritsu/core/sys/kqueue.rs:change
+ritsu-core-proto/sys/kqueue.rs:kevent ~ ritsu/core/sys/kqueue.rs:kevent
+ritsu-core-proto/sys/kqueue.rs:translate ~ ritsu/core/sys/kqueue.rs:translate
+ritsu-core-proto/sys/kqueue.rs:wait ~ ritsu/core/sys/kqueue.rs:wait
+ritsu-core-proto/sys/model.rs:set_alarm ~ ritsu/core/sys/model.rs:set_alarm
+ritsu-core-proto/sys/model.rs:wait ~ ritsu/core/sys/model.rs:wait
+ritsu-core-proto/sys/model.rs:wait ~ ritsu/core/sys/model.rs:wait
+ritsu-core-proto/sys/plain.rs:wait ~ ritsu/core/sys/plain.rs:wait
+
+# Fixed and moving admission and scope wrappers take different handles and
+# retain their own contracts until the fixed control is retired.
+ritsu/core/group.rs:shield ~ ritsu/runtime/shield.rs:shield
+ritsu/core/scope.rs:spawn_wait ~ ritsu/core/scope.rs:spawn_wait
+ritsu/core/scope.rs:spawn_wait ~ ritsu/runtime.rs:spawn_wait
+ritsu/core/scope.rs:spawn_wait ~ ritsu/runtime.rs:spawn_wait
+ritsu/core/scope.rs:spawn_wait ~ ritsu/runtime/public.rs:spawn_wait
+ritsu/core/scope.rs:spawn_wait ~ ritsu/runtime/public.rs:spawn_wait
+ritsu/runtime.rs:spawn_on ~ ritsu/runtime/public.rs:spawn_on
+ritsu/runtime.rs:spawn_on ~ ritsu/runtime/public.rs:spawn_preferred
+ritsu/runtime.rs:spawn_on_wait ~ ritsu/runtime/public.rs:spawn_on_wait
+ritsu/runtime.rs:spawn_preferred ~ ritsu/runtime/public.rs:spawn_on
+ritsu/runtime.rs:spawn_preferred ~ ritsu/runtime/public.rs:spawn_preferred
+ritsu/runtime.rs:spawn_preferred_wait ~ ritsu/runtime/public.rs:spawn_preferred_wait
+ritsu/runtime.rs:spawn_wait ~ ritsu/runtime/public.rs:spawn_wait
+ritsu/runtime.rs:spawn_wait ~ ritsu/runtime/public.rs:spawn_wait
+ritsu/runtime.rs:spawn_wait ~ ritsu/runtime/public.rs:spawn_wait
+ritsu/runtime.rs:spawn_wait ~ ritsu/runtime/public.rs:spawn_wait
+ritsu/runtime.rs:spawn_wait ~ ritsu/runtime/public.rs:spawn_wait
+
+# The public compatibility spellings share validation and admission. Keep the
+# names without adding another scheduler policy.
+ritsu/runtime/public.rs:spawn_on ~ ritsu/runtime/public.rs:spawn_preferred
+ritsu/runtime/public.rs:spawn_on_wait ~ ritsu/runtime/public.rs:spawn_preferred_wait
+ritsu/runtime/public.rs:spawn_on_wait ~ ritsu/runtime/public.rs:spawn_wait
+ritsu/runtime/public.rs:spawn_preferred_wait ~ ritsu/runtime/public.rs:spawn_wait
+ritsu/runtime/public.rs:spawn_wait ~ ritsu/runtime/public.rs:spawn_wait
+
+# Fixed native drivers still serve the old readiness cuts. The moving
+# connector races the new driver, not the retained reactor.
+ritsu/io/driver.rs:connect ~ ritsu/io/kqueue.rs:connect
+ritsu/io/driver.rs:connect ~ ritsu/io/linux.rs:connect

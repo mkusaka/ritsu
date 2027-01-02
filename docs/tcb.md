@@ -388,7 +388,7 @@ receiver pressure; Unix datagram retry also needs timer service.
 
 ### Waker identity is not a call receipt
 
-The only new external body is [request](../crates/ritsu-core-proto/src/task/requests.rs):
+The only new external body is [request](../crates/ritsu/src/core/task/requests.rs):
 `waker.wake()`. Its contract appends that exact opaque `Waker` once to a
 caller-owned tracked sequence. This records one **direct request** to its
 target, not a poll, a distinct task or an arbitrary callback effect. Two

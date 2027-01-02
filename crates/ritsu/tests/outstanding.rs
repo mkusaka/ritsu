@@ -14,13 +14,13 @@ fn outstanding_tasks_include_detached_tasks_until_completion() {
     check_counts(false);
 }
 
-/// Present core only: all tasks submitted to one worker stay there.
+/// Listing counts are independent of the index hint.
 #[test]
-fn outstanding_tasks_are_counted_per_worker() {
+fn indexed_submissions_are_counted_on_the_runtime_rolls() {
     check_counts(true);
 }
 
-fn check_counts(pinned: bool) {
+fn check_counts(indexed: bool) {
     let runtime = Runtime::builder().workers(2).capacity(9).build().unwrap();
     let spawner = runtime.spawner();
     assert_eq!(runtime.outstanding_tasks(), 0);
@@ -29,7 +29,7 @@ fn check_counts(pinned: bool) {
     for _ in 0..9 {
         let (release, gate) = oneshot::channel::<()>();
         gates.push(release);
-        let task = if pinned {
+        let task = if indexed {
             spawner.spawn_on(1, gate)
         } else {
             spawner.spawn(gate)
@@ -38,9 +38,9 @@ fn check_counts(pinned: bool) {
     }
     let check = |n| {
         assert_eq!(runtime.outstanding_tasks(), n);
-        if pinned {
+        if indexed {
             let counts = [0, 1, 2].map(|id| spawner.outstanding_on(id));
-            assert_eq!(counts, [Some(0), Some(n), None]);
+            assert_eq!(counts, [Some(n.div_ceil(2)), Some(n / 2), None]);
         }
     };
     check(9);

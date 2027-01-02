@@ -34,7 +34,7 @@ use vstd::resource::ghost_var::*;
 use vstd::resource::map::{GhostMapAuth, GhostPersistentPointsTo};
 use vstd::resource::Loc;
 
-#[path = "../src/state.rs"]
+#[path = "../../ritsu/src/core/state.rs"]
 mod state;
 use state::*;
 
@@ -558,7 +558,7 @@ impl<S, W> Word<S, W> {
 }
 }
 }
-#[path = "../src/task/rights.rs"]
+#[path = "../../ritsu/src/core/task/rights.rs"]
 mod rights;
 
 // Instantiate the generic cell policy used by wait and end, without an axiom about all W.
@@ -571,3 +571,8 @@ fn handle_cells<S,K>(stage: S) -> rights::Cells<S, Option<K>> {
     cells
 }
 fn main() {}
+
+// The proof harness supplies these modules at its root.
+mod moving_core {
+    pub(crate) use crate::*;
+}

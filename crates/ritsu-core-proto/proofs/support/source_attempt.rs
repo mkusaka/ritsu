@@ -1,6 +1,6 @@
 //! Scalar projection of the native adapters. None of the driver observations
 //! certifies emptiness. Errors here stand for classifications of native errors.
-#[path = "../../src/source/attempt.rs"]
+#[path = "../../../ritsu/src/core/source/attempt.rs"]
 pub(crate) mod attempt;
 
 use std::{sync::Arc, task::Poll};

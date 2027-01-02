@@ -12,10 +12,13 @@ use std::time::{Duration, Instant};
 
 #[path = "../src/sys/alarm.rs"]
 mod alarm;
-#[path = "../src/timers.rs"]
+#[path = "../../ritsu/src/core/timers.rs"]
 #[allow(dead_code)]
 mod timers;
 use ritsu_core_proto::task;
+mod moving_core {
+    pub(crate) use super::{sys, task};
+}
 mod sys {
     pub(super) use super::{sync, time};
 }

@@ -19,7 +19,7 @@ use std::fmt;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnErrorKind {
-    /// Every eligible worker is at capacity. A later attempt may succeed.
+    /// Every seat is occupied or reserved. A later attempt may succeed.
     Full,
     /// The runtime is shutting down. Later attempts fail as well.
     Closed,
@@ -30,7 +30,7 @@ pub enum SpawnErrorKind {
 impl fmt::Display for SpawnErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Full => "every eligible worker is at capacity",
+            Self::Full => "every task seat is occupied or reserved",
             Self::Closed => "the runtime is shut down",
             Self::InvalidWorker => "no worker has this index",
         })
@@ -62,7 +62,7 @@ pub struct SpawnError<F> {
 }
 
 impl<F> SpawnError<F> {
-    pub(super) fn new(kind: SpawnErrorKind, future: F) -> Self {
+    pub(crate) fn new(kind: SpawnErrorKind, future: F) -> Self {
         Self { kind, future }
     }
 
@@ -71,7 +71,7 @@ impl<F> SpawnError<F> {
         self.kind
     }
 
-    /// Every eligible worker was at capacity.
+    /// The shared task limit was reached.
     pub fn is_full(&self) -> bool {
         self.kind == SpawnErrorKind::Full
     }

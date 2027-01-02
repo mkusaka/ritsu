@@ -56,7 +56,45 @@ fn a_full_runtime_services_a_remote_wake_and_readmits_work() {
     drop(other);
 }
 
+#[test]
+fn outside_submission_advances_the_home_cursor_once() {
+    let runtime = Runtime::new(2, 2).unwrap();
+    let spawner = runtime.spawner();
+    let live: Vec<_> = (0..4)
+        .map(|_| spawner.spawn(pending::<()>()).unwrap())
+        .collect();
+    assert_eq!(
+        [spawner.outstanding_on(0), spawner.outstanding_on(1)],
+        [Some(2), Some(2)]
+    );
+    drop(live);
+}
+
+#[test]
+fn another_worker_runs_work_queued_by_a_blocked_poll() {
+    let rt = Runtime::new(2, 2).unwrap();
+    let (ran, done) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let parent = rt
+        .spawn(async move {
+            let owner = thread::current().id();
+            let child = ritsu::runtime::Spawner::current()
+                .unwrap()
+                .spawn(async move { ran.send((owner, thread::current().id())).unwrap() })
+                .unwrap();
+            blocked.recv_timeout(LIMIT).unwrap();
+            child.await.unwrap();
+        })
+        .unwrap();
+    let result = done.recv_timeout(LIMIT);
+    release.send(()).unwrap();
+    let (owner, helper) = result.unwrap();
+    assert_ne!(owner, helper);
+    assert_eq!(rt.block_on(parent), Ok(()));
+}
+
 /// Present core only: a worker has a capacity of its own.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn saturated_owner_accepts_notifications_and_reuses_capacity() {
     let rt = Runtime::new(2, 1).unwrap();
@@ -199,6 +237,7 @@ fn panicking_poll_does_not_retire_worker() {
 }
 
 /// Present core only: a task can be tied to a worker, which has a capacity of its own.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn blocked_worker_loses_only_movable_jobs_and_regains_capacity() {
     let rt = Runtime::with_work_stealing(2, 2).unwrap();
@@ -239,9 +278,8 @@ fn blocked_worker_loses_only_movable_jobs_and_regains_capacity() {
     assert_eq!(ex.run_until(other), Err(Cancelled.into()));
 }
 
-/// Present core only: a worker has a capacity of its own, and destroys the tasks that it took.
 #[test]
-fn saturated_thief_rescans_after_release_and_shutdown_cleans_up() {
+fn free_worker_polls_while_peer_is_blocked_and_shutdown_cleans_up() {
     let rt = Runtime::with_work_stealing(2, 2).unwrap();
     let s = rt.spawner();
     let ex = LocalExecutor::new();
@@ -272,7 +310,9 @@ fn saturated_thief_rescans_after_release_and_shutdown_cleans_up() {
     release.send(()).unwrap();
     ex.run_until(blocker).unwrap();
     rt.shutdown();
-    assert_eq!(rx.try_recv().unwrap(), thief);
+    let dropped_by = rx.try_recv().unwrap();
+    assert!(dropped_by == owner || dropped_by == thief);
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     assert_eq!(ex.run_until(stolen), Err(Cancelled.into()));
     assert_eq!(ex.run_until(second), Err(Cancelled.into()));
     assert!(matches!(
@@ -320,6 +360,7 @@ fn concurrent_submissions_survive_repeated_rescans() {
 }
 
 /// Present core only: a task that has started stays on its worker.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn concurrent_movable_submissions_stay_where_they_start() {
     submit_from_four_threads(true);

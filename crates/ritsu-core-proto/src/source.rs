@@ -496,7 +496,9 @@ impl<S: Watch> Io<S> {
     }
 }
 
+#[path = "../../ritsu/src/core/source/attempt.rs"]
 mod attempt;
+#[path = "../../ritsu/src/core/source/key.rs"]
 pub(crate) mod key;
 mod polling;
 pub use polling::PollState;

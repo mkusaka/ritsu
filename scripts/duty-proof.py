@@ -380,7 +380,9 @@ def check_delivery():
     if runtime.count("own.patrol =") != 1:
         raise SystemExit("review all writes to the patrol deadline")
     for file, paths in cuts.items():
-        lines = (CRATE / "src" / file).read_text().splitlines()
+        shared = {"marks.rs", "timers.rs"}
+        src = ROOT / "crates/ritsu/src/core" if file in shared else CRATE / "src"
+        lines = (src / file).read_text().splitlines()
         source = " ".join(" ".join(line.partition("//")[0] for line in lines).split())
         for path in paths:
             if source.count(path) != 1:
@@ -397,7 +399,7 @@ def main():
     ], expected=("postcondition not satisfied",))
     # The rules and the shared memory do not change, and proofs/watch.rs is checked on its own.
     files = ("crates", "ritsu-core-proto/src/duty.rs", "ritsu-core-proto/proofs/watch.rs")
-    also = ("ritsu-core-proto/src/runtime/queue.rs", "ritsu-core-proto/src/publication.rs",
+    also = ("ritsu-core-proto/src/runtime/queue.rs", "ritsu/src/core/publication.rs",
             "verus-memory/proofs/support/std_specs.rs")
     refuse(*files, [("a timer reads the wrong holder", "role.checked_sub(1)", "role.checked_sub(2)")],
            "--verify-only-module", "duty", "--verify-function", "*waiter", also=also,

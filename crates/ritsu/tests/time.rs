@@ -148,8 +148,6 @@ fn the_system_clock_never_runs_early() {
         }
     });
     assert!(start.elapsed() >= 3 * period);
-    // Miri reports a timer thread that outlives the process.
-    ritsu::internal::shutdown_idle_timer().unwrap();
 }
 
 fn retry(clock: &Clock, attempts: u32) -> Retry<Clock> {

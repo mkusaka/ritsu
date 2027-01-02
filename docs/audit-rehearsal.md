@@ -7,6 +7,11 @@ two columns below. Require one matching test, not just a successful exit. Paths
 are relative to `crates/`. Run the ring rows on Linux with a working ring and
 `RITSU_REQUIRE_URING=1`. Keep the local executor row until step 4 is decided.
 
+The [step 1 branch](task-core-stage2.md) wires the new core, not the connection
+scope. Its focused public tests cover advisory capacity retry and service
+beside a blocked poll. They do not close the fixed-driver, native platform,
+Miri or full security replay rows.
+
 | File | Name | Args | Why the existing test stays |
 | --- | --- | --- | --- |
 | `ritsu-compat/src/hyper.rs` | `exhausted_ids_preserve_live_tasks` | `-p ritsu-compat --features hyper --lib` | The adapter allocates IDs above the scheduler. Keep its exhaustion check when worker selection goes away. |

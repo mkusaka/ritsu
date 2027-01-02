@@ -228,6 +228,7 @@ fn six_hot_peers_do_not_starve_a_new_task_or_revive_retired_wakers() {
 }
 
 /// Present core only: a worker has a capacity of its own.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn a_saturated_worker_does_not_steal() {
     let rt = start(3, 2).unwrap();
@@ -332,6 +333,7 @@ fn racing_wakes_resume_a_task_once_and_later_ones_do_nothing() {
 }
 
 /// Present core only: a task that has started stays on its worker.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn stolen_task_resumes_and_drops_on_the_thief() {
     let rt = start(2, 2).unwrap();
@@ -395,9 +397,8 @@ impl Drop for Report {
     }
 }
 
-/// Present core only: a worker has a capacity of its own, and destroys the tasks that it took.
 #[test]
-fn saturated_thief_retries_after_abort_and_shutdown_releases_payloads() {
+fn idle_peer_polls_while_other_worker_is_blocked_and_shutdown_releases_payloads() {
     let rt = start(2, 2).unwrap();
     let ex = LocalExecutor::new();
     let pool = rt.spawner();
@@ -429,7 +430,9 @@ fn saturated_thief_retries_after_abort_and_shutdown_releases_payloads() {
     unlock.send(()).unwrap();
     ex.run_until(blocker).unwrap();
     rt.shutdown();
-    assert_eq!(dropped.recv_timeout(LIMIT).unwrap(), thief);
+    let dropped_by = dropped.recv_timeout(LIMIT).unwrap();
+    assert!(dropped_by == home || dropped_by == thief);
+    assert_eq!(dropped.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     assert_eq!(ex.run_until(movable), Err(Cancelled.into()));
     assert_eq!(ex.run_until(second), Err(Cancelled.into()));
 }

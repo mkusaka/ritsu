@@ -148,7 +148,7 @@ def main():
         ("skip the first ring", "    !was\n", "    was\n"),
         ("reuse a consumed wake", "*woken = false;", "*woken = true;"),
     ], "--verify-only-module", "park_token", also=("verus-async/proofs/shared/work.rs",), expected=post)
-    refuse("crates", core + "src/room/stock_word.rs", core + "proofs/stock_credit.rs", [
+    refuse("crates", "ritsu/src/core/room/stock_word.rs", core + "proofs/stock_credit.rs", [
         ("drop the low field credit", "word.compare_exchange(seen, next, AcqRel, Acquire)",
          "word.compare_exchange(seen, seen, AcqRel, Acquire)"),
         ("drop the return stamp", "Some(_) => prior_stamp + 1", "Some(_) => prior_stamp"),
@@ -160,7 +160,7 @@ def main():
     # Moving a field can fail the local bit-vector assertion's supplied premises
     # before the verifier reaches the exported postcondition.
     field_failure = (*post, "requires not satisfied", "assertion failed")
-    refuse("crates", core + "src/room/stock_word.rs", core + "proofs/stock_credit.rs", [
+    refuse("crates", "ritsu/src/core/room/stock_word.rs", core + "proofs/stock_credit.rs", [
         ("permit the stock carry into the stop bit (0395)", "credit > UNITS - low {", "credit > UNITS - low + 1 {"),
         ("borrow from the return stamp on debit", "Some(word - 1)", "Some(word.wrapping_sub(2))"),
         ("drop the return stamp on clear", "let new = (word & !0xffff_ffffu64) | mark;", "let new = mark;"),

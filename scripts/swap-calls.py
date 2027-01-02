@@ -157,7 +157,7 @@ def run(names, arguments, part=0, parts=1):
     features = {
         ROOT / "crates/ritsu/src/io/test_clock.rs": ("ritsu", "test-clock"),
         ROOT / "crates/ritsu/src/io/readiness.rs": ("ritsu", "retained-readiness"),
-        ROOT / "crates/ritsu-core-proto/src/probe.rs": ("ritsu-core-proto", "test-clock"),
+        ROOT / "crates/ritsu/src/core/probe.rs": ("ritsu-core-proto", "test-clock"),
     }
     count = 0
     for path in sources(names):

@@ -1,5 +1,7 @@
 # Default I/O driver and worker backend
 
+This records the fixed-core defaults and their measurements. On the [switch rehearsal](task-core-stage2.md), worker placement and `IoDriver` no longer select a backend.
+
 ## Runtime
 
 [RuntimeBuilder](../crates/ritsu/src/runtime/builder.rs) selects

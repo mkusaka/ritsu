@@ -4,6 +4,11 @@
 #![allow(dead_code)]
 use loom::thread::JoinHandle;
 
+mod moving_core {
+    #[cfg(feature = "counters")]
+    pub(crate) use super::metrics;
+    pub(crate) use super::sys;
+}
 mod sys {
     pub(crate) use loom::sync;
 }
@@ -14,7 +19,7 @@ mod duty;
 mod metrics {
     pub(crate) fn add(_: usize, _: u64) {}
 }
-#[path = "../src/marks.rs"]
+#[path = "../../ritsu/src/core/marks.rs"]
 mod marks;
 use duty::{Duty, Note, Sleeper};
 use loom::sync::Arc;

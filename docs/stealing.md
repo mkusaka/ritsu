@@ -1,5 +1,7 @@
 # Work stealing and admission bounds
 
+The algorithm and measurements here concern the fixed core. On the [switch rehearsal](task-core-stage2.md), started Send tasks can resume on another worker.
+
 Run `.tools/verus-x86-linux/verus crates/verus-async/proofs/stealing.rs` or
 `bash scripts/check.sh proofs` with the configured toolchain. Run the worker
 tests with `cargo +stable nextest run -p ritsu --locked -E 'binary(runtime)'`.

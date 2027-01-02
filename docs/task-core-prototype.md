@@ -6,7 +6,7 @@ The owner decides on these results.
 
 ## Task and its word
 
-A task is one `Arc` with [one atomic word](../crates/ritsu-core-proto/src/state.rs), the
+A task is one `Arc` with [one atomic word](../crates/ritsu/src/core/state.rs), the
 future or its output, the waker of the handle and a header of the scheduler. The
 execution right is a value, `Runnable`. It exists while the task is queued or running.
 Whoever sets the first of these two bits creates it, and dropping it cancels the task.
@@ -59,8 +59,8 @@ So no iRC11 proof is planned for this word.
 
 ### Contracts on the production bodies
 
-Verus reads [rights.rs](../crates/ritsu-core-proto/src/task/rights.rs) and
-[state.rs](../crates/ritsu-core-proto/src/state.rs) as they are compiled. So the functions that hand
+Verus reads [rights.rs](../crates/ritsu/src/core/task/rights.rs) and
+[state.rs](../crates/ritsu/src/core/state.rs) as they are compiled. So the functions that hand
 out access cannot drift away from their [proof](../crates/ritsu-core-proto/proofs/task_rights.rs).
 
 | Part | State |
@@ -105,10 +105,10 @@ boundary is larger than those sites:
 
 | Trusted | What it has to do | Covered by |
 | --- | --- | --- |
-| The access and `Sync` in [cell.rs](../crates/ritsu-core-proto/src/task/cell.rs) | Give access to the cell that the right names | Verus proves that no two rights for a cell exist. That these lines do what their contract says: review, Miri, Loom |
-| The atomic operations in [word.rs](../crates/ritsu-core-proto/src/task/word.rs) | Be the operation that their contract names | Review, Loom, Miri. No unsafe code |
+| The access and `Sync` in [cell.rs](../crates/ritsu/src/core/task/cell.rs) | Give access to the cell that the right names | Verus proves that no two rights for a cell exist. That these lines do what their contract says: review, Miri, Loom |
+| The atomic operations in [word.rs](../crates/ritsu/src/core/task/word.rs) | Be the operation that their contract names | Review, Loom, Miri. No unsafe code |
 | The projection of the pin in `run` | The future never moves, and nobody makes a shared reference to it | Miri with both models, and review. Verus refuses this pin, and has no model of aliasing, unwinding or leaks |
-| The rest of [task.rs](../crates/ritsu-core-proto/src/task.rs) | Call the functions of rights.rs, with the task they belong to | The types. A wrong state or task ends the process. Histories, Loom |
+| The rest of [task.rs](../crates/ritsu/src/core/task.rs) | Call the functions of rights.rs, with the task they belong to | The types. A wrong state or task ends the process. Histories, Loom |
 | pin-project-lite, for local tasks | Project a pin without moving the future | Its own tests, and Miri on ours. Its macro contains unsafe code |
 | The standard library: `Arc`, `Waker`, `Mutex`, `catch_unwind` | As documented | Trusted without a check of ours |
 | Verus and its solver | Refuse a wrong proof | Faults that have to be refused |
@@ -293,7 +293,7 @@ that they have in `ritsu`. Dropping a handle, a set or a group cancels its tasks
 | --- | --- |
 | Set and queue of a `JoinSet` | Shared with the present core, in [children.rs](../crates/ritsu/src/runtime/children.rs). [Proved](proof-coverage.md#children-of-a-joinset) for any handle that keeps its contract. That the one of this core does is only tested |
 | Supervisor | That of `ritsu`. [supervise.rs](../crates/ritsu-core-proto/src/supervise.rs) starts its children as tasks and gives it the timers of this core |
-| `TaskGroup`, `shield` | [group.rs](../crates/ritsu-core-proto/src/group.rs). A proof is bound to the text of the present `TaskGroup`, so that one did not move |
+| `TaskGroup`, `shield` | [group.rs](../crates/ritsu/src/core/group.rs). A proof is bound to the text of the present `TaskGroup`, so that one did not move |
 | Handles, `JoinError` | Of this core |
 
 | Different from `ritsu` | Reason |
@@ -319,7 +319,7 @@ finds a fault, `-` if none does:
 
 ## Scopes
 
-A [scope](../crates/ritsu-core-proto/src/scope.rs) limits what one client has at a time: live tasks,
+A [scope](../crates/ritsu/src/core/scope.rs) limits what one client has at a time: live tasks,
 bytes and blocking jobs, and how long all of it may last. The application opens one for each client.
 
 | Call | If there is no room |
@@ -391,7 +391,7 @@ The harness polls each call with one waker, so the last one has a test in
 
 `Builder::limit` sets the most tasks at a time, from the spawn until the future is destroyed. It is off by default here. One counter
 for all workers would be a line that everybody writes. So each worker keeps some free places in a word of its own, in
-[room.rs](../crates/ritsu-core-proto/src/room.rs), which also has the rules.
+[room.rs](../crates/ritsu/src/core/room.rs), which also has the rules.
 
 | Call on a full runtime | Result |
 | --- | --- |
@@ -432,14 +432,14 @@ The end of a runtime is that of a scope around all its tasks. The forms mean wha
 | `shutdown_background()` | Refuses, cancels and waits for nothing |
 | Drop of the runtime | As `shutdown` without a limit, but it does not wait for a thread outside that has a task in its hand |
 
-- **Refused** is every spawn after the call has begun, also that of a running task and of a [local](../crates/ritsu-core-proto/src/local.rs)
+- **Refused** is every spawn after the call has begun, also that of a running task and of a [local](../crates/ritsu/src/core/local.rs)
   task. The handle ends with `JoinError::Closed`. `try_spawn` of a scope gives the future back, except if the shutdown begins during
   that call.
 - **Waited for** is every task that was accepted, also if it has not begun, and every local task.
 - On a worker of the same runtime `shutdown` waits for the other workers only, and `shutdown_graceful` panics.
 
 **The steps.** The letters are in [runtime.rs](../crates/ritsu-core-proto/src/runtime.rs). The rules are in
-[closing.rs](../crates/ritsu-core-proto/src/closing.rs): each worker has a roll of the tasks that were spawned there and have not ended,
+[closing.rs](../crates/ritsu/src/core/closing.rs): each worker has a roll of the tasks that were spawned there and have not ended,
 under the lock of its queue.
 
 | Step | Who | What |
@@ -520,7 +520,7 @@ and [programs with hostile code](checking.md) found the five rows after it. The 
 | Test clock | A waker was cloned under a lock that every turn takes | Cloned before |
 | A socket that goes while its event is delivered | The worker had a reference of its own. If that was the last one, the waker of the other side was dropped before the wakes of the batch, and a panic there ended the worker | The worker takes the wakers under the lock of the table and has no reference. Whoever removes the socket drops the waker |
 
-The functions that give something back return these calls as a [`Later`](../crates/ritsu-core-proto/src/task.rs), which the compiler does not
+The functions that give something back return these calls as a [`Later`](../crates/ritsu/src/core/task.rs), which the compiler does not
 let the caller forget.
 
 **What is left:** a joiner whose waker blocks holds up whoever gets the place of that task, because the result is what somebody asked for. The place
@@ -580,7 +580,7 @@ different windows, which gave values below the two calls that a reply needs.
 
 The features `diagnostics` and `test-clock` give the tasks of this core what they have in `ritsu`:
 `instrument`, `snapshot` and `TestClock` are the same items. What the core adds is in
-[probe.rs](../crates/ritsu-core-proto/src/probe.rs) and [time.rs](../crates/ritsu-core-proto/src/time.rs).
+[probe.rs](../crates/ritsu/src/core/probe.rs) and [time.rs](../crates/ritsu/src/core/time.rs).
 
 | Wanted | How |
 | --- | --- |
@@ -840,7 +840,7 @@ two workers with `lazy-role`, 15 rounds in turn. **It passes, so each worker has
 #### Several operations on one source
 
 Any number of tasks can receive from one UDP socket, accept from one listener or run
-`Io::read_with`. [readiness.rs](../crates/ritsu-core-proto/src/readiness.rs) holds the rules.
+`Io::read_with`. [readiness.rs](../crates/ritsu/src/core/readiness.rs) holds the rules.
 
 - **An edge wakes all that wait on its side,** in the order in which they began. The first one that runs takes
   what is there, and the others wait for the next edge. There is no order of service.
@@ -1020,7 +1020,7 @@ of workers. Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it 
 | Part | State |
 | --- | --- |
 | Order of the steps of a sleeper | Proved on the production text. Each worker has a value that carries its place in the rules, and a step from a wrong place does not verify |
-| Each atomic operation is a step of the rules | Proved for a replacement of [marks.rs](../crates/ritsu-core-proto/src/marks.rs) with the same operations. That each production function is this operation is trusted |
+| Each atomic operation is a step of the rules | Proved for a replacement of [marks.rs](../crates/ritsu/src/core/marks.rs) with the same operations. That each production function is this operation is trusted |
 | No wake is lost: a sleeping worker with a task in its queue has its token set, or somebody still has to look at its bit or to set the token | Proved for every sleep. In duty.rs a worker can only sleep after its bit was set and its queue was empty |
 | Whoever queues a task tells the worker | `Locked::push` returns a value that only `tell`, or the worker itself, uses up. Taking a bit returns one that has to be used to wake. The compiler warns if one is ignored, and CI refuses warnings. An explicit `drop` would pass |
 | Earlier and other wrong rules | [duty-proof.py](../scripts/duty-proof.py) puts 44 of them into duty.rs. All are refused |

@@ -1,7 +1,7 @@
 # New core: readiness and waiter obligations
 
 The [Verus root](../crates/ritsu-core-proto/proofs/readiness.rs) checks
-[production readiness steps](../crates/ritsu-core-proto/src/readiness.rs),
+[production readiness steps](../crates/ritsu/src/core/readiness.rs),
 not the whole socket operation. In particular, a nonempty row is not evidence
 that the right task will wake. The table separates proof from bounded Loom
 schedules, native tests and assumptions.
@@ -19,7 +19,7 @@ schedules, native tests and assumptions.
 
 The readiness word predicts when retrying is worthwhile; its cached miss
 is not a receipt for an attempt in the current poll. The [attempt root](../crates/ritsu-core-proto/proofs/source_attempt.rs)
-loads the [production loop](../crates/ritsu-core-proto/src/source/attempt.rs).
+loads the [production loop](../crates/ritsu/src/core/source/attempt.rs).
 At its entry there is no receipt. The loop can consume the need for a fresh
 look only in the WouldBlock arm of a call to `run`. That arm creates a
 private tracked receipt. On a pending return from `Io::attempt`, a marked
@@ -73,7 +73,7 @@ source is checked separately, before the operation.
 
 ## What leaves the table?
 
-The guard holds the actual [Table](../crates/ritsu-core-proto/src/waiters.rs).
+The guard holds the actual [Table](../crates/ritsu/src/core/waiters.rs).
 In the proof, a vstd write handle transfers the exclusive table and both word
 views on a successful lock and the matching release. This does not prove the
 native mutex, poisoning or unwinding. Its counts are lengths of sequences of
@@ -123,7 +123,7 @@ unlock, skip writes on close, reverse the order or drop instead of forwarding.
 `set` now passes the vector explicitly to `report`. `Woken::append` proves
 the inline or promoted row extends the vector exactly. There is no callback
 under the source lock. `edge_calls` composes the selected read and write
-rows with the [scratch drain](../crates/ritsu-core-proto/src/task/requests.rs):
+rows with the [scratch drain](../crates/ritsu/src/core/task/requests.rs):
 the log grows by the old scratch contents followed by both rows, in order.
 The driver releases the source lock before draining; the enclosing lock
 scope and source lookup are reviewed, not in this theorem. `end_watch`
@@ -141,7 +141,7 @@ partitioning or abandonment of a `Later` from the drain theorem.
 
 ## How long is a driver key distinct?
 
-`delayed_event` composes [production key rules](../crates/ritsu-core-proto/src/source/key.rs).
+`delayed_event` composes [production key rules](../crates/ritsu/src/core/source/key.rs).
 For any 24-bit slot and valid generation, packing excludes the bell, lookup
 recovers that slot and matches the original generation. The loop invariant
 tracks the initial generation plus the number issued since, subtracting one

@@ -68,7 +68,7 @@ pub open spec fn is_first(lengths: Seq<u32>, may: u64, me: int, upto: int, best:
 }
 pub open spec fn counted(length: u32) -> u32 { if length < u32::MAX { (length + 1) as u32 } else { length } }
 }
-#[path = "../src/place.rs"]
+#[path = "../../ritsu/src/core/place.rs"]
 mod place;
 use place::*;
 verus! {

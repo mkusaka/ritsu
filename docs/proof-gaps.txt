@@ -8,16 +8,9 @@ direct  crates/ritsu-check/src/sequence.rs wake
 direct  crates/ritsu-check/src/sim.rs stop
 direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
-direct  crates/ritsu-core-proto/src/closing.rs destroy
 direct  crates/ritsu-core-proto/src/driver.rs close
 direct  crates/ritsu-core-proto/src/metrics.rs add
 direct  crates/ritsu-core-proto/src/metrics.rs publish
-direct  crates/ritsu-core-proto/src/probe.rs gained
-direct  crates/ritsu-core-proto/src/room.rs change
-direct  crates/ritsu-core-proto/src/room.rs go_on
-direct  crates/ritsu-core-proto/src/room.rs look
-direct  crates/ritsu-core-proto/src/room.rs settle
-direct  crates/ritsu-core-proto/src/room.rs try_take
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs nearest_for
@@ -25,10 +18,6 @@ direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs registration
 direct  crates/ritsu-core-proto/src/source.rs expose
 direct  crates/ritsu-core-proto/src/sys/kqueue.rs delete
-direct  crates/ritsu-core-proto/src/task.rs join
-direct  crates/ritsu-core-proto/src/term.rs end
-direct  crates/ritsu-core-proto/src/term.rs portion
-direct  crates/ritsu-core-proto/src/timers.rs write
 direct  crates/ritsu-demo/src/log.rs event
 direct  crates/ritsu-demo/src/log.rs run
 direct  crates/ritsu-demo/src/metrics.rs add
@@ -59,24 +48,26 @@ direct  crates/ritsu-tls/src/stream.rs poll_input
 direct  crates/ritsu-tls/src/stream/poll.rs take
 direct  crates/ritsu-tls/src/stream/wakers.rs wake
 direct  crates/ritsu-ws/src/session.rs wake
-direct  crates/ritsu/src/io/parker.rs begin
-direct  crates/ritsu/src/io/plain.rs choose
-direct  crates/ritsu/src/io/readiness.rs generation
-direct  crates/ritsu/src/io/worker.rs attend
-direct  crates/ritsu/src/io/worker.rs check
-direct  crates/ritsu/src/io/worker.rs drop
-direct  crates/ritsu/src/io/worker.rs drop
-direct  crates/ritsu/src/io/worker.rs look
-direct  crates/ritsu/src/io/worker.rs new
-direct  crates/ritsu/src/io/worker.rs relocate
+direct  crates/ritsu/src/core/closing.rs destroy
+direct  crates/ritsu/src/core/driver.rs close
+direct  crates/ritsu/src/core/probe.rs gained
+direct  crates/ritsu/src/core/room.rs change
+direct  crates/ritsu/src/core/room.rs go_on
+direct  crates/ritsu/src/core/room.rs look
+direct  crates/ritsu/src/core/room.rs settle
+direct  crates/ritsu/src/core/room.rs try_take
+direct  crates/ritsu/src/core/runtime.rs distribute
+direct  crates/ritsu/src/core/runtime.rs drop
+direct  crates/ritsu/src/core/runtime.rs nearest_for
+direct  crates/ritsu/src/core/runtime.rs next_home
+direct  crates/ritsu/src/core/runtime.rs publish
+direct  crates/ritsu/src/core/source.rs expose
+direct  crates/ritsu/src/core/sys/kqueue.rs delete
+direct  crates/ritsu/src/core/task.rs join
+direct  crates/ritsu/src/core/term.rs end
+direct  crates/ritsu/src/core/term.rs portion
+direct  crates/ritsu/src/core/timers.rs write
 direct  crates/ritsu/src/process.rs launch
-direct  crates/ritsu/src/runtime.rs clear
-direct  crates/ritsu/src/runtime.rs close
-direct  crates/ritsu/src/runtime.rs dispatch
-direct  crates/ritsu/src/runtime.rs free
-direct  crates/ritsu/src/runtime.rs outstanding_on
-direct  crates/ritsu/src/runtime.rs set
-direct  crates/ritsu/src/runtime.rs spawn_observed
 direct  crates/ritsu/src/supervisor.rs submit
 direct  crates/ritsu/src/timed/condvar.rs wait_timeout
 direct  crates/ritsu/src/uring/wake.rs arm
@@ -100,18 +91,43 @@ no-production  crates/ritsu-http/src/h2/request_pages.rs
 no-production  crates/ritsu-http/src/h2/routes.rs
 no-production  crates/ritsu-http/src/h2/settlement.rs
 no-production  crates/ritsu-http/src/h2/slot.rs
+no-production  crates/ritsu/src/io/clock_owner.rs clock_owner!
 no-production  crates/ritsu/src/io/descriptor_tests.rs
+no-production  crates/ritsu/src/io/edge_steps.rs edge_steps!
+no-production  crates/ritsu/src/io/edge_steps.rs refresh_steps!
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-proof  crates/ritsu-core-proto/src/marks.rs
 no-proof  crates/ritsu-core-proto/src/runtime/alarm_look.rs
+no-production  crates/ritsu/src/io/occupancy_access.rs occupancy_access!
+no-production  crates/ritsu/src/io/parker.rs native_count!
+no-production  crates/ritsu/src/io/plain.rs
+no-production  crates/ritsu/src/io/readiness_steps.rs drain_steps!
+no-production  crates/ritsu/src/io/readiness_steps.rs generation_steps!
+no-production  crates/ritsu/src/io/readiness_steps.rs readiness_steps!
+no-production  crates/ritsu/src/io/readiness_steps.rs registry_steps!
+no-production  crates/ritsu/src/io/readiness_steps.rs shutdown_steps!
+no-production  crates/ritsu/src/io/token_access.rs interrupt_due!
+no-production  crates/ritsu/src/io/token_access.rs token_park!
+no-production  crates/ritsu/src/io/token_access.rs token_swap!
+no-production  crates/ritsu/src/runtime/cleanup_steps.rs panic_steps!
+no-production  crates/ritsu/src/runtime/return_handshake.rs drain_returns!
+no-production  crates/ritsu/src/runtime/return_handshake.rs publish_return!
+no-production  crates/ritsu/src/runtime/return_handshake.rs return_atomic!
+no-production  crates/ritsu/src/runtime/return_handshake.rs scan_returns!
+no-production  crates/ritsu/src/runtime/return_steps.rs return_steps!
+no-production  crates/ritsu/src/runtime/returns.rs
+no-production  crates/ritsu/src/runtime/vacancy.rs
+no-production  crates/ritsu/src/runtime/vacancy_map.rs
+no-production  crates/ritsu/src/runtime/vacancy_ticket.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
-no-proof  crates/ritsu-core-proto/src/timers.rs
 no-proof  crates/ritsu-http/src/h2/charges.rs
 no-proof  crates/ritsu-http/src/h2/mod.rs
 no-proof  crates/ritsu-http/src/pool_open.rs
 no-proof  crates/ritsu-tls/src/stream/loan.rs
 no-proof  crates/ritsu-tls/src/stream/wakers.rs
+no-proof  crates/ritsu/src/core/marks.rs
+no-proof  crates/ritsu/src/core/timers.rs
 no-proof  crates/ritsu/src/future/shared.rs
 no-proof  crates/ritsu/src/io/descriptor_tests.rs
 no-proof  crates/ritsu/src/io/plain.rs

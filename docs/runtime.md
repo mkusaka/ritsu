@@ -2,18 +2,21 @@
 
 ## Configuration
 
-`Runtime::new(workers, capacity)` needs two positive counts. The
+`Runtime::new(workers, capacity)` accepts 1–64 workers and a positive
+capacity, with one checked limit of `workers × capacity`. The
 [builder](../crates/ritsu/src/runtime/builder.rs) defaults to available
-parallelism (one on lookup failure), 1,024 outstanding tasks per worker,
-no stealing and the platform [I/O default](defaults.md).
+parallelism capped at 64 (one on lookup failure) and a capacity factor
+of 1,024. `work_stealing` and `io_driver` keep their signatures but no
+longer select a scheduler or driver on the rehearsal branch.
 
 ## Admission and wakeups
 
-[Spawner](../crates/ritsu/src/runtime.rs) tries each worker once from a
-rotating start. `spawn_on` pins to one worker. `spawn_preferred` targets
-one worker too, but allows stealing if enabled. Only unstarted, movable
-jobs can change owners. Once polling starts, a blocked worker stalls its
-other started tasks too.
+A [Spawner](../crates/ritsu/src/runtime/public.rs) admits Send futures to
+the runtime, not to individual worker capacities. `spawn_on` and
+`spawn_preferred` validate the index but do not promise placement. A Send
+future may resume on another worker without moving in memory. A blocked
+poll is not preempted; runnable neighbors can run elsewhere. Task counters
+report the rolls that list the tasks, not the threads polling them.
 
 A failed submission returns the future via `SpawnError::into_inner`.
 Distinguish `Full`, `Closed` and (for targeted calls) `InvalidWorker`.
@@ -22,17 +25,16 @@ that task, not a new admission.
 
 ### Waiting for capacity
 
-`spawn_wait` retries rather than returning `Full`. First attempts can
-pass queued callers. Within a line, waiters get retries in order, not
-reserved places. A failed retry keeps its position. Poll or drop a woken
-waiter: leaving it suspended can delay successors. Dropping a pending
-wait forwards its wake and drops the unsubmitted future unpolled.
-If every slot is held by a task waiting for another, none may come free.
-See the [proof limits](vacancy-proof.md) and [cost discussion](record/runtime.md#waiting-for-capacity).
+`spawn_wait` waits rather than returning `Full`. When a seat is assigned,
+an immediate `spawn` cannot take it. Other free seats remain available.
+Poll or drop a notified waiter: an unpolled waiter can hold its reservation
+indefinitely. Dropping a wait returns or forwards the seat and drops the
+unsubmitted future unpolled. If every admitted task waits for another seat,
+none may come free. See the [FIFO handoff and proof limits](core-park-proof.md#retry-admission).
 
 ## Shared remote ownership
 
-Dropping a [remote task](../crates/ritsu/src/runtime/reply.rs) requests
+Dropping a [remote task](../crates/ritsu/src/runtime/public.rs) requests
 cancellation unless detached. An abort handle can request cancellation
 without consuming the join. Neither request interrupts a poll. A result
 can still win. Joining distinguishes `JoinError::is_cancelled()` from
@@ -46,7 +48,7 @@ result. The worker wakes capacity waiters after publication. See the
 
 ## Shutdown with a deadline
 
-All [shutdown paths](../crates/ritsu/src/runtime/shutdown.rs) close
+All [shutdown paths](../crates/ritsu/src/runtime/public.rs) close
 admission, including to running tasks. Choose what to wait for:
 
 | Call | Accepted tasks | Wait for workers |
@@ -102,8 +104,10 @@ progress still needs workers to run and jobs to return. See the
 
 ### Why there is no block_in_place
 
-Adding a replacement worker cannot move already polled neighbours off a
-blocked owner. [Alternatives and examples](record/runtime.md#why-there-is-no-block_in_place).
+The moving core can help a blocked worker, but it still cannot preempt the
+poll or move a pinned local task. For intentional blocking use the blocking
+pool. The [earlier alternatives](record/runtime.md#why-there-is-no-block_in_place)
+refer to the fixed core.
 
 ## Evidence
 

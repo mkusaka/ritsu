@@ -339,7 +339,7 @@ fn churn(site: &Site, rng: &mut Rng, workers: usize, steps: usize, closing: bool
     tasks
 }
 
-/// Every worker must accept exactly its capacity again.
+/// The runtime must accept exactly its full shared capacity again.
 fn check_capacity(spawner: &Spawner, workers: usize, capacity: usize) {
     let gate = ritsu::sync::ManualResetEvent::new(false);
     let mut tasks = Vec::new();
@@ -357,6 +357,8 @@ fn check_capacity(spawner: &Spawner, workers: usize, capacity: usize) {
                 }
             });
         }
+    }
+    for worker in 0..workers {
         let extra = spawn(spawner, Place::On(worker), async {});
         assert_eq!(extra.err(), Some(Refused::Full), "capacity grew");
     }
@@ -447,7 +449,7 @@ fn shutdown_with_live_tasks() {
     stress("shutdown_with_live_tasks", |rng| {
         each_runtime(rng, |rng, runtime, site, workers, _| {
             let mut tasks = Vec::new();
-            std::thread::scope(|scope| {
+            let joined_outside = std::thread::scope(|scope| {
                 let spawners: Vec<_> = (0..rng.range(1, 3))
                     .map(|_| {
                         let mut rng = rng.fork();
@@ -460,7 +462,8 @@ fn shutdown_with_live_tasks() {
                     })
                     .collect();
                 std::thread::sleep(Duration::from_micros(rng.below(400) as u64));
-                if rng.chance(50) {
+                let joined_outside = rng.chance(50);
+                if joined_outside {
                     runtime.shutdown();
                 } else {
                     drop(runtime);
@@ -468,20 +471,28 @@ fn shutdown_with_live_tasks() {
                 for thread in spawners {
                     tasks.extend(thread.join().unwrap());
                 }
+                joined_outside
             });
             let refused = spawn(&site.spawner, Place::Any, async {});
             assert_eq!(refused.err(), Some(Refused::Closed));
-            for task in &tasks {
-                assert!(
-                    site.ledger.dropped(task.expect.cargo),
-                    "{:?} survived the shutdown",
-                    task.expect
-                );
+            if joined_outside {
+                for task in &tasks {
+                    assert!(
+                        site.ledger.dropped(task.expect.cargo),
+                        "{:?} survived the shutdown",
+                        task.expect
+                    );
+                }
             }
             for task in tasks {
                 if rng.chance(70) {
                     task.finish(true);
                 }
+            }
+            // Drop joins workers, not outside threads already delivering a wake.
+            // The watchdog still bounds eventual cleanup and the ledger checks it exactly once.
+            if !joined_outside {
+                until(|| site.ledger.alive().is_empty());
             }
         });
     });

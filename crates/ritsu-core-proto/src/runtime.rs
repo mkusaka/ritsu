@@ -864,7 +864,7 @@ impl Shared {
         }
     }
 
-    /// Move the last `woken` tasks of the own queue to where they should wait. `place.rs` has the
+    /// Move the last `woken` tasks of the own queue to where they should wait. `../../ritsu/src/core/place.rs` has the
     /// choice. What is read here may be out of date. Then a queue gets too long, but no task is
     /// lost. No code of the program runs in here.
     fn place(&self, own: &mut Own, woken: usize) {

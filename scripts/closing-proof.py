@@ -46,5 +46,5 @@ WRONG = [
 
 
 if __name__ == "__main__":
-    refuse("crates/ritsu-core-proto", "src/closing_steps.rs", "proofs/closing.rs", WRONG,
-           also=("proofs/slab.rs", "src/slab.rs"))
+    refuse("crates/ritsu-core-proto", "../ritsu/src/core/closing_steps.rs", "proofs/closing.rs", WRONG,
+           also=("proofs/slab.rs", "../ritsu/src/core/slab.rs"))

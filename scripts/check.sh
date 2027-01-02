@@ -13,6 +13,16 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
   IRC11_VERUS=$(python3 scripts/cached-verus.py --install "$IRC11_VERUS")
   export IRC11_VERUS
 fi
+run_fixed() (
+  local fixed=e27fb6f3377a6346feaf0610bd09aa40412f1e5489afe4c161b852f7e4203922
+  local work
+  git cat-file -e "$fixed^{commit}" 2>/dev/null || git fetch --no-tags origin "$fixed"
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  git archive "$fixed" | tar -xf - -C "$work"
+  cd "$work"
+  "$@"
+)
 case "${1:-all}" in
   fast)
     cargo +ohm check --workspace --all-targets --locked
@@ -138,7 +148,7 @@ case "${1:-all}" in
     ;;
   miri-tasks)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test spawn -- \
-        withdrawal_during_transfer busy_abort_and_stale_wakes pinned_reentry_can_cancel \
+        an_immediate_spawn_cannot_take_a_reserved_seat busy_abort_and_stale_wakes pinned_reentry_can_cancel \
         stale_wakes_and_abort_handles shutdown_retires_sparse graceful_close_attempts \
         failed_release_observes
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test remote_task --test stealing --test cancellation --test reset --test drain --test future --test join_set --test alignment --test groups --test initialization --test worker_cleanup --test join --test poll_cleanup --test teardown
@@ -154,7 +164,7 @@ case "${1:-all}" in
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib committed_poll_survives_panicking_observer_retirement
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib deferred_observer_
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness deferred_observer_
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness attempt_tests
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib moving_core::source::polling::attempt_tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib files::tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib repeated_immediate_edges
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test readiness expiration_drops_pending_once
@@ -180,6 +190,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features test-clock --lib io::connect
     cargo +stable test --locked -p ritsu --features test-clock --doc test_clock
     cargo +stable nextest run --locked -p ritsu-http --features test-clock --test age --test recovery
+    cargo +stable nextest run --locked -p ritsu-tls --features http --test https -E 'test(=a_silent_client_loses_its_connection_after_the_handshake_timeout)'
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin retirement
@@ -211,7 +222,7 @@ case "${1:-all}" in
     rustfmt +stable --edition 2021 --config skip_children=true --check scripts/checkers/genmc.rs
     "$GENMC" --version
     rustc +stable -vV
-    for model in park seat oneshot sites; do
+    for model in park seat oneshot task_join sites; do
       time -p python3 scripts/checkers/genmc.py "$model"
     done
     ;;
@@ -224,7 +235,7 @@ case "${1:-all}" in
     cargo +stable clippy --manifest-path perf/Cargo.toml --release --locked -- -D warnings
     if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin socket_registration
-      timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin worker_tcp
+      run_fixed timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin worker_tcp
       timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin shutdown
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features inline-readiness --bin network
@@ -302,11 +313,8 @@ case "${1:-all}" in
     bash scripts/duplex.sh "${RITSU_DUPLEX_SECONDS:-60}"
     ;;
   worker-tcp)
-    cargo +stable build --manifest-path perf/Cargo.toml --locked --release --bin worker_tcp
-    python3 scripts/worker-tcp.py perf/target/release/worker_tcp
-    python3 scripts/worker-tcp.py --parked
-    python3 scripts/worker-tcp.py --loaded
-    python3 scripts/worker-tcp.py perf/target/release/worker_tcp --competing
+    # This control requires the real fixed/stealing and reactor/worker topologies.
+    run_fixed bash scripts/check.sh worker-tcp
     ;;
   ohm)
     cargo +ohm --version

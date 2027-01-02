@@ -591,8 +591,21 @@ fn a_local_executor_can_run_and_stop_repeatedly() {
     executor.run_until(within(server)).unwrap();
 }
 
-#[path = "fixed/io_driver.rs"]
-mod fixed;
+#[test]
+fn both_driver_spellings_use_the_native_queue() {
+    assert_eq!(IoDriver::default(), IoDriver::Worker);
+    for mode in [IoDriver::ReactorThread, IoDriver::Worker] {
+        let runtime = Runtime::builder()
+            .workers(2)
+            .capacity(4)
+            .io_driver(mode)
+            .build()
+            .unwrap();
+        assert_eq!(runtime.polling_workers(), 2);
+        assert!(LocalExecutor::with_io_driver(mode).polls_io());
+    }
+    assert!(LocalExecutor::default().polls_io());
+}
 
 #[test]
 fn no_more_ticks_after_shutdown_abandons_a_busy_io_callback() {

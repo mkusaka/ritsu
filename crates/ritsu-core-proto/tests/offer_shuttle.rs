@@ -7,6 +7,11 @@
 #![allow(dead_code)]
 use shuttle::thread::JoinHandle;
 
+mod moving_core {
+    #[cfg(feature = "counters")]
+    pub(crate) use super::metrics;
+    pub(crate) use super::sys;
+}
 mod sys {
     pub(crate) use shuttle::sync;
 }
@@ -19,7 +24,7 @@ mod duty;
 mod metrics {
     pub(crate) fn add(_: usize, _: u64) {}
 }
-#[path = "../src/marks.rs"]
+#[path = "../../ritsu/src/core/marks.rs"]
 mod marks;
 use duty::{Duty, Note, Sleeper};
 use marks::{Empty, Me, Pile, RingAt};
