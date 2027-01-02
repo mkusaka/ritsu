@@ -171,12 +171,10 @@ screens. Keep this soak and the final-hash soak separate.
 
 **Runner budget.** The dispatcher expands to 220 measuring jobs for the
 shared-layout stage 2 on both architectures, before correctness replays and
-soak (88 with the rehearsal host counts). The earlier estimate of about 70
-runner-hours is a planning figure, not a measured rehearsal result. Protocol
-alone budgets about 17.5 runner-hours (30 jobs at about 35 min), and the three
-quota plus three help workloads have about 20 hours of nominal sample windows
-before builds and delays (30 jobs, 10 rounds, 4 arms, roughly 10 s per workload).
-A 9,000 s soak adds 2.5 hours plus build time. If runner time is short, share
+soak (88 with the rehearsal host counts). Using observed job durations, the
+[updated projection](task-core-stage2-rehearsal.md#runner-budget-for-a-real-stage-2)
+is about 81 runner-hours rather than the earlier planning figure of about
+70. A 9,000 s soak adds 2.5 hours plus build time. If runner time is short, share
 builds where placement and runtime arms agree, and defer the bare help report
 (about 3.3 runner-hours of block time) and other duplicate, report-only windows
 until diagnosis needs them. Keep all judged tails, the planted loss and leak

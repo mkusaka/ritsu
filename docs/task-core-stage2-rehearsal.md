@@ -6,6 +6,32 @@ These are [rehearsal observations](task-core-swap-checks.md#stage-2-fault-findin
 not replacement verdicts. Use the actual checkout and compiler receipts in
 all linked run artifacts. Keep original and revised-harness artifacts separate.
 
+## Observation summary
+
+Counts are workload/architecture cells, not metrics or individual rounds.
+Near includes both sides of a timing limit. Resource and correctness bounds
+have no near band. The rehearsal measurements used standard public
+GitHub-hosted runners. The 88 planned measurement jobs completed, plus
+six control-only jobs, six paced retimes, two tail count runs, an ARM64
+heap count and the soak. The first confirmation job stopped at preflight
+and was retried with the repaired fixture. Several report jobs were still
+queued after the measurement jobs had uploaded their raw evidence.
+
+| Family | Inside | Near | Outside | No verdict |
+| --- | ---: | ---: | ---: | ---: |
+| Shipped protocol timing (including calibrated retimes) | 42 | 5 | 7 | 66 |
+| Sustained tails and first burst after rest | 7 | 2 | 1 | 0 |
+| CPU quota and comparative help | 10 | 0 | 0 | 0 |
+| Connection memory and trivial-task heap | 50 | 0 | 0 | 0 |
+| Overload census, arrival loads and storm | 14 | 0 | 0 | 0 |
+| Quiet idle and lifecycle | 12 | 0 | 0 | 0 |
+| Earlier-confirmation help and CPU checks | 4 | 3 | 0 | 1 |
+
+Primitive and ordinary mixed-load timings are report-only. The report below
+separates their flags from timing gates. Native HTTP/2 had a correctness
+smoke, not a prototype timing cell. No result replaces a proof, the stage 1
+conditions, or any stage 2 result on the final replacement hash.
+
 ## Original protocol comparisons
 
 The [x86-64 run][x64] and [first two][arm12] and [third][arm3] ARM64 hosts recorded
@@ -85,9 +111,111 @@ hosts had ten valid pairs at 16 KiB and 9/8/10 for downloads. The 16 KiB
 ratios were inside; download p99 moved to near the limit at 1.078× present
 and 1.050× Tokio. Its CPU ratio was 1.010× present; the aggregate data
 cannot distinguish bytes delivered in larger batches from scheduling delay.
-The next x86-64 control trial should isolate the pacer from the client I/O worker on the available second client CPU without spending the
-90% CPU budget twice. Closed cells still need client headroom without
-changing lanes, workload or placement isolation.
+The next x86-64 control trial should isolate the pacer from the client I/O
+worker on the available second client CPU without spending the 90% CPU
+budget twice. Closed cells still need client headroom without changing lanes,
+workload or placement isolation.
+
+On the ARM64 replays ([hosts 1–2][ra12], [host 3][ra3]), all 29 retimed cells
+qualified against present. The following were near or outside; the paired
+ratio to Tokio is reported separately.
+
+| ARM64 paced cell | Metric | Present / Tokio |
+| --- | --- | --- |
+| HTTP/1.1 fresh | CPU/reply, near inside | 1.086 / 1.015 |
+| HTTPS fresh | CPU/reply, near outside | 1.122 / 1.049 |
+| WebSocket download | CPU/reply near inside; p99 outside | 1.088 / 1.166; 1.200 / 1.476 |
+| WebSocket fresh | CPU/reply outside; p99 near inside | 1.196 / 0.921; 1.088 / 0.954 |
+| WebSocket over TLS download | p99, near inside | 1.081 / 1.255 |
+| WebSocket over TLS fresh | CPU/reply, near outside | 1.103 / 1.006 |
+| HTTP/2 fresh | CPU/reply, outside | 1.148 / 0.990 |
+
+Use the revised result only for the calibrated retimes, not a pooled set
+of original and revised rounds. The protocol totals then become **19 inside,
+1 near, 1 outside, 39 no verdict** on x86-64 and **23 inside, 4 near, 6 outside,
+27 no verdict** on ARM64. The fresh costs follow whole connection lifetimes
+at unchanged connection counts; a CPU price per lifecycle is established,
+but attributing it to scheduler turns, registration, handshakes or teardown
+would require those phase and call counts. Neither a light echo burst trial
+nor a local-alarm change measures those phases.
+
+Reference spread is diagnostic under the preregistered free-runner rule.
+Of host/cell combinations with at least eight valid samples for that arm,
+at least one of CPU, p99 and rate had interquartile spread above 10% of its
+median in 13/104 present and 24/99 Tokio comparisons on x86-64, and 15/121
+present and 21/100 Tokio comparisons on ARM64. These are per-control counts,
+not the number of matched cells qualifying against the candidate.
+
+## Sustained tail: `tail-busy`
+
+[Hosts 1–2][tx12], [hosts 3–4][tx34] and [host 5][tx5] each contributed ten
+valid rounds with 200,000 latency samples per arm per round. Candidate p99.9
+was 3.504× present (host ratios 1.786–5.644) and 1.269× Tokio, against 1.10×
+present. Candidate p99 was 0.265× present and CPU/reply 1.087×; the client
+launch p99 had a 0.2 µs candidate median versus 1.0 µs present. This is a
+rare-tail loss, not an increase in ordinary p99 or a late client. Candidate
+and present median-of-host maximums were about 2.70 and 2.82 ms; those are
+observed maximums, not bounds. Completed-in-window and actual-send-in-window
+counts can differ at a boundary; the client checks each sequence and bounds
+the separate drain.
+
+Two separate [count][tc1] [runs][tc2] of the same workload found that the
+candidate's noncomputing worker did essentially all socket I/O: about two
+receives, one send, and 0.99 event waits per checked reply; the computing
+worker made only about 0.02–0.06 empty waits per reply. In the present-core
+windows that recorded socket calls, the two workers each sent about half
+the replies. One round of each diagnostic did not record the present serving
+thread's socket calls, so do not use those rounds for a fixed-core syscall
+ratio. The counts support concentrated event service, not a measured cause
+for an individual tail request. They do not show whether readiness-to-wake,
+wake-to-poll, or runnable time off CPU dominates the delayed requests.
+
+On ARM64, [hosts 1–2][ta12], [host 3][ta3] and [hosts 4–5][ta45] likewise
+all qualified. The p99.9 ratio was inside at 0.801× present and 0.756× Tokio;
+one host was 3.263× present, so the median is not a guarantee for each
+host. In `tail-busy` reference p99.9 interquartile spread exceeded 10% on all
+five x86-64 hosts for both controls, and on three ARM64 hosts for present
+and four for Tokio. The x86-64 placement prefers two logical siblings for the server,
+whereas the ARM64 runners have one thread per core. Do not infer an ISA
+effect from the contrast.
+
+The one-CPU kernel-entry repair is already in this candidate but does not
+apply when two logical CPUs are available to the two workers. The immediate-wake pilot was
+at lighter single-arrival load, the ARM burst work uses grouped arrivals,
+and this echo cell has no application alarm to tune. None addresses this
+result by evidence. Before a runtime trial, link the same slow requests to
+CPU availability, delivery and poll; if a running worker misses service
+while the event waiter is runnable but not scheduled, try only an earlier
+bounded service opportunity at the existing turn boundary, keeping
+exclusive event ownership and idle sleep. Do not change handoff, alarms or
+bulk steals on these aggregate counts alone.
+
+The other sustained x86-64 cells ([hosts 1][to-x1], [2][to-x2] and [3][to-x3])
+were inside with ten valid rounds per host. Candidate p99.9 ratios to
+present/Tokio were 0.153/5.899 for `tail-block`, 1.006/0.896 for `tail-one`,
+and 0.675/0.972 for `tail-spike200`. Tokio is not the gate for these cells;
+the blocked-worker comparison to it is neither a win nor stable across hosts.
+The corresponding ARM64 [hosts 1–2][to-a12] and [host 3][to-a3] also all
+qualified and were inside: p99.9 ratios to present/Tokio were 0.169/0.340,
+1.017/0.847 and 0.679/1.007, respectively.
+
+## First burst after rest
+
+On [x86-64 hosts 1–2](https://github.com/mkusaka/ritsu/actions/runs/53227530002)
+and [host 3](https://github.com/mkusaka/ritsu/actions/runs/53213245480),
+`burst-after-rest` qualified all ten rounds per host. Last-reply p99 was near
+inside at 1.084× present, 0.998× Tokio; first-reply p99 was 1.076× present and
+0.996× Tokio. The median of host send-span p99s was 130 µs for the candidate
+versus 134 µs present, all arms counted 800 replies per round, and the client
+used about 0.33% of its CPU. On [ARM64 hosts 1–2][ba12] and [host 3][ba3],
+all rounds qualified and last-reply p99 was near **outside** at 1.125×
+present (host range 1.061–1.289) and 1.045× Tokio. First-reply p99 was
+1.132× present and 1.049× Tokio; candidate send span was 149 µs versus
+158 µs present and client CPU was about 0.36%. On both architectures the
+shift already appears at the first reply; late burst launch and a delay
+isolated to later members do not fit these counts. Count the first kernel wake and the first socket poll after quiet
+before changing the ordinary burst-handoff or alarm path. This socket probe
+does not show that the existing ARM burst CPU repair applies.
 
 ## Confirmation harness preflight
 
@@ -101,32 +229,147 @@ source directory rather than overlaying files that could leave an obsolete
 probe. Keep both the archived core and its topology settings, require equal
 fixture manifests and lockfile, and leave the source guard on other historical
 arms. No failed runtime assertion or timing sample came from the refused job.
+The successful retries at harness-only
+`553099f2d2336dd9779676d1aefd5db2453ef7b2dfbd0019749b7dd0a7c04d4a` compare the
+same fixture on all arms. On [x86-64 hosts 1–2][cf12] and [host 3][cf3],
+series p99 was 1.062–1.102 ms (1.009–1.046× fixed patrol and 0.495–0.514× the
+predecessor). First p99 was 11.08–11.09 ms, inside the 12 ms screen target
+and roughly 10.5× the fixed patrol. The separate count window attributed
+all first and series rescues to their expected mechanism (call for both
+candidate revisions, patrol for fixed). Single-arrival CPU against the
+predecessor stayed within 1.1% on all three hosts. On [ARM64 hosts 1–2][cfa12]
+and [host 3][cfa3], series p99 was 1.056–1.116 ms (1.007–1.066× fixed and
+0.493–0.504× the predecessor); first p99 was 11.08–11.14 ms. Both matched
+help screens were inside. The ARM64 64-connection CPU guardrail qualified
+and was within bounds; the one-connection `single-5000` guardrail had no
+verdict despite eight valid rounds per arm, because host 2's duplicate was
+0.962× its base arm, beyond the 3% repeat limit. The busy count runs do not
+establish an idle result; the quiet fixture measures that separately.
 
 ## Connection memory and existing counts
 
 On x86-64 [host 1](https://github.com/mkusaka/ritsu/actions/runs/53196283564)
 and [hosts 2–3](https://github.com/mkusaka/ritsu/actions/runs/53206271453) supplied
-all five rounds at 2 and 8 workers. All 24 workload cells (four transports ×
-three connection counts × two worker counts) reconciled accepted/closed
+all five rounds at 2 and 8 workers, as did ARM64 [host 1][ma1], [host 2][ma2]
+and [host 3][ma3]. All 48 workload cells (four transports × three connection
+counts × two worker counts × two architectures) reconciled accepted/closed
 connections and returned their socket inventory at both drains, with no
 extra tasks, timers or body charges. No candidate heap or RSS slope with a
 positive present reference exceeded 1.10× present by the median of paired
-host ratios. The exact subject's separate x86-64 counts put a trivial sleeping
-candidate task at 112.8 requested bytes versus 185.2 present and 128.0 Tokio,
-below the 256-byte bound. Neither the count nor a clean connection drain
-excludes a leak on a different workload.
+host ratios. Separate counts on the exact subject ([x86-64][native-x64],
+[ARM64][mca]) put a trivial sleeping candidate task at 112.8 requested bytes
+versus 185.2 present and 128.0 Tokio on both architectures, below the 256-byte
+bound. Neither the count nor a clean connection drain excludes a leak on a
+different workload.
 
-## First overload census host on each architecture
+## CPU shortage and help
 
-The two completed host-3 jobs ([x86-64][ox3], [ARM64][oa3]) both rejected
-both planted leaks. Each offered-load level checked five rounds and six
-cycles per arm. Candidate recovery always took at most 5.020 s; the largest
-across all arms was 5.027 s, against the 20 s limit. Candidate drain
-inventories had seven descriptors and zero tasks, timers or charged bytes;
-present had twelve descriptors and Tokio seven. Candidate free allocator
-pages reached 24.64 MiB, which is neither a retained live allocation nor a
-failure of the adjusted RSS limit. One host per architecture does not give
-an overload verdict. The separate arrival-rate overload remains distinct.
+The quota runs on [x86-64 hosts 1–2][qx12] and [host 3][qx3] and [ARM64 hosts
+1–2][qa12] and [host 3][qa3] had ten valid matched rounds on every host in all
+five judged cells. All ten architecture/cell combinations were inside. The
+present repeat differed by at most 1.4% on the judged metrics by the median
+of host ratios. The four-worker/two-CPU x86-64 repeat was 0.739× present for
+p99.9; that metric is report-only in that placement and does not validate
+its tail. The paced half-CPU arm actually throttled. The child probes counted
+all turns and tasks with the planted loss detected.
+
+| Workload | x86-64 candidate p99 vs present / Tokio | ARM64 candidate p99 vs present / Tokio |
+| --- | --- | --- |
+| Two workers, one CPU | 0.847 / 0.619 | 0.845 / 0.617 |
+| Two workers, half a CPU | 0.959 / 1.000 | 0.959 / 1.000 |
+| Four workers, two CPUs | 0.360 / 1.269 | 0.254 / 0.911 |
+| Help, one CPU | 0.020 / 0.040 | 0.020 / 0.040 |
+| Help, half a CPU | 0.010 / 0.020 | 0.007 / 0.014 |
+
+In the first two quota cells CPU/reply and rate ratios were effectively 1.00.
+Their p99.9 ratios against present were 0.829/0.941 on x86-64 and 0.842/0.941
+on ARM64. Held help p99 was 1.986/1.917 ms on x86-64 and 1.987/1.331 ms on
+ARM64 (one/half CPU), against 3 ms. Bare help without a timer or socket was
+about 6.55 ms held p99 on both architectures. That cell is diagnostic, not
+subject to the 3 ms limit, and agrees with the existing 32-turn clock cadence.
+
+## Overload census
+
+[X86-64 hosts 1–2][ox12] and [host 3][ox3] returned their inventories after
+each cycle, rejected both planted leaks and stayed inside all hard bounds
+at 1.2×, 2× and 10× offered capacity. Across 270 cycles per arm, median recovery was 5.015 s across arms;
+the largest individual result was 5.027 s, against the 20 s limit. Candidate
+drain inventories had seven descriptors and zero tasks, timers or charged
+bytes; present had twelve descriptors and Tokio seven. Candidate free
+allocator pages reached 24.66 MiB, compared with 16.54 for present and 40.33
+for Tokio. These pages are neither retained live allocations nor a failure
+of the adjusted RSS limit. [ARM64 hosts 1–2][oa12] and [host 3][oa3] likewise
+detected both plants and stayed within all three bounds. Candidate recovery
+there had a 5.011 s median and 5.020 s maximum; the candidate's peak free
+allocator pages were 24.65 MiB, versus 16.54 present and 24.51 Tokio. The
+separate arrival-rate workload also qualified at all three x86-64 hosts
+([1][ax1], [2][ax2], [3][ax3]): all three loads and the storm returned in
+all arms, with recovery at the two-window minimum of 2 s. At 10× the
+candidate returned 27,647–28,219 busy replies during each high window;
+present returned 27,433–28,218 and Tokio 27,088–27,289. The same loads and
+storm qualified on [ARM64 hosts 1–2][aa12] and [host 3][aa3], also settling
+in 2 s in all arms. The candidate returned 56,450–57,017 busy replies at
+10×, present 56,448–57,016 and Tokio 55,588–55,791. Those refusals are
+accounted load-shedding, not lost replies.
+
+## Quiet idle and lifecycle
+
+The x86-64 runs checked all four quiet shapes: two workers on hosts [1][ix2],
+[2][ix2-other] and [3][ix23], and eight on [1][ix8], [2][ix8-other] and
+[3][ix83]. Across all
+60 quiet repetitions per arm they recorded zero CPU ms/s and zero scheduling
+activations/s at fixture resolution. Hard bounds held in every repetition.
+Candidate lifecycle shutdown p99 was 147 µs at two workers and 265 µs at
+eight, both well within 1,000 µs. These were 1.52× and 1.27× present on
+paired host medians. The report-only two-worker start p99 was 1.31× present
+(216 µs candidate across host medians); eight-worker start was 0.93×.
+The corresponding ARM64 runs at [2 workers][ia2] and [8 workers][ia8] and
+host 3 at [2][ia23] and [8][ia83] likewise read zero quiet CPU and
+activations in every sample. Shutdown p99 was 208 and 307 µs, or 1.63× and
+1.23× present; report-only start p99 was 1.20× and 1.02×. Each lifecycle
+round reconciled its 100 starts and shutdowns.
+
+## Report-only primitive timings
+
+The x86-64 [first][mx1], [second][mx2] and [third][mx3] hosts supplied all
+five rounds. Eight of eleven spawn, ping-pong and channel timings had stable
+references on all hosts. External single and batched spawn and two-worker
+ping-pong did not; respectively two, zero and two hosts passed the reference
+spread rule. The stable host ratios flagged single local spawn at
+1.188–1.473× present and eight-to-one channels at 1.048–1.158× (two hosts
+there exceeded 1.10×). On [ARM64 hosts 1–2][mpa12] and [host 3][mpa3], eight
+of eleven likewise qualified. Batched external spawn and both eight-sender
+channel cells lacked stable references on all hosts. The clear local single
+spawn flag was 1.445–1.654× present and 0.535–0.564× Tokio.
+
+Local tasks cannot migrate. The separate [x86-64][native-x64] and [ARM64][mca]
+allocation samples count two allocations and 120 bytes per single local
+spawn/join in the candidate, versus one allocation and 32 bytes present;
+Tokio made one allocation of 128 bytes. The candidate boxes the local body
+separately from the pinned notification task. The extra box and owner-table
+work are the next target; these counts do not price the extra nanoseconds.
+Try owner-local reuse of the payload allocation without reusing a waker's
+identity or moving a pinned future, and keep destructor and cancellation
+checks. This is task-cell work, not an immediate-wake, alarm or burst repair.
+The channel arms use the same Ritsu channel implementation: count poll/wake
+distribution for the fan-in before changing its handoff. Task RSS from the
+million-task microbenchmark stays separate from the counted requested heap
+bound above. None of these timing flags is evidence of lost work.
+
+## Ordinary mixed-load diagnostics
+
+The [x86-64 hosts 1][dx1], [2][dx2] and [3][dx3] and [ARM64 hosts 1–2][da12]
+and [3][da3] finished the report-only workload set. Ordinary computing-load
+p99/CPU checks had all three qualified hosts on both architectures. The
+candidate p99 medians were 83 µs against 123 present and 67 Tokio on x86-64,
+and 69 µs against 120 present and 61 Tokio on ARM64. This does not refute the
+20,000/s x86-64 `tail-busy` p99.9 loss. The paced computing load had only
+one and two qualified hosts, respectively; blocked-worker echo qualified
+three and two. Dedicated first/series child probes attributed every rescue
+window to candidate calls; first/series p99s were about 11.1/1.1 ms. The 64-
+and 5,000-connection closed cells had no common rounds at the client CPU
+limit on either architecture. `even-paced` uses the legacy client clock and
+cannot supply a measured launch-lag verdict.
 
 ## Replayed correctness receipts
 
@@ -152,6 +395,43 @@ running maximum timer lateness was 25,823 µs; the soak checks early timers
 and eventual completion, not the blocked-worker service deadline. This is
 bounded endurance evidence, not the final-hash soak or a shutdown proof.
 
+## Runner budget for a real stage 2
+
+Use GitHub job start-to-finish time, including builds, not the advertised
+measurement window. Multiply the rehearsal job medians by the dispatcher
+matrix for the shared layout; the confirmation budget uses the first
+completed job (81 min) rather than its nominal pacing windows. This is a budget for a hash that earns
+stage 2, not an approval to run those jobs on this subject.
+
+| Work | Jobs | Minutes/job | Runner-hours |
+| --- | ---: | ---: | ---: |
+| Protocol timing | 30 | 35.5 | 17.8 |
+| Quota and helper | 30 | 51.5 | 25.8 |
+| Connection memory | 12 | 20.5 | 4.1 |
+| Overload census | 6 | 34.5 | 3.5 |
+| `tail-busy` | 50 | 6.8 | 5.7 |
+| Other sustained tails | 30 | 17.5 | 8.8 |
+| First burst after rest | 30 | 6.3 | 3.2 |
+| Idle and lifecycle, both widths | 12 | 6.6 | 1.3 |
+| Microbenchmarks | 6 | 2.6 | 0.3 |
+| Ordinary diagnostic set | 6 | 21.8 | 2.2 |
+| Arrival-rate overload | 2 | 9.2 | 0.3 |
+| Earlier-confirmation set | 6 | 81 | 8.1 |
+| Total, before correctness replays and soak | 220 | — | about 81 |
+
+At six measuring slots that is at least 13.5 hours before pilot priority,
+queue gaps, retries and calibration. The final soak separately uses 2.5
+hours plus its build. The report-only bare help case can move to a follow-up:
+its 200 × 50 ms blocks, four arms, ten rounds and 30 jobs account for about
+3.3 runner-hours before scheduling gaps. Keep both timer-armed help cases
+and their planted controls. Remove duplicate report-only first/series help
+from the ordinary diagnostic set when the confirmation set keeps it.
+Share builds across sustained tails at the same placement, retaining all
+25 hosts for `tail-busy` and 15 for each other tail. Deferring the native
+HTTP/2 performance report does not remove its separate release condition.
+Do not drop a judged sizing endpoint, recovery check, or leak plant to save
+runner time.
+
 [x64]: https://github.com/mkusaka/ritsu/actions/runs/53191654714
 [arm12]: https://github.com/mkusaka/ritsu/actions/runs/53194621981
 [arm3]: https://github.com/mkusaka/ritsu/actions/runs/53196271309
@@ -163,5 +443,61 @@ bounded endurance evidence, not the final-hash soak or a shutdown proof.
 [ca3]: https://github.com/mkusaka/ritsu/actions/runs/53206259685
 [rx12]: https://github.com/mkusaka/ritsu/actions/runs/53212278073
 [rx3]: https://github.com/mkusaka/ritsu/actions/runs/53212835951
+[ra12]: https://github.com/mkusaka/ritsu/actions/runs/53215047526
+[ra3]: https://github.com/mkusaka/ritsu/actions/runs/53212839537
+[ox12]: https://github.com/mkusaka/ritsu/actions/runs/53223561429
 [ox3]: https://github.com/mkusaka/ritsu/actions/runs/53209166952
 [oa3]: https://github.com/mkusaka/ritsu/actions/runs/53209769998
+[oa12]: https://github.com/mkusaka/ritsu/actions/runs/53224296066
+[tx12]: https://github.com/mkusaka/ritsu/actions/runs/53191748119
+[tx34]: https://github.com/mkusaka/ritsu/actions/runs/53215453565
+[tx5]: https://github.com/mkusaka/ritsu/actions/runs/53208136726
+[tc1]: https://github.com/mkusaka/ritsu/actions/runs/53217369225
+[tc2]: https://github.com/mkusaka/ritsu/actions/runs/53217373142
+[ta12]: https://github.com/mkusaka/ritsu/actions/runs/53228181045
+[ta3]: https://github.com/mkusaka/ritsu/actions/runs/53228541150
+[ta45]: https://github.com/mkusaka/ritsu/actions/runs/53216383484
+[cf3]: https://github.com/mkusaka/ritsu/actions/runs/53220864775
+[cf12]: https://github.com/mkusaka/ritsu/actions/runs/53232090432
+[cfa12]: https://github.com/mkusaka/ritsu/actions/runs/53239370220
+[cfa3]: https://github.com/mkusaka/ritsu/actions/runs/53229433284
+[mca]: https://github.com/mkusaka/ritsu/actions/runs/53239509002
+[ba12]: https://github.com/mkusaka/ritsu/actions/runs/53240698142
+[ba3]: https://github.com/mkusaka/ritsu/actions/runs/53213449387
+[mx1]: https://github.com/mkusaka/ritsu/actions/runs/53248756468
+[mx2]: https://github.com/mkusaka/ritsu/actions/runs/53248938093
+[mx3]: https://github.com/mkusaka/ritsu/actions/runs/53215052852
+[ax1]: https://github.com/mkusaka/ritsu/actions/runs/53252079960
+[ax2]: https://github.com/mkusaka/ritsu/actions/runs/53252084047
+[ax3]: https://github.com/mkusaka/ritsu/actions/runs/53217377396
+[aa12]: https://github.com/mkusaka/ritsu/actions/runs/53258258965
+[aa3]: https://github.com/mkusaka/ritsu/actions/runs/53230687501
+[dx1]: https://github.com/mkusaka/ritsu/actions/runs/53249113282
+[dx2]: https://github.com/mkusaka/ritsu/actions/runs/53249619510
+[dx3]: https://github.com/mkusaka/ritsu/actions/runs/53216012226
+[da12]: https://github.com/mkusaka/ritsu/actions/runs/53257928103
+[da3]: https://github.com/mkusaka/ritsu/actions/runs/53226126272
+[ia2]: https://github.com/mkusaka/ritsu/actions/runs/53254083452
+[ia8]: https://github.com/mkusaka/ritsu/actions/runs/53255206216
+[ia23]: https://github.com/mkusaka/ritsu/actions/runs/53223928208
+[ia83]: https://github.com/mkusaka/ritsu/actions/runs/53224851387
+[mpa12]: https://github.com/mkusaka/ritsu/actions/runs/53256939694
+[mpa3]: https://github.com/mkusaka/ritsu/actions/runs/53225768847
+[to-x1]: https://github.com/mkusaka/ritsu/actions/runs/53241127790
+[to-x2]: https://github.com/mkusaka/ritsu/actions/runs/53245319421
+[to-x3]: https://github.com/mkusaka/ritsu/actions/runs/53213843184
+[to-a12]: https://github.com/mkusaka/ritsu/actions/runs/53252087723
+[to-a3]: https://github.com/mkusaka/ritsu/actions/runs/53221058403
+[ix2]: https://github.com/mkusaka/ritsu/actions/runs/53245324063
+[ix2-other]: https://github.com/mkusaka/ritsu/actions/runs/53245865514
+[ix8]: https://github.com/mkusaka/ritsu/actions/runs/53246042819
+[ix8-other]: https://github.com/mkusaka/ritsu/actions/runs/53247737933
+[ix23]: https://github.com/mkusaka/ritsu/actions/runs/53214057335
+[ix83]: https://github.com/mkusaka/ritsu/actions/runs/53214469452
+[ma1]: https://github.com/mkusaka/ritsu/actions/runs/53218742088
+[ma2]: https://github.com/mkusaka/ritsu/actions/runs/53229603789
+[ma3]: https://github.com/mkusaka/ritsu/actions/runs/53229977759
+[qx12]: https://github.com/mkusaka/ritsu/actions/runs/53217742814
+[qx3]: https://github.com/mkusaka/ritsu/actions/runs/53208860797
+[qa12]: https://github.com/mkusaka/ritsu/actions/runs/53218547670
+[qa3]: https://github.com/mkusaka/ritsu/actions/runs/53209011808

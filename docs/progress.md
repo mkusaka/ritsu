@@ -4914,3 +4914,19 @@ replace the archived fixture with the exact committed current fixture before
 retrying that comparison. These results are observations, tests or a bounded
 soak, not pass evidence for a public replacement or a shutdown proof. Next:
 complete the remaining host matrices and attribute the qualified tail loss.
+
+## 2027-01-02 — Stage 2 rehearsal results on the immutable subject
+
+All 88 planned measurement jobs produced evidence after one refused
+confirmation build was retried with the same committed fixture on both cores.
+The [rehearsal report](task-core-stage2-rehearsal.md) separates 66 protocol
+cells without a verdict from the qualified protocol misses, the five-host
+x86-64 sustained-tail miss and the after-rest observations. Both quota/help
+matrices and all memory, idle, lifecycle and overload bounds held in the
+rehearsal. Counts show concentrated socket service in the x86-64 busy tail
+but do not link that activity to individual slow replies. The 9,000 s soak
+finished 45,902 rounds on the standard public x86-64 runner without a finding;
+it used Rust 1.100.1, unlike the 1.101.0 paired screens. No paid run or public
+replacement verdict follows. Next: improve client headroom and trace
+readiness-to-wake versus wake-to-poll on the exact tail workload, then repeat
+stage 1 before spending the estimated 81 runner-hours on the final stage 2.
