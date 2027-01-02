@@ -161,6 +161,28 @@ fn divided_sockets_exchange_in_both_directions() {
 }
 
 #[test]
+fn tcp_split_sends_and_receives() {
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = listener.local_addr().unwrap();
+    run(async {
+        let server = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (count, result) = echo(stream).await;
+            assert_eq!(count, 1);
+            result
+        };
+        let client = async {
+            let (mut receiver, mut sender) =
+                open(address, Config::default()).await.into_tcp_split();
+            let ((), received) = try_join(sender.send("hello"), receiver.recv()).await?;
+            assert_eq!(received, Some(Message::Text("hello".into())));
+            receiver.close(CloseCode::NORMAL).await
+        };
+        try_join(server, client).await.unwrap();
+    });
+}
+
+#[test]
 fn a_violation_reaches_the_peer_before_the_socket_is_discarded() {
     let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
