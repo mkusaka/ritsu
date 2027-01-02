@@ -6001,5 +6001,14 @@ fixtures and prove that `Instant` sees both planted boundary phases before
 pinning. Named libc and loader self instructions remain in the receipt but
 are not gated; their callers, heap calls and bytes are still counted. The
 [30-run minimum](zero-cost-checks.md#qualification-rule) requires both phases
-and matching executable digests. Local fixture and parser tests passed;
-Linux linker and hosted repetition evidence remain to be collected.
+and matching executable digests. Local fixture and parser tests passed.
+[Run 53290798414](zero-cost-checks.md#fixed-clock-requalification) then
+validated the Linux shim and matching executable digests on four hosts per
+architecture. `python3 perf/costgate.py record RECEIPTS --update` exited 0:
+all 32 held-outs per architecture stayed silent; all four x86-64 controls
+and both ARM64 heap/syscall controls failed their bounds as intended. No
+x86-64 ceiling rose; 23 instruction ceilings fell with the boundary change.
+ARM64 adds 95 exact limits, with native LSE off; CPU counts remain diagnostic.
+This verifies executed fixtures on those images, not a proof of CPU cost or
+latency on other hosts. Next: see whether ARM64 outlined atomic variability
+can be separated without changing the portable build.
