@@ -5668,3 +5668,13 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — The fixture replay of floods failed three times in CI
+
+Refused streams, PING and SETTINGS failed at one assertion, each naming only its case: faults of the test, not of the server or a task core. The fixture held the SETTINGS acknowledgement ahead of time, and the first turn of a connection reads before it writes. An acknowledgement of unsent SETTINGS is a protocol error, which is what the server then reported, for whichever case ran when the start gate won that race. The refused case had a second fault: one stream more than the allowance, which the refill undoes when reading takes 16 ms. The fixture now gives no input before the server has written, and sends four bursts. No limit changed.
+
+With eight to twelve copies in parallel on one Apple M1 Max, on sources with the moving core, the old test failed 66 of 4,800 runs: 47 named a protocol error, 42 of them in the ping case, 16 waited without an end in the refused case, and 3 logs named neither. The repaired one passed 12,000 of 12,000. A start gate opened early fails the old fixture at once.
+
+The server's GOAWAY was not involved, since the test reads the server's events. After a connection error the server closes its write side and discards input until the peer's end or `drain_timeout`, so a peer that still sends does not reset the connection under the GOAWAY within that time. The GOAWAY gets one write attempt: a socket that takes none or part of it gets no more.
+
+h2spec then failed twice in CI the same way, on 6.1/2 and on 5.1/5 against `serve_requests`: WINDOW_UPDATE where it expects a reset. The case sends its bad frame in its own write, and the five-byte reply had retired the stream before it arrived. The gate accepts that only beside a replay with zero stream credit that requires RST_STREAM, as for 6.3/2, now for 5.1/5, 5.1/6, 6.1/2 and 6.3/2. The seven standing differences are all of Ritsu's own driver, none of Hyper, and stay as decided in 0216.
