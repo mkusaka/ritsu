@@ -5540,3 +5540,14 @@ listener remains a separate decision.
 The unstable listener reports unfinished handlers by connection and stream, applies configured head limits to HTTP/2 and has a [compiled TLS example](serve-both.md). Tests through the public entry cover the grace cut, a vanished peer, a panicking handler and a handler that blocks its poll, on both versions. Seven flood and field-budget fixtures run on a test transport and five peer replays on loopback, each beside a healthy loopback neighbour that must answer 32 of 32 requests with p99 at most 500 ms. These are tests on one shared host, not proofs or timings. A replay first sent its SETTINGS acknowledgement before reading the server's SETTINGS and was refused as it should be; it now waits for them. An empty-DATA burst sized for the model's single instant did not trip the allowance in real time and is sent twice. The trailer refusal first sat inside the delivery arm that a proof reads, and merging the window rule left duplicate decision rows; both were corrected. The first handler book kept its entry in the future of each connection and failed the Linux count limits by about 290 bytes a connection. The entry now lives beside that future and the HTTP/1.1 registration inside the boxed handler; locally (macOS, `perf/baseline`, `counts http`) that is 48 to 57 bytes above main. A copy of the peer address in that handler future then cost 16 bytes a request, over the limit; it is read from the exchange now. The first full run also refused an unnamed table type in a test under Clippy, which the local affected check does not run over tests.
 
 Observed on an Apple M1 Max, macOS arm64, stable 1.101.0, debug build: p99 of the healthy neighbour between 0.4 and 44 ms. Commands: `cargo test --locked -p ritsu-compat --features hyper --test requests` (17 passed) and `--test h2_driver public_entry -- --nocapture`. Not replayed against the public entry: the queued-control flood, the tiny-frame stream and the control-queue case. Open: the [adoption gate](http2-design.md#is-it-worth-maintaining).
+
+## 2027-01-02 — Integrate the API freeze with listener supervision and core findings
+
+The merge keeps the typed HTTP timeout and the new handler identity exports.
+The [listener guide](serve-both.md) explains body and application timeouts,
+and the listener test distinguishes the body deadline from a later read on
+that failed body. `cargo +stable test --locked -p ritsu-compat --features
+hyper --test requests -- --test-threads=1` passed all 18 tests on macOS arm64.
+This exercises the public facade and trusts the scheduler and loopback; it is
+not a proof or a timing comparison. The moving-core [diagnostics](task-core-swap-checks.md)
+land as documentation, not a core replacement.
