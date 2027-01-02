@@ -5694,3 +5694,9 @@ The pilot's `--plain` mode adds separate ordinary-release instruction and
 RMW slopes through the existing Callgrind parser. The local parser control
 preserves both linked and external-library rows without assigning executable
 RMWs to external code; the real Linux capture remains unrun.
+
+## 2027-01-02 — Apply the working-branch push rule
+
+The [push and landing rule](ci.md#before-pushing-and-landing) uses quick
+local checks and retains full Checks on the exact landing candidate. This
+branch brings in the policy from `d15117ca` without its runner changes.
