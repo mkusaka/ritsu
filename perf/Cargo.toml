@@ -34,6 +34,11 @@ libc = "0.2"
 native-files = ["ritsu/uring"]
 inline-readiness = ["ritsu/inline-readiness"]
 quota-trace = ["dep:rustix"]
+remote-memory = ["ritsu/memory-check"]
+
+[[bin]]
+name = "remote"
+required-features = ["remote-memory"]
 
 # Verus sets this while it verifies. Contracts are attached under it.
 [lints.rust]

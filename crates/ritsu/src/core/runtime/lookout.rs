@@ -5,6 +5,8 @@ use super::{
     arming::{waiting_work, Action, Cadence, State, Work},
     *,
 };
+#[cfg(all(feature = "runtime-debug", not(ritsu_core_model)))]
+use crate::debug::locks::{self, Class};
 use crate::moving_core::sys::{sync::Condvar, time::now as watch_now};
 
 const FAST_LOOKS: u8 = 100;
@@ -72,13 +74,13 @@ impl Lookout {
     pub(super) fn enter(&self) {
         #[cfg(feature = "counters")]
         crate::moving_core::metrics::add(67, 1);
-        self.state.lock().unwrap().clock.enter();
+        runtime_lock!(&self.state, LookoutGate).clock.enter();
     }
 
     pub(super) fn leave(&self) {
         #[cfg(feature = "counters")]
         crate::moving_core::metrics::add(67, 1);
-        let mut state = self.state.lock().unwrap();
+        let mut state = runtime_lock!(&self.state, LookoutGate);
         if state.clock.leave() {
             #[cfg(feature = "counters")]
             crate::moving_core::metrics::add(68, 1);
@@ -87,7 +89,7 @@ impl Lookout {
     }
 
     pub(crate) fn enroll_alarm(&self, due: Instant, attend: impl FnOnce()) {
-        let mut gate = self.state.lock().unwrap();
+        let mut gate = runtime_lock!(&self.state, LookoutGate);
         if gate.alarm.covers(due) {
             return;
         }
@@ -113,11 +115,13 @@ impl Lookout {
     }
 
     pub(crate) fn begin_event_wait(&self) {
-        self.state.lock().unwrap().alarm.begin_event_wait();
+        runtime_lock!(&self.state, LookoutGate)
+            .alarm
+            .begin_event_wait();
     }
 
     pub(crate) fn end_event_wait(&self, detach: impl FnOnce() -> Option<Instant>) {
-        let mut gate = self.state.lock().unwrap();
+        let mut gate = runtime_lock!(&self.state, LookoutGate);
         // Detach now and hand off the next deadline before returning to possible user code.
         let next = detach();
         gate.alarm.end_event_wait();
@@ -127,7 +131,7 @@ impl Lookout {
     }
 
     pub(super) fn stop(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = runtime_lock!(&self.state, LookoutGate);
         state.alarm.leave_wait();
         state.clock.stop();
         self.bell.notify_one();
@@ -138,6 +142,8 @@ impl Shared {
     pub(super) fn keep_watch(&self) {
         #[cfg(feature = "counters")]
         let _metrics = crate::moving_core::metrics::register(usize::MAX);
+        #[cfg(all(feature = "runtime-debug", not(ritsu_core_model)))]
+        locks::watcher();
         let Lookout { state, bell, .. } = &*self.lookout;
         let mut scratch = None;
         let mut before = vec![0; self.workers.len()];
@@ -148,7 +154,7 @@ impl Shared {
         let mut cadence = Cadence::new(true);
         let hold = FAST_LOOKS;
         let adaptive = lookout_watches(self.watch);
-        let mut gate = state.lock().unwrap();
+        let mut gate = runtime_lock!(state, LookoutGate);
         let mut start = watch_now();
         loop {
             let interval = Duration::from_micros(cadence.micros());
@@ -168,7 +174,7 @@ impl Shared {
                         .lookout_calling(!batch.pending_wakers().is_empty());
                     drop(gate);
                     task::deliver(batch.pending_wakers());
-                    gate = state.lock().unwrap();
+                    gate = runtime_lock!(state, LookoutGate);
                     self.driver.lookout_calling(false);
                     // A chain of due batches must not displace a regular patrol.
                     if watch_now() >= regular {
@@ -180,6 +186,8 @@ impl Shared {
                     break;
                 }
                 let due = gate.alarm.wait_until(regular);
+                #[cfg(all(feature = "runtime-debug", not(ritsu_core_model)))]
+                locks::condvar_park(Class::LookoutGate);
                 #[cfg(not(ritsu_core_model))]
                 let next = bell
                     .wait_timeout(gate, due.saturating_duration_since(at))
@@ -188,6 +196,8 @@ impl Shared {
                 #[cfg(ritsu_core_model = "shuttle")]
                 let next = wait_timeout(state, gate, due);
                 gate = next;
+                #[cfg(all(feature = "runtime-debug", not(ritsu_core_model)))]
+                locks::condvar_acquire(Class::LookoutGate);
                 #[cfg(feature = "counters")]
                 crate::moving_core::metrics::Lookout::Wake.record();
             }
@@ -213,7 +223,11 @@ impl Shared {
                     crate::moving_core::metrics::Lookout::Rest.record();
                     cadence.sampled(false, false, hold);
                     while gate.clock.resting {
+                        #[cfg(all(feature = "runtime-debug", not(ritsu_core_model)))]
+                        locks::condvar_park(Class::LookoutGate);
                         gate = bell.wait(gate).unwrap();
+                        #[cfg(all(feature = "runtime-debug", not(ritsu_core_model)))]
+                        locks::condvar_acquire(Class::LookoutGate);
                         #[cfg(feature = "counters")]
                         crate::moving_core::metrics::Lookout::Wake.record();
                     }
@@ -247,7 +261,7 @@ impl Shared {
                         self.offer(Pile::behind(worker, 1));
                     }
                     self.driver.attend(None);
-                    gate = state.lock().unwrap();
+                    gate = runtime_lock!(state, LookoutGate);
                 }
                 Action::Collect if !first && self.driver.duty.is_used() => {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
@@ -255,7 +269,7 @@ impl Shared {
                     self.driver.lookout_calling(!wakers.is_empty());
                     drop(gate);
                     task::deliver(wakers);
-                    gate = state.lock().unwrap();
+                    gate = runtime_lock!(state, LookoutGate);
                     self.driver.lookout_calling(false);
                 }
                 _ => {}

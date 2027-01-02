@@ -161,7 +161,8 @@ for the I/O kind. It assumes monotonic readings, matching comparisons,
 checked addition for representable deadlines and saturated duration arithmetic.
 It does not establish a platform clock range. `timeout_at` must poll the
 operation first, arm and service its timer on Pending, and not convert an
-interruption into progress. `Stopwatch` must be dropped exactly once. See
+interruption into progress. The time of a message is the runtime clock's
+reading less the time of the read that left it unfinished. See
 `interruption_does_not_renew_a_stalled_write_or_flush`,
 `ping_and_message_deadlines_do_not_move_the_idle_limit`,
 `invalid_write_counts_stop_without_replaying_the_prefix` and the

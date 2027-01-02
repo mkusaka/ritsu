@@ -23,6 +23,8 @@ const BLOCKED: Duration = Duration::from_millis(20);
 const WAITS: usize = 4;
 type Location = &'static panic::Location<'static>;
 
+#[doc(hidden)]
+pub mod locks;
 mod timeline;
 use timeline::Record;
 pub use timeline::{
@@ -40,6 +42,7 @@ struct Recorder {
     free: Mutex<Free>,
     lanes: Box<[OnceLock<Lane>]>,
     overflow_workers: AtomicUsize,
+    locks: Option<Mutex<locks::Application>>,
 }
 
 struct Free {
@@ -52,6 +55,7 @@ struct Free {
 
 struct Lane {
     ring: Mutex<Ring>,
+    locks: Option<locks::Local>,
     #[cfg(target_os = "linux")]
     tid: Option<u32>,
 }
@@ -171,17 +175,20 @@ struct Live {
     wakes: u64,
     by: Option<Source>,
     hints: Hints,
+    holds: usize,
 }
 
 #[derive(Clone, Copy)]
 struct Current {
     task: u64,
     hints: Hints,
+    // An upper bound until the next pending return reconciles releases on other threads.
+    holds: usize,
 }
 
 thread_local! {
     static LANE: Cell<usize> = const { Cell::new(0) };
-    static CURRENT: Cell<Current> = const { Cell::new(Current { task: 0, hints: Hints::NONE }) };
+    static CURRENT: Cell<Current> = const { Cell::new(Current { task: 0, hints: Hints::NONE, holds: 0 }) };
     static SOURCE: Cell<Origin> = const { Cell::new((Event::Wake, 0, None)) };
     static SITE: Cell<Option<Location>> = const { Cell::new(None) };
     static REGION: Cell<Option<&'static str>> = const { Cell::new(None) };
@@ -195,10 +202,11 @@ pub fn start() {
             .ok()
             .and_then(|n| n.parse().ok())
             .unwrap_or(1),
+        std::env::var("RITSU_DEBUG_LOCKS").as_deref() == Ok("1"),
     );
 }
 
-fn start_on(now: fn() -> Instant, every: u64) {
+fn start_on(now: fn() -> Instant, every: u64, lock_recording: bool) {
     RECORDER.get_or_init(|| Recorder {
         start: now(),
         now,
@@ -213,6 +221,7 @@ fn start_on(now: fn() -> Instant, every: u64) {
         }),
         lanes: (0..LANES).map(|_| OnceLock::new()).collect(),
         overflow_workers: AtomicUsize::new(0),
+        locks: lock_recording.then(Mutex::default),
     });
 }
 
@@ -236,6 +245,10 @@ impl Lane {
     fn new() -> Self {
         Self {
             ring: Mutex::default(),
+            locks: RECORDER
+                .get()
+                .is_some_and(|rec| rec.locks.is_some())
+                .then(locks::Local::default),
             #[cfg(target_os = "linux")]
             tid: std::fs::read_link("/proc/thread-self")
                 .ok()
@@ -468,6 +481,7 @@ impl Task {
             wakes: 0,
             by: None,
             hints: Hints::NONE,
+            holds: 0,
         });
         rec.event((rec.now)(), lane, id, 0, Record::Spawn(at));
         Self(Some(Key { slot, id, rec }))
@@ -523,9 +537,11 @@ impl Task {
             };
         };
         let lane = lane();
+        let mut holds = 0;
         {
             let mut slot = key.rec.tasks[key.slot].lock().unwrap();
             if let Some(task) = key.live(&mut slot) {
+                holds = task.holds;
                 let now = (key.rec.now)();
                 task.last = Some(now);
                 task.state = State::Polling;
@@ -539,6 +555,7 @@ impl Task {
         let previous = CURRENT.replace(Current {
             task: key.id,
             hints: Hints::NONE,
+            holds,
         });
         let source = SOURCE.replace((Event::Wake, 0, None));
         let site = SITE.replace(None);
@@ -640,7 +657,12 @@ impl Turn {
         else {
             return pause();
         };
-        let hints = CURRENT.replace(previous).hints;
+        let Current { hints, holds, .. } = CURRENT.replace(previous);
+        let holds = if holds != 0 && outcome == "pending" {
+            locks::suspended(key.rec, key.id, &hints)
+        } else {
+            0
+        };
         SOURCE.set(source);
         SITE.set(site);
         REGION.set(region);
@@ -672,6 +694,7 @@ impl Turn {
                 State::Waiting
             };
             task.hints = hints;
+            task.holds = holds;
         }
         queue
     }
@@ -1093,7 +1116,7 @@ mod tests {
                 .unwrap()
         }
         let advance = |us| *CLOCK.get().unwrap().lock().unwrap() += Duration::from_micros(us);
-        start_on(clock, 1);
+        start_on(clock, 1, true);
         let tasks: Vec<_> = (0..TASKS).map(|_| Task::spawn()).collect();
         assert_eq!(dump().live.len(), TASKS);
         assert_eq!(Task::spawn().id(), 0);
@@ -1181,5 +1204,47 @@ mod tests {
         assert_eq!(row.segments[2].site.unwrap().line, site.line());
         assert!(row.segments.last().unwrap().moved_from.is_some());
         assert!(row.segments.last().unwrap().wake.is_some());
+        check_hold_hint(rec);
+    }
+
+    fn check_hold_hint(rec: &Recorder) {
+        let resource = locks::Resource::new(locks::Kind::Mutex);
+        let task = Task::spawn();
+        let turn = task.poll();
+        let mut hold = resource.acquired();
+        assert_eq!(CURRENT.get().holds, 1);
+        turn.pending(|| true);
+        thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    worker();
+                    let turn = task.poll();
+                    assert_eq!(CURRENT.get().holds, 1);
+                    turn.pending(|| true);
+                })
+                .join()
+                .unwrap();
+        });
+        let turn = task.poll();
+        thread::spawn(move || hold.release()).join().unwrap();
+        assert_eq!(CURRENT.get().holds, 1); // Foreign release leaves a conservative hint.
+        turn.pending(|| true);
+        let turn = task.poll();
+        assert_eq!(CURRENT.get().holds, 0);
+        resource.acquired().release();
+        assert_eq!(CURRENT.get().holds, 0);
+        turn.pending(|| true);
+
+        let (done, completed) = std::sync::mpsc::channel();
+        let tracker = rec.locks.as_ref().unwrap().lock().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                task.poll().pending(|| true);
+                done.send(()).unwrap();
+            });
+            let result = completed.recv_timeout(Duration::from_secs(3));
+            drop(tracker);
+            result.expect("an empty pending poll must not touch the shared application tracker");
+        });
     }
 }

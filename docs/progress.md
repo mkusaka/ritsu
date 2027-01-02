@@ -7760,7 +7760,7 @@ per-spawn allowance or silently discard it.
 
 ## 2027-01-03 — Hand off service before a second callback can block
 
-[Decision 0694 and reproduction](audit-candidate-3.md#repair-and-checks): six native
+[Decision 0725 and reproduction](audit-candidate-3.md#repair-and-checks): six native
 failures on the old runtime, six passes on both repaired cores combined. Public library
 and alarm tests passed (200 + 4), candidate library and lookout tests passed (122 + 17).
 Shuttle caught the planted rule; Loom checks the gated race. `scripts/duty-proof.py`
@@ -7790,3 +7790,266 @@ controls at delivery, poll, retirement, and lookout callback entry. The
 native retired-scope and shutdown tests cover blocking destructors and
 shutdown after callbacks return, not every overlap with a nonblocking
 look or all exit schedules. No runtime rule changed.
+
+## 2027-01-03 — Advisory function budgets from operation windows
+
+The [function-budget table](zero-cost-checks.md#function-budgets-in-the-same-window)
+records five promises at warn. Ten launches on each architecture from the
+[fixed-clock qualification](https://github.com/mkusaka/ritsu/actions/runs/53290798414)
+replayed the five seed observations without a miss (50 verdicts per
+architecture). Those are historical self counts or zero whole-window bounds,
+not fresh call-arc qualification. The operation limits did not change.
+
+The local Python tests cover masked costs and uncertainty in measure/check,
+crossing and disappearing generic matches, compressed Callgrind arcs and
+incomplete syscall stacks. `python3 scripts/test-ir-debug.py` independently
+finds the inlined allocator under the surviving owner. These are executable
+controls and compiler-artifact tests, not a runtime proof. The first
+[hosted probe](https://github.com/mkusaka/ritsu/actions/runs/53307015276)
+showed that the installed ARM64 strace lacks stack support. The collector now
+keeps the original syscall trace there and uses whole-window bounds rather
+than guessing a caller. Both release control binaries also completed on the
+local ARM64 Mac with exactly 16 allocations and 128 requested bytes, but
+that run cannot attribute Linux counts. Fresh Linux control and preparation
+cost evidence comes from the two-runner `function_budgets` dispatch; the
+historical replay does not establish it. Next: check that evidence and look
+for a real escaped regression before proposing deny.
+
+The [first native qualification](https://github.com/mkusaka/ritsu/actions/runs/53309511333)
+failed the masked allocation control on both Linux architectures. Its window
+had 16 native allocations but the analyzer could not reconcile Callgrind
+`calls=` with the meter: the arc counter can include calls made with
+collection off. ARM64 also returned `inconclusive` on three advisory rows
+in all ten repeats when they used the inclusive graph. The old prep maxima
+were 1.868 s on x86-64 and 0.133 s on ARM64. These are timing observations,
+not a passing qualification.
+
+The repair uses collected instructions at identified Rust allocator call
+sites and reconciles them with the existing meter. It removes inclusive
+splitting, per-function bytes and syscall stacks. All 50 narrow-policy
+verdicts on each archived host now pass using only the recorded self costs
+and whole-window zero bounds. The fresh dispatch adds a pre-window call at
+the planted allocator site and requires all ten rounds to pass on both
+architectures with at most 20 s of preparation plus evaluation per round.
+The five limits stay advisory and unchanged in value.
+
+## 2027-01-03 — Rank locks by time spent waiting
+
+`cargo +stable test --locked -p ritsu-core-proto --features runtime-debug --test debug_locks --test runtime_debug` exercised real locks on the moving core. The planted waiter exceeded 60 ms, the 1,200-take lock stayed below it, and the report showed the holder and await lines and one reversed order. The clean run had no application contention, hold across await or inversion. The tests assume successful polls and releases reach the observation hooks; the data is not a wait-for graph or a lock protocol proof.
+
+`bash scripts/same-code.sh 4a93cf34 proto` matched 268,721 normalized feature-off instructions and 6,685 symbols. The default fixture matched 157,413 instruction lines and 2,686 symbols. Feature-on Clippy, the atomic inventory, FIFO and observer source mutations, and the native channel, duty and gap-close proof controls passed. The lock instrumentation has no authority over admission; transfer and release still use the same cuts.
+
+The single status read of the prior paced screen found it queued. On macOS the local recorder-only/lock-on ratios were 1.087×/1.027× for echo and 1.006×/1.117× for HTTP, both inconclusive because the client missed slots; HTTP also missed the duplicate limit. Next: read the paired Linux arm with and without locks on three valid hosts per architecture and workload. Keep the separate lock switch in the meantime.
+
+## 2027-01-03 — Night: bounded replies, advisory budgets and lock reports
+
+The bounded-replies x86-64 gate attributed broadcast's +15 instructions to
+executor `with_budget` and test-clock TLS code. Notify's +355 net instructions
+came from different B-tree helper, polling, and executor code generation; the
+bounded-replies branch did not change those runtime bodies. The H1 +384 B in
+each first-request cell was the evening's 256 B monitor charge and 128 B of
+configuration padding per 16 connections, already accounted for and removed,
+respectively, on main. The WebSocket +3,227 instructions and +260 RMWs were
+mostly the test-clock `now` calls; the map also showed the old extra bounded
+load that evening removed. Ready input no longer starts a timer for a complete
+message and ready output arms no stall timer. An unfinished message keeps its
+first timestamp across waits and continuations. The ready-path change does not
+move the cap or remove the bounded flush or its checkpoints. Confirm costs at
+the integrated Linux revision before recording any operation-wide increases.
+
+The [function-budget qualification](https://github.com/mkusaka/ritsu/actions/runs/53315553946)
+bounded extra work at 0.056 s on x86-64 and 0.123 s on ARM64, below 20 s.
+The five budgets are advisory and cover only the named collected work. The
+[runtime-debug Checks receipt](https://github.com/mkusaka/ritsu/actions/runs/53316255086)
+showed one Ohm failure in the guard layout test. Its bound now includes the
+16-byte hold token only with `runtime-debug`; the ordinary bound and address
+stability checks remain. The separate lock switch stays opt-in until its cost
+qualifies.
+
+[Partial hosted counts](https://github.com/mkusaka/ritsu/actions/runs/53320437683)
+of `ea309857`: one x86-64 and three ARM64 receipts matched the H1 byte gates.
+On x86-64, broadcast counted 9,501 instructions, notify 13,774, and the
+WebSocket window 34,885 instructions and 44 RMWs, all below their ceilings.
+The new H2 stream miss (72,446 vs 71,984 instructions) was +480 in generic
+result drop glue, offset by −18 elsewhere. The fixture now binds and drops
+the already validated head explicitly inside the same window instead of
+dropping the generic action-and-fields tuple. Its stream/response checks,
+workload, and ceiling stay in place. Next: validate that shape in full Checks
+on the final head; do not record new operation limits from partial receipts.
+
+## 2027-01-03 — Preserve pending-write order and requalify night counts
+
+[Checks 53322120906](https://github.com/mkusaka/ritsu/actions/runs/53322120906)
+found an x86-64 H2 miss of 142 instructions per 16 streams, a Stable failure
+for verifier-only executable lock switches, and an Ohm write-order failure.
+An untimed write probe discarded its pending future, so the timed fallback
+polled a replacement in the same turn and could complete before the timer
+ever owned its observer. The first pending poll now arms the timer for that
+same operation; the successful step still commits before retiring the outer
+timer. Lock recording is selected by ordinary features, not by the verifier.
+The observer test and its wire assertion were not changed.
+
+[Hosted counts 53323965502](https://github.com/mkusaka/ritsu/actions/runs/53323965502)
+at `af93be46` used four boots and 32 held-out launches per architecture. The
+planted controls triggered and the new counts repeated. The recorder job
+stopped because limit increases need an explicit reason. WebSocket stayed
+within budget at 38,830 instructions and 44 RMWs per 16 messages on x86-64.
+Keep the fixture, runtime behavior, and zero tolerances. Adopt only these
+three x86-64 instruction values per 16 operations:
+
+| Window | Old → new | Executed source and reason |
+| --- | ---: | --- |
+| `broadcast` | 9,622 → 9,654 | All +32 are in [`with_budget`](../crates/ritsu/src/coop.rs#L68) around the executor poll; the fan-out path did not grow. Keep the cooperative budget and wake order. |
+| `notify` | 14,643 → 14,903 | The same [`Notified::poll`](../crates/ritsu/src/primitives/signals.rs#L99) consumes the same grant; the map shifts instructions from subscribe/extract/credit bodies into B-tree `insert_entry`, `remove_kv`, iterator `next` and the poll wrappers. Keep the existing wait and grant order rather than changing it for compiler outlining. |
+| `h2-stream` | 71,984 → 72,128 | All +144 are in [`H2::stream`](../perf/connmem/src/cost_gate.rs#L166), nine per request; `Streams::receive`, codec calls and allocation counts match. Keep decoding, dropping the decoded head, and checking and committing the full response in the same window. |
+
+The function map localizes executed work to these source bodies; it does not
+prove why LLVM chose its particular instruction sequence. No fixture or
+production HTTP/2 source was changed in this repair. The other recorded and
+advisory rows are untouched.
+
+## 2027-01-04 — Keep an exact instruction reference without failing on small drift
+
+Decision 0641 keeps the reference fixed, warns on any growth, and denies
+above 2%. Replayed six archived instruction observations through the check:
+five code-generation cases now warn, including notify at +1.78%; the real
+WebSocket clock regression still denies at +6.57%. Restored the four older
+x86-64 reference values and their function maps; the H2 drop-glue spike was
+not recorded. [All four planted faults](zero-cost-checks.md#instruction-warnings-and-the-2-denial-threshold)
+still deny on their non-instruction counters. The same archived night
+qualification still checks 32 silent held-outs per architecture under the
+unchanged calibration rule. Synthetic +1% instruction-only controls warn;
+they are not native counts. Next: watch for recurring warnings without moving
+the reference and require a qualified reason before any future increase.
+
+Merged the task-recorder price table and the empty lock-lookup repair; the
+[rerun](https://github.com/mkusaka/ritsu/actions/runs/53324240996) was in
+progress at its single status read. Imported the
+[rejected burst package report](tokio-burst-gap.md#serialized-retry-pilot),
+not its queue, idle, or waker code.
+
+## 2027-01-04 — Repair the night failures on morning
+
+Night [53322120906](https://github.com/mkusaka/ritsu/actions/runs/53322120906)
+also failed `suites / counts`: job `165133374560` measured 1.958 allocations
+and 19,592.668 requested bytes per 10 KiB echo. This was omitted from the
+initial report. Both that run and
+[53326668768](https://github.com/mkusaka/ritsu/actions/runs/53326668768) hit
+the same buffer bug: cancelling the first read left a zero-length vector,
+and the timed retry treated it as a short completed read and discarded its
+capacity. The latter run also exceeded the idle WebSocket limit at 2619.840 B
+per connection after the write-order repair increased the echo task frame.
+
+Keep capacity after an empty cancelled read, not after a short completed
+read. A new test polls two cancelled reads over one large buffer. Borrow the
+pinned step from the deferred timer state, share the output wait, and keep
+single output polls from storing a pump across suspension. The native macOS
+release smoke changed the 10 KiB echo from 1.978 allocations / 19,782.820 B to
+1 / 10,000 B, and idle live bytes from 3076.160 to 2933.440 per connection.
+The repaired task is 1984 B in the macOS compiler layout. These readings
+reproduce the extra allocation and show the frame reduction, not a Linux
+limit verdict. Use the baseline workflow's `counts_only` input to run the
+unchanged `scripts/check.sh counts` on x86-64 Linux before full Checks.
+
+The other failure on `53326668768` was the macOS defect-lint wall deadline,
+not a finding. Skip valid punctuation and branches with no candidate while
+retaining syntax checks on erroneous subtrees, including missing punctuation.
+The exact CI command with the unchanged five-second cap passed three times
+on macOS (scan wall time 1.80–2.32 s). Next: check Linux counts and dispatch
+only the morning train.
+
+## 2027-01-03 — Price the recorder on paced Linux bursts
+
+The [paired CPU verdict](runtime-debug.md#paced-linux-verdict-at-105) retains all 24 valid task-only cells from `53306137001` and all 46 valid lock-era cells from `53316250077`. Full recording missed all four workload/architecture groups in both screens. One-in-ten passed the first screen; in the repeat, ARM64 HTTP recorded a valid 1.0525× miss and one sampled ARM64 echo host had 9.48% duplicate drift. Full recording plus locks cost 1.1651–1.1777× on ARM64 HTTP. Use the sampled recorder with locks off for targeted diagnosis and keep recording off when the 1.05× ceiling is required.
+
+Release IR located the separate event clocks and serialized ring writes. A local macOS `prof-assert` HTTP capture showed mutex-wait samples under the shared application suspension check, but is neither a paired attribution nor a Linux CPU percentage. The one repair skips that lookup when a task's upper bound on observed holds is zero. The stopped-clock test carries a hold across workers, clears a stale hint after a foreign release and proves an empty poll completes while the tracker is locked. The planted and clean runtime controls and Clippy passed. `bash scripts/same-code.sh 6a8bfff7 proto` matched 268,731 normalized instruction lines and 6,685 symbols. These tests cover the observer path and feature-off build, not Linux timing. Next: read the single paired rerun without changing its workload or acceptance rule.
+
+## 2027-01-04 — A delayed demo log write is not a dropped line
+
+[The failed demo-4 job](https://github.com/mkusaka/ritsu/actions/runs/53330561596/job/165160219757)
+finished the 300-second phase and failed the idle check at 304.85 s:
+`demo_log_dropped_total` was one, not a request failure or a 5xx count.
+The [kept server log](https://github.com/mkusaka/ritsu/actions/runs/53330561596/artifacts/18479840307)
+has 2,132,944 intact lines. All 1,421,835 request IDs are present,
+and all 709,997 successful PUTs reconcile one-for-one with their hook
+records. There is no missing request to identify. Four successful PUTs
+(run `6b39314c`, requests `907076` and `907078`–`907080`) took about 5.42 s.
+This shows slow progress, not which logger wait expired. The aggregate counter does not identify an
+individual write or distinguish a queue rejection from a writer failure.
+The same mixed-load test ran and passed at main `60c7d039` in `53315372479`,
+and in `53326668768` (`d2bf440e`) and `53322120906`.
+
+The logger has had a five-second batch timeout since `ad1076bf`, with no
+change to the logger or stdio write path in this train. Its timeout drops
+the async waiter, not an already submitted blocking write, but counts it
+as lost even if stderr already has the bytes. The stopped-clock model
+commits a line, withholds acknowledgment past five seconds, and gets the
+same one-versus-zero assertion with the old code (exit 101). That is an
+older application defect consistent with the complete request and hook log;
+the artifact cannot independently prove which branch incremented the
+counter, and does not implicate the HTTP or WebSocket timeout changes.
+
+Wait for the actual write result while serving. Queue capacity and
+rejection accounting are unchanged. `server::run` still closes the log
+queue and bounds runtime drain by the original service deadline plus
+`STRAGGLERS`; a pending writer is cancelled at shutdown, and the runtime
+never joins shared blocking stdio jobs. The stopped-clock test and all 15
+service tests pass. Keep the mixed-load assertions and repeat the 300-second
+screen in the dedicated demo workflow, not as an explanation of the failure.
+The [300-second confirmation](https://github.com/mkusaka/ritsu/actions/runs/53334700472)
+passed before the merge.
+
+## 2027-01-04 — Accept the line-attributed code generation counts
+
+[Run 53334367010](https://github.com/mkusaka/ritsu/actions/runs/53334367010)
+counts 16 operations with the same x86-64 host and official Rust 1.101.0.
+The two nonbuilding intermediates carry only the recorded WebSocket
+borrow-scope repair; their artifact directories include the overlay patch.
+The last stage replays the fault on the diagnostic head.
+
+| Revision | Echo instructions | Notify instructions |
+| --- | ---: | ---: |
+| Main `60c7d039` | 3,966 | 14,643 |
+| Bounded replies `de3516b3` plus borrow-scope overlay | 3,941 | 15,007 |
+| Function budgets `0ee96761` plus borrow-scope overlay | 3,941 | 15,007 |
+| Runtime-debug `478ec010`, feature off | 3,941 | 15,007 |
+| Night `d2bf440e` | 3,949 | 14,903 |
+| Recorder update `2dea81b4`, feature off | 3,949 | 14,903 |
+| Morning repair `c8ae8745` and diagnostic head `d0ff1837` | 4,096 | 15,001 |
+
+The archived function maps and IR attribute echo's growth against main to
++147 in [cooperative polling](../crates/ritsu/src/coop.rs#L68-L78) and +27 in
+[the window wrapper](../perf/connmem/src/cost_gate.rs#L190-L193), offset by
+−44 in the clock and owner wrappers. Notify's growth is in the lowering of
+[`Notified::poll`](../crates/ritsu/src/primitives/signals.rs#L99-L102),
+[grant subscription](../crates/ritsu/src/primitives/grant_steps.rs#L21),
+[credit polling](../crates/ritsu/src/primitives/credit_steps.rs#L57),
+[wait extraction](../crates/ritsu/src/primitives/wait_steps.rs#L155), and their
+B-tree and executor bodies. Both runtime-debug merges left the counted
+feature-off windows unchanged. RMWs, allocations, bytes, and syscalls agree
+across the lineage; the changed instructions are code generation, not extra
+semantic work. H2's +142 (+0.2%) is still a warning.
+
+Used `record --update --reason` on the four-host-per-architecture receipts
+from [run 53333156979](https://github.com/mkusaka/ritsu/actions/runs/53333156979).
+All four controls and 32 held-outs per architecture checked. Retained only
+`echo-script` and `notify` instruction rows and the matching x86-64 function
+maps. No tolerance, fixture, other ledger row or denial rule changed. Next:
+replay the Linux counts on this train and dispatch one full Checks.
+
+## 2027-01-04 — Merge the morning train into the public rehearsal
+
+Import `44b3fd8e`, retaining the candidate attendance protocol and the
+morning bounded replies, debug locks and cost ledger. The public remote
+allocation probe now waits for the lookout's startup receipt before its
+process-wide measurement. Its exact 256 submissions and zero-cost abort
+handle split assertions are unchanged. The liveness failure was a stale
+`Driver::deliver` projection after adding the attendance check, not the
+reported rejection of a planted actor mutation. The relink and the
+changed-batch negative control passed in the local liveness suite.
+
+The [rejudged hosted receipts](candidate-3-public-costs.md#rejudge-the-hosted-receipts-under-the-morning-rule)
+show 19 exact RMW denies and five instruction denies on x86-64. The old
+job recovered after the apt 404 and did run the gate. Update apt before
+installing the instrumentation, preserve all adopted limits, and remeasure
+the merged revision instead of transferring the old receipts.

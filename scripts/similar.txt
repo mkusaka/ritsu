@@ -222,6 +222,11 @@ ritsu/io/driver.rs:connect ~ ritsu/io/kqueue.rs:connect
 ritsu/io/driver.rs:connect ~ ritsu/io/linux.rs:connect
 
 
+# The mutex owns a box with a reservation; the reader/writer lock owns an Arc and shares.
+# The guard transfers take those distinct payloads before disarming the borrowed shell.
+ritsu/sync/locks.rs:into_value ~ ritsu/sync/locks.rs:into_value
+ritsu/sync/locks.rs:new ~ ritsu/sync/locks.rs:new
+
 # Separate assembly loops preserve and restore the stack pointer on ARM64 and x86-64.
 scopebudget/stack.rs:scan ~ scopebudget/stack.rs:scan
 

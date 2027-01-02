@@ -359,6 +359,8 @@ impl Frames {
             final(chunk).bytes@ == old(self).batch(old(keys)@), final(chunk).sent == 0,
             final(chunk).messages == accepted, final(chunk).closes == old(self).close.is_some(),
             !final(chunk).unflushed, r == final(chunk).bytes.len(),
+            // A server has no masking keys, before or after.
+            old(keys)@.len() == 0 ==> final(keys)@.len() == 0,
     ))]
     pub(crate) fn load<T>(
         &mut self,

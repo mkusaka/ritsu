@@ -153,16 +153,31 @@ pub(crate) fn lock_counted<T>(
     _taken: Count,
     _contended: Count,
 ) -> MutexGuard<'_, T> {
-    #[cfg(feature = "counters")]
+    #[cfg(all(feature = "runtime-debug", not(ritsu_core_model)))]
     {
+        use crate::debug::locks::{lock, Class};
+        let class = match _taken {
+            Count::SourceLocks => Class::Registration,
+            _ => Class::RunQueue,
+        };
         count(_taken, 1);
-        if let Ok(guard) = mutex.try_lock() {
-            return guard;
-        }
-        count(_contended, 1);
+        lock(mutex, class, cfg!(feature = "counters"), || {
+            count(_contended, 1)
+        })
     }
-    // No code of a user runs under these locks, so they are never poisoned.
-    mutex.lock().unwrap()
+    #[cfg(not(all(feature = "runtime-debug", not(ritsu_core_model))))]
+    {
+        #[cfg(feature = "counters")]
+        {
+            count(_taken, 1);
+            if let Ok(guard) = mutex.try_lock() {
+                return guard;
+            }
+            count(_contended, 1);
+        }
+        // No code of a user runs under these locks, so they are never poisoned.
+        mutex.lock().unwrap()
+    }
 }
 
 /// The place of a task that no list has. It was refused before.

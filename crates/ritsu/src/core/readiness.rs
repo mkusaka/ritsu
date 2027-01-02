@@ -302,6 +302,14 @@ impl<W> Readiness<W> {
     #[cfg_attr(verus_only, verus_spec(out => requires self.is_sound(), ensures out.is_whole(self.k(Side::Read), self.k(Side::Write)), out.is_settled(), out.may_step()))]
     fn lock(&self) -> MutexGuard<'_, Table<W>> {
         // Keep user callbacks outside the lock. Poison is fatal, not a valid table.
+        #[cfg(all(feature = "runtime-debug", not(ritsu_model)))]
+        return crate::debug::locks::lock(
+            &self.table,
+            crate::debug::locks::Class::Registration,
+            false,
+            || {},
+        );
+        #[cfg(not(all(feature = "runtime-debug", not(ritsu_model))))]
         self.table.lock().unwrap()
     }
 

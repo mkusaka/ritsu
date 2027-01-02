@@ -1,6 +1,17 @@
 //! Shared with the model and test crate, which also exercises the experimental APIs.
 #[cfg(test)]
 use crate::LocalExecutor;
+macro_rules! runtime_lock {
+    ($mutex:expr, $class:ident) => {{
+        #[cfg(all(feature = "runtime-debug", not(ritsu_core_model)))]
+        let guard =
+            crate::debug::locks::lock($mutex, crate::debug::locks::Class::$class, false, || {});
+        #[cfg(not(all(feature = "runtime-debug", not(ritsu_core_model))))]
+        let guard = $mutex.lock().unwrap();
+        guard
+    }};
+}
+
 mod base {
     #[cfg(test)]
     pub use crate::internal::children::{Completion, Key, Member, ReadySet};

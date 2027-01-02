@@ -70,6 +70,29 @@ metadata where it exists. Count large copies, and `Arc` clone-then-drop pairs,
 per operation on named hot paths. Count does not mean bandwidth or refcount
 contention. Count branches that repeat the work, not merely their call sites.
 
+## Loops that a peer keeps busy
+
+A loop that waits for "nothing pending" never returns when input of the peer
+can make new pending work, as pongs did for a WebSocket flush. No lint finds
+this: the shape does not show whether input refills the condition, and the
+refill can come from another task. What finds a recurrence:
+
+- For the WebSocket flush and pump, a `decreases` measure over the production
+  steps in the [session links](websocket-proof.md#flush-loops-end). A load
+  without a bound fails it, and the pinned loop text fails with it.
+- The `pings_` tests in
+  [liveness.rs](../crates/ritsu-ws/tests/liveness.rs), with a peer that answers
+  faster than the loop writes.
+- For a new loop in protocol code, a row in the
+  [sweep of such loops](security-protocols.md#loops-that-peer-input-keeps-busy)
+  with its bound, then a measure, or a test whose peer never stops.
+- A time limit is the same trap when peer input restarts it. For the HTTP
+  client's write limit the guard is `a_trickled_head_does_not_extend_a_stalled_upload`
+  in [duplex.rs](../crates/ritsu-http/tests/duplex.rs). A WebSocket message's
+  limit counted waiting time only; the guard is
+  `input_that_is_always_ready_does_not_extend_the_time_of_a_message` in
+  [liveness.rs](../crates/ritsu-ws/tests/liveness.rs).
+
 ## State
 
 `In use` means a check is on main; `in trial` means evidence is being gathered,
@@ -84,6 +107,7 @@ rescreen it as a source pattern.
 | Unsafe and atomic source inventories | In use | [Trusted code](tcb.md), [checkers](checkers.md) |
 | Allocation, instruction and syscall limits | In use | [Zero-cost checks](zero-cost-checks.md) |
 | Controlled histories and proof controls | In use | [Checking](checking.md), [checkers](checkers.md) |
+| Termination of the WebSocket flush and pump loops | In use | [WebSocket proof](websocket-proof.md#flush-loops-end) |
 | Near-verbatim function duplication | In use | Decision 0071 in [decisions](decisions.md) |
 | Guarded waker and interrupted success | In trial | `exp/defect-lints-2` |
 | Broad callback MIR gate and lexical restarted-deadline gate | Refused | `exp/defect-lints-2` |

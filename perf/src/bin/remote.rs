@@ -16,6 +16,8 @@ fn main() {
     run("shared", Runtime::new(1, N + 1).unwrap());
 }
 fn run(name: &str, rt: Runtime) {
+    // The process counters include the lookout's one-time thread setup.
+    rt.wait_for_lookout_start();
     let local = LocalExecutor::new();
     for round in 0..=10 {
         let mut jobs = Vec::with_capacity(N);

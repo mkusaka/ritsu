@@ -241,11 +241,12 @@ def check_shares(locks):
         }
     """)
     exact(body(locks, "impl<T> Drop for Share<'_, T>"), "fn drop(",
-          "self.lock.leave(self.write,&mut self.value);")
+          '#[cfg(feature = "runtime-debug")] self.debug.release(); self.lock.leave(self.write,&mut self.value);')
     exact(body(locks, "impl<'a,T> Future for Access<'a,T>"), "fn poll(", """
         let this=self.get_mut();
         let(lock,write)=(this.lock,this.write);
-        let share=|value|Share{lock,write,value};
+        #[cfg(feature = "runtime-debug")] let attempt=&mut this.attempt;
+        let share=|value|Share{lock,write,value,#[cfg(feature = "runtime-debug")] debug:Hold::default(),};
         if this.ticket.is_none() {
             let mut data=lock.0.lock().unwrap();
             if data.is_open(write) {
@@ -256,7 +257,9 @@ def check_shares(locks):
                 let value=data.try_enter(write);
                 drop(data);
                 crate::coop::spend();
-                return Poll::Ready(share(value));
+                let share=share(value);
+                #[cfg(feature = "runtime-debug")] let share=share.observed(attempt.acquired(&lock.1));
+                return Poll::Ready(share);
             }
         }
         let next=cx.waker().clone();
@@ -273,6 +276,8 @@ def check_shares(locks):
         let entered=entered.map(share);
         if ready {crate::coop::spend();}
         crate::primitives::retire_observer(old);
+        #[cfg(feature = "runtime-debug")] let entered=entered.map(|share|share.observed(attempt.acquired(&lock.1)));
+        #[cfg(feature = "runtime-debug")] if this.ticket.is_some(){attempt.pending(&lock.1);}
         entered.map_or(Poll::Pending,Poll::Ready)
     """)
     exact(body(locks, "impl Drop for RetireAfterAdmission"), "fn drop(",

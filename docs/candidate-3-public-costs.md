@@ -234,6 +234,45 @@ reported 46–49 calls and 8,119–8,295 bytes over eight release runs. Every
 spawn remained at exactly one call and 80 bytes. No startup allocation
 was filtered out and no spawn limit changed.
 
+## Rejudge the hosted receipts under the morning rule
+
+The x86-64 apt retry **succeeded** on both previous candidate jobs; the
+`libc6-dbg` 404 was on the first install, not the final failure. The
+[public x86-64](https://github.com/mkusaka/ritsu/actions/runs/53343842845/job/165202390085)
+and [ARM64](https://github.com/mkusaka/ritsu/actions/runs/53343842845/job/165202390105)
+artifacts both identify `9931cb40`, stable 1.101.0, and 16 operations per
+window. Apply `44b3fd8e`'s ledger and instruction rule to those samples:
+warn on instruction increases through `floor(1.02 × baseline)`, then
+deny; exact counters keep their existing levels. This is a rejudge, not
+measurement of the morning merge. ARM64 has no denies; its atomics are
+report-only, not proof that x86 RMWs pass.
+
+**Exact counters (reference → observed):**
+
+| Metric | Rows still denied | Attribution |
+| --- | --- | --- |
+| x86-64 RMWs | `broadcast` 168→170; `channel` 72→74; `echo-script` 8→10; `h1-first-1` and `h1-first-10` 1,048→1,050; `h1-first-body` 1,240→1,242; `h2-stream` 6→8; `join` 8→10; `lock` 72→74; `notify` 264→266; `select` 8→10; `semaphore` 104→106; `spawn` 360→362; `timeout` 72→74; `timer-arm` 118→120; `timer-fire` 158→160; `tls-record` 1,286→1,288; `wake` 104→106; `ws-message` 104→106. | The local-owner `Arc<Seat>` increment at `crates/ritsu/src/core/executor.rs:121` enters the TLS slot; restoring it at line 31 releases that reference. Each full window enters and leaves once. Do not charge that pair to the protocol operation or raise its limits. |
+| Bytes | None on either architecture. | The older H1 +256 per window no longer denies. For `h1-first-1`, 298,832 allowed vs 298,704 measured on both architectures; the virtual/real registration share storage at `crates/ritsu/src/io/clock.rs:68–78`. |
+| Allocations and reallocations | None in the deterministic deny rows. | Separate [Linux gross Counts](https://github.com/mkusaka/ritsu/actions/runs/53343842845/job/165202742821) also passed at `9931cb40`: 5.00 per H1 request and 9.34 per connection open (limits 5.1 and 10.5). Reusing the inline write slot for the seat avoids the boxed rows on the initial read (`crates/ritsu/src/core/waiters.rs`, `Table::holding`); the separate append/request gates are unchanged. |
+| Syscalls | None in the deterministic deny rows. | `file-read` went from 144 to 114 x86 calls and 344 to 312 RMWs across the local alarm-lock repair. The new gross Linux Counts reported 8.28/11.3 per accepted connection, 4.43/6.8 per HTTP request and 2.12/2.7 per sleep. |
+
+**Instructions still denied on x86-64 (reference → observed; ceiling):**
+
+| Window | Count per 16 | Line-level attribution in the archived map |
+| --- | ---: | --- |
+| `spawn` | 19,600 → 20,191; 19,992 | `crates/ritsu/src/executor.rs:573` is the specialized local drive loop (+2,403 gross); `:461` submits the local job inside the fixture. The loop and fixture wrapper are the growing sites, not an extra heap call. |
+| `timeout` | 5,170 → 5,382; 5,273 | `crates/ritsu/src/time/limit.rs:104` materializes the timer for a pending operation; `crates/ritsu/src/io/clock.rs:106` retires it (+352 gross). The specialized fixture wrapper also grew. |
+| `timer-arm` | 9,902 → 10,326; 10,100 | `crates/ritsu/src/io/clock.rs:136`, the timer poll and registration branch (+496 gross). |
+| `timer-fire` | 9,708 → 9,996; 9,902 | `crates/ritsu/src/io/clock.rs:106`, where the timer removes its registration (+672 gross). |
+| `wake` | 4,434 → 4,614; 4,522 | The local drive loop at `crates/ritsu/src/executor.rs:573` (+995 gross) and the wake fixture wrapper grew. |
+
+Gross symbol growth is not an additive net cost or evidence that changing
+one line will recover the entire overage. TLS instructions are warnings:
+base 139,857 and public 140,257, against 139,633 and a 142,425 ceiling.
+The base's only old x86 denial becomes a warning. The public denial count
+is 24 under the morning rule, not a qualification. The new full Checks
+must measure the merged sources before restating any of these deltas.
+
 ## Where the counts grew
 
 Function deltas below join the archived map against

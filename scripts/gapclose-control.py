@@ -86,7 +86,13 @@ def adapters(core, tls):
           "fn clear_future(&mut self) { self.with(|stage| *stage = Stage::Empty); }",
           "let destroyed = catch_unwind(AssertUnwindSafe(|| running.clear_future()));",
           "let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));",
-          "let result = self.0.lock().unwrap().take(); Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))")
+          '''#[cfg(feature = "runtime-debug")] let result = runtime_lock!(&self.0, TaskCell).take();
+             #[cfg(not(feature = "runtime-debug"))] let result = self.0.lock().unwrap().take();
+             Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))''')
+    check(core + "src/lib.rs", 'let guard = crate::debug::locks::lock($mutex, crate::debug::locks::Class::$class, false, || {});',
+          'let guard = $mutex.lock().unwrap(); guard')
+    check("ritsu/src/core/mod.rs", 'let guard = crate::debug::locks::lock($mutex, crate::debug::locks::Class::$class, false, || {});',
+          'let guard = $mutex.lock().unwrap(); guard')
     check(core + "src/term.rs",
           "let mut state = self.state.lock().unwrap(); self.over.store(true, SeqCst); state.detach()",
           "let state = self.state.lock().unwrap(); let behind = last.map_or(Unbounded, Excluded); let members = state.members.range((behind, Unbounded)).take(most);")
