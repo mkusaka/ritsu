@@ -450,6 +450,9 @@ x64 host 3 lost one timing round each for present and Tokio in both bursts
 (client p99 112–146 µs); those control comparisons remain open. No pooling
 across attempts, relaxed limit or claim of a stable tail improvement.
 
+The [separate help-cost sweep](help-cost.md) varies only the regular
+observation periods of the base. Its results do not qualify stage 1.
+
 ### Rule of the free runners
 
 Set on 2027-01-01 before any run of the second candidate, for condition 2, depth, tail, burst after

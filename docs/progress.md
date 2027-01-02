@@ -5845,3 +5845,16 @@ reject, not to certify a replacement. `bash scripts/check.sh affected`
 passed 52/52 on the measured commit. Neither it nor the bounded schedules
 prove that a published lookout wait refines event attendance. Can the next
 trial keep a direct timeout without a second fast clock during ordinary I/O?
+
+## 2027-01-02 — Price the blocked-poll help promise
+
+Imported the rejected sticky-home and one-clock records, not their product
+code. The [help-cost sweep](help-cost.md#results) ran five free Linux hosts
+per architecture, ten paired rounds, with the base `f5245e3f` and the
+predeclared clock-only override at `9d2968cd`. One x86-64 burst host had
+only two common rounds after client-lag failures; that slice is partial.
+Fixed 1 ms kept held p99 near 2 ms; 3 ms already took about 6 ms, and
+ARM64 burst CPU still missed both controls without regular looks. Native
+timings are observations, not scheduling or kernel proofs. Next: separate
+the remaining event and sharing costs before proposing another design.
+No candidate frozen and no limit changed.
