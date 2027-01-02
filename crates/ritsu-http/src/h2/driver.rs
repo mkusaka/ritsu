@@ -1,5 +1,5 @@
 use super::{mail::*, *};
-use crate::{transport::guarded_inline, BodyRate, ServeConfig, ServerConfig};
+use crate::{transport::guarded, BodyRate, ServeConfig, ServerConfig};
 use ritsu::{
     runtime::{AbortHandle, JoinSet, Spawner},
     sync::CancellationToken,
@@ -9,7 +9,7 @@ use ritsu_http_proto::h2::{
     frame::Payload,
     streams::{Fields, Key, Pace, Request, PACE},
 };
-use std::{future::Future, pin::pin, sync::Arc, task::Waker, time::Duration};
+use std::{future::Future, pin::pin, sync::Arc, time::Duration};
 
 #[path = "header_limits.rs"]
 mod header_limits;
@@ -490,7 +490,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 wait_for_page: Default::default(),
             };
             let task = self.tasks.spawn(async move {
-                if guarded_inline(|| async move { handler(endpoint).await }).await != Some(Ok(())) {
+                if guarded(|| async move { handler(endpoint).await }).await != Some(Ok(())) {
                     mail.lock().returned = true;
                     mail.signal();
                 }
@@ -887,7 +887,6 @@ impl<S: PollRead + PollWrite> Driver<S> {
         let result = {
             let mut shutdown = pin!(stop.cancelled());
             let mut abort = pin!(config.abort.cancelled());
-            let mut ready = pin!(None);
             loop {
                 let now = clock.ticks();
                 if stop.is_cancelled() && grace.is_none() {
@@ -951,6 +950,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 }
                 let wire_due = self.wire.deadline();
                 let (joined, resumed) = {
+                    let mut ready = pin!(self.budget.ready.notified());
                     let children = !self.tasks.is_empty();
                     let mut join = pin!(self.tasks.join_next());
                     // Keep all registrations alive across Pending. Any wake (including I/O) starts a turn.
@@ -958,27 +958,9 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     poll_fn(|cx| {
                         // Consume the selected permit before collecting, even if
                         // endpoint return and task completion woke us together.
-                        let mut notified = false;
-                        if !again {
-                            if ready.is_none() {
-                                ready.set(Some(self.budget.ready.notified()));
-                            }
-                            // I/O and child wakes need not retire this mailbox wait.
-                            notified = ready.as_mut().as_pin_mut().unwrap().poll(cx).is_ready();
-                            if notified {
-                                ready.set(None);
-                            }
-                        }
+                        let notified = !again && ready.as_mut().poll(cx).is_ready();
                         if children {
-                            // This wait is discarded on every ready return; only an actual
-                            // park needs an owned registration for the connection task.
-                            let mut probe = Context::from_waker(Waker::noop());
-                            let join_cx = if armed || again || notified {
-                                &mut probe
-                            } else {
-                                &mut *cx
-                            };
-                            if let Poll::Ready(Some((_, result))) = join.as_mut().poll(join_cx) {
+                            if let Poll::Ready(Some((_, result))) = join.as_mut().poll(cx) {
                                 return Poll::Ready((Some(result), armed));
                             }
                         }
@@ -1032,8 +1014,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         self.joined(key);
                     }
                     // Match the two possible admissions per turn without waiting for a sibling.
-                    let mut probe = Context::from_waker(Waker::noop());
-                    let next = pin!(self.tasks.join_next()).poll(&mut probe);
+                    let next =
+                        poll_fn(|cx| Poll::Ready(pin!(self.tasks.join_next()).poll(cx))).await;
                     if let Poll::Ready(Some((_, Ok(key)))) = next {
                         self.joined(key);
                     }
