@@ -1,0 +1,12 @@
+# Deliberately strict probes for ritsu-core-proto's release runtime integration test.
+# These are diagnostic questions, not product limits.
+ritsu_core_proto::runtime::run_worker$; outline; stack<=1024
+runtime::Shared>::offer$|^_R.*16ritsu_core_proto7runtime.*6Shared5offer; outline; alloc
+^_R.*16ritsu_core_proto7runtime.*6Locked10push_woken; outline; rmw<=0
+runtime::run_limited$; outline; lock
+^_R.*16ritsu_core_proto7runtime.*6Shared6retire; outline; panic
+^_R.*16ritsu_core_proto4room.*4Part4look; rmw<=0; outline
+ritsu_core_proto::duty::Duty>::park::<.*runtime::Asleep>|^_R.*16ritsu_core_proto4duty.*4Duty.*4park; lock; stack<=1024
+^_RNvM[^_]+_NtCs[^_]+_16ritsu_core_proto4taskINtB[0-9]+_8Runnable.*E3runB[0-9]+_$; outline; alloc
+runtime::Signal.*::wake$; outline; alloc
+room::Delivery.*::wake$; outline; panic

@@ -5595,6 +5595,22 @@ trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
 
+## 2027-01-02 — External static cost screen
+
+The [trial](static-cost-checks.md) decoded release controls for x86-64 and
+ARM64 in ELF and Mach-O, then screened ten functions of the real moving-core
+runtime integration artifact for both Linux targets. The tool found
+`Part::look` calling an outlined ARM64 helper; static sites are not executed
+counts. Both artifacts returned unknown for some rules, and stack metadata
+was available only in separate ELF controls. The two isolated stdio variants
+passed the byte-for-byte integration test; one removed a dynamic call and
+shrunk text, while generic output callbacks grew it by 6,400 bytes. The
+source scan lost its false alarms by narrowing to patterns with no real hits.
+These are artifact observations and targeted tests through the native stdio
+facade, not runtime performance or safety proofs; compiler metadata and the
+decoder are trusted. Next: tie a small linked witness to a counted hot-path
+workload before proposing a CI policy.
+
 ## 2027-01-02 — Small public conveniences
 
 The [candidate inventory](feature-candidates.md) is separate from the 1.0
@@ -5642,3 +5658,52 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Test lint rules against historical defects
+
+The [defect lint screen](defect-lints.md) counts 50 historical obligations,
+compares archived parent/fix sources without running broken network paths,
+and retains two conventions with a five-fault compile-only corpus. The
+stable compiler comparisons found none of the target sites. The source gate
+passed locally and ran in 0.45–0.56 s on macOS ARM64; Linux and macOS x86-64
+are separate full Checks jobs. The model shelf regression failed at its lock
+assertion before repair (101), then passed (0). The historical alarm predicate
+and idle-probe controls failed their Loom and Shuttle assertions (101) and
+the fixed controls passed (0). Those are bounded models, not native delivery
+or memory proofs. The first affected run stopped at the shelf proof-gap
+inventory (1): the new `prepare()` callback name collided with a shared
+step. The inventory now tracks `poll_take` as the same unproved transition.
+The next affected run passed the source gate but stopped for missing
+Verus (1); the repository bootstrap provisioned Verus and Kani in the
+checkout (0). When the static-cost branch became available, the defect
+check switched to the same pinned Tree-sitter frontend. It kept the archive
+signals, added a sixth planted fault for a shadowed guard, refused an
+unparsed Rust candidate, and ran in 0.60 s locally. The scanner still does
+not infer a scheduler role or a transport receipt.
+Next: check the exact branch in full Checks and find a type-level boundary
+for callbacks and in-flight I/O rather than expanding the lexical rules.
+
+## 2027-01-02 — Callback recall and the cancelled HTTP output cuts
+
+The [recall trial](defect-lints-recall.md) installed Dylint's pinned nightly
+locally. Both published controls and both historical package comparisons
+ran (0); the stock lints missed the target callback sites. A scratch
+interprocedural MIR probe found 5 of 10 archived defects, not the required
+8. The role rounds added no historical hits, and none of 86 distinct
+current-tree candidates was confirmed actionable from its witness. A failed
+archive build and unknown receiver/role boundaries did not count. The probe
+is not a gate and the eight conditional cancellation/permit cases were not
+started. No reverted network implementation was run.
+
+The optional HTTP/1 preflight catches the cancelled finish and cut HEAD
+paths on their actual source parents. The standalone receipt behavior test
+passed (0), and forging or reusing its receipt failed to compile (1). This
+checks Rust visibility and borrowing, not real transport completion or
+runtime performance. The original Checks passed both Linux lint jobs but
+ARM64 macOS failed during dependency setup: the runner's Python 3.15 had
+no wheel for the pinned parser. The follow-up pins Python 3.13 for quick
+and the platform matrix; it does not relax the file checks or timing bar.
+The pinned packages resolved as CPython 3.13 wheels for both macOS and both
+Linux architectures (0); this checked availability, not hosted execution.
+Next: retain the narrow audit and decide whether to make the
+transport/framing pair produce a typed receipt in a separate change.
