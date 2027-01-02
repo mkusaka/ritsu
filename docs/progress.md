@@ -5714,3 +5714,14 @@ adds the runtime flag check, the minimal `fetch_add` loop and a symmetric
 or differing flags rather than reclassifying old burst data from symbols
 alone. The matrix defines the remaining native evidence; the previous
 Callgrind results neither time the loop nor cover other linkers or targets.
+
+## 2027-01-02 — Read the native ARM64 LSE matrix
+
+[Run 53287610908](https://github.com/mkusaka/ritsu/actions/runs/53287610908)
+completed on Neoverse N2. Default musl timed 4.18 ns per atomic with LSE on
+in 1.100.0 and 4.75 ns with it off in 1.101.0; the tested distributed beta
+and nightly recovered. GNU receipts reported `on` even for the slow
+constructor-less cells, so use the [linker split and qualification note](rust-version.md#native-matrix-results),
+not the raw receipt alone. The native spawn, echo and notify measurements
+are a wall-time diagnostic, not the burst CPU gate. The open question is
+how much the executed dispatch changes server CPU in a matched burst run.

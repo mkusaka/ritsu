@@ -72,7 +72,10 @@ default; a pilot on it is not a result on released Ritsu.
   ordering. It does not tell which site stalled or what equally targeting Tokio buys.
   Record a [running LSE receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt)
   from each released binary. `cost-map.py --compare` refuses a pair with
-  unknown or unequal dispatch bytes: a CPU advertising LSE is not enough.
+  unknown or unequal dispatch bytes. In the [native matrix](rust-version.md#native-matrix-results),
+  GNU name-based receipts said `on` even for the slow loop without a
+  constructor; confirm the actual called helper and branch rather than
+  treating `on` or CPU HWCAP as conclusive.
 - **Regular looks can be cheap relative to the miss.** The [fixed-build
   sweep](help-cost.md#results) (53232203980) left excess serial-sleep CPU and
   an ARM64 burst CPU floor with looks off. Price the observation separately
@@ -120,9 +123,11 @@ default; a pilot on it is not a result on released Ritsu.
   alarms, concurrent sleepers and blocked callbacks? The [serial-sleep trial](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/serial-sleep-cost.md#coverage-and-disposition)
   did not close the CPU budget; the [self-wait trial follow-up](https://github.com/mkusaka/ritsu/blob/353112903f773b96d241fd5ce613a0067c5d4b3cf5facabb99836a046378645b/docs/sleep-parts.md)
   separates timerfd, help and counting changes.
-- How much of the ARM64 burst residual survives symmetric LSE builds, and
-  where does it run? Use separate symbolized samples and portable one-change
-  controls from the [burst trial plan](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#counting-the-operations-before-the-second-run).
+- The ARM64 burst gap survived the earlier symmetric LSE control. To price
+  the remaining CPU gap, repeat the qualifying workload on the same pinned
+  portable official stable Rust on both arms, verify the executed helper
+  mode, and keep symmetric `+lse` separate. The [native smoke timings](rust-version.md#native-runtime-timings)
+  do not price the 1.044× server-CPU result.
 - Why are alternating waiters less exposed to the Xeon tail? The [same-binary
   worker-count intervention](single-tail.md#change-the-waiter-not-the-binary)
   (53209667828) reproduced the cliff without a moving task; it did not isolate
