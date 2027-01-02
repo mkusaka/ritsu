@@ -1336,6 +1336,7 @@ impl Shared {
                 continue;
             };
             self.driver.duty.found(place);
+            self.driver.attend_if_calling();
             // What is left waits behind this turn.
             self.offer(Pile::behind(me, left));
             // Nothing polls around a turn, and the next one sets this again.
@@ -1382,6 +1383,7 @@ impl Shared {
         let me = own.me;
         let worker = &self.workers[me];
         self.driver.duty.found(place);
+        self.driver.attend_if_calling();
         // E3. Nothing gets into the list after this.
         let (toll, mut portion) = {
             let roll = &mut worker.lock().queue.roll;

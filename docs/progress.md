@@ -7705,3 +7705,14 @@ response until after the prior driver's turn deterministically reproduced
 passed all 83 tests. No production scheduling or protocol rule changed.
 The separate TLS instruction denial was +0.16%, below the owner's planned
 2% margin; this branch does not change the gate.
+
+## 2027-01-03 — Hand off service before a second callback can block
+
+Port the prototype and source-check parts of `475e3e17` without the
+public facade. The [audit replay](https://github.com/mkusaka/ritsu/blob/475e3e17/docs/audit-candidate-3.md#repair-and-checks)
+records six native failures across both cores with the old rule, source
+controls and bounded Shuttle and Loom schedules. The current rule
+publishes callback entry before checking attendance and rechecks after
+releasing the event role or search claim. Neither the source links nor
+those schedules prove fairness, callback termination, or kernel delivery.
+The new Linux count windows are still due.

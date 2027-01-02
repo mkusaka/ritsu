@@ -708,6 +708,8 @@ row itself only when new evidence confirms or refines it.
 | 0674 | 2027-01-02 | Make one final offer for 2–32 recognized timer callbacks | rejected | Futex calls were 1.003 / .710× the candidate against .5 and ARM p99 was 1.028× the original moving base. | [Batch results](sleep-wakes.md#paired-results) |
 | 0675 | 2027-01-02 | Capture a lookout alarm signal under the gate and pay it just after unlocking | rejected | Futex calls rose on all ten hosts to 1.499 / 1.090× the candidate and still missed at 1.443 / .949× combined with batching. | [Unlock results](sleep-wakes.md#paired-results) |
 
+| 0676 | 2027-01-03 | Recheck shared-driver attendance while the lookout calls wakers | open | A deadline alone stranded timers and sockets in six native cases across both cores; recheck after role or search release before entering a worker callback. | [Schedules, controls and local counts](https://github.com/mkusaka/ritsu/blob/475e3e17/docs/audit-candidate-3.md#repair-and-checks) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

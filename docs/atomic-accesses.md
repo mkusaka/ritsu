@@ -222,6 +222,9 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/closing.rs | drop | `self.1.store(bell.0.try_lock().is_ok(), Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/closing.rs | replacing_a_shutdown_waker_drops_it_after_unlocking_the_bell | `unlocked.load(Relaxed)` | Relaxed | 2 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/closing_steps.rs | raise_phase | `word.fetch_max(to as u8, SeqCst)` | SeqCst | 1 | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
+| ritsu-core-proto/driver.rs | lookout_calling | `self.lookout_calling.store(calling, sys::sync::atomic::Ordering::Release)` | Release | 1 | Loom and Shuttle | Publish callback entry under the gate and clear on return. |
+| ritsu-core-proto/driver.rs | lookout_calling | `fence(SeqCst)` | SeqCst | 1 | Loom and Shuttle | Order entry before checking the role and search. Ungated SC ordering assumed. |
+| ritsu-core-proto/driver.rs | attend_if_calling | `self.lookout_calling.load(SeqCst)` | SeqCst | 1 | Loom and Shuttle | Check after role or search release, before user code. |
 | ritsu-core-proto/driver.rs | add_with_limit | `self.closed.load(SeqCst)` | SeqCst | 1 | herd7 driver | Closing flag publishes earlier state, not descriptor lifetime. |
 | ritsu-core-proto/driver.rs | is_closed | `self.closed.load(SeqCst)` | SeqCst | 1 | GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
 | ritsu-core-proto/driver.rs | close | `self.closed.store(true, SeqCst)` | SeqCst | 1 | herd7 driver; GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
@@ -299,7 +302,7 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/runtime/lookout.rs | keep_watch | `parked_owners.load(Relaxed)` | Relaxed | 1 | Loom follow-up | Snapshot under the lookout state mutex; a parked owner can service its own queue. |
 | ritsu-core-proto/runtime/lookout.rs | keep_watch | `movable.load(Relaxed)` | Relaxed | 1 | Loom follow-up | Only a scheduling hint; a thief still rechecks work under the owner queue lock. |
 | ritsu-core-proto/runtime/lookout.rs | keep_watch | `worker.movable.load(Relaxed)` | Relaxed | 1 | herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime/lookout.rs | a_called_helper_can_run_local_work_without_searching_the_offer | `turns.load(Relaxed)` | Relaxed | 1 | Loom follow-up | Native fixture only: samples fixed turns after parking or blocking each worker; the channels arrange the order. |
+| ritsu-core-proto/runtime/lookout.rs | a_second_call_helps_when_the_first_helper_runs_pinned_work | `turns.load(Relaxed)` | Relaxed | 1 | Loom follow-up | Native fixture only: samples fixed turns after parking or blocking each worker; the channels arrange the order. |
 | ritsu-core-proto/runtime/self_wait.rs | defer_alarm | `worker.queued.load(Relaxed)` | Relaxed | 1 | Loom follow-up | A hint to try the checked park, not a substitute for its locked queue recheck. |
 | ritsu-core-proto/runtime/self_wait.rs | defer_alarm | `worker.pinned.load(Relaxed)` | Relaxed | 1 | Loom follow-up | The owner rechecks its pinned work before parking; this sample only predicts an idle turn. |
 | ritsu-core-proto/runtime/model_tests.rs | system_model_handoff | `replacement.0.load(SeqCst)` | SeqCst | 1 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |

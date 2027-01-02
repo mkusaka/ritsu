@@ -344,6 +344,119 @@ fn a_callback_is_not_a_wait_even_with_a_remembered_deadline() {
     });
 }
 
+#[test]
+fn either_the_lookout_or_the_departing_queue_waiter_asks_for_attendance() {
+    loom::model(|| {
+        use loom::sync::{
+            atomic::{fence, AtomicBool, Ordering::*},
+            Arc, Mutex,
+        };
+        let gate = Arc::new(Mutex::new(()));
+        let calling = Arc::new(AtomicBool::new(false));
+        let held = Arc::new(AtomicBool::new(true));
+        let lookout = {
+            let (gate, calling, held) = (gate.clone(), calling.clone(), held.clone());
+            loom::thread::spawn(move || {
+                let _gate = gate.lock().unwrap();
+                calling.store(true, Release);
+                fence(SeqCst);
+                !held.load(SeqCst)
+            })
+        };
+        held.store(false, SeqCst);
+        drop(gate.lock().unwrap()); // Asleep::kept leaves the gate after end_role.
+        let worker = calling.load(SeqCst);
+        assert!(lookout.join().unwrap() || worker);
+    });
+}
+
+// Stop each caller at entry to its waker. No callback return can repair a missing call.
+fn self_wait_handoff(old: bool) {
+    for lookout_first in [true, false] {
+        shuttle_model(move || {
+            use shuttle::{
+                sync::{
+                    atomic::{fence, AtomicBool, Ordering::*},
+                    Arc, Mutex,
+                },
+                thread,
+            };
+            const FIRST: u8 = 1;
+            const SECOND: u8 = 2;
+            const OWN: u8 = 3;
+            let mut alarm = AlarmLook::new();
+            alarm.follow(Some(FIRST));
+            assert_eq!(alarm.wait_until(10), FIRST);
+            // The lookout either blocks now or takes SECOND after the event wait.
+            if lookout_first {
+                assert!(alarm.take_due(FIRST));
+                alarm.leave_wait();
+                alarm.follow(None); // No other alarm yet; no sleeper to call.
+            }
+            let calling = Arc::new(AtomicBool::new(lookout_first));
+            let mut deferred = Some(OWN);
+            let role = Arc::new(AtomicBool::new(true));
+            alarm.begin_event_wait();
+            let own = deferred.take().unwrap(); // Transfer to the queue's fresh scan.
+            assert!(alarm.covers(own));
+            let idle = Arc::new(AtomicBool::new(false));
+            let sleeper = {
+                let (idle, role) = (idle.clone(), role.clone());
+                thread::spawn(move || {
+                    idle.store(true, SeqCst);
+                    if !role.load(SeqCst) {
+                        idle.store(false, SeqCst); // Takes the free role instead of the bell.
+                    }
+                })
+            };
+            // Detach the queue's blocking callback and remember the remaining minimum.
+            alarm.end_event_wait();
+            alarm.cover(if lookout_first { own } else { SECOND });
+            let gate = Arc::new(Mutex::new(alarm));
+            let lookout = {
+                let (gate, calling, role, idle) =
+                    (gate.clone(), calling.clone(), role.clone(), idle.clone());
+                thread::spawn(move || {
+                    if !lookout_first {
+                        // The lookout can also take a duty *during* the role handoff.
+                        let mut alarm = gate.lock().unwrap();
+                        assert!(alarm.take_due(SECOND));
+                        alarm.leave_wait();
+                        alarm.follow(Some(own));
+                        calling.store(true, Release);
+                        fence(SeqCst);
+                        if !role.load(SeqCst) {
+                            idle.store(false, SeqCst); // Call any sleeper.
+                        }
+                    }
+                })
+            };
+            role.store(false, SeqCst);
+            if !old && calling.load(SeqCst) {
+                idle.store(false, SeqCst);
+            }
+            sleeper.join().unwrap();
+            lookout.join().unwrap();
+            assert!(deferred.is_none());
+            assert!(
+                gate.lock().unwrap().covers(own) || !idle.load(SeqCst),
+                "idle sleeper and two blocked wakers left the self alarm unattended"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_self_wait_hands_off_before_both_wakers_block() {
+    self_wait_handoff(false);
+}
+
+#[test]
+#[should_panic(expected = "two blocked wakers left the self alarm unattended")]
+fn remembering_the_self_alarm_without_a_wait_can_strand_it() {
+    self_wait_handoff(true);
+}
+
 fn signal_after_unlock(recheck: bool) {
     loom::model(move || {
         use loom::sync::{Arc, Mutex};

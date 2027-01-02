@@ -203,6 +203,7 @@ impl Shared {
         }
         self.measure();
         self.driver.duty.found(place);
+        self.driver.attend_if_calling();
         let worker = &self.workers[own.me];
         // A foreign waker can block. Publish the self-wake before calling any.
         let yielded = again.take_if(|t| !t.header().pinned).map(|task| {
@@ -258,13 +259,12 @@ impl Shared {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
                     let next = self.driver.rescue_alarms(batch);
                     gate.alarm.follow(next);
-                    // An earlier callback can block; do not leave a later alarm to it alone.
-                    if next.is_some() {
-                        self.driver.attend(None);
-                    }
+                    self.driver
+                        .lookout_calling(!batch.pending_wakers().is_empty());
                     drop(gate);
                     task::deliver(batch.pending_wakers());
                     gate = state.lock().unwrap();
+                    self.driver.lookout_calling(false);
                     // A chain of due batches must not displace a regular patrol.
                     if watch_now() >= regular {
                         break;
@@ -387,13 +387,15 @@ impl Shared {
                 }
                 Action::Collect if !first && self.driver.duty.is_used() => {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
-                    let _wakers = self.driver.rescue(batch);
+                    let wakers = self.driver.rescue(batch);
+                    self.driver.lookout_calling(!wakers.is_empty());
                     drop(gate);
                     #[cfg(feature = "runtime-debug")]
                     batch.deliver_traced();
                     #[cfg(not(feature = "runtime-debug"))]
-                    task::deliver(_wakers);
+                    task::deliver(wakers);
                     gate = state.lock().unwrap();
+                    self.driver.lookout_calling(false);
                 }
                 _ => {}
             }
@@ -507,7 +509,7 @@ mod tests {
 
     #[cfg(all(feature = "replacement-candidate", not(miri)))]
     #[test]
-    fn a_due_timer_batch_delays_shared_help_beyond_one_callback_budget() {
+    fn a_child_does_not_wait_for_the_lookouts_gated_timer_batch() {
         use std::{
             sync::mpsc,
             task::{Wake, Waker},
@@ -515,40 +517,24 @@ mod tests {
         };
 
         const CALLBACKS: usize = 128;
-        const COST: Duration = Duration::from_millis(1);
+        const GATED: usize = 32;
         const LIMIT: Duration = Duration::from_secs(10);
 
         struct Batch {
             entered: mpsc::Sender<bool>,
-            release: Mutex<mpsc::Receiver<()>>,
-            completed: mpsc::Sender<(Instant, Duration, bool)>,
-            times: Mutex<Vec<Duration>>,
-            shared: std::sync::Weak<Shared>,
-            victim: usize,
+            release: Mutex<Option<mpsc::Receiver<()>>>,
         }
         impl Wake for Batch {
             fn wake(self: std::sync::Arc<Self>) {
-                let start = Instant::now();
-                if self.times.lock().unwrap().is_empty() {
-                    let lookout = thread::current()
-                        .name()
-                        .is_some_and(|n| n.ends_with("-lookout"));
-                    let _ = self.entered.send(lookout);
-                    let _ = self.release.lock().unwrap().recv_timeout(LIMIT);
-                }
-                while start.elapsed() < COST {
-                    thread::yield_now();
-                }
-                let mut times = self.times.lock().unwrap();
-                times.push(start.elapsed());
-                if times.len() == CALLBACKS {
-                    let shared = self.shared.upgrade().unwrap();
-                    let waiting = shared.workers[self.victim].lock().queue.movable() == 1;
-                    let _ = self.completed.send((
-                        Instant::now(),
-                        *times.iter().max().unwrap(),
-                        waiting,
-                    ));
+                let lookout = thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("-lookout"));
+                let _ = self.entered.send(lookout);
+                if lookout {
+                    let first = self.release.lock().unwrap().take();
+                    if let Some(gate) = first {
+                        let _ = gate.recv_timeout(LIMIT);
+                    }
                 }
             }
         }
@@ -577,21 +563,16 @@ mod tests {
 
         let (entered, in_callback) = mpsc::channel();
         let (release, gate) = mpsc::channel();
-        let (completed, drained) = mpsc::channel();
         let batch = std::sync::Arc::new(Batch {
             entered,
-            release: Mutex::new(gate),
-            completed,
-            times: Mutex::default(),
-            shared: Arc::downgrade(&spawner.0[0].shared),
-            victim: 1 - worker,
+            release: Mutex::new(Some(gate)),
         });
         let (publish, publish_now) = mpsc::channel::<()>();
         let (queued, child) = mpsc::channel();
         let (finish_owner, hold_owner) = mpsc::channel::<()>();
         let owner = runtime.spawn(async move {
             let here = current().unwrap();
-            assert_eq!(here.home.worker, batch.victim);
+            assert_eq!(here.home.worker, 1 - worker);
             // Enrollment takes the lookout gate itself. Use one future deadline for the batch.
             let due = later(sys::time::now(), Duration::from_millis(250));
             for _ in 0..CALLBACKS {
@@ -605,33 +586,35 @@ mod tests {
                 let child = Spawner::current()
                     .unwrap()
                     .spawn(async { current().unwrap().home.worker });
-                let _ = queued.send((Instant::now(), child));
+                let _ = queued.send(child);
                 let _ = hold_owner.recv_timeout(LIMIT);
             }
         });
         assert!(in_callback.recv_timeout(LIMIT).unwrap());
         let_park.send(()).unwrap();
         block_on(helper).unwrap();
+        // Only one store is due. The worker drains the suffix before parking again.
+        for _ in GATED..CALLBACKS {
+            assert!(!in_callback.recv_timeout(LIMIT).unwrap());
+        }
         wait_for(&|| shared.driver.duty.is_parked(worker));
+        assert!(in_callback.try_recv().is_err());
         publish.send(()).unwrap();
-        let (since, child) = child.recv_timeout(LIMIT).unwrap();
-        release.send(()).unwrap();
-        let (last, longest, waiting) = drained.recv_timeout(LIMIT).unwrap();
-        assert!(waiting, "the child left before the timer batch drained");
-        assert!(last.duration_since(since) >= (CALLBACKS as u32 - 1) * COST);
-        println!(
-            "{CALLBACKS} callbacks; longest {longest:?}; child still waiting after {:?}",
-            last.duration_since(since)
-        );
+        let child = child.recv_timeout(LIMIT).unwrap();
         wait_for(&|| child.is_finished());
         assert_eq!(block_on(child).unwrap(), worker);
+        // The singleton offer must have helped before even the first callback returned.
+        release.send(()).unwrap();
+        for _ in 1..GATED {
+            assert!(in_callback.recv_timeout(LIMIT).unwrap());
+        }
         finish_owner.send(()).unwrap();
         block_on(owner).unwrap();
     }
 
     #[cfg(all(feature = "replacement-candidate", not(miri)))]
     #[test]
-    fn a_called_helper_can_run_local_work_without_searching_the_offer() {
+    fn a_second_call_helps_when_the_first_helper_runs_pinned_work() {
         use std::{sync::mpsc, thread};
 
         const LIMIT: Duration = Duration::from_secs(10);
@@ -677,9 +660,13 @@ mod tests {
         parked(0);
 
         let (queued, child) = mpsc::channel();
+        let (started, ready) = mpsc::channel();
+        let (publish, wait) = mpsc::channel();
         let (finish_owner, hold_owner) = mpsc::channel::<()>();
         let owner = spawner.start(
             async move {
+                started.send(()).unwrap();
+                wait.recv_timeout(LIMIT).unwrap();
                 let child = Spawner::current()
                     .unwrap()
                     .spawn(async { current().unwrap().home.worker });
@@ -692,20 +679,21 @@ mod tests {
             false,
             Kind::Task,
         );
-        let child = child.recv_timeout(LIMIT).unwrap();
+        ready.recv_timeout(LIMIT).unwrap();
 
         let mut state = State::new();
         state.enter();
         state.enter();
         let turns = std::array::from_fn::<_, 3, _>(|w| shared.workers[w].turns.load(Relaxed));
-        // No clock read on the next loop: at most the post-nap patrol runs,
-        // and this helper has not yet seen the owner's new turn.
-        assert!(!turns[0].wrapping_add(1).is_multiple_of(READ_CLOCK));
+        // READ_CLOCK is one. A first sample of the owner's new turn is not confirmation.
         let owner_turn = turns[2];
         assert_eq!(state.look(&turns, &turns), Action::Wait);
         assert_eq!(waiting_work(owner_turn, owner_turn, true), Work::Help);
         let mut need = shared.driver.duty.offer(Pile::behind(2, 1));
         let claim = shared.driver.duty.call(&mut need).unwrap();
+        // The child's immediate offer coalesces with the outstanding search.
+        publish.send(()).unwrap();
+        let child = child.recv_timeout(LIMIT).unwrap();
         // This does not ring worker 0: the claim already took its asleep bit.
         // The queued runnable is pinned, so it creates no movable offer.
         waker.wake();
