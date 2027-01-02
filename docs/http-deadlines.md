@@ -18,7 +18,7 @@ A poll that never returns cannot be interrupted.
   not a completed head or piece. This adds no clock read per refill. The
   upload write limit is still an inactivity limit. A final look for an early
   response precedes a bounded write attempt; interruptions do not grant more
-  post-expiry turns.
+  post-expiry turns. Inactivity and the wait slices use the same runtime clock.
 - HTTP/1.1 server: idle, head, each body piece, each partial write, flush,
   half-close, drain and linger already use whole-operation races. A total body
   or minimum-rate allowance cannot be renewed by starting another piece or
@@ -252,6 +252,35 @@ and the driver and peer's GOAWAY govern whether a new stream can start. The
 native HTTP/2 deadline changes apply to the experimental server driver; the HTTP/2
 clients used through `ritsu-compat` run their own drivers and do not use the
 HTTP/1.1 pool's idle probe.
+
+## HTTP/1 client deadline replay
+
+The failed [macOS job](https://github.com/mkusaka/ritsu/actions/runs/53289094902/job/165029188709)
+asserted that the first client poll must wait. Its scripted peer only delayed
+for 2 ms of wall time, which can pass inside that first poll. On ARM64 macOS
+with stable Rust 1.101.0, the unmodified test passed 160/160 under 40 concurrent
+replays and 20 CPU burners. A scratch fixture slept on the test thread after
+creating the scripted pause timer but before polling it: with no added delay,
+all initial polls were pending; with 5 ms or 15 ms added, the first poll
+returned 200 and failed the pending assertion (exit 101). The 5 ms case did
+not need to cross the 10 ms response deadline. This reproduces the fixture's
+failure, not the hosted runner's exact schedule.
+
+`a_ready_response_can_win_the_expiry_poll_but_not_a_later_turn` now stops the
+clock during the first poll and resumes polling at 10 ms minus 1 ns, 10 ms,
+and 10 ms plus 1 ns. A ready head wins in a single poll at all three cuts;
+1,000 interruptions require another turn, so they only succeed before
+expiry. `an_unready_response_loses_at_the_deadline` stays pending 1 ns before
+the deadline and times out on it when input would arrive 1 ns later. The
+replay does not change response-head arbitration.
+
+The sibling write checks exposed a clock mismatch: advancing the wait slices'
+clock did not advance the inactivity stopwatch. `blocked_writes_time_out_but_a_slow_source_does_not`
+and `interrupted_output_does_not_restart_the_write_timeout` both failed at the
+20 ms virtual cut before sharing the clock (exit 101), then passed (exit 0).
+Without a test clock, `ritsu::time::now()` still reads the system monotonic
+clock. The flush, interrupted write and cancellation fixtures no longer depend
+on wall time apart from their outer watchdogs.
 
 ## Review follow-up
 

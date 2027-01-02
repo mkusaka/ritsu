@@ -28,8 +28,8 @@ ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto" }
 
 [dev-dependencies]
 scopebudget = { path = "../scopebudget" }
-# Join the shared timeout thread after the in-memory Miri replay.
-ritsu = { version = "0.1.0", path = "../ritsu", features = ["internals"] }
+# Join the shared timeout thread after the Miri replay and control deadline fixtures.
+ritsu = { version = "0.1.0", path = "../ritsu", features = ["internals", "test-clock"] }
 ritsu-http-replay = { package = "ritsu-http-replay", version = "0.1.0", path = "../../perf/h2-server", features = ["scripted-peer"] }
 # Also compile HTTP/2 for internal driver tests without the public feature.
 ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto", features = ["unstable-h2"] }

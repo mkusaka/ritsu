@@ -6268,3 +6268,19 @@ costs. The upload intervention, source path checker, and unselected product
 branches are not part of the train. Next, accept a later night-train head
 when available and dispatch full Checks only after the current night-train
 head passes or reaches `main`.
+
+## 2027-01-02 — Control the HTTP/1 duplex expiry cuts
+
+The [deadline replay](http-deadlines.md#http1-client-deadline-replay) reproduced
+the failed pending assertion on ARM64 macOS with an injected in-poll delay
+(101), but not in 160 original replays under CPU load (0 failures). The stopped
+clock tests now distinguish a reply that completes on the expiry poll, one
+that needs another turn, and input that is still absent at expiry. They also
+showed that client write inactivity and its wait slices used different clocks
+under `TestClock`; two write regressions failed before unifying them (101).
+`cargo +stable test --locked -p ritsu-http --test duplex` passed (17, exit 0);
+with `--all-features --test duplex --test age --test recovery --test client`,
+69 passed (exit 0). No wall-clock limits or response settlement rules changed.
+These are executable
+client/transport replays, not proof of scheduling or timer delivery; the
+hosted Checks and macOS workflow check the branch separately.
