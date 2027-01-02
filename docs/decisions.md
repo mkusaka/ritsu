@@ -531,6 +531,7 @@ row itself only when new evidence confirms or refines it.
 | 0497 | 2027-01-02 | Require Rust 1.95 and raise it only in a minor release with a migration note | adopted | The operation ID allocator uses a 1.95 API, and neither 1.101 source trial qualified for a higher floor. | [Policy and results](rust-version.md) |
 | 0498 | 2027-01-02 | Remove the spawn benchmark's async inline hint as a regression fix | rejected | Removing it recovered only 74 present-core and 14 moving-core instructions on ARM64, short of the roughly 292-instruction target. | [Attribution](rust-version.md#spawnjoin-attribution) |
 | 0499 | 2027-01-02 | Call the compiler's private LSE initializer from production Ritsu | rejected | The outlined helpers added 338 present-core and 207 moving-core instructions at the 1.101 edge, but a private startup symbol cannot satisfy Ritsu's supported-toolchain contract. | [Attribution and diagnostic control](rust-version.md#spawnjoin-attribution) |
+| 0500 | 2027-01-02 | Require matching running LSE receipts for ARM64 cost-map comparisons | adopted | On one ARM64 host the same three outlined helpers added 254 instructions per spawn across the compiler change alone, so an unknown or mismatched flag cannot qualify a runtime comparison. | [Scope and receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt) |
 
 ## Core experiment decisions by branch
 

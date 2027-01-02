@@ -70,6 +70,9 @@ default; a pilot on it is not a result on released Ritsu.
   user instruction counts. Disassemble the linked release binary for helpers
   versus inline LSE; the candidate-only LSE build saved CPU without changing
   ordering. It does not tell which site stalled or what equally targeting Tokio buys.
+  Record a [running LSE receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt)
+  from each released binary. `cost-map.py --compare` refuses a pair with
+  unknown or unequal dispatch bytes: a CPU advertising LSE is not enough.
 - **Regular looks can be cheap relative to the miss.** The [fixed-build
   sweep](help-cost.md#results) (53232203980) left excess serial-sleep CPU and
   an ARM64 burst CPU floor with looks off. Price the observation separately

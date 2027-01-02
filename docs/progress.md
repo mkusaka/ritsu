@@ -5704,3 +5704,13 @@ path of the outlined atomics; instruction totals are not elapsed time. The
 [reproducer and guarded diagnostic](rust-version.md#spawnjoin-attribution)
 keep the CPU baseline and runtime code intact. The diagnostic was queued when
 GitHub API polling hit its rate limit; no private ABI workaround ships.
+
+## 2027-01-02 — Native ARM64 LSE verification
+
+The public Rust tracker already records the affected initialization path.
+The [native matrix](rust-version.md#scope-supported-builds-and-the-ci-receipt)
+adds the runtime flag check, the minimal `fetch_add` loop and a symmetric
+`+lse` comparison without private startup calls. The guard rejects unknown
+or differing flags rather than reclassifying old burst data from symbols
+alone. The matrix defines the remaining native evidence; the previous
+Callgrind results neither time the loop nor cover other linkers or targets.

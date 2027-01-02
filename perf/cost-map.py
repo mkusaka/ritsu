@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -433,6 +434,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cost-map-") as tmp:
         work = Path(tmp)
         results = []
+        states = []
+        lse = runpy.run_path(str(ROOT / 'perf/lse-receipt.py')) if platform.machine() == 'aarch64' else None
         for i, ref in enumerate(args.compare or [None]):
             source = work / "source" if ref else ROOT
             sha = archived(ref, source) if ref else run("git", "-C", ROOT, "rev-parse", "HEAD", stdout=subprocess.PIPE).stdout.strip() + "+worktree"
@@ -447,6 +450,12 @@ def main():
                             env=os.environ | {"COST_PATROL_MS": str(args.patrol_ms)})
             else:
                 binary = build(source, work / f"target-{i}")
+                if lse is not None:
+                    state = lse['receipt'](binary, 'ritsu', 'spawn', '1')
+                    print(f'# outlined-atomic LSE: {state}', flush=True)
+                    states.append(state)
+                    if args.compare:
+                        lse['require_match'](states)
                 # Keep the uninstrumented executable while reusing the dependency artifacts.
                 saved = work / "cost-work"
                 shutil.copyfile(binary, saved)
