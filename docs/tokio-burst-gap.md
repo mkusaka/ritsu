@@ -146,6 +146,123 @@ against `46a7227d`, with the fixed client in both builds. Count successful
 local/peer visits separately from Linux locks and driver claims; count SC
 reservation fences separately from loads and RMW attempts.
 
+### Guard and progress checks
+
+Discard both the [counts](https://github.com/mkusaka/ritsu/actions/runs/53287647911)
+and [timings](https://github.com/mkusaka/ritsu/actions/runs/53287651432) at
+`88d2ef51`. Both Miri borrow models rejected the [queue handoff](core-park-proof.md#queue-ownership):
+a reference in a by-value drop argument stayed protected past release.
+The immediate-reentry test reproduced both failures on the old guard.
+`69101aef` borrows only on dereference. On that revision:
+
+- [Verus](https://github.com/mkusaka/ritsu/actions/runs/53290188306/job/165032934576)
+  verified the deque (29), duty (207) and poll counts (2). It rejected a
+  non-owning clone and a decrement on a borrowed wake. The weak cut (14,
+  including its imported queue lemmas) now explicitly instantiates the
+  predecessor exit. Removing an SC order implication failed the postcondition.
+- [GenMC](https://github.com/mkusaka/ritsu/actions/runs/53290188306/job/165032934634)
+  completed seven executions each under RC11 and IMM. Removing the actual
+  owner fence allowed duplicate front access under **both** models.
+- [Miri](https://github.com/mkusaka/ritsu/actions/runs/53290188306/job/165032934606)
+  passed immediate reentry and unwinding with an escaping clone under both
+  borrow models. Neither this nor the count proof establishes general pointer
+  validity. Review both unsafe adapters and [the remaining proof boundaries](proof-gap-review.md)
+  before considering adoption.
+
+The two-thread cut missed a [three-way retry problem](core-park-proof.md#queue-ownership).
+The full shutdown/spawn Loom test exhausted the branch bound. Keep the
+`69101aef` measurements as evidence about the **rejected** unrestricted
+retry loop, not the final retry policy. `81d7255a` first tries the same
+one-CAS path. On conflict it releases any claim before entering a mutex
+that permits just one waiter to retry. Neither an uncontended peer nor a
+successful owner announcement takes that mutex. This adds no fairness
+or scheduling guarantee. The [same shutdown race](https://github.com/mkusaka/ritsu/actions/runs/53301567655/job/165068658041)
+passed in 23.2 s on stable and 22.3 s on Ohm. Both ran all four runtime
+Loom tests; stable later failed a separate HTTP compatibility fixture.
+[Miri](https://github.com/mkusaka/ritsu/actions/runs/53301567655/job/165068658053)
+passed the new withdrawal test under both borrow models. The old path
+failed it: a retry still held the flag. [Verus](https://github.com/mkusaka/ritsu/actions/runs/53301567655/job/165068658119)
+and [GenMC](https://github.com/mkusaka/ritsu/actions/runs/53301567655/job/165068658016)
+repeated the same positive and negative checks.
+
+### Round three counts
+
+**9.650 fewer RMW attempts per reply**, beating the prediction of five on
+all five hosts (9.48–9.92). After is below Tokio on this count alone.
+It still executes **3.976 queue SC fences** and **27.444 SC loads** per
+reply. A fence is neither a load nor an RMW. No CPU price follows from
+this diagnostic build.
+
+[Run 53301571884](https://github.com/mkusaka/ritsu/actions/runs/53301571884),
+`tokio-lines` at `81d7255a`, Rust 1.101.0, five N2s. Two jobs failed:
+launch p99 reached 205.3 µs on host 1 round 0 (After) and 157.2 µs on
+host 5 round 1 (Before). Exclude both entire triplets. The eight
+remaining triplets give 400,000 replies per arm. [Source ledger](../perf/tokio-sites-53301571884.csv):
+344 rows, `stock` = Before `46a7227d`, `after` = `81d7255a`. Reconciled
+PC and operation counts to the sample totals and every host column.
+As below, **RMW attempts / mutex and driver wins / SC loads**. The new
+queue visits are **not** mutex or driver wins.
+
+| Reply step | Tokio 1.55.0 | Before | After |
+| --- | ---: | ---: | ---: |
+| Idle | 4.042 / 1.280 / 0.000 | 6.140 / 2.400 / 1.089 | 4.042 / 1.351 / 1.085 |
+| First packet | 3.318 / 1.348 / 0.449 | 3.087 / 1.770 / 7.346 | 3.126 / 1.790 / 7.384 |
+| Resolve edge | 3.000 / 1.000 / 0.000 | 3.834 / 1.417 / 1.000 | 3.844 / 1.422 / 1.000 |
+| Notify task | 1.000 / 0.000 / 0.000 | 3.000 / 1.000 / 0.000 | 1.000 / 0.000 / 0.000 |
+| Search and recruit | 4.032 / 0.429 / 0.814 | 1.537 / 0.000 / 7.803 | 1.508 / 0.000 / 7.721 |
+| Unpark | 2.986 / 0.846 / 0.000 | 2.385 / 0.636 / 0.227 | 2.382 / 0.635 / 0.228 |
+| Steal and poll | 2.690 / 0.860 / 0.000 | 3.897 / 1.949 / 0.000 | 0.000 / 0.000 / 0.000 |
+| Task storage | 2.000 / 0.000 / 0.000 | 2.000 / 0.000 / 0.000 | 1.000 / 0.000 / 0.000 |
+| Run | 2.000 / 0.000 / 0.000 | 4.000 / 0.000 / 1.000 | 3.000 / 0.000 / 1.000 |
+| Socket loop | 3.000 / 1.000 / 0.000 | 3.000 / 1.000 / 6.000 | 3.000 / 1.000 / 6.000 |
+| Back to sleep | 0.000 / 0.000 / 0.000 | 0.679 / 0.000 / 1.028 | 0.434 / 0.001 / 1.025 |
+| Shared readiness change | 0.000 / 0.000 / 0.000 | 3.000 / 0.000 / 2.000 | 3.000 / 0.000 / 2.000 |
+| Mutex slow path | 0.036 / 0.000 / 0.000 | 0.058 / 0.000 / 0.000 | 0.019 / 0.000 / 0.000 |
+| Queue caller unavailable | 0.000 / 0.000 / 0.000 | 0.000 / 0.000 / 0.000 | 0.612 / 0.016 / 0.000 |
+| **Total** | **28.103 / 6.763 / 1.263** | **36.617 / 10.171 / 27.492** | **26.967 / 6.215 / 27.444** |
+
+RMW totals: 11,241,223 / 14,646,880 / 10,786,981. The zeros for After
+in Steal and poll do **not** mean steals are free. The common queue
+adapter has no inlined scheduler caller. Charge its operations once, not
+to each of Idle, Notify and Steal. Of 1,360,711 owner announcements,
+1,355,583 succeeded and 5,128 fell back to the peer path. Of 232,334
+peer CAS attempts, 229,597 reserved the flag, 4,201 of those withdrew on
+seeing an owner, and 225,396 completed visits. The retry gate accounted
+for 6,279 mutex acquisitions. The 3.952 queue visits plus 6.215 mutex
+and driver wins are still 10.167 exclusive entries per reply, versus
+10.171 Before. What changed was **how** the worker got exclusivity.
+Task storage plus Run lost exactly two Arc operations. Sleep-exit ANDs
+fell from 271,343 to 173,211 while Idle still has two lookout gate visits
+per sleep attempt.
+
+### Unrestricted retry pilot
+
+[Earlier counts](../perf/tokio-sites-53290193562.csv) from [run 53290193562](https://github.com/mkusaka/ritsu/actions/runs/53290193562)
+at `69101aef`: four N2s and a V3. Exclude host 1 round 1 and host 4 round 0
+(Tokio launch p99 121.1 and 316.4 µs; two failed jobs). The eight complete
+triplets gave 27.956 / 36.506 / 26.757 RMW attempts for Tokio / Before /
+After and 3.970 queue fences After. The two visit IDs under `local` share
+a PC without a line; the unique probe at that revision was `access.rs:165`.
+Do not pool either pilot or price the retry gate across unrelated hosts.
+
+[Run 53290199889](https://github.com/mkusaka/ritsu/actions/runs/53290199889)
+at `69101aef`: 80 paired rounds each for bursts, singles and HTTP. All
+960 paced windows agreed on 50,000 sends, samples and replies. Burst CPU
+ratios to **Tokio / present** on ARM64 were 1.024 / 1.119 (repeat 1.022 /
+1.117); all five hosts missed present on both starts. Two N2s gave 1.056 /
+1.093, three V3s 1.024 / 1.121. Against Before, N2 was 1.008 and V3
+0.966. The mix matters. The three x64 hosts gave 1.011 / 1.005 overall.
+
+Single CPU was 1.002 / 1.006 of Before on ARM64 / x64. The [vote](task-core-swap-checks.md#single-arrival-p99-votes-for-attempt-2)
+accepted all five ARM64 pairs and both EPYCs, not the Xeon 6975P-C:
+132.2 and 145.95 µs After differ by 1.104×, above 1.10. Before already
+had 131.45 µs, versus 31.95 / 32.25 present and 37.5 Tokio. This is a
+repeat warning, not a single-tail verdict. Neither architecture has nine
+votes. HTTP CPU and p99 stayed below 1.03× Before and rate above 0.98× on
+every host. Worst held p99 was 2.003 ms with zero losses in 4,800 blocks;
+half quotas throttled and disabled help reached at least 47.41 ms median.
+These are pilot observations, not evidence to overlook the Loom failure.
+
 ## Operations by reply step
 
 **The 50–80 lead was wrong.** Before the edits, the candidate made 13.37

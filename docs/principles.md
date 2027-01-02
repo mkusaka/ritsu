@@ -246,6 +246,12 @@ Count operations directly: helper dispatch, register moves and spills need
 not cost a fixed number of instructions per call. A profile at an outlined
 helper includes the operation itself, not just the cost of the call.
 
+**Count the transfers as well as the instructions.** The [owner queue](tokio-burst-gap.md#round-three-counts)
+removed almost ten RMW attempts per reply. Yet the same work still took
+about ten exclusive entries, with four new SC fences. Fewer attempts do
+not imply fewer shared lines changing hands or less waiting for a peer.
+Keep the paired CPU comparison independent of the instrumented build.
+
 For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
 
 A scheduled look before a deadline can save a signal, not the obligation. [A 1 ms look](task-core-idle.md#one-active-clock-trial) just before expiry must retain the request or commit another wait: the next ordinary look can already be 999 µs late.

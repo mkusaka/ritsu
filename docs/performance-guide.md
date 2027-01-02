@@ -129,6 +129,10 @@ even if the memory-order checks passed. In a queue trial, include a
 [third contender](core-park-proof.md#queue-ownership): owner versus thief
 alone misses two waiters repeatedly yielding to each other. Count the
 retry gate and abandoned claims separately from completed batch visits.
+[Unrestricted retries](tokio-burst-gap.md#unrestricted-retry-pilot) used
+1.119× present ARM64 burst CPU despite beating the operation prediction.
+[Serializing retries](tokio-burst-gap.md#round-three-counts) took only
+0.016 extra mutex acquisitions per reply but left 3.976 SC fences.
 
 ## Open questions
 
