@@ -719,6 +719,9 @@ row itself only when new evidence confirms or refines it.
 | 0685 | 2027-01-03 | Materialize only the pending first-poll timeout state in the public rehearsal | open | The archived H1 map attributed up to 3,296 extra instructions per 16 operations to `Limit::timer`. Skip the disabled and already running states without changing expiry or the gate; new fixed-clock counts remain due. | [Cost readout](candidate-3-public-costs.md#where-the-counts-grew) |
 | 0686 | 2027-01-03 | Hint TLS sender-loan acquisition to inline | rejected | `tls-record` already used 5,296 fewer instructions; the denied +2 RMWs also appear in other executor windows. Paired local release IR reported no cost-site change for `sending`; do not keep an unmeasured hint. | [Cost readout](candidate-3-public-costs.md#where-the-counts-grew) |
 
+| 0687 | 2027-01-03 | Port the selected shared sleep floor to the public moving runtime | open | Keep the 32-per-store gated prefix and the committed-wait rule. The public native regression passes and the old predicate fails; the prototype's 2.108 / 2.104 sleep calls and 4.262 / 4.184 HTTP calls do not qualify the public build. | [Parity and replay](candidate-3-sleep-parity.md) |
+| 0688 | 2027-01-03 | Skip the alarm lock in a Linux local wait without a deadline | open | The fixed-clock x86 file-read map attributes 32 RMWs and 1,232 instructions per 16 reads to `Alarm::update`. Only the local owner registers its timers, so an empty scan need not arm a timerfd; completion still signals the queue. Recount on Linux. | [Cost readout](candidate-3-public-costs.md#fixed-clock-checks-owner-disposition) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

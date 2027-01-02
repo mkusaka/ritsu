@@ -108,6 +108,16 @@ impl Queue {
         self.fetch(raw, events, limit);
     }
 
+    /// Only an owner that cannot acquire another timer may skip the alarm check.
+    pub(crate) fn wait_without_alarm(
+        &self,
+        raw: &mut Buffer,
+        events: &mut Vec<Event>,
+        limit: Option<Instant>,
+    ) {
+        self.fetch(raw, events, super::limit(false, limit));
+    }
+
     #[inline]
     fn fetch(&self, raw: &mut Buffer, events: &mut Vec<Event>, limit: Option<Duration>) {
         let limit = limit.map(|limit| Timespec::try_from(limit).expect("at most a day"));

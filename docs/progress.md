@@ -7670,6 +7670,24 @@ is for later review, not a merged result. Re-run the public gate with the
 fixed clock and carry the alarm semantics to the public adapter before
 any replacement claim.
 
+## 2027-01-03 — Port the selected alarm path to the public rehearsal
+
+The [parity inventory](candidate-3-sleep-parity.md) lists the shared sleep
+rules and remaining adapter differences. The flipped public regression
+failed with the previous predicate and passed with committed-wait cover.
+The standalone branch imports only the additional tests and diagnostic
+record from `a7f2c7c1`. Neither rejected notification trial nor the
+burst-gap package enters production. Run the Linux count windows next:
+public sleep and HTTP have not passed their ceilings after the port.
+
+[Fixed-clock Checks](candidate-3-public-costs.md#fixed-clock-checks-owner-disposition)
+attribute the timer-free local file overhead separately from the +2 RMWs
+of entering and leaving the local owner. Skip only the unneeded alarm
+lock. The public lifecycle test now waits for the detached job's seat
+rather than treating its destructor notice as a receipt for the seat;
+the memory fixture checks the single submitted-future allocation already
+observed on Linux. The cost references and limits are unchanged.
+
 ## 2027-01-02 — Keep the shared candidate base, not the two wake changes
 
 Decision 0539 accepts `39c8cbef` only as the [candidate base](sleep-gate.md#candidate-base-only).

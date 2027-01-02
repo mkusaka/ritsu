@@ -47,9 +47,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod alarm_look;
 mod arming;
 mod inspect;
 mod lookout;
+mod self_wait;
+pub(crate) use lookout::Lookout;
+pub(crate) use self_wait::{begin_poll, defer_alarm, deferred_here, delivering};
 mod patrol;
 mod queue;
 #[cfg(all(test, not(ritsu_core_model)))]
@@ -64,7 +68,7 @@ const BATCH: usize = 128;
 /// Tasks that a worker cancels at its end without a pause.
 const PORTION: usize = if cfg!(ritsu_core_model) { 2 } else { 64 };
 /// Turns after which a worker without sockets and timers reads the clock.
-const READ_CLOCK: u32 = 32;
+const READ_CLOCK: u32 = 1;
 /// A busy worker looks for events after this many turns or this time, whichever is
 /// first. The time matters for long turns: 64 of 100 µs each would take 6.4 ms.
 const LOOK_AT_EVENTS: u32 = 64;
@@ -212,7 +216,7 @@ pub(crate) struct Shared {
     workers: Box<[Worker]>,
     pub(crate) driver: Arc<Driver>,
     /// Empty in the shared arm; shard zero also holds the scheduler marks.
-    lookout: lookout::Lookout,
+    lookout: Arc<Lookout>,
     /// The next worker for a task from outside.
     turn: AtomicUsize,
     phase: Phase,
@@ -260,6 +264,7 @@ struct Own {
 
 /// The current thread as a worker.
 struct Current {
+    turn: self_wait::Turn,
     /// Pinned tasks that this worker queued itself. No lock, because nobody else may run
     /// them. Those that others woke come through the queue with the lock.
     pinned: RefCell<VecDeque<Runnable<Header>>>,
@@ -608,6 +613,7 @@ impl Sleeper for Asleep<'_> {
         let limit = limited.then_some(self.own.patrol);
         let (me, scratch) = (self.own.me, &mut self.own.scratch);
         let driver = &self.shared.driver;
+        self.current.turn.transfer(driver, in_queue);
         #[cfg(feature = "counters")]
         driver.before_wait(in_queue, limit);
         driver.wait(me, in_queue, limit, scratch);
@@ -731,8 +737,14 @@ impl Shared {
             drop(locked);
             return self.distribute(task);
         }
+        let offer = self.driver.has_alarm_lookout()
+            && !current.as_ref().is_some_and(|c| c.turn.direct(&task));
         locked.push_woken(task).by_itself();
-        let pile = locked.pile();
+        let pile = if offer {
+            Pile::behind(here, locked.queue.movable())
+        } else {
+            locked.pile()
+        };
         drop(locked);
         if let Some(current) = current {
             current
@@ -1210,6 +1222,19 @@ impl Shared {
             {
                 again = run(current, task);
             }
+            if current.turn.owes_wait() {
+                if let Some(left) = current.ended.take() {
+                    current.ended.set(Some(left));
+                } else if again.is_none() {
+                    let mut sleeper = Asleep::new(self, current, own);
+                    self.driver.duty.sleep(place, &mut sleeper);
+                    (turns, looked) = (0, sys::time::now());
+                    if patrol::after_nap(looked, own.patrol) {
+                        self.patrol(own, looked, false);
+                    }
+                }
+                current.turn.transfer(driver, false);
+            }
             #[cfg(feature = "metric-times")]
             if let Some(task) = &again {
                 task.header().stamp.publish();
@@ -1655,7 +1680,12 @@ impl Spawner {
         #[cfg(feature = "metric-times")]
         task.header().stamp.publish();
         let queued = locked.push(task);
-        let (pile, movable) = (locked.pile(), locked.queue.movable());
+        let movable = locked.queue.movable();
+        let pile = if shared.driver.has_alarm_lookout() {
+            Pile::behind(queued.worker(), movable)
+        } else {
+            locked.pile()
+        };
         let queued = queued.after_unlock(locked);
         if here {
             queued.by_itself();
@@ -1992,11 +2022,18 @@ impl Builder {
             self.workers,
             self.watch.is_some() && !lookout_watches(self.watch),
         );
-        let driver = Arc::new(Driver::new(self.workers, duty)?);
+        let lookout = Arc::new(Lookout::new());
+        let driver = Driver::new(self.workers, duty)?;
+        let driver = if lookout_watches(self.watch) {
+            driver.with_alarm_lookout(lookout.clone())
+        } else {
+            driver
+        };
+        let driver = Arc::new(driver);
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
             driver,
-            lookout: lookout::Lookout::new(),
+            lookout,
             turn: AtomicUsize::new(0),
             phase: Phase::default(),
             bell: Bell::default(),
@@ -2070,6 +2107,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
     #[cfg(feature = "counters")]
     let _metrics = crate::moving_core::metrics::register(me.worker());
     let current = Rc::new(Current {
+        turn: self_wait::Turn::default(),
         pinned: RefCell::default(),
         pinned_live: RefCell::default(),
         pinned_count: Cell::new(0),

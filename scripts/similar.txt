@@ -225,3 +225,13 @@ scopebudget/stack.rs:scan ~ scopebudget/stack.rs:scan
 # Both forward to System, but the scoped allocator holds an address ledger across
 # realloc while the quiet process meter only updates atomic totals on success.
 scopebudget/heap.rs:realloc ~ scopebudget/process.rs:realloc
+
+# TCP acceptance has separate native adapters but the same seat ownership contract.
+ritsu-core-proto/net.rs:accept_held ~ ritsu/io.rs:accept_held
+ritsu-core-proto/source.rs:enter_with ~ ritsu/core/source.rs:enter_with
+ritsu-core-proto/source.rs:own_held ~ ritsu/core/source.rs:own_held
+
+# The public driver retains the shared-only facade; compare these separate alarm cuts.
+ritsu-core-proto/driver.rs:collect_timers ~ ritsu/core/driver.rs:collect_timers
+ritsu-core-proto/runtime/lookout.rs:end_event_wait ~ ritsu/core/runtime/lookout.rs:end_event_wait
+ritsu-core-proto/runtime/lookout.rs:enroll_alarm ~ ritsu/core/runtime/lookout.rs:enroll_alarm

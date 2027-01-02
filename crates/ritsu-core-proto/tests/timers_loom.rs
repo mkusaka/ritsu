@@ -54,7 +54,10 @@ impl Counted {
         self.1.fetch_sub(1, SeqCst);
     }
     fn cancel(&self, alarm: timers::Alarm) {
-        if let Some(one) = self.0.cancel(alarm) {
+        if let Some(one) = self
+            .0
+            .cancel(alarm, cfg!(feature = "replacement-candidate"))
+        {
             self.end(one);
         }
     }
@@ -175,19 +178,21 @@ fn a_timer_added_during_the_close_is_taken_or_sees_the_mark() {
 
 #[test]
 fn cancellation_or_expiration_owns_the_observer_once() {
-    loom::model(|| {
-        let timers = Arc::new(timers::Timers::new(1));
-        let observer = Waker::noop().clone();
-        let alarm = timers.add(Some(0), after(0), observer.clone(), || One).0;
-        let other = timers.clone();
-        let cancel = thread::spawn(move || other.cancel(alarm).is_some());
-        let mut fired = Vec::new();
-        timers.take_due(&mut fired, |_| ());
-        // With one timer, cancellation returns the store's token iff it won.
-        assert_eq!(fired.len() + usize::from(cancel.join().unwrap()), 1);
-        assert!(fired.iter().all(|w| w.will_wake(&observer)));
-        assert!(timers.first().is_none());
-    });
+    for skip_retired_lock in [false, true] {
+        loom::model(move || {
+            let timers = Arc::new(timers::Timers::new(1));
+            let observer = Waker::noop().clone();
+            let alarm = timers.add(Some(0), after(0), observer.clone(), || One).0;
+            let other = timers.clone();
+            let cancel = thread::spawn(move || other.cancel(alarm, skip_retired_lock).is_some());
+            let mut fired = Vec::new();
+            timers.take_due(&mut fired, |_| ());
+            // With one timer, cancellation returns the store's token iff it won.
+            assert_eq!(fired.len() + usize::from(cancel.join().unwrap()), 1);
+            assert!(fired.iter().all(|w| w.will_wake(&observer)));
+            assert!(timers.first().is_none());
+        });
+    }
 }
 
 #[derive(Default)]

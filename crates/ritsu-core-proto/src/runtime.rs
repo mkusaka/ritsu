@@ -62,6 +62,16 @@ mod queue;
 mod self_wait;
 #[cfg(feature = "replacement-candidate")]
 pub(crate) use self_wait::{begin_poll, defer_alarm, deferred_here, delivering};
+
+#[cfg(not(feature = "replacement-candidate"))]
+pub(crate) fn begin_poll<H: 'static>(_: &Waker) -> impl Drop {
+    let _ = std::marker::PhantomData::<H>;
+    struct Untracked;
+    impl Drop for Untracked {
+        fn drop(&mut self) {}
+    }
+    Untracked
+}
 #[cfg(all(test, not(ritsu_model)))]
 mod retirement;
 pub use crate::group::JoinKey;

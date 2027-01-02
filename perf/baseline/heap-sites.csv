@@ -4,8 +4,4 @@ http1,all,request-fields
 http1,all,request-target
 http1,all,response-body
 http1,all,response-fields
-spawn,all,reply-cell
-spawn,all,runnable-signal
 spawn,all,submitted-future
-spawn,macos,reply-mutex
-spawn,macos,signal-mutex

@@ -205,7 +205,8 @@ impl<S: Watch> Io<S> {
         let table = super::waiters::Table::holding(held);
         let readiness = Arc::new(Readiness::with_table(Mutex::new(table)));
         let io = Self::own(source);
-        io.enter_with(readiness.clone(), |place| io.place.set(place).is_ok())?;
+        // Retain the registration until after the socket closes on an early error.
+        io.enter_with(&readiness, |place| io.place.set(place).is_ok())?;
         if io.place.get().is_none() {
             return Err(io::Error::other("the runtime has ended"));
         }
@@ -344,12 +345,12 @@ impl<S: Watch> Io<S> {
     /// the others use that place.
     #[cold]
     fn enter(&self, set: impl FnOnce(Place) -> bool) -> io::Result<()> {
-        self.enter_with(Arc::<Readiness>::default(), set)
+        self.enter_with(&Arc::<Readiness>::default(), set)
     }
 
     fn enter_with(
         &self,
-        readiness: Arc<Readiness>,
+        readiness: &Arc<Readiness>,
         set: impl FnOnce(Place) -> bool,
     ) -> io::Result<()> {
         let (home, _) = nearest(true)?;

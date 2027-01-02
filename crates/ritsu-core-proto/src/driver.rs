@@ -691,7 +691,10 @@ impl Driver {
     }
 
     pub(crate) fn cancel(&self, alarm: Alarm) {
-        if let Some(one) = self.timers.cancel(alarm) {
+        if let Some(one) = self
+            .timers
+            .cancel(alarm, cfg!(feature = "replacement-candidate"))
+        {
             self.duty.remove(one);
         }
     }

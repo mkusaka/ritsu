@@ -274,7 +274,7 @@ impl Exits {
         let later = Arc::new(std::sync::Mutex::new(later));
         self.leaving.lock().unwrap().calling.push(None);
         let run = {
-            let (exits, later) = (self.clone(), later.clone());
+            let exits = self.clone();
             move || {
                 let own = sys::thread::current();
                 let id = own.id();

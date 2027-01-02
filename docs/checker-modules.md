@@ -20,7 +20,7 @@ Regenerate with `python3 scripts/checkers/modules.py --update`.
 | ritsu-http-proto | 53 | 44 | 12 | 7 | 4 | 1 | 2 |
 | ritsu-ws | 19 | 11 | 3 | 1 | 1 | 1 | 0 |
 | ritsu-tls | 20 | 9 | 0 | 0 | 0 | 1 | 0 |
-| ritsu | 259 | 134 | 7 | 9 | 0 | 0 | 0 |
+| ritsu | 261 | 134 | 7 | 9 | 0 | 0 | 0 |
 | ritsu-core-proto | 30 | 6 | 0 | 0 | 0 | 0 | 0 |
 
 ## ritsu-http-proto
@@ -88,16 +88,17 @@ Regenerate with `python3 scripts/checkers/modules.py --update`.
 | V | F: lengths and indices | `batch_steps.rs`, `core/readiness.rs`, `core/state.rs`, `io/alignment_steps.rs`, `io/transfer_steps.rs` |
 | — | — | `blocking/shared.rs`, `blocking.rs`, `channel/actor.rs`, `channel/fair.rs`, `channel/fanout.rs`, `channel/many.rs`, `channel/oneshot.rs`, `channel/pipe.rs`, `channel/priority.rs`, `channel/rendezvous.rs` |
 | — | — | `channel.rs`, `channel_hint.rs`, `coop.rs`, `core/closing.rs`, `core/driver.rs`, `core/executor.rs`, `core/group.rs`, `core/local.rs`, `core/marks.rs`, `core/mod.rs` |
-| — | — | `core/park.rs`, `core/probe.rs`, `core/room.rs`, `core/runtime/arming.rs`, `core/runtime/inspect.rs`, `core/runtime/lookout.rs`, `core/runtime/patrol.rs`, `core/runtime/queue.rs`, `core/runtime.rs`, `core/scope.rs` |
-| — | — | `core/source/polling.rs`, `core/source.rs`, `core/sys/alarm/arm.rs`, `core/sys/alarm.rs`, `core/sys/epoll.rs`, `core/sys/kqueue.rs`, `core/sys/model.rs`, `core/sys/plain.rs`, `core/sys.rs`, `core/task/word.rs` |
-| — | — | `core/term.rs`, `core/time.rs`, `core/timers.rs`, `diagnostics.rs`, `executor.rs`, `executor_output.rs`, `files.rs`, `fs.rs`, `future/pair.rs`, `future/set.rs` |
-| — | — | `future/shared.rs`, `future.rs`, `internal.rs`, `io/append.rs`, `io/borrowed.rs`, `io/buffered.rs`, `io/buffers.rs`, `io/clock.rs`, `io/connect.rs`, `io/datagram.rs` |
-| — | — | `io/driver.rs`, `io/fallback.rs`, `io/net.rs`, `io/polling.rs`, `io/socket_builder.rs`, `io/socket_ops.rs`, `io/split.rs`, `io/test_clock.rs`, `io/transfer.rs`, `io/unix_datagram.rs` |
-| — | — | `io.rs`, `lib.rs`, `mailbox.rs`, `primitives/park.rs`, `primitives/registration.rs`, `primitives/reset.rs`, `primitives/signals.rs`, `primitives/versioned.rs`, `primitives.rs`, `process/orphan.rs` |
-| — | — | `process.rs`, `runtime/builder.rs`, `runtime/join_error.rs`, `runtime/join_set.rs`, `runtime/public.rs`, `runtime/shield.rs`, `runtime/spawn_error.rs`, `runtime/wait_body.rs`, `signal.rs`, `sim/completion.rs` |
-| — | — | `sim.rs`, `stdio.rs`, `stream.rs`, `supervisor/spawned.rs`, `supervisor.rs`, `sync/groups.rs`, `sync/initialization.rs`, `sync/locks.rs`, `sync/phaser.rs`, `sync.rs` |
-| — | — | `sys/loom.rs`, `sys/native.rs`, `sys/shuttle.rs`, `sys/still_clock.rs`, `sys.rs`, `task_local.rs`, `time/limit.rs`, `time/rate.rs`, `time/retry.rs`, `time.rs` |
-| — | — | `timed/condvar.rs`, `timed.rs`, `uring/budget.rs`, `uring/operations.rs`, `uring/owner.rs`, `uring/refill.rs`, `uring/wake.rs`, `uring.rs`, `uring_state.rs` |
+| — | — | `core/park.rs`, `core/probe.rs`, `core/room.rs`, `core/runtime/alarm_look.rs`, `core/runtime/arming.rs`, `core/runtime/inspect.rs`, `core/runtime/lookout.rs`, `core/runtime/patrol.rs`, `core/runtime/queue.rs`, `core/runtime/self_wait.rs` |
+| — | — | `core/runtime.rs`, `core/scope.rs`, `core/source/polling.rs`, `core/source.rs`, `core/sys/alarm/arm.rs`, `core/sys/alarm.rs`, `core/sys/epoll.rs`, `core/sys/kqueue.rs`, `core/sys/model.rs`, `core/sys/plain.rs` |
+| — | — | `core/sys.rs`, `core/task/word.rs`, `core/term.rs`, `core/time.rs`, `core/timers.rs`, `diagnostics.rs`, `executor.rs`, `executor_output.rs`, `files.rs`, `fs.rs` |
+| — | — | `future/pair.rs`, `future/set.rs`, `future/shared.rs`, `future.rs`, `internal.rs`, `io/append.rs`, `io/borrowed.rs`, `io/buffered.rs`, `io/buffers.rs`, `io/clock.rs` |
+| — | — | `io/connect.rs`, `io/datagram.rs`, `io/driver.rs`, `io/fallback.rs`, `io/net.rs`, `io/polling.rs`, `io/socket_builder.rs`, `io/socket_ops.rs`, `io/split.rs`, `io/test_clock.rs` |
+| — | — | `io/transfer.rs`, `io/unix_datagram.rs`, `io.rs`, `lib.rs`, `mailbox.rs`, `primitives/park.rs`, `primitives/registration.rs`, `primitives/reset.rs`, `primitives/signals.rs`, `primitives/versioned.rs` |
+| — | — | `primitives.rs`, `process/orphan.rs`, `process.rs`, `runtime/builder.rs`, `runtime/join_error.rs`, `runtime/join_set.rs`, `runtime/public.rs`, `runtime/shield.rs`, `runtime/spawn_error.rs`, `runtime/wait_body.rs` |
+| — | — | `signal.rs`, `sim/completion.rs`, `sim.rs`, `stdio.rs`, `stream.rs`, `supervisor/spawned.rs`, `supervisor.rs`, `sync/groups.rs`, `sync/initialization.rs`, `sync/locks.rs` |
+| — | — | `sync/phaser.rs`, `sync.rs`, `sys/loom.rs`, `sys/native.rs`, `sys/shuttle.rs`, `sys/still_clock.rs`, `sys.rs`, `task_local.rs`, `time/limit.rs`, `time/rate.rs` |
+| — | — | `time/retry.rs`, `time.rs`, `timed/condvar.rs`, `timed.rs`, `uring/budget.rs`, `uring/operations.rs`, `uring/owner.rs`, `uring/refill.rs`, `uring/wake.rs`, `uring.rs` |
+| — | — | `uring_state.rs` |
 | — | A: transitions | `core/duty.rs` |
 | V, K | — | `core/room/line.rs`, `core/task/requests.rs`, `permit_steps.rs`, `primitives/version_steps.rs` |
 | K | — | `core/task/cell.rs`, `core/task.rs`, `runtime/ready.rs` |

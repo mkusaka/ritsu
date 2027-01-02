@@ -134,6 +134,7 @@ pub(crate) enum Kind {
 }
 
 pub(crate) struct Driver {
+    alarm_lookout: Option<Arc<crate::moving_core::runtime::Lookout>>,
     pub(crate) kind: Kind,
     /// Who sleeps, and who waits in the queue.
     pub(crate) duty: Duty,
@@ -148,6 +149,7 @@ pub(crate) struct Driver {
 
 /// Memory that one worker uses again and again.
 pub(crate) struct Scratch {
+    returned_events: bool,
     #[cfg(feature = "counters")]
     capacity: usize,
     raw: Buffer,
@@ -160,6 +162,7 @@ impl Scratch {
             #[cfg(feature = "counters")]
             capacity: events,
             raw: Queue::buffer(events),
+            returned_events: false,
             events: Vec::new(),
             wakers: Vec::new(),
         }
@@ -180,6 +183,14 @@ impl Driver {
         Self::build(kind, 1, 0, Duty::new(1, false).0)
     }
 
+    pub(crate) fn with_alarm_lookout(
+        mut self,
+        lookout: Arc<crate::moving_core::runtime::Lookout>,
+    ) -> Self {
+        self.alarm_lookout = Some(lookout);
+        self
+    }
+
     fn build(kind: Kind, workers: usize, bells: usize, duty: Duty) -> io::Result<Self> {
         Ok(Self {
             kind,
@@ -193,6 +204,7 @@ impl Driver {
             bells: (0..bells)
                 .map(|_| Bell::new().map(OwnLine))
                 .collect::<io::Result<_>>()?,
+            alarm_lookout: None,
             closed: AtomicBool::new(false),
             moved: Mutex::default(),
         })
@@ -209,7 +221,8 @@ impl Driver {
     /// Deliver what `wait` returned, then the timers that are due. Wakers run without
     /// a lock.
     pub(crate) fn deliver(&self, scratch: &mut Scratch) {
-        self.collect(scratch);
+        self.collect(scratch, false);
+        let _delivery = crate::moving_core::runtime::delivering(&scratch.wakers);
         crate::moving_core::task::deliver(&mut scratch.wakers);
     }
 
@@ -218,11 +231,12 @@ impl Driver {
         self.look_without_role(scratch);
         #[cfg(feature = "counters")]
         crate::moving_core::metrics::add(43, scratch.events.len() as u64);
-        self.collect(scratch);
+        self.collect(scratch, true);
         &mut scratch.wakers
     }
 
-    pub(crate) fn collect(&self, scratch: &mut Scratch) {
+    fn collect(&self, scratch: &mut Scratch, gated: bool) {
+        scratch.returned_events = false;
         if !scratch.events.is_empty() {
             #[cfg(feature = "counters")]
             crate::moving_core::metrics::useful();
@@ -243,10 +257,23 @@ impl Driver {
                 }
             }
         }
+        self.collect_timers(scratch, gated);
+    }
+
+    pub(crate) fn rescue_alarms(&self, scratch: &mut Scratch) -> Option<Instant> {
+        self.collect_timers(scratch, true);
+        self.timers.first()
+    }
+
+    fn collect_timers(&self, scratch: &mut Scratch, gated: bool) {
         let end = |one| self.duty.remove(one);
         #[cfg(feature = "counters")]
         let before = scratch.wakers.len();
-        self.timers.take_due(&mut scratch.wakers, end);
+        if gated {
+            self.timers.take_batch(&mut scratch.wakers, end);
+        } else {
+            self.timers.take_due(&mut scratch.wakers, end);
+        }
         #[cfg(feature = "counters")]
         if !scratch.wakers.is_empty() {
             crate::moving_core::metrics::useful();
@@ -293,12 +320,36 @@ impl Driver {
         scratch: &mut Scratch,
     ) {
         if in_queue {
+            if let Some(lookout) = &self.alarm_lookout {
+                lookout.begin_event_wait();
+            }
             // A timer that is added later and is due earlier moves the alarm or sets the token.
             let (raw, events) = (&mut scratch.raw, &mut scratch.events);
             let first = || self.timers.first();
+            // Foreign threads cannot register a timer on the borrowing local owner's queue.
+            #[cfg(all(target_os = "linux", not(ritsu_core_model)))]
+            if self.kind == Kind::Local && first().is_none() {
+                self.queue.wait_without_alarm(raw, events, limit);
+                #[cfg(feature = "counters")]
+                crate::moving_core::metrics::fetched(events.len(), scratch.capacity);
+                return;
+            }
             self.queue.wait(raw, events, false, first, limit);
             #[cfg(feature = "counters")]
             crate::moving_core::metrics::fetched(events.len(), scratch.capacity);
+            if let Some(lookout) = &self.alarm_lookout {
+                lookout.end_event_wait(|| {
+                    let first = self.timers.first();
+                    if first.is_some_and(|due| due <= sys::time::now()) {
+                        let had_events = !scratch.events.is_empty();
+                        self.collect(scratch, true);
+                        scratch.returned_events = had_events;
+                        self.timers.first()
+                    } else {
+                        first
+                    }
+                });
+            }
         } else {
             let is_parked = || self.duty.is_parked(worker);
             self.bells[worker].0.wait(is_parked, limit, scratch);
@@ -326,7 +377,7 @@ impl Driver {
         use crate::moving_core::metrics::{wake, Wake};
         wake(if stopping {
             Wake::Stop
-        } else if !scratch.events.is_empty() {
+        } else if scratch.returned_events || !scratch.events.is_empty() {
             Wake::Event
         } else if self.has_events(scratch) {
             Wake::Timer
@@ -341,7 +392,9 @@ impl Driver {
 
     /// Whether the last wait has brought an event, or a timer is due.
     pub(crate) fn has_events(&self, scratch: &Scratch) -> bool {
-        !scratch.events.is_empty()
+        scratch.returned_events
+            || !scratch.events.is_empty()
+            || !scratch.wakers.is_empty()
             || self
                 .timers
                 .first()
@@ -454,8 +507,21 @@ impl Driver {
         }
     }
 
+    pub(crate) fn has_alarm_lookout(&self) -> bool {
+        self.alarm_lookout.is_some()
+    }
+
+    pub(crate) fn cover_first(&self) {
+        if let Some(lookout) = &self.alarm_lookout {
+            if let Some(due) = self.timers.first() {
+                lookout.enroll_alarm(due, || self.attend(None));
+            }
+        }
+    }
+
     /// Wake at `due`. Each new store minimum must reach the current waiter.
     pub(crate) fn alarm(&self, current: Option<usize>, due: Instant, waker: Waker) -> Alarm {
+        let deferred = current.is_some() && crate::moving_core::runtime::defer_alarm(self, &waker);
         let mut by = None;
         let (alarm, first) = self.timers.add(current, due, waker, || {
             let (one, attend) = self.duty.add();
@@ -476,7 +542,21 @@ impl Driver {
                 self.unpark(waiter);
             }
         }
-        // Only the first timer of a store can be the first thing that needs a waiter.
+        if let Some(lookout) = &self.alarm_lookout {
+            if deferred {
+                return alarm;
+            } else if first && current.is_none() {
+                self.attend(by);
+                lookout.enroll_alarm(due, || {});
+                return alarm;
+            } else if !first && crate::moving_core::runtime::deferred_here() {
+                self.cover_first();
+            }
+            if first {
+                lookout.enroll_alarm(due, || self.attend(by));
+            }
+            return alarm;
+        }
         if by.is_some() {
             self.attend(by);
         }
@@ -485,11 +565,12 @@ impl Driver {
 
     /// Replace the waker. Returns false if the timer has fired.
     pub(crate) fn renew(&self, alarm: Alarm, waker: &Waker) -> bool {
+        self.cover_first();
         self.timers.renew(alarm, waker)
     }
 
     pub(crate) fn cancel(&self, alarm: Alarm) {
-        if let Some(one) = self.timers.cancel(alarm) {
+        if let Some(one) = self.timers.cancel(alarm, true) {
             self.duty.remove(one);
         }
     }

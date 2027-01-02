@@ -474,12 +474,10 @@ where
         let _measurement = crate::moving_core::metrics::poll(&self.header);
         let waker = Waker::from(self.clone());
         let mut context = Context::from_waker(&waker);
-        #[cfg(feature = "replacement-candidate")]
-        let poll = crate::runtime::begin_poll::<H>(&waker);
+        let poll = crate::moving_core::runtime::begin_poll::<H>(&waker);
         #[cfg(feature = "runtime-debug")]
         let turn = self.debug.poll();
         let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));
-        #[cfg(feature = "replacement-candidate")]
         drop(poll);
         #[cfg(feature = "metric-times")]
         crate::moving_core::metrics::end_turn(_measurement);
@@ -529,7 +527,7 @@ impl<H: Schedule> Runnable<H> {
         self.0.as_ref().unwrap_or_else(|| broken()).header()
     }
 
-    #[cfg(feature = "replacement-candidate")]
+    #[allow(dead_code)] // The prototype control arms do not classify timer wakes.
     pub(crate) fn wake_data(&self) -> *const () {
         Arc::as_ptr(self.0.as_ref().unwrap_or_else(|| broken())).cast()
     }

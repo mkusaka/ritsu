@@ -89,11 +89,12 @@ fn public_lifecycle() {
     observed.recv_timeout(LIMIT).unwrap();
     let (note, observed) = mpsc::channel();
     let guard = DropNote(note);
+    // The destructor can notify before the detached task returns its seat.
     let pending = runtime
-        .spawn(async move {
+        .block_on(runtime.spawn_wait(async move {
             let _guard = guard;
             pending::<()>().await;
-        })
+        }))
         .unwrap();
     runtime.shutdown_timeout(LIMIT).unwrap();
     observed.try_recv().unwrap();

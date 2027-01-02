@@ -155,11 +155,11 @@ impl<U> Timers<U> {
     }
 
     #[must_use = "it stays in the count"]
-    pub(crate) fn cancel(&self, alarm: Alarm) -> Option<U> {
+    pub(crate) fn cancel(&self, alarm: Alarm, skip_retired_lock: bool) -> Option<U> {
         let store = &self.stores[alarm.store];
         // A live key cannot precede its store's published minimum. Ties still need the lock.
-        #[cfg(feature = "replacement-candidate")]
-        if store.read_first() > deadline::encode(self.begin, Some(alarm.key.0)) {
+        if skip_retired_lock && store.read_first() > deadline::encode(self.begin, Some(alarm.key.0))
+        {
             return None;
         }
         let mut waiting = store.waiting.lock().unwrap();

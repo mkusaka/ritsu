@@ -65,7 +65,6 @@ direct  crates/ritsu/src/core/runtime.rs distribute
 direct  crates/ritsu/src/core/runtime.rs drop
 direct  crates/ritsu/src/core/runtime.rs nearest_for
 direct  crates/ritsu/src/core/runtime.rs next_home
-direct  crates/ritsu/src/core/runtime.rs publish
 direct  crates/ritsu/src/core/source.rs expose
 direct  crates/ritsu/src/core/sys/kqueue.rs delete
 direct  crates/ritsu/src/core/task.rs join
@@ -140,6 +139,8 @@ no-proof  crates/ritsu-http/src/pool_open.rs
 no-proof  crates/ritsu-tls/src/stream/loan.rs
 no-proof  crates/ritsu-tls/src/stream/wakers.rs
 no-proof  crates/ritsu/src/core/marks.rs
+no-proof  crates/ritsu/src/core/runtime/alarm_look.rs
+no-proof  crates/ritsu/src/core/runtime/self_wait.rs
 no-proof  crates/ritsu/src/core/timers.rs
 no-proof  crates/ritsu/src/future/shared.rs
 no-proof  crates/ritsu/src/io/descriptor_tests.rs

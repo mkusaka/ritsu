@@ -100,7 +100,10 @@ fn an_earlier_reset_moves_between_stores_during_the_scan() {
                 );
             })
         };
-        assert_eq!(timers.cancel(old), Some(()));
+        assert_eq!(
+            timers.cancel(old, cfg!(feature = "replacement-candidate")),
+            Some(())
+        );
         let (_, first) = timers.add(Some(0), at(1), Waker::noop().clone(), || ());
         assert!(first);
         alarm.update(
@@ -141,7 +144,10 @@ fn registration_during_scan() {
                 |due, _| *kernel.lock().unwrap() = Some(due),
             );
         }
-        assert_eq!(timers.cancel(old), Some(()));
+        assert_eq!(
+            timers.cancel(old, cfg!(feature = "replacement-candidate")),
+            Some(())
+        );
         waiter.join().unwrap();
         assert_eq!(timers.first(), Some(at(2)));
         assert!(kernel.lock().unwrap().is_some_and(|due| due <= at(2)));

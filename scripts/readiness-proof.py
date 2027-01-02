@@ -140,7 +140,7 @@ def accepted_seat_cut():
 
 
     for name, expected in {
-        "core/source.rs": ("io.enter_with(readiness.clone(), |place| io.place.set(place).is_ok())?;",
+        "core/source.rs": ("io.enter_with(&readiness, |place| io.place.set(place).is_ok())?;",
                            "let registration = self.unregister(); drop(self.source.take()); drop(registration);",
                            'self.place.get().expect("admitted source").readiness.clone()'),
         "io/driver.rs": ("return Io::own_held(source, held).map(Self);", "self.0.keep()"),

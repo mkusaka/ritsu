@@ -38,6 +38,139 @@ results nor live request timings can be inferred from them.
 | wake | 5001 → 5172 | 104 → 106 | 0 | 0 | 0 |
 | ws-message | 320386 → 322168 | 104 → 106 | 34 | 262308 | 0 |
 
+## Fixed-clock Checks: owner disposition
+
+[Public Checks 53324736637](https://github.com/mkusaka/ritsu/actions/runs/53324736637)
+counted `22e4bfa3` on both architectures with Rust 1.101.0. These are 16-operation
+windows before the public sleep-floor port. The table compares the `ritsu` arm
+with the reference and tolerance already used by the job, not with `proto-lazy`.
+`allow` rows are observations, not denied rows. No reference or tolerance was changed.
+
+| Architecture | Operation | Unit | Present | Limit | Public | Level |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| x86_64 | broadcast | rmw | 168 | 168 | 170 | deny |
+| x86_64 | channel | instructions | 6112 | 6112 | 6116 | deny |
+| x86_64 | channel | rmw | 72 | 72 | 74 | deny |
+| x86_64 | echo-script | rmw | 8 | 8 | 10 | deny |
+| x86_64 | file-read | instructions | 19763 | 20176 | 25233 | allow |
+| x86_64 | file-read | rmw | 301 | 310 | 344 | allow |
+| x86_64 | h1-first-1 | bytes | 298832 | 298832 | 299088 | deny |
+| x86_64 | h1-first-1 | instructions | 168866 | 168866 | 169559 | deny |
+| x86_64 | h1-first-1 | rmw | 1048 | 1048 | 1050 | deny |
+| x86_64 | h1-first-10 | bytes | 301568 | 301568 | 301824 | deny |
+| x86_64 | h1-first-10 | instructions | 252418 | 252418 | 253111 | deny |
+| x86_64 | h1-first-10 | rmw | 1048 | 1048 | 1050 | deny |
+| x86_64 | h1-first-body | bytes | 299312 | 299312 | 299568 | deny |
+| x86_64 | h1-first-body | instructions | 208738 | 208738 | 209543 | deny |
+| x86_64 | h1-first-body | rmw | 1240 | 1240 | 1242 | deny |
+| x86_64 | h1-reuse-1 | bytes | 150040 | 150040 | 150296 | deny |
+| x86_64 | h1-reuse-1 | instructions | 133510 | 133510 | 133870 | deny |
+| x86_64 | h1-reuse-10 | bytes | 152776 | 152776 | 153032 | deny |
+| x86_64 | h1-reuse-10 | instructions | 217062 | 217062 | 217422 | deny |
+| x86_64 | h1-reuse-body | bytes | 150520 | 150520 | 150776 | deny |
+| x86_64 | h1-reuse-body | instructions | 173382 | 173382 | 173854 | deny |
+| x86_64 | h2-stream | rmw | 6 | 6 | 8 | deny |
+| x86_64 | join | rmw | 8 | 8 | 10 | deny |
+| x86_64 | lock | rmw | 72 | 72 | 74 | deny |
+| x86_64 | notify | rmw | 264 | 264 | 266 | deny |
+| x86_64 | select | rmw | 8 | 8 | 10 | deny |
+| x86_64 | semaphore | rmw | 104 | 104 | 106 | deny |
+| x86_64 | spawn | instructions | 19616 | 19616 | 19919 | deny |
+| x86_64 | spawn | rmw | 360 | 360 | 362 | deny |
+| x86_64 | timeout | instructions | 5170 | 5170 | 5382 | deny |
+| x86_64 | timeout | rmw | 72 | 72 | 74 | deny |
+| x86_64 | timer-arm | instructions | 9902 | 9902 | 10005 | deny |
+| x86_64 | timer-arm | rmw | 118 | 118 | 120 | deny |
+| x86_64 | timer-fire | instructions | 9708 | 9708 | 9830 | deny |
+| x86_64 | timer-fire | rmw | 158 | 158 | 160 | deny |
+| x86_64 | tls-record | instructions | 139633 | 139633 | 140113 | deny |
+| x86_64 | tls-record | rmw | 1286 | 1286 | 1288 | deny |
+| x86_64 | wake | instructions | 4434 | 4434 | 4614 | deny |
+| x86_64 | wake | rmw | 104 | 104 | 106 | deny |
+| x86_64 | ws-message | instructions | 49106 | 49106 | 49989 | deny |
+| x86_64 | ws-message | rmw | 104 | 104 | 106 | deny |
+| aarch64 | broadcast | instructions | 12750 | 12760 | 12851 | allow |
+| aarch64 | broadcast | rmw | 201 | 203 | 208 | allow |
+| aarch64 | channel | instructions | 7809 | 7817 | 7951 | allow |
+| aarch64 | channel | rmw | 105 | 107 | 112 | allow |
+| aarch64 | echo-script | instructions | 4877 | 4877 | 4986 | allow |
+| aarch64 | echo-script | rmw | 13 | 13 | 20 | allow |
+| aarch64 | file-read | instructions | 22929 | 22946 | 29321 | allow |
+| aarch64 | file-read | rmw | 332 | 336 | 379 | allow |
+| aarch64 | h1-first-1 | bytes | 298832 | 298832 | 299088 | deny |
+| aarch64 | h1-first-1 | instructions | 160178 | 160204 | 160915 | allow |
+| aarch64 | h1-first-1 | rmw | 1053 | 1060 | 1077 | allow |
+| aarch64 | h1-first-10 | bytes | 301568 | 301568 | 301824 | deny |
+| aarch64 | h1-first-10 | instructions | 237282 | 237298 | 238129 | allow |
+| aarch64 | h1-first-10 | rmw | 1053 | 1057 | 1068 | allow |
+| aarch64 | h1-first-body | bytes | 299312 | 299312 | 299568 | deny |
+| aarch64 | h1-first-body | instructions | 200562 | 200586 | 201484 | allow |
+| aarch64 | h1-first-body | rmw | 1245 | 1251 | 1260 | allow |
+| aarch64 | h1-reuse-1 | bytes | 150040 | 150040 | 150296 | deny |
+| aarch64 | h1-reuse-1 | instructions | 120051 | 120096 | 120305 | allow |
+| aarch64 | h1-reuse-1 | rmw | 676 | 686 | 696 | allow |
+| aarch64 | h1-reuse-10 | bytes | 152776 | 152776 | 153032 | deny |
+| aarch64 | h1-reuse-10 | instructions | 197000 | 197027 | 197482 | allow |
+| aarch64 | h1-reuse-body | bytes | 150520 | 150520 | 150776 | deny |
+| aarch64 | h1-reuse-body | instructions | 160270 | 160353 | 160765 | allow |
+| aarch64 | h2-stream | instructions | 61830 | 61830 | 61962 | allow |
+| aarch64 | h2-stream | rmw | 11 | 11 | 18 | allow |
+| aarch64 | join | instructions | 4385 | 4389 | 4488 | allow |
+| aarch64 | join | rmw | 41 | 42 | 48 | allow |
+| aarch64 | lock | instructions | 5297 | 5305 | 5384 | allow |
+| aarch64 | lock | rmw | 105 | 107 | 112 | allow |
+| aarch64 | notify | rmw | 297 | 299 | 305 | allow |
+| aarch64 | select | instructions | 3137 | 3141 | 3240 | allow |
+| aarch64 | select | rmw | 41 | 42 | 48 | allow |
+| aarch64 | semaphore | instructions | 6241 | 6246 | 6344 | allow |
+| aarch64 | semaphore | rmw | 137 | 138 | 144 | allow |
+| aarch64 | spawn | instructions | 24528 | 24541 | 24839 | allow |
+| aarch64 | spawn | rmw | 396 | 399 | 405 | allow |
+| aarch64 | timeout | instructions | 7985 | 7994 | 8232 | allow |
+| aarch64 | timeout | rmw | 105 | 107 | 112 | allow |
+| aarch64 | timer-arm | instructions | 10710 | 10721 | 10833 | allow |
+| aarch64 | timer-cancel | instructions | 5876 | 5879 | 5956 | allow |
+| aarch64 | timer-fire | instructions | 10337 | 10343 | 10671 | allow |
+| aarch64 | timer-fire | rmw | 159 | 161 | 162 | allow |
+| aarch64 | tls-record | instructions | 138060 | 138108 | 139020 | allow |
+| aarch64 | wake | instructions | 7073 | 7079 | 7528 | allow |
+| aarch64 | wake | rmw | 137 | 139 | 144 | allow |
+| aarch64 | ws-message | instructions | 50463 | 50472 | 52104 | allow |
+| aarch64 | ws-message | rmw | 109 | 111 | 118 | allow |
+
+The earlier `file-read` window was 29,721 → 35,481 instructions,
+310 → 344 RMWs and 113 → 114 system calls. With the fixed-clock fixture,
+x86-64 is 19,763 → 25,233 instructions, 301 → 344 RMWs, 114 → 144 calls;
+ARM64 is 22,929 → 29,321 instructions, 332 → 379 RMWs, 113 → 116 calls.
+The x86 per-function map attributes 32 RMWs and 1,232 instructions to
+`Alarm::update` (one lock pair on each of 16 timer-free waits), and 66
+RMWs / 1,341 instructions to `Queue::wait` versus 32 / 1,231 at the
+present wrapper plus 30 / 735 in its condition-variable wait. These are
+callee-attribution changes, not additive net deltas. The old +1 call and
+fixed-clock x86 +30 calls are not a portable cost prediction.
+
+The Linux local driver now skips the serialized timerfd alarm update
+when its owner has no deadline. The local executor is the only registrar
+for that queue; a foreign file completion can still ring its eventfd, and
+any pending local timer still gets the regular timed wait. This cuts the
+unneeded lock, not the event wait or completion notification. Expect the
+alarm-lock counts to disappear, not a recovered syscall or a qualifying
+file-read result without a Linux receipt. Shared runtime and fallback
+queues still perform the guarded recheck.
+
+The constant +2 RMWs are the moving local poller's `Arc<Seat>` clone into
+thread-local storage and its release on exit; `Queue::wait` itself still
+has two RMWs in both same-shaped echo and H2 windows.
+
+Fixed-clock TLS record is 139,633 → 140,113 x86-64 instructions; the
+[base job](https://github.com/mkusaka/ritsu/actions/runs/53324678850) also
+missed its x86 instruction ceiling, at 139,857. The older apparent TLS
+saving is not a fixed-clock pass. The public Linux gross allocation count
+screen also reported 5.607/5.690 per H1 request (limit 5.1) and 11.325 per
+connection open (limit 10.5); those are separate from the deterministic
+windows and remain for the owner. Its previous syscall counts were 7.188
+per HTTP request and 4.096 per 1 ms sleep; these must be re-run on the port.
+
 ## Where the counts grew
 
 Function deltas below join the archived map against
@@ -52,7 +185,7 @@ moving code between symbols affect attribution. File and line are for
 | H1 reuse, including body | Same sites, +1,130 / +1,850 at `Limit::timer`; `Timer::remove` (`crates/ritsu/src/io/time.rs:310`), +1,173 / +1,557 attributed | All six H1 cells add 256 bytes with unchanged allocation count (16 bytes per operation). The allocation counters have no function attribution; profile `ServerConnection::run_staged` (`crates/ritsu-http/src/server.rs:1031`) and its boxed waits under the new fixture before assigning those bytes. |
 | TLS record | `Sending::drop`, `Shared::{sending,poll_parts}` (`crates/ritsu-tls/src/stream.rs:158,355,456`): +2,832, +768 and +1,712 instructions | Net instructions went **down** by 5,296; the denied +2 RMWs also occur in the executor wait below. The fixture uses an in-memory transport; it does not prove a socket or crypto regression. |
 | WS message | `Timer::remove` (+1,152), `Frames::load` (`crates/ritsu-ws/src/outgoing.rs:363`, +976), `Limit::timer` (+624); flush turn (`crates/ritsu-ws/src/connection.rs:268`, +80 in `flush`) | About +0.56% net instructions; no new allocation or system call. A future change to the flush bound is outside this comparison. |
-| Echo, broadcast, channel, H2, join, lock, notify, select, semaphore; also first H1, TLS and WS | `Queue::wait` (`crates/ritsu/src/executor.rs:91` in the merged rehearsal), +2 RMWs at the new specialized symbol in each | The fixed `+2` is visible across unrelated workloads, including H2 whose instructions fell by 29; do not charge it to HTTP/2 frame handling. Leave common executor accounting to the owner. |
+| Echo, broadcast, channel, H2, join, lock, notify, select, semaphore; also first H1, TLS and WS | The new specialized `Queue::wait` (`crates/ritsu/src/executor.rs:91` in the merged rehearsal) appears as +2 RMWs in a symbol-name join | The old specialization also has two; matching the fixed-clock call sites attributes the net +2 to a different pair of owner operations, above. Do not charge it to HTTP/2 frame handling. Leave common executor accounting to the owner. |
 | Spawn, wake | `LocalQueue::run_until_with_spin_budget` (`crates/ritsu/src/executor.rs:573`), +2,403 / +995; the spawn specialization also moves work into `spawn_local` | Net +872 / +171 instructions and +2 RMWs. Leave the executor path to the owner. |
 | Timeout, timer arm, cancel, fire | `Limit::timer` +720 in timeout; timer `poll` (`crates/ritsu/src/io/time.rs:331`), +176 in arm; `Timer::remove` +720 in cancel and +576 in fire | Different inlining as well as changed timer attendance; cancel passes. Repeat under the fixed-clock build. |
 | File read | `Queue::wait` +1,341, `Alarm::update` (`crates/ritsu/src/core/sys/alarm.rs:30`) +1,232 instructions | Only row with a system-call increase (+1); leave the asynchronous file/park path to the owner. |
@@ -76,5 +209,5 @@ was set by this rehearsal. A TLS inlining trial showed no change
 in cost sites for `sending` in a paired local release IR build; `poll_parts`
 had no out-of-line body in that build. The hint was dropped: the new Linux
 fixture still owes the TLS count, and there is no demonstrated TLS-specific
-repair for the shared +2 RMWs. The public rehearsal still needs a separate
-alarm port and replay before claiming prototype sleep-floor parity.
+repair for the shared +2 RMWs. The [public alarm port](candidate-3-sleep-parity.md)
+is present in source; the Linux sleep and HTTP call limits still need replay.

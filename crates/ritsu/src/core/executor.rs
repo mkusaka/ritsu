@@ -176,7 +176,7 @@ impl Poller {
     fn with_seat(seat: Arc<Seat>) -> base::LocalQueue<Self> {
         let bell = Arc::new(Interrupt(Arc::downgrade(&seat), thread::current().id()));
         let poller = Poller {
-            seat: seat.clone(),
+            seat,
             scratch: None,
             turns: 0,
             looked: Instant::now(),
@@ -207,8 +207,12 @@ fn plain_thread_drives_both_waits_without_a_runtime() {
         let (socket, mut peer) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         let socket = Io::new(socket);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let expected = std::fs::read(&path).unwrap();
+        let files = crate::fs::FileSystem::new(1, 1).unwrap();
         owner.run_until(async {
             assert!(runtime::nearest().is_err());
+            assert_eq!(files.read(&path).await.unwrap(), expected);
             let driver = seat.driver();
             assert!(here(driver));
             let mut read = std::pin::pin!(socket.read_with(|mut fd| fd.read(&mut [0])));
