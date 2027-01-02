@@ -321,7 +321,7 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
         include!("../../../ritsu-http-proto/tests/common/field_budget_inputs.rs");
     }
 
-    for case in ["FloodPing", "FloodSettings", "FloodReset", "FloodRefused", "ContinuationLimit", "DecoderLimit"] {
+    for case in ["FloodPing", "FloodSettings", "FloodReset", "FloodEmpty", "FloodRefused", "ContinuationLimit", "DecoderLimit"] {
         let rt = Runtime::new(1, 256).unwrap();
         let executor = HyperExecutor::new(rt.spawner());
         let (listener, addr) = bind();
@@ -349,10 +349,17 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
                         wire.frame(1, 4, 201, GET);
                         1
                     }
+                    "FloodEmpty" => {
+                        wire.frame(1, 4, 1, GET);
+                        0
+                    }
                     "FloodSettings" => 1,
                     _ => 0,
                 };
-                for (ty, id, body) in tests::acceptance::model_burst(name, spent) {
+                // The model spends its burst at one instant; here the allowance
+                // refills while empty DATA is read, so send it twice.
+                let again = (name == "FloodEmpty").then(|| tests::acceptance::model_burst(name, 0));
+                for (ty, id, body) in tests::acceptance::model_burst(name, spent).chain(again.into_iter().flatten()) {
                     wire.frame(ty, if ty == 1 { 4 } else { 0 }, id, body);
                 }
             }

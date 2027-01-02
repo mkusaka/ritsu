@@ -38,6 +38,15 @@ fn header_limits_refuse_before_dispatch_and_report_the_reason() {
                     let body = response.into_body().collect().await.unwrap().to_bytes();
                     assert_eq!(body, if expected == 200 { "ok" } else { "" });
                 }
+                // Each crumb fits the field limit; the one Cookie they join to does not.
+                let mut request = make(1);
+                for _ in 0..2 {
+                    let crumb = "c".repeat(20).parse().unwrap();
+                    request.headers_mut().append("cookie", crumb);
+                }
+                let response = peer.send_request(request).await.unwrap();
+                assert_eq!(response.status(), 431);
+                response.into_body().collect().await.unwrap();
                 assert!(matches!(
                     events.recv().await,
                     Some(Event::HeaderRejected {
@@ -68,7 +77,8 @@ fn header_limits_refuse_before_dispatch_and_report_the_reason() {
                     })
                 ));
             }
-            assert_eq!(monitor.stats().header_limit_rejections, 1);
+            let rejected = if protocol == Protocol::H2 { 2 } else { 1 };
+            assert_eq!(monitor.stats().header_limit_rejections, rejected);
             assert_eq!(
                 monitor.stats().total_requests,
                 if protocol == Protocol::H2 { 2 } else { 1 }

@@ -123,7 +123,7 @@ For an operator:
   rules this out. With less, lower `max_connections` to `protocol_budget` / 16
   MiB, or accept the risk and size for small heads: 4.8 MB a connection.
 - Lower `ServerConfig::limits.head_bytes` to what your clients send. A refused
-  head keeps no storage.
+  head keeps only the fixed 32 KiB of its stream until its reply is flushed.
 - Limit connections per client in front of the server.
 - Give handlers their own deadline, and read or answer the body.
 

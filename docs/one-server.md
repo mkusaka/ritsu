@@ -95,7 +95,9 @@ clock. Per-version framing and multiplexed window pacing cannot be made the
 same by renaming fields. Smaller `limits` apply to H2 after decompression and
 validation; they do not lower the fixed codec caps. The decoded head counts
 method, target, scheme, authority, and regular names and values, with Cookie
-crumbs joined. A configured start-line limit counts method plus target, not
+crumbs joined. The joined Cookie is one field for `header_line`, as its line is on
+HTTP/1.1, so by default two crumbs that together pass 8 KiB now get 431. A
+configured start-line limit counts method plus target, not
 a synthetic version or separators. H1 uses its actual wire lines. One peer can consume all admission seats; the deployment
 still needs [fair admission](fair-admission.md) if that matters.
 
