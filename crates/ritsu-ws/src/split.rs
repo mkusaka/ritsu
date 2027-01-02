@@ -99,8 +99,11 @@ impl<W: AsyncWrite> Shared<W> {
         let Some(port) = &mut lease.port else {
             return Ok(());
         };
-        let limit = self.lock().out.send_timeout;
-        while self.with(|out| out.load(&mut port.chunk))? {
+        let (limit, start) = {
+            let state = self.lock();
+            (state.out.send_timeout, state.out.flushes)
+        };
+        while self.with(|out| out.load_owed(&mut port.chunk, start))? {
             let result = port
                 .chunk
                 .send(&mut port.writer, limit, |_, result| result)
@@ -414,6 +417,8 @@ impl<W: AsyncWrite> Sender<W> {
 
     /// Hand all queued frames to the stream and flush it. Dropping the future
     /// keeps the rest queued.
+    ///
+    /// Answers to pings that arrive meanwhile may be left to the receiver.
     ///
     /// An error means that at least one accepted message was not handed over
     /// completely. If the connection ended after the last one was, this succeeds.

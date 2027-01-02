@@ -74,6 +74,14 @@ and split form, then resumes using `accepted()`. It checks the complete wire
 and the two flush boundaries. Repeated timer/interrupt races and arbitrary
 split waiter schedules are not proved by this replay.
 
+Nothing here proves that either pump's loop ends. Both once ran until nothing
+was pending, and a peer whose pings arrived faster than the loop wrote the pongs
+kept `send` from returning. The loops now end after two flushed chunks
+(`load_owed`). The first reason this covers everything queued at the call is a
+checked contract: `Frames::load` leaves nothing pending. The count of two and
+the callers are tested, not proved, by the `pings_` cases in
+[liveness.rs](../crates/ritsu-ws/tests/liveness.rs).
+
 | Operation | Checked production step | What still prevents the end-to-end claim |
 | --- | --- | --- |
 | Cancel a send | `history` now calls `Frames::next`, as does `Outbound::load`. While live, a suffix **or an outstanding flush** forces Resume, even with queued work. Only a done chunk with work selects Load. | Both pumps must call `sent` exactly once for each completed write before suspension. Pending or interrupted I/O must consume nothing. A stop may abandon the suffix. |

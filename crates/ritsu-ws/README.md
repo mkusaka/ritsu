@@ -103,7 +103,9 @@ closes sockets when the server stops.
 keepalive pings. A blocked `send` can also process control frames while it
 stores received messages for the next `recv`, up to `read_ahead` plus
 one message. So two peers may each send one large message at the same time. If
-both keep sending without ever calling `recv`, they can block each other. To send and
+both keep sending without ever calling `recv`, they can block each other. `send` and
+`flush` return once what was queued at the call is flushed, so pings that keep
+arriving do not hold them. To send and
 receive at the same time, divide the connection. Any function that turns the
 stream into a reader and a writer will do:
 

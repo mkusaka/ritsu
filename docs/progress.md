@@ -5701,4 +5701,40 @@ serviced cuts, and the [TLS adapter links](tls-proof.md#production-adapter-links
 check byte and ownership transitions without proving native wake delivery.
 The local TLS cancellation (9) and WebSocket write-order (2) controls pass;
 neither exercises this two-peer exchange schedule.
-||||||| d792c9bf
+
+## 2027-01-02 — A WebSocket send that never returned
+
+The [second replay](https://github.com/mkusaka/ritsu/actions/runs/53280133825/job/165000719928),
+with separate tails for the phases and the wire, located the hang. The server
+never returned from sending its fifth answer. The client had the whole answer,
+had queued its next question and waited in `recv`, pinging every 3.178 ms. Each
+ping reached the server, which queued a pong. The earlier reading that data
+was missing somewhere was wrong: the question could not be answered because the
+server's `send` still ran.
+
+`flush` ran until nothing was left to write. A write that stays blocked for
+20 ms makes an undivided `send` read between its write attempts, and it keeps
+doing so while input arrives within 20 ms. Each step writes or flushes once, and
+the read after a completed flush takes the next ping before the loop looks for
+more work. So there was always a pong to write. `send_timeout` did not fire,
+because the writes made progress. The sender of a split connection has the same
+loop: pongs that the receiver queues during a write or flush kept it running.
+
+A flush now stops after two chunks have been flushed. What was queued at the
+call is in the chunk of that moment or in the next one, which takes everything
+queued; `Frames::load` has that contract. Later pongs stay queued for the next
+`recv`, `send` or `flush`, as a pong that arrives just after a return does.
+
+Any peer could cause this, with Ritsu or not: delay reading for 20 ms while a
+send is in progress, then ping more often than every 20 ms. An undivided
+connection with `read_ahead` of zero does not read in a send. A split
+connection needs a receiver that answers pings faster than the sender finishes
+a write and its flush. The loops date from `ca460e80` (2026-12-27); the crate
+has not been published. The core under the adapter does not matter, so a
+replacement core would run the same code.
+
+Two tests in [liveness.rs](../crates/ritsu-ws/tests/liveness.rs) script the
+undivided and the split case. Both failed on their five-second limit before the
+change and pass after it. The [service clients](websocket-proof.md#suspension-boundaries)
+did not see it: they prove cuts of one step and assume that the loops around
+them end. No loop termination proof was added.
