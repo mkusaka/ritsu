@@ -142,6 +142,10 @@ windows** (H1 reuse uses a 32-minus-16 slope).
   quantized sends into bursts. The [ARM64 depth calibration](task-core-swap-checks.md#arm64-depth-calibration)
   (53164316585, 53176872384) recovered valid control pairs with fewer
   connections and separate client cores, not a qualification of the candidate.
+- Inspect physical placement and model invalid rounds as well as timing spread.
+  The [protocol control calibration](trials/protocol-control-headroom.md#check)
+  cleared only one of 39 placements. Resampling only valid rounds would
+  overstate the power of the planned comparison.
 
 ## Keep this page true
 

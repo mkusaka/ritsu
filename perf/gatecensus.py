@@ -285,6 +285,8 @@ def main():
     checked = 0
     with tempfile.TemporaryDirectory(dir=target) as tmp, (args.out / f'{args.kind}.jsonl').open('w') as out:
         built = build(candidate, base, target, Path(tmp), args.smoke, census=True)
+        from replacement_atomic import record
+        record(args.out, metadata['toolchain'], built)
         if args.kind == 'overload':
             with (args.out / 'overload-leak-control.jsonl').open('w') as control:
                 leak_control(built, args.smoke, cpus, lambda row: print(json.dumps(row), file=control, flush=True))

@@ -361,6 +361,42 @@ individual-host swings (especially paced). Three ARM64 rounds failed the
 screen's peer check and were excluded; all hosts retained at least nine valid
 rounds. Timing qualifies the tested commit, not the subsequent train merge.
 
+### Exact allocation follow-up on the noon train
+
+The [clean-build census](https://github.com/mkusaka/ritsu/actions/runs/53341914118)
+compared `c8ae8745` (before morning), `44b3fd8e` (morning), and `ec8aba83`
+(noon before repair). All three independent starts on each hosted Linux
+architecture gave the same allocation results. Morning matched the earlier
+revision. Noon added 16 requested bytes per reply with either header set,
+without adding a request allocation. Connection opens went from 10.325 to
+11.325 allocations per connection with the same total requested bytes;
+idle connections retained 64 fewer bytes, both before and after any request.
+An earlier census reused a binary and is not evidence for those differences.
+
+- **Open:** [`Arc::new(ConnectionEntry)`](../crates/ritsu-http/src/serve.rs#L497)
+  owns the peer identity and handler phase shared by the driver and the
+  listener. The row cannot live in the socket permit: an upgraded or handed-off
+  socket can outlive its driver. Release LLVM IR for the macOS census requests
+  64 bytes at this allocation. Keeping it preserves the independent lifetimes
+  and the listener's forced-cut snapshot without a per-request mutex.
+- **Reply:** [`guarded` boxes the handler future](../crates/ritsu-http/src/transport/futures.rs#L22).
+  At [the handler await](../crates/ritsu-http/src/server.rs#L1110) a listener
+  must retain the guard until completion, cancellation or panic. Its
+  [drop](../crates/ritsu-http/src/handlers.rs#L283) marks that exact phase
+  complete. Mac release IR requests 1,280 bytes at the box before the book
+  and 1,296 with the book. A hand-served connection has no row to hold:
+  `c116e695` supplies a zero-sized registration there and still gives both
+  listeners their actual guard.
+
+[Run 53342510556](https://github.com/mkusaka/ritsu/actions/runs/53342510556)
+compared the repair against the same morning head. The six standalone H1
+first/reuse windows used 128 fewer requested bytes per 16 replies on each
+architecture, with unchanged allocations, reallocations, RMWs and syscalls.
+The exact H1 ledger check passed all three capture rounds on each hosted
+architecture without a recorded value change. The separate listener census
+still shows the +16 B per reply and one allocation per open described above.
+These are exact counts and compiler allocation sites, not a new timing verdict.
+
 ## Decisions before stabilization
 
 Accepted by the integrator for the unstable listener. These do not certify

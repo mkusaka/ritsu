@@ -7097,3 +7097,56 @@ All four controls and 32 held-outs per architecture checked. Retained only
 `echo-script` and `notify` instruction rows and the matching x86-64 function
 maps. No tolerance, fixture, other ledger row or denial rule changed. Next:
 replay the Linux counts on this train and dispatch one full Checks.
+
+## 2027-01-04 — Calibrate protocol placements without the candidate
+
+`chore/qualification-main` starts at the morning integration `d0ff1837` and
+changes no product crates. The candidate-specific adoption judge and its
+layout fixtures stay on the candidate-based branch. The portable judge
+passed the equal-repeat, plant, missing-host and narrow-placement controls.
+The local H1 smoke checked 12 replies across three fresh processes, the
+HTTP/2 fixture verified the close barrier, and the local quick suites passed.
+These are fixture and replay checks, not hosted performance evidence.
+
+[Run 53340383167](https://github.com/mkusaka/ritsu/actions/runs/53340383167)
+uses `cc7f1631` and eight free jobs for the [39 control cells](trials/protocol-control-headroom.md).
+No full Checks or candidate measurement was dispatched. The replay trusts
+host topology and the executable receipts; a narrow placement cannot pass
+for a wide one. Next: review the completed artifacts once and leave any
+unfit or missing cell open.
+
+## 2027-01-04 — Close the handler-book allocation check on noon
+
+The [hosted comparison and source attribution](one-server.md#exact-allocation-follow-up-on-the-noon-train)
+found the listener cost in the book, not the morning train, on x86-64 and
+ARM64. Keep the independently owned driver row and the request's lifetime
+marker across the handler await. Specialize standalone H1 to use no marker;
+all six fixed-window checks passed three rounds per architecture at the
+unchanged limits, with 128 fewer requested bytes per 16 replies than morning.
+The listener still spends one more allocation per open and 16 requested
+bytes per reply while retaining 64 fewer idle bytes per connection.
+
+The listener tests cover selected schedules; the linked handler-book module
+checks state transitions and rejects the planted wrong rules. The allocation
+attribution uses release IR and the hosted counts, not an OS allocator or RSS
+proof. The earlier native CPU verdict stays attached to its measured commit.
+Next: full Checks on the combined train after morning lands.
+
+
+## 2027-01-04 — One protocol placement clears the free calibration
+
+The [39-cell readout](trials/protocol-control-headroom.md#check) replays
+all eight artifacts from run 53340383167. Only ARM64 paced WSS/1 MiB download
+passes: 37 common rounds across four hosts, 12.5% peak client occupancy and
+all planted losses rejected. The 38 remaining cells lack the required
+physical placement. The closed samples are saturation scouts; x64 paced
+was not measured. Present/Tokio ratios are calibration, not adoption evidence.
+
+A paired bootstrap with the recorded invalid rounds estimates that 36.22%
+of 15-host screens retain enough eligible hosts; it does not establish a
+90%-detected loss unconditionally. It trusts the four recorded hosts as a
+pool and does not price new binaries. The [Stage 2 checklist](task-core-swap-checks.md#stage-2-checklist-the-calibrated-protocol-slice)
+keeps the original limits. [Run 53343721506](https://github.com/mkusaka/ritsu/actions/runs/53343721506)
+was dispatched once with four free ARM64 jobs and no candidate. Next: check
+whether it preserves the isolated pacer path without repeating the unfit
+placements.

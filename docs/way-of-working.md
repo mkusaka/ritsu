@@ -42,10 +42,11 @@ chance to try it, test an alternative or show where it breaks. A core
 replacement needs an independent audit. One integrator decides what goes in,
 keeps [status](status.md) current and is the only person who moves `main`.
 
-A train combines finished branches on one integration branch. Review each
-branch on its own, then run one full Checks on the combined candidate. Move
-`main` only forward, to the exact commit that passed. If the candidate changes,
-qualify the new commit. Check the remote head before pushing; never force-push.
+A train combines one hot-path branch and one or two disjoint branches. Review
+and run the [entry checks](ci.md#before-pushing-and-landing) on each branch,
+then run full Checks on the combined candidate. Repair the whole failure
+list in one batch. Move `main` only forward, to the exact commit that passed.
+Check the remote head before pushing; never force-push.
 
 Use the [quick checks before pushing](ci.md#before-pushing-and-landing); leave
 heavy checks to CI. Cancel superseded runs. Do not poll CI in a loop: the API
@@ -89,7 +90,8 @@ has recipes and limits.
 Counts are not time. Judge CPU and latency in separate, untraced runs. Use
 matching builds on both arms: the same official stable compiler, target flags
 and build settings. Never loosen a limit to pass. Use paid machines only
-after the free screens pass and only within approved runs.
+after the free screens pass and only within approved runs. Record every
+trial, adopted or rejected, with measurements and the reason for the verdict.
 
 ## Replace the core in order
 
