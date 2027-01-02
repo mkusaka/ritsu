@@ -1,5 +1,4 @@
-# Compile the same sources for peer tests and replay only. The library
-# manifest deliberately does not declare the driver's feature.
+# Compile the same sources separately for scripted peer tests and replay.
 [workspace]
 
 [package]

@@ -1,4 +1,4 @@
-//! A key-value store over HTTP. Usage: kv_server [address]
+//! A key-value store over HTTP. Usage: kv_server [address] [--h2-prior-knowledge]
 //!
 //! ```text
 //! curl -X PUT --data-binary hello http://127.0.0.1:8080/kv/greeting
@@ -9,14 +9,17 @@
 //!
 //! Values live in memory. Their size and number are bounded, slow clients are
 //! disconnected, and Ctrl-C or SIGTERM lets active requests finish.
+mod common;
+pub use common::serve;
+use common::Exchange;
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, TcpListener},
+    io::{TcpListener, TcpStream},
     sync::CancellationToken,
     LocalExecutor, Runtime,
 };
 use ritsu_http::{
     proto::{InvalidHeader, Method, Status},
-    serve, BodyRate, Error, Exchange, Response, ServeConfig,
+    BodyRate, Error, Response, ServeConfig,
 };
 use std::{
     collections::BTreeMap,
@@ -59,10 +62,7 @@ fn not_allowed(allow: &str) -> Result<Response, InvalidHeader> {
 }
 
 /// Answer one request.
-pub async fn handle<S: AsyncRead + AsyncWrite>(
-    store: Arc<Store>,
-    mut exchange: Exchange<S>,
-) -> Result<(), Error> {
+pub async fn handle(store: Arc<Store>, mut exchange: Exchange<TcpStream>) -> Result<(), Error> {
     let request = exchange.request();
     let method = request.method.clone();
     let read = matches!(method, Method::Get | Method::Head);
@@ -156,7 +156,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let executor = LocalExecutor::new();
     executor.spawn_local(stop_on_signal(stop.clone())).detach();
     let handler = move |exchange| handle(store.clone(), exchange);
-    let serving = serve(listener, runtime.spawner(), config(), stop, handler);
+    let serving = serve(
+        listener,
+        runtime.spawner(),
+        config(),
+        stop,
+        handler,
+        std::env::args().nth(2),
+    );
     println!("{:?}", executor.run_until(serving)?);
     Ok(())
 }

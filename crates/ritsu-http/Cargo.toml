@@ -11,12 +11,14 @@ keywords = ["http", "async", "ritsu"]
 description = "HTTP/1.1 server and client over Ritsu byte streams"
 
 [features]
+# Experimental dual-protocol server; excluded from compatibility guarantees.
+unstable-h2 = ["ritsu-http-proto/unstable-h2"]
 # Only for this crate's tests with exact timing.
 test-clock = ["ritsu/test-clock"]
 
 [lints.rust]
-# Only the replay manifest enables the driver.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", 'cfg(feature, values("unstable-h2", "scripted-peer"))'] }
+# Only the replay manifest enables scripted peers.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", 'cfg(feature, values("scripted-peer"))'] }
 
 [dependencies]
 ritsu = { version = "0.1.0", path = "../ritsu" }
@@ -27,7 +29,7 @@ ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto" }
 # Join the shared timeout thread after the in-memory Miri replay.
 ritsu = { version = "0.1.0", path = "../ritsu", features = ["internals"] }
 ritsu-http-replay = { package = "ritsu-http-replay", version = "0.1.0", path = "../../perf/h2-server", features = ["scripted-peer"] }
-# The tests of the HTTP/2 driver, which is not part of the library yet.
+# Also compile HTTP/2 for internal driver tests without the public feature.
 ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }
@@ -35,6 +37,10 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 [target.'cfg(unix)'.dev-dependencies]
 # Graceful shutdown on Ctrl-C in the example service.
 ritsu = { version = "0.1.0", path = "../ritsu", features = ["signal"] }
+
+[[example]]
+name = "requests"
+required-features = ["unstable-h2"]
 
 [[test]]
 name = "age"

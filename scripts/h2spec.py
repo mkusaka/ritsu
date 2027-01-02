@@ -184,15 +184,17 @@ def main():
         binary, = [m['executable'] for m in map(json.loads, messages) if m.get('executable')]
         with listener(binary, 'off') as port:
             reject(port, b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + bytes.fromhex('000000040000000000'), True)
-        with listener(binary, 'prior-knowledge') as port:
-            head = b'GET / HTTP/1.1\r\nHost: localhost\r\n'
-            reject(port, head + b'\r\n')
-            reject(port, head + b'Connection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABk\r\n\r\n')
-            print('D10 cleartext checks passed', flush=True)
-            REPORT.parent.mkdir(exist_ok=True)
-            REPORT.unlink(missing_ok=True)
-            result = subprocess.run([tool, *COUNTS, '-p', str(port), '-j', REPORT], timeout=90)
-            check(REPORT, result.returncode, port)
+        head = b'GET / HTTP/1.1\r\nHost: localhost\r\n'
+        for mode in ('prior-knowledge', 'public-prior-knowledge'):
+            with listener(binary, mode) as port:
+                reject(port, head + b'\r\n')
+                reject(port, head + b'Connection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABk\r\n\r\n')
+                print(f'D10 cleartext checks passed ({mode})', flush=True)
+                report = REPORT if mode == 'prior-knowledge' else REPORT.with_stem('h2spec-public')
+                report.parent.mkdir(exist_ok=True)
+                report.unlink(missing_ok=True)
+                result = subprocess.run([tool, *COUNTS, '-p', str(port), '-j', report], timeout=90)
+                check(report, result.returncode, port)
 
 
 if __name__ == '__main__':

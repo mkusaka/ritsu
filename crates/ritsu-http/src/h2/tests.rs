@@ -379,6 +379,19 @@ fn d8_preface_partial_frame_and_idle() {
     }
 }
 
+/// The two stored inputs of an old connection reach the final cut, one by the reply to
+/// the PING and one by the end of the round trip.
+#[test]
+fn stored_inputs_reach_both_ends_of_the_round_trip() {
+    for data in [
+        &include_bytes!("../../../../fuzz/corpus/h2_driver/aged_answered")[..],
+        include_bytes!("../../../../fuzz/corpus/h2_driver/aged_silent"),
+    ] {
+        let reached = peer::exercise(data).0;
+        assert!(reached.contains_key("cut by age"), "{reached:?}");
+    }
+}
+
 /// The fuzz target h2_driver on stored and changed inputs.
 #[test]
 fn scripted_peers_see_only_legal_output() {
@@ -400,6 +413,8 @@ fn scripted_peers_see_only_legal_output() {
         "late",
         "refusals",
         "resets",
+        "retired",
+        "cut by age",
         "trailers",
     ] {
         assert!(total.contains_key(what), "no {what} in {total:?}");

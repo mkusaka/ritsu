@@ -21,6 +21,24 @@ fn control_step<T>(last: &mut Option<u32>, alt: &mut bool, q: &mut VecDeque<T>, 
     routes::first(last,alt,q)
 }
 
+// At each call the peer chooses what the stream machine holds and whether the reply to the
+// PING has arrived. Neither moves a deadline: a turn at the age and another a round trip
+// later make the final cut. The history of the stream machine keeps every later request above it.
+fn age_cannot_be_postponed(
+    age: &mut routes::Age, first: &mut Streams, later: &mut Streams, closed: &mut bool,
+    last: &mut Option<u32>, due: u64, now: u64, then: u64, ack: bool, ack2: bool,
+)
+    requires streams::valid(*old(first)), streams::valid(*old(later)),
+        !streams::stopped(*old(first)), !streams::stopped(*old(later)), !*old(closed),
+        *old(age) == routes::Age::Young(due), due <= now, now + routes::ROUND_TRIP <= then,
+    ensures *final(age) == routes::Age::Cut, *final(closed), streams::stopped(*final(later)),
+        *final(last) == Some(streams::dispatched(*old(later))),
+        *final(last) == Some(streams::cut(*final(later))),
+{
+    routes::retire(age, first, closed, last, now, ack);
+    routes::retire(age, later, closed, last, then, ack2);
+}
+
 // One arbitrary stream. Keeping the entire row here also keeps the command,
 // mail identity and selected end together across shifts of the deque.
 pub(crate) open spec fn indexed<M: Shutdown<H>,R,H,C>(q: Seq<Row<M,R,H,C>>, high: u32) -> bool {

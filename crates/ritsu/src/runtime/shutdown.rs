@@ -271,7 +271,10 @@ impl Runtime {
     /// A task that never ends uses the whole grace period. A blocked poll
     /// can keep its handle pending even after this call returns. A poll in
     /// progress can still finish successfully. To ask tasks to end, cancel a
-    /// [`CancellationToken`](crate::sync::CancellationToken) first.
+    /// [`CancellationToken`](crate::sync::CancellationToken) first. For a
+    /// server, stop accepting sockets, then notify and join its handlers at
+    /// protocol-safe boundaries. This method stops workers; it does not
+    /// close your listener or tell peers to disconnect.
     ///
     /// The second phase is [`Self::shutdown_timeout`]. The error and the state
     /// of abandoned workers are the same. This call blocks for at most the sum

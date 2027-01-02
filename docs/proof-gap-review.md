@@ -33,6 +33,11 @@ The [coverage ledger](proof-gaps.txt) records links, not the strength of a theor
 | `direct  crates/ritsu-tls/src/stream/wakers.rs wake` | Detach and routing have checked pieces, not the production lock-to-callback history. |
 | `no-proof  crates/ritsu-tls/src/stream/wakers.rs` | Need identity and reentrancy coverage of the actual fanout adapter, including last callback disposal. |
 | `no-proof  crates/ritsu-tls/src/stream/loan.rs` | The locked decisions are proved, but the real side/lock selection, destructor order, panic and wake delivery are not. |
+| `direct  crates/ritsu-http/src/handlers.rs insert` | The listener's handler book refuses entry after its seal under one mutex. That no handler starts after the forced cut, and that an empty book means none is alive, is covered by [tests](../crates/ritsu-compat/tests/common/request_supervision.rs), not proved. |
+| `direct  crates/ritsu-http/src/handlers.rs remove` | The one waiting supervisor is woken when the last entry goes; the wake is not proved. |
+| `direct  crates/ritsu-http/src/handlers.rs drop` | Removal must follow the handler future's destruction: drop order in the HTTP/2 task, and for HTTP/1.1 a value inside the boxed handler or the connection's entry after its future. A proof needs those orders. |
+| `direct  crates/ritsu-http/src/handlers.rs failed` | A relaxed diagnostic count, read after the connections were joined; one left behind at the deadline can be missed. |
+| `direct  crates/ritsu-http/src/handlers.rs panicked` | A relaxed diagnostic count with the same limit for a late straggler. |
 | `direct  crates/ritsu-http/src/transport.rs wake` | The flag settles no race: an interrupted read wakes on the polling thread before it returns, and a wake from elsewhere costs one more poll or a refused connection. Tests cover it. A proof needs the read contract to tell a wait from an interruption. |
 | `direct  crates/ritsu-http/src/pool_open.rs decrement` | A relaxed debit requires a live reservation and exactly one RAII retirement. |
 | `direct  crates/ritsu-http/src/pool_open.rs increment` | A relaxed credit needs unique accounting and a representation bound under concurrent acquisition. |

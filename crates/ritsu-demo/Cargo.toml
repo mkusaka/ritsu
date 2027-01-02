@@ -7,6 +7,8 @@ publish = false
 description = "A paste and chat service that uses the Ritsu crates together"
 
 [features]
+# Opt in to native HTTP/2 on the TLS listener.
+unstable-h2 = ["service", "ritsu-http/unstable-h2", "ritsu-ws/unstable-h2"]
 # The whole program. Cargo unifies features in workspace builds, so without
 # this gate the tests of every other crate would run with diagnostics, signal
 # and process enabled.

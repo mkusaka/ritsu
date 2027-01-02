@@ -96,7 +96,7 @@ def checkout():
         reuse = replace(reuse, old, new)
     opening = exchange[exchange.index("let stream = timeout("):]
     for old, new in [
-        ('timeout(config.connect_timeout, connector.connect(origin)) .await .map_err(|_| Error::Timeout("connect"))??',
+        ('timeout(config.connect_timeout, connector.connect(origin)) .await .map_err(|_| Error::Timeout(Phase::Connect))??',
          "connector.connect(origin)?"),
         ("Pooled { connection: ClientConnection::new(stream, config.connection.clone()), opened, }", "stream"),
         ("pooled .connection .send(method, url.target(), &headers, body) .await?", "pooled.send(body)?"),
@@ -244,7 +244,7 @@ def exchange():
     first = replace(first, "now(|| io.fill()).await", "io.fill_now()")
     for old, new in [("now(|| io.fill()).await", "io.fill_now()"),
                      ("timeout(left, push_through(io, data)).await.ok().flatten()", "io.push_last()"),
-                     ('Error::Timeout("write")', "Error")]:
+                     ('Error::Timeout(Phase::Write)', "Error")]:
         last = replace(last, old, new)
 
     head = body(client, "fn next_head( &mut self, purpose: Purpose, received: &mut bool, ) -> Result<ResponseHead, Error>")
@@ -326,7 +326,7 @@ def server():
     spent = replace(spent, "!self.waited.is_zero()", "self.waited != 0")
     result = piece[piece.index("let result = if spent {"):piece.index("if let Err(error) = &result {")]
     for old, new in [
-        ('self.io .take_body(&mut self.body, dst) .and_then(|piece| piece.ok_or(Error::Timeout("body")))',
+        ('self.io .take_body(&mut self.body, dst) .and_then(|piece| piece.ok_or(Error::Timeout(Phase::Body)))',
          "match self.take_buffered() { Ok(Some(n)) => Ok(n), _ => Err(Error::Other) }"),
         ("let _clock = Stopwatch::start(&mut self.waited);", ""),
         ("self.io.read_body(&mut self.body, dst, limit).await", "self.read_body(limit)"),
@@ -625,6 +625,31 @@ def h2_delivery():
          "a receipt needs a finished flush"),
         ("routes::cancel(&mut self.streams, &mut self.wire.controls, s.key, false)?;", ("s.key,", "last,"),
          "a receipt resets its own stream"),
+    ]:
+        cut(whole, expected, wrong, label)
+
+    # The age of a connection. The peer reaches one argument of routes::retire, and what
+    # the driver does once nothing is owed does not wait for it.
+    for expected, wrong, label in [
+        ("let mut age = Some(millis(config.connection.max_connection_age));",
+         ("max_connection_age", "idle_timeout"), "the age is the configured one"),
+        ("if let Some(age) = age.take() { self.age = routes::Age::Young(now.saturating_add(age)); } "
+         "let turn = poll_fn(", ("age.take()", "age"), "it counts from the first turn and is set once"),
+        ("if matches!(self.age, routes::Age::Cut) && self.live.is_empty() { "
+         "let drain = millis(config.connection.drain_timeout); grace.get_or_insert(now.saturating_add(drain)); }",
+         ("now.saturating_add(drain)", "u64::MAX"), "a retired connection with no stream ends"),
+        (".min(routes::age_due(self.age, self.stopped));", ("self.age,", "routes::Age::Cut,"),
+         "a parked connection wakes for its age"),
+    ]:
+        cut(whole, expected, wrong, label)
+    for expected, wrong, label in [
+        ("self.ponged |= f.flags & 1 != 0 && matches!(f.payload, Payload::Ping(b) if b == AGE_PING);",
+         ("f.flags & 1 != 0", "true"), "only the reply to our PING ends the round trip"),
+        ("self.input(cx, now)?; routes::retire( &mut self.age, &mut self.streams, &mut self.stopped, "
+         "&mut self.goaway, now, std::mem::take(&mut self.ponged), );", ("now,", "0,"),
+         "every turn looks at the age with its own tick"),
+        ("self.wire.goaway(last, Error::NoError); if last == routes::NOTICE { self.wire.send(6, 0, 0, &AGE_PING); }",
+         ("self.wire.send(6, 0, 0, &AGE_PING);", ""), "the PING follows the notice"),
     ]:
         cut(whole, expected, wrong, label)
 

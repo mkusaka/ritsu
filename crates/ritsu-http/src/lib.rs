@@ -1,4 +1,4 @@
-//! HTTP/1.1 over Ritsu byte streams.
+//! HTTP/1.1 over Ritsu byte streams, with an opt-in `unstable-h2` server.
 //!
 //! [proto] is a pure incremental parser and encoder without I/O.
 //! [ServerConnection] serves one stream of any type implementing
@@ -36,6 +36,7 @@ mod duplex;
 mod error;
 #[cfg(any(test, feature = "unstable-h2"))]
 mod h2;
+mod handlers;
 #[cfg(feature = "scripted-peer")]
 pub use h2::scripted_peer;
 mod monitor;
@@ -54,7 +55,8 @@ mod url;
 
 pub use body::Body;
 pub use client::{ClientConnection, ConnectionConfig};
-pub use error::Error;
+pub use error::{Error, Phase};
+pub use handlers::{HandlerId, HandlerStream};
 pub use monitor::{Event, Events, Monitor, Stage, Stats};
 pub use pool::{Client, ClientConfig, ClientResponse, Connect, TcpConnector};
 pub use serve::{serve, serve_with, ServeConfig, ServeReport};

@@ -44,10 +44,13 @@ name = "reader"
 version = "0.0.0"
 edition = "2021"
 publish = false
+[features]
+default = ["test-clock"]
+test-clock = ["ritsu/test-clock"]
 [dependencies]
 ritsu = "0.1"
 ritsu-http-proto = "0.1"
-ritsu-http = "0.1"
+ritsu-http = { version = "0.1", features = ["unstable-h2"] }
 ritsu-tls = "0.1"
 ritsu-ws = { version = "0.1", features = ["http"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
@@ -64,7 +67,8 @@ def reader(root):
     src = root / 'src'
     src.mkdir()
     shutil.copy('scripts/consumer.rs', src / 'main.rs')
-    pages = [Path(shutil.copy(f'docs/{name}', root)) for name in ('guide.md', 'coming-from-tokio.md')]
+    pages = [Path(shutil.copy(f'docs/{name}', root))
+             for name in ('guide.md', 'coming-from-tokio.md', 'serve-both.md')]
     docs = [*pages, *(root / 'crates' / n / 'README.md' for n in USERS)]
     with (src / 'lib.rs').open('w') as lib, (src / 'snippets.rs').open('w') as snippets:
         for index, doc in enumerate(docs):
@@ -100,7 +104,7 @@ def check(root):
     assert not any(p['name'] in local and 'source' in p for p in locked)
     subprocess.run(CARGO + ['build', '-p', 'reader'], check=True, timeout=120)
     args = [arg for name in USERS for arg in ('-p', name)]
-    features = 'ritsu/process,ritsu/macros,ritsu-compat/hyper,ritsu-tls/http,ritsu-tls/webpki-roots,ritsu-ws/http'
+    features = 'ritsu/process,ritsu/macros,ritsu-compat/hyper,ritsu-tls/http,ritsu-tls/webpki-roots,ritsu-ws/http,ritsu-http/unstable-h2'
     subprocess.run(CARGO + ['build', '--examples', *args, '--features', features], check=True, timeout=300)
 
 

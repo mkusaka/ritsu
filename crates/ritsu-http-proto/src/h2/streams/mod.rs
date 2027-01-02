@@ -18,3 +18,13 @@ pub use fields::{Fields, Request};
 type Decoder = Option<Box<hpack::Decoder>>;
 
 include!("machine.rs");
+
+impl Streams {
+    /// Whether a hard decoded field budget made this connection's HPACK
+    /// context unusable. A caller must close it, not resume on a sibling.
+    pub fn decoded_budget_exhausted(&self) -> bool {
+        self.decoder
+            .as_deref()
+            .is_some_and(hpack::Decoder::exhausted)
+    }
+}

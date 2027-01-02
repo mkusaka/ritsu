@@ -133,7 +133,9 @@ task. In Ritsu, `runtime.spawn(work())` with an ignored handle requests
 cancellation at once. A poll that is already running can still finish.
 
 - Keep the handle, or put the task in a `join_set()` or `group()`. Dropping either
-  collection cancels its tasks.
+  collection cancels its tasks. Name a `JoinSet` child key with
+  `ritsu::runtime::JoinKey`. It belongs to the set that issued it, and joining
+  the child retires it.
 - Call `detach` to let the task continue without a handle. Shutdown still cancels
   it. A task from `LocalExecutor::spawn_local` can detach too, but it only runs
   while the executor is being driven.
@@ -315,7 +317,7 @@ fn main() -> std::io::Result<()> {
 
     LocalExecutor::new().run_until(async {
         let file = fs.create(&path).await?;
-        file.write_all(b"hello".to_vec()).await?;
+        file.write_all(b"hello").await?;
         file.sync_all().await?;
         file.close().await?;
         assert_eq!(fs.read(&path).await?, b"hello");
@@ -328,7 +330,9 @@ fn main() -> std::io::Result<()> {
   drained and shut down.
 - Operations wait when the queue is full. The capacity bounds queued work, not the
   number of callers.
-- A cancelled operation may still happen. An admitted `read_owned` or
+- `write_all(&[u8])` copies into the file job; `write_all_owned(Vec<u8>)`
+  transfers the vector without copying. A cancelled write may still happen;
+  inspect the file before retrying. An admitted `read_owned` or
   `read_vectored` can advance the cursor and lose the data. `AsyncRead::read`
   seeks back on cancellation, which cannot recover bytes on a pipe.
 - `File` borrows the `FileSystem`. A spawned task can own a file opened through
@@ -340,6 +344,9 @@ fn main() -> std::io::Result<()> {
 
 ## Networking
 
+For a TLS service, see the [compiled HTTP/1.1 and HTTP/2 listener](serve-both.md),
+including ALPN, a memory budget and the shutdown report.
+
 The [counter example](../crates/ritsu/examples/counter.rs) is a
 small server with a bounded queue. [I/O and cancellation](io.md) describes
 partial transfers, UDP and Unix sockets.
@@ -347,6 +354,8 @@ partial transfers, UDP and Unix sockets.
 For HTTPS, use [`serve_with` and `Acceptor`](../crates/ritsu-tls/README.md#https)
 with a [shutdown token](../crates/ritsu-http/README.md#listening). Only the client
 needs `ritsu-tls/http` for `HttpsConnector`. Bound the [whole GET](../crates/ritsu-http/README.md#bounded-get), including the body and retries.
+HTTP protocol deadlines report `ritsu_http::Error::Timeout(Phase)`; label
+handler deadlines with `ritsu_http::Phase::Application("dependency")`.
 
 [ritsu-ws](../crates/ritsu-ws/README.md) adds WebSocket. With its `http` feature,
 `ritsu_ws::http::accept` turns a request handled by

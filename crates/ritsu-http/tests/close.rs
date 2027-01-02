@@ -7,6 +7,7 @@ use ritsu::{
     time::sleep,
     Runtime,
 };
+use ritsu_http::Phase;
 use ritsu_http::{
     proto::{Headers, Status},
     serve, Error, Exchange, Response, ServeConfig, ServerConfig, ServerConnection,
@@ -249,7 +250,7 @@ fn a_stalled_write_or_flush_never_admits_the_next_handler() {
             assert_eq!(exchange.request().target.as_str(), "/first");
             exchange.respond(Response::new(Status::OK)).await
         }));
-        assert!(matches!(result, Err(Error::Timeout("write"))));
+        assert!(matches!(result, Err(Error::Timeout(Phase::Write))));
         assert!(log.0.lock().unwrap().0.is_empty());
     }
 }

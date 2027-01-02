@@ -374,7 +374,9 @@ pub mod broadcast {
             }
         }
         /// Wait for the next unseen value. Dropping a pending receive leaves the
-        /// position unchanged.
+        /// position unchanged. Unlike Tokio's broadcast receive, this shares
+        /// the value as `Arc<T>` rather than cloning `T`. After `Lagged(n)`
+        /// retry to read the oldest retained value; `Closed` is terminal.
         pub async fn recv(&mut self) -> Result<Arc<T>, RecvError> {
             self.0.recv().await
         }

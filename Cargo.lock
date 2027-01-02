@@ -1086,7 +1086,6 @@ dependencies = [
  "ritsu-core-proto",
  "ritsu-http",
  "ritsu-http-proto",
- "ritsu-http-replay",
  "ritsu-tls",
  "ritsu-ws",
  "rustix",

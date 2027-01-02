@@ -9,7 +9,7 @@ on:
         description: Scenario regex, or burst100 (paced) or profile (server stacks) for h2-native
         default: closed-1000-64
       group:
-        description: dissect, threads, instructions, profile, prototype-scaling or h2-native (fixed arms, seven rounds, one worker)
+        description: dissect, threads, instructions, profile, prototype-scaling, h2-native (fixed arms, seven rounds, one worker) or h2-counts (instructions against the merge base with main)
         default: dissect
       runner:
         description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
@@ -30,7 +30,44 @@ permissions:
 env:
   BASELINE_RUST: 1.101.0
 jobs:
+  # Instructions per request of the HTTP/2 micro checks, before and after a branch.
+  h2-counts:
+    if: inputs.group == 'h2-counts'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -qy valgrind
+          rustup toolchain install "$BASELINE_RUST" --profile minimal
+          base=$(git merge-base origin/main HEAD)
+          mkdir -p results base
+          git archive "$base" | tar -x -C base
+          { echo "base $base"; git rev-parse HEAD; rustc +"$BASELINE_RUST" -Vv; valgrind --version; } > results/host.txt
+          export RUSTFLAGS='-C relocation-model=static -C force-unwind-tables=yes'
+          for arm in base head; do
+            tree=.
+            if [[ $arm == base ]]; then tree=base; fi
+            cargo +"$BASELINE_RUST" build --release --locked --manifest-path "$tree/perf/receive/Cargo.toml" \
+              --bin h2bench --target-dir "target/h2cost-$arm"
+            python3 -B perf/h2_count.py "target/h2cost-$arm/release/h2bench" --arm native > "results/$arm.csv"
+          done
+          for arm in base head; do
+            echo "== $arm"
+            grep -E 'TOTAL' "results/$arm.csv"
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: h2-counts
+          path: results
   dissect:
+    if: inputs.group != 'h2-counts'
     runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 120
     strategy:

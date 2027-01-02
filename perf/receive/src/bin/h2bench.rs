@@ -86,7 +86,9 @@ fn sizes(path: &str) -> Option<(usize, usize)> {
         _ => None,
     }
 }
-async fn native_reply(mut x: RequestExchange) -> std::result::Result<(), ritsu_http::Error> {
+async fn native_reply<S: ritsu::io::PollRead + ritsu::io::PollWrite>(
+    mut x: RequestExchange<S>,
+) -> std::result::Result<(), ritsu_http::Error> {
     let path = x.request().path();
     let (mut input, mut output) =
         sizes(path).ok_or(ritsu_http::Error::InvalidState("bad script"))?;

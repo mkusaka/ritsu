@@ -165,6 +165,8 @@ struct World {
     credit: i64,
     room: i64,
     pings: VecDeque<Vec<u8>>,
+    /// The server has sent the PING that times its notice to leave.
+    asked: bool,
     last: Option<u32>,
     over: bool,
 
@@ -305,10 +307,20 @@ impl World {
                     self.acked += 1;
                     assert!(self.acked < self.initial.len(), "an ACK for nothing");
                 }
+                6 if !ends => {
+                    // Once, behind a notice that refuses nothing.
+                    assert_eq!(f.data, b"ritsuage");
+                    assert!(!self.asked && self.last == Some(0x7fff_ffff));
+                    self.asked = true;
+                    self.reached.count("retired");
+                }
                 6 => assert_eq!((ends, Some(f.data)), (true, self.pings.pop_front())),
                 7 => {
                     let last = word(&f.data);
                     assert!(self.last.is_none_or(|before| last <= before));
+                    if self.asked && self.last == Some(0x7fff_ffff) && last < 0x7fff_ffff {
+                        self.reached.count("cut by age");
+                    }
                     self.last = Some(last);
                     self.over = word(&f.data[4..]) != 0;
                     if self.over {
@@ -637,12 +649,12 @@ async fn session(data: Vec<u8>, spawner: ritsu::runtime::Spawner) -> Reached {
         let (world, gate) = (world.clone(), gate.clone());
         move |x| handle(x, world.clone(), gate.clone())
     };
-    let run = driver.run(
-        Time(clock.clone()),
-        stop.clone(),
-        ServeConfig::default(),
-        Arc::new(handler),
-    );
+    // Some connections grow old during the script.
+    let mut config = ServeConfig::default();
+    if data.len() % 3 == 0 {
+        config.connection.max_connection_age = std::time::Duration::from_secs(5);
+    }
+    let run = driver.run(Time(clock.clone()), stop.clone(), config, Arc::new(handler));
     let mut run = Some(Box::pin(run));
     let flag = Arc::new(Flag(AtomicBool::new(true)));
     let waker = Waker::from(flag.clone());
@@ -689,6 +701,7 @@ async fn session(data: Vec<u8>, spawner: ritsu::runtime::Spawner) -> Reached {
                     let entry = [&[0, 4][..], &n.to_be_bytes()].concat();
                     frame(&mut w.input, 4, 0, 0, &entry);
                 }
+                7 if end == 1 => frame(&mut w.input, 6, 1, 0, b"ritsuage"),
                 7 => frame(&mut w.input, 6, 0, 0, &[script.byte(); 8]),
                 8 => w.input.extend(script.take(32)),
                 9 => {

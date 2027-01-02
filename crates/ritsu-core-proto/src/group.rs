@@ -2,7 +2,7 @@
 //! and meaning are those of `ritsu::runtime`. A spawn cannot fail here, so it returns no
 //! error. After the end of the runtime a child is cancelled at once.
 use crate::{
-    base::{checkpoint, Completion, Member, ReadySet},
+    base::{checkpoint, Completion, Key, Member, ReadySet},
     runtime::{Runtime, Spawner},
     task::{discard, AbortHandle, Handle, JoinError},
 };
@@ -14,7 +14,6 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-pub use crate::base::Key;
 /// For the specification in tests/group_check.rs, which has no workers. A checker sees the lock.
 #[doc(hidden)]
 pub use crate::{base::ReadySet as Set, sys::sync::Mutex as Lock};
@@ -30,6 +29,11 @@ impl<T> Member for Handle<T> {
         Pin::new(self).poll(&mut Context::from_waker(&waker))
     }
 }
+
+/// An opaque identifier for a child in a [`JoinSet`]. A key is valid only in
+/// the set that issued it, until that child is joined.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct JoinKey(Key);
 
 /// Children that are joined as they finish. Those that are ready at the same time come in no
 /// particular order. Dropping the set aborts the remaining ones.
@@ -50,7 +54,7 @@ impl<T: Send + 'static> JoinSet<T> {
     }
 
     /// Start a child. Its key never names another one, also after it was joined.
-    pub fn spawn<F>(&mut self, future: F) -> Key
+    pub fn spawn<F>(&mut self, future: F) -> JoinKey
     where
         F: Future<Output = T> + Send + 'static,
     {
@@ -61,24 +65,24 @@ impl<T: Send + 'static> JoinSet<T> {
     /// [`Spawner::spawn_wait`]. Dropping the wait drops the future and leaves the set as it was.
     // An async function would store the future twice.
     #[allow(clippy::manual_async_fn)]
-    pub fn spawn_wait<F>(&mut self, future: F) -> impl Future<Output = Key> + use<'_, T, F>
+    pub fn spawn_wait<F>(&mut self, future: F) -> impl Future<Output = JoinKey> + use<'_, T, F>
     where
         F: Future<Output = T> + Send + 'static,
     {
         async move {
             let task = self.spawner.spawn_wait(future).await;
-            self.tasks.insert(task)
+            self.add(task)
         }
     }
 
     /// Put a task into the set that was started in another way, for example in a scope.
-    pub fn add(&mut self, task: Handle<T>) -> Key {
-        self.tasks.insert(task)
+    pub fn add(&mut self, task: Handle<T>) -> JoinKey {
+        JoinKey(self.tasks.insert(task))
     }
 
     /// The right to abort one child. None if it was joined.
-    pub fn abort_handle(&self, key: Key) -> Option<AbortHandle> {
-        self.tasks.get(key).map(Handle::abort_handle)
+    pub fn abort_handle(&self, key: JoinKey) -> Option<AbortHandle> {
+        self.tasks.get(key.0).map(Handle::abort_handle)
     }
 
     /// Ask for the end of every child without waiting. Each still gives one result to
@@ -91,8 +95,9 @@ impl<T: Send + 'static> JoinSet<T> {
     /// Dropping the wait loses neither a child nor a result.
     pub fn join_next(
         &mut self,
-    ) -> impl Future<Output = Option<(Key, Result<T, JoinError>)>> + use<'_, T> {
-        self.tasks.join_next()
+    ) -> impl Future<Output = Option<(JoinKey, Result<T, JoinError>)>> + use<'_, T> {
+        let next = self.tasks.join_next();
+        async move { next.await.map(|(key, result)| (JoinKey(key), result)) }
     }
 }
 
