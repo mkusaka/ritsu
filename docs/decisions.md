@@ -528,6 +528,7 @@ row itself only when new evidence confirms or refines it.
 | 0494 | 2027-01-02 | Audit both HTTP/1 no-output routes for a transport preflight | adopted | The opt-in policy exposes both new historical false-success sites and clears them at their respective fixes without enabling a gate on a tree that still has either defect. | [Replay](defect-lints-recall.md#http-output-keep-the-preflight-rule-as-a-narrow-audit) |
 | 0495 | 2027-01-02 | Use a borrowed completion receipt for production HTTP output | open | One standalone behavior test and two compiler rejections support the boundary, but actual prefix and flush accounting have not been carried into the type. | [Trial](defect-lints-recall.md#typed-completion-receipt-trial) |
 | 0496 | 2027-01-02 | Gate foreign callback ordering with interprocedural MIR guard tracking | rejected | It caught 5/10 old failures against an 8/10 target, left the publication-role failures unresolved after two flat rounds and confirmed no actionable violation from 86 present-tree candidates. | [Recall trial](defect-lints-recall.md#callback-analysis-compiler-witnesses-are-not-a-role-model) |
+| 0497 | 2027-01-02 | Pin Python 3.13 for the shared Rust syntax frontend in Checks | adopted | Both Linux jobs passed but the ARM64 Mac image selected 3.15 and could not install the pinned wheel, so pin the interpreter without widening the timing bar. | [Hosted receipt](https://github.com/mkusaka/ritsu/actions/runs/53270039461/job/164968273137), [Checks](ci.md) |
 
 ## Core experiment decisions by branch
 

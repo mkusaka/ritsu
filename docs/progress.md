@@ -5601,6 +5601,11 @@ The optional HTTP/1 preflight catches the cancelled finish and cut HEAD
 paths on their actual source parents. The standalone receipt behavior test
 passed (0), and forging or reusing its receipt failed to compile (1). This
 checks Rust visibility and borrowing, not real transport completion or
-runtime performance. Next: retain the narrow audit and decide whether to
-make the transport/framing pair produce a typed receipt in a separate
-change.
+runtime performance. The original Checks passed both Linux lint jobs but
+ARM64 macOS failed during dependency setup: the runner's Python 3.15 had
+no wheel for the pinned parser. The follow-up pins Python 3.13 for quick
+and the platform matrix; it does not relax the file checks or timing bar.
+The pinned packages resolved as CPython 3.13 wheels for both macOS and both
+Linux architectures (0); this checked availability, not hosted execution.
+Next: retain the narrow audit and decide whether to make the
+transport/framing pair produce a typed receipt in a separate change.

@@ -2,8 +2,11 @@
 
 This follow-up preserves the original [source gate](defect-lints.md). The
 old [full Checks run](https://github.com/mkusaka/ritsu/actions/runs/53270039461)
-is for `1fec6027`, not this branch. No callback-analysis witness changes
-runtime code or claims a proof of a lock/role invariant.
+is for `1fec6027`, not this branch. Both hosted Linux parser jobs passed;
+macOS ARM64 selected Python 3.15 and failed to install the pinned wheel.
+The successor pins Python 3.13 in the platform and quick jobs without
+changing the parser pins, corpus or five-second budget. No callback-analysis
+witness changes runtime code or proves a lock/role invariant.
 
 ## Bar set before the replay
 
