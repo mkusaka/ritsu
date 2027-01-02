@@ -12,8 +12,8 @@ bundle for the allocation/RSS attribution, not as the candidate or duplicate.
 
 - Use stable 1.101.0; require exact replies and at least five of six valid
   pairs per host. Keep the 500 µs p99 launch-lag and 80% peer-thread cuts.
-  Use five free hosted machines per architecture, three peer workers, and
-  duplicate final binaries. Do not infer server p99 when peer pacing fails.
+  Use five free hosted machines per architecture, three peer workers in
+  unpaced cells, the reserved pacer core in mixed, and duplicate final binaries. Do not infer server p99 when peer pacing fails.
 - Target at most 20 ready-peer handler wakes, 20 driver signals, 20 grant
   writes and 136 positive reads/MiB; retain the single-page progress control
   and the 1 MiB receive grant. Compare uninstrumented CPU and p99 of the
@@ -59,3 +59,37 @@ forwarding test exercises the new hint rather than excluding it from the
 trait census. Compare immediate and quiet held plateaus, so that recovering
 quiet memory cannot hide a regression while receiving. The one-second cutoff
 uses the existing driver patrol; it does not add a sleep before reading.
+
+## Allocation and pilot receipts
+
+The diagnostic overlays the `scopebudget` heap implementation from
+`b14fb5b6`, collecting stacks only for blocks still live instead of keeping a
+bounded sample of historical sites. It reports exact requested sizes, usable
+allocator classes, and block counts by allocation stack. The live ledger is
+locked while observing the usable class; previous reallocations are not live
+blocks. It fails on missing stacks or totals that do not reconcile. Both
+limits remain: allocator-owned freed pages are not live classes, and FFI
+allocations outside the Rust allocator are not in the ledger.
+
+Use fresh processes with four connections per transport at 1, 16, and 100
+parked streams per connection. The peer has verified each stream's first
+4 KiB duplex reply before the immediate held snapshot, and checks remaining
+records and trailers after the quiet snapshot. `heap.jsonl` includes empty,
+idle, held, quiet held and drained snapshots. Uninstrumented runs use 32
+connections and 16 streams for the resident guard, and record paired CPU,
+p99 and throughput for the remaining quick cells. Wire counts are separate.
+One fixture, compiler, and peer build are used throughout. On the branch:
+
+```sh
+gh workflow run dissect.yml --ref perf/http2-upload-2 -f group=h2-upload-2
+```
+
+## Arc handoff to copylint
+
+Keep `perf/h2-arcs` separate. `6390c5f1` added the cancellation-test wake
+counter that trips proof coverage and atomic review; use the shared
+non-atomic recorder or review those test sites. `fc298142` leaves the boxed
+`guarded` helper unused in the standalone H2 driver fixture under
+`-D dead-code`; scope that fixture import without weakening the warning.
+The common borrowed-read forwarding failure is fixed here, not in the Arc
+stack. No Arc changes are included in this pilot.

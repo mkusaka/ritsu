@@ -1,0 +1,65 @@
+name: Isolated HTTP/2 upload pilot
+on:
+  workflow_call:
+permissions:
+  contents: read
+env:
+  BASELINE_RUST: 1.101.0
+jobs:
+  pairs:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        host: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$BASELINE_RUST" --profile minimal
+          sudo apt-get update -q
+          sudo apt-get install -qy strace
+      - env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p results subjects bins
+          { git rev-parse HEAD; echo "$RUNNER_ENVIRONMENT"; lscpu; rustc +"$BASELINE_RUST" -Vv; } > results/host.txt
+          python3 -B perf/h2_upload2.py self-test
+          python3 -B perf/test_h2_gate.py
+          python3 -B perf/test_h2_attribution.py
+          for arm in old bundle base batch table quiet; do
+            tree="subjects/plain-$arm"
+            python3 -B perf/h2_upload2.py prepare "$tree" "$arm" plain
+            cargo +"$BASELINE_RUST" build --release --locked --manifest-path "$tree/perf/h2-gate/Cargo.toml" --target-dir "$PWD/target/plain"
+            mkdir -p "bins/plain/$arm/release"
+            cp target/plain/release/h2gate "bins/plain/$arm/release/"
+            bins/plain/"$arm"/release/h2gate future-sizes | tee "results/$arm-layout.txt"
+            cargo +"$BASELINE_RUST" test --locked --manifest-path "$tree/Cargo.toml" -p ritsu-http \
+              --target-dir "$PWD/target/replay" --lib upload_counts -- --nocapture 2>&1 | tee "results/$arm-replay.txt"
+          done
+          sha256sum bins/plain/*/release/h2gate >> results/host.txt
+          python3 -B perf/h2_upload2.py run bins results plain --wire | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: |
+          set -euo pipefail
+          for arm in old bundle base batch table quiet; do
+            tree="subjects/heap-$arm"
+            python3 -B perf/h2_upload2.py prepare "$tree" "$arm" heap
+            CARGO_PROFILE_RELEASE_DEBUG=1 cargo +"$BASELINE_RUST" build --release --locked \
+              --manifest-path "$tree/perf/h2-gate/Cargo.toml" --target-dir "$PWD/target/heap"
+            mkdir -p "bins/heap/$arm/release"
+            cp target/heap/release/h2gate "bins/heap/$arm/release/"
+          done
+          python3 -B perf/h2_upload2.py run bins results heap
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: http2-upload-2-${{ matrix.runner }}-${{ matrix.host }}
+          path: results

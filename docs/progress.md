@@ -5879,3 +5879,18 @@ and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
 passed again (exit 0), including the replacement test that withholds the ACK
 through a partial SETTINGS write. Full Checks on the repaired candidate decide
 whether it can land; ARM64 timing pilots are outside that qualification.
+
+## 2027-01-02 — Isolate the HTTP/2 upload and receive-memory repairs
+
+The [second pilot](http2-upload-2.md) compares the old native head, the missed
+bundle, the common main base and each of three cumulative, single-change
+arms. It adds Hyper/Tokio and five hosts per architecture, preserves the 3%
+parked-stream guard, and leaves peer-bound burst to the dedicated gate.
+Scopebudget reports live requested and usable bytes by site at 1, 16 and 100
+parked streams; allocator-owned freed pages are not counted as live objects.
+The new buffer arm releases empty receive windows while handlers are parked
+and keeps partial DATA intact. Stable 1.101.0 passed 223 targeted library
+tests and all three borrowed forwarding tests; the ready replay still takes
+129 positive reads, 17 wakes and 17 signals/MiB. These are functional and
+synthetic results, not a live RSS pass. Both Arc-specific failures were handed
+back separately in the pilot notes.
