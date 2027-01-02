@@ -1,13 +1,16 @@
 //! The accept loop over real sockets.
 mod common;
-use common::within;
+use common::{within, Script, Step};
 use ritsu::{
     future::join,
     io::{TcpListener, TcpStream},
     sync::{CancellationToken, Notify},
     Runtime,
 };
-use ritsu_http::{proto::Status, serve, serve_with, Error, Exchange, Response, ServeConfig};
+use ritsu_http::{
+    proto::Status, serve, serve_with, Error, Exchange, HandlerStream, Response, ServeConfig,
+    ServerConnection,
+};
 use std::{
     io,
     net::SocketAddr,
@@ -83,6 +86,116 @@ fn many_connections_survive_panics_and_shut_down() {
         let report = report.unwrap().unwrap();
         assert_eq!((report.accepted, report.failed, report.aborted), (24, 3, 0));
         assert!(fetch(address, "/").await.is_err());
+    });
+}
+
+// A client may close its write side and still want its replies, and a full close
+// sends the same FIN. So neither ends a handler that waits outside I/O.
+// Served by hand inside a handler, a connection has no entry of its own. It
+// must not register under the one around it, whose requests it would number.
+#[test]
+fn a_connection_served_inside_a_handler_takes_no_entry_of_the_one_around_it() {
+    let runtime = Runtime::new(2, 16).unwrap();
+    let (listener, address) = listen();
+    let stop = CancellationToken::new();
+    let mut config = ServeConfig::default();
+    config.grace = Duration::from_millis(10);
+    config.cleanup = Duration::from_millis(100);
+    let entered = Arc::new(Notify::new());
+    let signal = entered.clone();
+    let handler = move |exchange: Exchange<TcpStream>| {
+        let entered = signal.clone();
+        async move {
+            if exchange.request().path() == "/inner" {
+                let request = b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+                let (script, output) = Script::new([Step::Data(request.to_vec())]);
+                ServerConnection::new(script, Default::default())
+                    .peer(exchange.peer().unwrap())
+                    .run(&|mut inner| async move { inner.respond(Response::new(Status::OK)).await })
+                    .await?;
+                assert!(output.text().starts_with("HTTP/1.1 200 "));
+                path(exchange).await
+            } else {
+                entered.notify_one();
+                // Blocks past the cleanup, so that the report names it.
+                std::thread::sleep(Duration::from_millis(500));
+                path(exchange).await
+            }
+        }
+    };
+    let serving = serve(listener, runtime.spawner(), config, stop.clone(), handler);
+    let client = async {
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let requests =
+            "GET /inner HTTP/1.1\r\nHost: a\r\n\r\nGET /block HTTP/1.1\r\nHost: a\r\n\r\n";
+        client.write_all(requests.as_bytes()).await.unwrap();
+        entered.notified().await;
+        stop.cancel();
+        client
+    };
+    let (report, _client) = within(join(serving, client));
+    let left: Vec<_> = report
+        .unwrap()
+        .running_handlers
+        .iter()
+        .map(|h| h.stream)
+        .collect();
+    assert_eq!(left, [HandlerStream::Http1(2)]);
+}
+
+#[test]
+fn a_half_closed_client_gets_the_replies_its_handlers_owe() {
+    let runtime = Runtime::new(2, 16).unwrap();
+    let (listener, address) = listen();
+    let stop = CancellationToken::new();
+    let entered = Arc::new(AtomicUsize::new(0));
+    let seen = entered.clone();
+    let release = CancellationToken::new();
+    let gate = release.clone();
+    let serving = serve(
+        listener,
+        runtime.spawner(),
+        ServeConfig::default(),
+        stop.clone(),
+        move |exchange| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let gate = gate.clone();
+            async move {
+                gate.cancelled().await;
+                path(exchange).await
+            }
+        },
+    );
+    let mut server = runtime.join_set();
+    server.spawn(serving).ok().unwrap();
+    within(async {
+        use ritsu::io::AsyncWrite;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let requests = "GET /a HTTP/1.1\r\nHost: a\r\n\r\nGET /b HTTP/1.1\r\nHost: a\r\n\r\n";
+        client.write_all(requests.as_bytes()).await.unwrap();
+        client.close_write().await.unwrap();
+        while entered.load(Ordering::SeqCst) == 0 {
+            ritsu::time::sleep(Duration::from_millis(1)).await;
+        }
+        // Time for the FIN to reach the server while the handler waits.
+        ritsu::time::sleep(Duration::from_millis(50)).await;
+        release.cancel();
+        let mut text = Vec::new();
+        let mut piece = [0; 512];
+        loop {
+            match client.read(&mut piece).await.unwrap() {
+                0 => break,
+                n => text.extend_from_slice(&piece[..n]),
+            }
+        }
+        let text = String::from_utf8(text).unwrap();
+        assert!(
+            text.contains("\r\n\r\n/a") && text.ends_with("/b"),
+            "{text}"
+        );
+        stop.cancel();
+        let (_, report) = server.join_next().await.unwrap();
+        assert_eq!(report.unwrap().unwrap().failed, 0);
     });
 }
 

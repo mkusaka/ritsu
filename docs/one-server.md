@@ -23,7 +23,7 @@ WebSocket upgrades. HTTP/2 extended CONNECT is not part of this trial.
 - No new production dependency or unsafe code, no widening existing wire limits,
   and no default change to the stable HTTP/1.1 server. Do not infer a performance
   win or an adoption verdict from these functional runs. Production migration
-  still requires the [predefined HTTP/2 gate](http2-design.md#is-it-worth-maintaining).
+  still requires the [stable-server adoption gate](http2-gate.md).
 
 The alternative is to return a streaming response from the handler, as hyper
 and axum do. That is convenient for a static reply but adds a second producer
@@ -43,9 +43,10 @@ head and switch checks; the WebSocket adapter still owns its handshake,
 including Origin and advertised protocols. HTTP/2 reuses the already bounded
 frame, HPACK, stream and output machinery. Never interpret raw bytes from the
 wrong parser or offer extended CONNECT. Reserve connection and protocol seats
-before HTTP parsing; a held upgrade keeps its connection seat while the handler
-runs. Protocol budgets do not cover arbitrary handler memory, detached work,
-TLS internals or kernel buffers. One peer can still exhaust shared admission.
+before HTTP parsing; an upgraded socket keeps its connection seat until it is
+closed. Protocol budgets do not cover arbitrary handler memory, detached work,
+TLS internals or kernel buffers. Without a [limit for each address](fair-admission.md#a-limit-for-each-address),
+one peer can still exhaust shared admission.
 
 ## The application
 
@@ -86,7 +87,7 @@ byte, timeout or seat from one row into a bound on an unrelated resource.
 | Write: `write_timeout` 30 s and `min_response_rate` 240 B/s with 30 s grace | Stalled partial writes/flush or slow reads of the reply end the connection | Stalled transport/shared window may end the connection; a stall local to one stream resets that stream. Time includes pending wire demand | WS `send_timeout` defaults to 60 s per stalled wait, not a minimum response rate |
 | `max_connection_age`, 1 h | Stops reuse at a response boundary after age, never kills active work | Sends GOAWAY and a PING at age; final cut on ACK or 10 s, then existing streams drain under their own limits | Does not end an upgraded session |
 | `max_requests_per_connection`, unset | Close after the last admitted request if configured | Final GOAWAY at the admitted head that reaches the cap; no new stream is admitted, existing streams can finish. Classic CONNECT is handled by the protocol, not counted | Upgrade can be the last request. Messages are not requests |
-| `max_connections`, 1,024 | Seat before TCP accept; shared with HTTP/2 and TLS setup | Same semaphore; runtime must also fit HTTP/2 child tasks | Same seat while the handler owns the session; transferred/detached work is not covered after return |
+| `max_connections`, 1,024 | Seat before TCP accept; shared with HTTP/2 and TLS setup | Same semaphore; runtime must also fit HTTP/2 child tasks | Same seat until the socket closes, wherever it moves; detached work that does not hold the socket is not covered |
 | Concurrent streams | One application exchange per connection | 100 protocol streams and 127 child/pending admission slots; may refuse earlier on memory or runtime exhaustion | One WebSocket on its TCP or TLS connection |
 | `protocol_budget`, 512 MiB shared, 16 MiB per connection | Up-front parser/transport charge (226,544 B by default); it is a reservation, not a measurement of all heap bytes | 448 KiB base plus charged field, page and output capacity; max 32 KiB queued output per stream and 1 MiB per connection | HTTP reservation ends at the switch. WS state and early bytes are outside it; there is no listener-wide WS memory ledger |
 
@@ -98,8 +99,9 @@ method, target, scheme, authority, and regular names and values, with Cookie
 crumbs joined. The joined Cookie is one field for `header_line`, as its line is on
 HTTP/1.1, so by default two crumbs that together pass 8 KiB now get 431. A
 configured start-line limit counts method plus target, not
-a synthetic version or separators. H1 uses its actual wire lines. One peer can consume all admission seats; the deployment
-still needs [fair admission](fair-admission.md) if that matters.
+a synthetic version or separators. H1 uses its actual wire lines. Unless
+`max_connections_per_peer` is set, one peer can consume all admission seats, see
+[fair admission](fair-admission.md).
 
 ## Shutdown and errors
 
@@ -131,7 +133,7 @@ local only, and streaming handlers must explicitly finish on both versions.
 | --- | --- | --- |
 | hyper [H1 builder](https://github.com/hyperium/hyper/blob/16ac4b5f42b0933d95ae9782c635d5d4c7173afc/src/server/conn/http1.rs#L351-L406) and [H2 builder](https://github.com/hyperium/hyper/blob/16ac4b5f42b0933d95ae9782c635d5d4c7173afc/src/server/conn/http2.rs#L205-L224) | Mistake a head timeout or stream ceiling for a listener-wide resource policy; the embedder must supply connection admission, timers and keep polling graceful shutdown | Put accept limits, setup time and drain on the listener; do not ask ordinary handlers to select a protocol |
 | axum [serve](https://github.com/tokio-rs/axum/blob/8762520da82cd99b78b35869069b36cfa305d4b9/axum/src/serve/mod.rs#L25-L30) and [body limit](https://github.com/tokio-rs/axum/blob/8762520da82cd99b78b35869069b36cfa305d4b9/axum-core/src/extract/default_body_limit.rs#L6-L25) | Assume an extractor's default protects raw body consumers, or look for transport policy in `serve` | Apply the same configured payload cap at either version's read method; keep a streaming reply inside the same async handler |
-| Go [`net/http`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3084-L3182) and [`Shutdown`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3252-L3274) | Assume H1 permits interleaved reads and writes without `EnableFullDuplex`, or that shutdown joins a hijacked socket | No duplex switch. Track a WebSocket while its original handler owns it, and explicitly exclude escaped work |
+| Go [`net/http`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3084-L3182) and [`Shutdown`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3252-L3274) | Assume H1 permits interleaved reads and writes without `EnableFullDuplex`, or that shutdown joins a hijacked socket | No duplex switch. Count a connection until its socket closes, and explicitly exclude other escaped work |
 | Deno [`serve`](https://github.com/denoland/deno/blob/7ab62a769be154c0926fe8be640d48674eb79614/ext/http/00_serve.ts#L398-L416) and [`shutdown`](https://github.com/denoland/deno/blob/7ab62a769be154c0926fe8be640d48674eb79614/ext/http/00_serve.ts#L1056-L1078) | Treat aborting the `AbortSignal` like graceful `shutdown()`, or assume an accepted upgrade is an ordinary response body | Name graceful stop and abort separately and report the driver cleanup bound; keep transfer of transport ownership explicit |
 
 ## Supervision and header-policy follow-up
@@ -149,6 +151,7 @@ HTTP/1.1 retains inline handlers and its admission order. A half-close can
 be a legal end of request input, not a signal that the peer cannot receive a
 response. In particular an HTTP/1.1 handler parked outside I/O cannot be
 notified of arbitrary remote disappearance; observe server shutdown separately.
+[Why that stays](#a-client-that-leaves-while-a-http11-handler-waits).
 HTTP/2 continues observing the socket and owns cancellation of its children.
 The alternative, to keep supervision in the HTTP/2 driver only, loses identity
 when that driver is dropped or cannot be polled. Moving all H1 handlers into
@@ -182,6 +185,104 @@ watchdog still use real time. This is a
 responsiveness smoke gate, not an adoption benchmark; record the observed
 host and values separately.
 
+### What is proved about the book
+
+`python3 scripts/http-links.py` puts the production bodies of the book's insert,
+removal and three `Drop` implementations in front of Verus: after the seal
+nothing enters; a removal takes out the identity it is given; the `Drop` of an
+HTTP/1.1 handler, of an HTTP/2 task and of a connection take out only their own,
+never one of another handler. With a count of the only calls of the removal,
+an identity leaves the book only through the `Drop` of the value that holds it.
+Each of five wrong versions is refused.
+
+That no handler leaves before it is destroyed then rests on Rust's order of
+destruction, which Verus does not see: locals and what an `await` holds go in
+the reverse order of their declaration. The script pins the three
+declarations that give that order. The map is a model, and the mutex an
+exclusive reference.
+
+The proof needs that a `Drop` runs under the connection that registered. A
+connection that a program serves by hand inside a handler broke that: its
+requests registered under the surrounding connection, and one moved elsewhere
+between polls would have removed another connection's handler of the same
+number. Only the accept loop's connections register now
+(`a_connection_served_inside_a_handler_takes_no_entry_of_the_one_around_it`).
+
+## A client that leaves while a HTTP/1.1 handler waits
+
+**Not repaired: the handler is not told.** Others act on the client's FIN:
+
+| Server | While the handler waits | Bytes of a next request already there |
+| --- | --- | --- |
+| Go `net/http` | [Reads one byte](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L731-L821) in the background once the body is consumed; end of stream or an error cancels the request context, and the handler runs on | Keeps the byte and stops looking; cancels nothing |
+| hyper | With `half_close(false)`, the default, [reads and treats end of stream as an error](https://github.com/hyperium/hyper/blob/16ac4b5f42b0933d95ae9782c635d5d4c7173afc/src/proto/h1/conn.rs#L496-L513), which drops the connection and the service future | Buffered bytes stop the look |
+| nginx | While an upstream works and `proxy_ignore_client_abort` is off, [ends the request on the event flag for a hang-up](https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_upstream.c#L1398-L1484) (`EPOLLRDHUP`, `EV_EOF`) | With that flag, ends it all the same; the `MSG_PEEK` fallback sees data and does nothing |
+
+A readiness notice of the hang-up consumes nothing, so it would be safe for
+pipelined bytes. It does not say which hang-up: a client that sent its requests
+and closed only its write side sends the same FIN as one that closed the socket,
+and the first is owed its replies, which Ritsu sends today
+(`a_half_closed_client_gets_the_replies_its_handlers_owe`). Dropping the handler
+would break it. Only cancelling a token, as Go does, breaks nothing, but it is a
+new API, and the runtime, which records a hang-up to shape the next read, offers
+no way to wait for one without a read, which the exchange owns. A reset is unambiguous, but an orderly close sends none before the server
+writes. A handler that waits for an event should bound the wait, or write
+something while waiting: a write to a closed peer soon fails.
+
+## Cost of the handler book for plain `serve`
+
+The supervision above also runs under the stable `serve`: each poll of a
+connection lends the listener's handler book to the thread, and each HTTP/1.1
+handler enters and leaves it. The [paired request-cost
+screen](http2-measure.md#request-cost-screens-one-method-for-http11-and-http2)
+times that with its `serve` fixture: `a2181120` against `bbcf284b`, each built
+twice, on both architectures, in the cells `get1-serial`, `get1-paced`,
+`get1-window` and `get1-train`. Small requests make the added work the largest
+share. This rule is fixed before the run: the cost is accepted when, in every
+cell on both architectures, the median over hosts of candidate to control is at
+most 1.01 for CPU per request and 1.05 for p99. A cell where the second control
+build differs from the first by more than 1% in CPU cannot answer the question
+and is repeated. The screen's own 3% limit does not apply here. A miss in CPU
+means the thread-local exchange is repaired and timed again.
+
+**First run: missed in CPU.** [Run 53247282782](https://github.com/mkusaka/ritsu/actions/runs/53247282782),
+median of candidate to control over hosts:
+
+| Cell | CPU x86-64 | CPU ARM64 | p99 x86-64 | p99 ARM64 |
+| --- | --- | --- | --- | --- |
+| `get1-window` | 1.007 | **1.024** | 1.009 | 1.027 |
+| `get1-paced` | **1.011** | **1.013** | 1.002 | 1.004 |
+| `get1-serial` | **1.011** | 1.005 | 1.001 | 1.000 |
+| `get1-train` | 1.009 | **1.018** | 1.009 | 1.019 |
+
+The second control build was within 0.6% of the first in every cell's CPU, and
+p99 was within its limit everywhere. A run of the control against itself was
+cancelled with 32 of 50 jobs done: the rule does not use it, and other work
+waited for the runners. The larger misses are where a poll carries many
+requests, which points at the work per request and not at the exchange per
+poll (inferred). Each HTTP/1.1 request took the book's lock to enter, again to
+leave, and then the signal's lock to wake a supervisor that was not waiting. The
+removal now signals only once a supervisor waits, which takes one of the three
+locks of a request away.
+
+**Second run: the miss stands.** [Run 53280401962](https://github.com/mkusaka/ritsu/actions/runs/53280401962)
+timed `d1060ab8`, that change on `35cc82c8`, under the same rule. All x86-64
+hosts reported; it was cancelled with 2 of 25 ARM64 hosts done, because one cell
+over on one architecture decides and other work waited for the runners.
+
+| Cell | CPU x86-64 | p99 x86-64 | CPU ARM64, 2 hosts only |
+| --- | --- | --- | --- |
+| `get1-window` | 1.010 | 1.010 | 1.023 |
+| `get1-paced` | 1.010 | 1.008 | 1.027 |
+| `get1-serial` | 1.006 | 0.996 | 0.996 |
+| `get1-train` | **1.017** | 1.016 | 1.023 |
+
+The signal was not where the time goes: nothing improved beyond what cells move
+between runs, up to 0.8 points on x86-64, which is about the limit itself. What
+each request still does under the listener's lock is to insert and to remove its
+entry. The integrator did not accept that CPU cost. The handler-book lane will
+redesign registration and rerun the 1% screen; this repair does not qualify it.
+
 ## Decisions before stabilization
 
 Accepted by the integrator for the unstable listener. These do not certify
@@ -193,4 +294,6 @@ the server for release or supersede the adoption gate.
 | What does absent ALPN mean? | HTTP/1.1 on mixed HTTPS only; use explicit h2-only setup when needed and never sniff | Changing the fallback disconnects older clients; a new explicit policy is additive |
 | Is HTTP/2 WebSocket a release condition? | No. Keep RFC 6455 on HTTP/1.1 and defer RFC 8441 until stream-backed upgrades have flow-control, cancellation and admission tests | Later support adds a stream session variant; promising a raw socket for every upgrade would block it |
 | How strict should common limits be? | Keep today's defaults, including fixed codec caps and the unset optional request count. The [receive window](http2-window-sharing.md) stays 1 MiB and cancels the oldest unread holder when a used-up window keeps another stream waiting | A new default changes which clients survive; changing accounting needs measured memory and executable checks |
+| Keep the seven h2spec differences? | Yes (decision 0216). These are Ritsu's differences, not the comparison servers'. RFC 9113 allows the closed-stream handling without retaining closed-stream state. | The live-stream replay still requires the exact reset. |
+| Keep the existing refusal report and connection-error GOAWAY behavior? | Yes. Retain `HeaderRejected` for budget refusals. Accept the documented best-effort GOAWAY loss on a connection error (decision 0607). | Graceful stop and age GOAWAYs still use their normal turns. |
 | What must the release report promise? | Keep driver counts distinct from exact unfinished handler identities, in both versions, including handlers whose driver can be joined already | Accurate stream totals/stragglers need retained identities beyond driver drop, not another error string |

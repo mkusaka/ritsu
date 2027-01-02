@@ -4,6 +4,7 @@ use ritsu::{
     sync::{Barrier, Mutex, RwLock},
     LocalExecutor,
 };
+use scopebudget::{assert_wakes, Level::Deny, Scope};
 use std::{
     future::Future,
     pin::Pin,
@@ -2388,7 +2389,13 @@ fn exhausted_sender_withdraws_without_waking_an_overtaken_peer() {
             checkpoint().await;
         }
         let mut cx = Context::from_waker(&registered);
-        assert!(third.as_mut().poll(&mut cx).is_pending());
+        let (poll, _) = assert_wakes!(
+            Scope::new("channel send: overtaken retry", Deny),
+            &older.0,
+            0,
+            { third.as_mut().poll(&mut cx) }
+        );
+        assert!(poll.is_pending());
         // The oldest is awake for the only unit, so the peer sleeps on.
         assert_eq!(older.0.load(Ordering::Relaxed), 0);
         assert_eq!(Arc::strong_count(&fresh), 3);
@@ -2399,7 +2406,13 @@ fn exhausted_sender_withdraws_without_waking_an_overtaken_peer() {
     assert_eq!(fresh.0.load(Ordering::Relaxed), 0);
     assert_eq!(tail.0.load(Ordering::Relaxed), 0);
     assert_eq!(once(first.as_mut()), Poll::Ready(Ok(())));
-    assert_eq!(*rx.try_recv().unwrap(), 1);
+    let (received, _) = assert_wakes!(
+        Scope::new("channel try_recv: next seat", Deny),
+        &older.0,
+        1,
+        { rx.try_recv().unwrap() }
+    );
+    assert_eq!(*received, 1);
     // The next free place is the peer's, and it is told.
     assert_eq!(older.0.load(Ordering::Relaxed), 1);
     assert_eq!(once(second.as_mut()), Poll::Ready(Ok(())));
@@ -2447,7 +2460,13 @@ fn exhausted_reader_withdraws_without_waking_an_overtaken_peer() {
         for _ in 0..DEFAULT_BUDGET {
             checkpoint().await;
         }
-        assert!(once(third.as_mut()).is_pending());
+        let (poll, _) = assert_wakes!(
+            Scope::new("channel receive: overtaken retry", Deny),
+            &older.0,
+            0,
+            { once(third.as_mut()) }
+        );
+        assert!(poll.is_pending());
         // The oldest is awake for the only unit, so the peer sleeps on.
         assert_eq!(older.0.load(Ordering::Relaxed), 0);
         drop(third);

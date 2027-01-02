@@ -174,10 +174,12 @@ fn poll_cut(out: &mut Outbound, chunk: &mut Chunk, writer: &mut Writer)
 #[verifier::external_body]
 fn large(bytes: &Vec<u8>, limit: usize) -> bool { unimplemented!() }
 
+spec fn next(n: u64) -> u64 { if n == u64::MAX { 0 } else { (n + 1) as u64 } }
+
 struct Outbound {
     role: Role, frames: Frames, keys: Keys, fragment_size: usize, write_buffer: usize,
     send_timeout: Option<Duration>, close_timeout: Duration, in_flight: usize, close_sent: bool,
-    closing: waits::Closing, accepted: u64, delivered: u64, written: u64,
+    closing: waits::Closing, accepted: u64, delivered: u64, written: u64, flushes: u64,
     peer_close: Option<CloseFrame>, shutdown: Shutdown,
 }
 
@@ -253,6 +255,7 @@ impl Outbound {
         ensures final(self).wf(final(chunk)), r == done,
             !done ==> *final(self) == *old(self) && *final(chunk) == *old(chunk),
             done ==> final(chunk).done() && final(self).delivered == old(chunk).messages
+                && final(self).flushes == next(old(self).flushes)
                 && final(self).shutdown == old(self).shutdown && final(self).frames == old(self).frames,
     {
         /* FIRST_FLUSH */
@@ -269,8 +272,22 @@ impl Outbound {
             old(self).shutdown.stop is None && !old(chunk).done() ==> r == Ok::<bool, Error>(true)
                 && *final(chunk) == *old(chunk) && *final(self) == *old(self),
             r is Err ==> *final(chunk) == *old(chunk),
+            final(self).flushes == old(self).flushes,
+            // A new chunk takes everything that is queued.
+            old(self).shutdown.stop is None && old(chunk).done() && r == Ok::<bool, Error>(true)
+                ==> !final(self).frames.pending_spec(),
     {
         /* LOAD */
+    }
+
+    // A flush asks for no further chunk after two have been flushed.
+    fn load_owed(&mut self, chunk: &mut Chunk, start: u64) -> (r: Result<bool, Error>)
+        requires old(self).wf(old(chunk)), old(self).role == Role::Server ==> old(self).keys.0@.len() == 0,
+        ensures final(self).wf(final(chunk)),
+            (old(self).flushes - start) % 0x1_0000_0000_0000_0000 >= 2 ==> r == Ok::<bool, Error>(false)
+                && *final(self) == *old(self) && *final(chunk) == *old(chunk),
+    {
+        /* LOAD_OWED */
     }
 
     // One completion: the cursor moves by what the stream took, never over a
@@ -281,7 +298,7 @@ impl Outbound {
         ensures final(self).wf(final(chunk)), final(chunk).bytes@ == old(chunk).bytes@,
             match result {
                 Some(Ok(Sent::Flushed)) => r is Ok && final(chunk).done() && final(self).delivered == old(chunk).messages
-                    && final(self).shutdown == old(self).shutdown,
+                    && final(self).shutdown == old(self).shutdown && final(self).flushes == next(old(self).flushes),
                 Some(Ok(Sent::Bytes(n))) if 0 < n <= old(chunk).rest().len() => r is Ok
                     && final(chunk).rest() == old(chunk).rest().skip(n as int)
                     && final(self).shutdown == old(self).shutdown && final(self).frames == old(self).frames,
@@ -304,6 +321,7 @@ impl Outbound {
             final(self).role == old(self).role, final(self).keys == old(self).keys,
             final(self).fragment_size == old(self).fragment_size, final(self).closing == old(self).closing,
             final(self).written == old(self).written, final(self).delivered == old(self).delivered,
+            final(self).flushes == old(self).flushes,
             final(self).accepted == old(self).accepted, final(self).close_timeout == old(self).close_timeout,
             final(self).shutdown.ending == old(self).shutdown.ending,
     {

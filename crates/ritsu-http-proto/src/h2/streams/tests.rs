@@ -3,8 +3,9 @@ use crate::h2::{
     frame::{Codec, PREFACE},
     settings::Peer,
 };
+use alloc::vec;
 use proptest::prelude::*;
-use std::mem::size_of;
+use std::{eprintln, mem::size_of};
 
 fn event(stream: u32, flags: u8, payload: Payload<'_>) -> Frame<'_> {
     let len = match payload {

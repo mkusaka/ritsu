@@ -17,5 +17,14 @@ assert_eq!(head.unwrap().path(), "/items");
 assert_eq!(&input[used..], b"next");
 ```
 
+The default `std` feature includes `alloc` and the wall-clock Date helpers.
+With `default-features = false, features = ["alloc"]`, the parsers and
+encoders still use owned buffers but do not require `std`. With neither
+feature, the crate uses only `core`: it retains HTTP/1 wire helpers and
+small types, but not owned heads or message codecs.
+
 The `unstable-h2` and `unstable-h3` features are experimental, not complete
-server implementations or part of the stable API.
+server implementations or part of the stable API. With `alloc` disabled,
+they include the HTTP/2 wire rules and the borrowed HTTP/3 frame, stream,
+settings and integer readers, plus QPACK instruction validation. See the
+[coverage and limits](https://github.com/mkusaka/ritsu/blob/main/docs/no-alloc-protocol.md).

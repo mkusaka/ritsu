@@ -9,7 +9,12 @@ use ritsu_http_proto::h2::{
     frame::Payload,
     streams::{Fields, Key, Pace, Request, PACE},
 };
-use std::{future::Future, pin::pin, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    pin::pin,
+    sync::{atomic::AtomicUsize, Arc},
+    time::Duration,
+};
 
 #[path = "header_limits.rs"]
 mod header_limits;
@@ -172,6 +177,8 @@ pub(crate) struct Driver<S> {
     pace: (Pace, Pace),
     header_timeout: u64,
     pub(crate) headers: Option<HeaderPolicy>,
+    /// What the open request heads keep, in bytes. At most [HEADS].
+    pub(crate) heads: Arc<AtomicUsize>,
     live: VecDeque<Stream>,
     pub tasks: JoinSet<Key>,
     goaway: Option<u32>,
@@ -196,6 +203,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             pace: (PACE, PACE),
             header_timeout: 10_000,
             headers: None,
+            heads: Default::default(),
             live: VecDeque::new(),
             tasks: spawner.join_set(),
             goaway: None,
@@ -266,7 +274,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
     ) -> Result<(), Error> {
         let i = routes::keyed(&self.live, key).unwrap();
         if let Some(policy) = &self.headers {
-            (policy.rejected)(key.id(), Some(error));
+            (policy.rejected)(key.id(), Ok(error));
         }
         self.return_credit = true;
         if let Action::Reset(id, e) = self.streams.discard_data(key)? {
@@ -317,7 +325,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let (action, fields) = self.streams.receive(f, charge.is_some()).inspect_err(|_| {
                 if let Some(policy) = &self.headers {
                     if self.streams.decoded_budget_exhausted() {
-                        (policy.rejected)(stream, None);
+                        (policy.rejected)(stream, Err(Error::EnhanceYourCalm));
                     }
                 }
             })?;
@@ -335,7 +343,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     let (request, command) = if let Some(Fields::Head(r)) = fields {
                         let denied = self.headers.as_ref().and_then(|policy| {
                             let error = policy.head(&r).err()?;
-                            (policy.rejected)(key.id(), Some(error));
+                            (policy.rejected)(key.id(), Ok(error));
                             Some(Command::fixed(
                                 if error == ritsu_http_proto::ParseError::StartLineTooLong {
                                     b"\x08\x03414"
@@ -352,11 +360,19 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     } else {
                         (None, Some(Command::fixed(b"\x08\x03501")))
                     };
-                    let mail = Mail::new(
+                    let Some(mail) = Mail::new(
                         charge.take().unwrap(),
+                        &self.heads,
                         request.as_ref(),
                         matches!(action, Action::Open(_, true)),
-                    );
+                    ) else {
+                        // Only this stream goes, also before the peer knows our limits.
+                        if let Some(policy) = &self.headers {
+                            (policy.rejected)(key.id(), Err(Error::Refused));
+                        }
+                        routes::cancel(&mut self.streams, &mut self.wire.controls, key, true)?;
+                        continue;
+                    };
                     let admitted = request.is_some();
                     routes::admit(
                         &mut self.live,

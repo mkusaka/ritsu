@@ -690,7 +690,7 @@ fn joins_give_every_branch_a_budget() {
     let finishes = |make: Case| {
         let ex = LocalExecutor::new();
         let stop = Rc::new(Cell::new(false));
-        let mut task = Box::pin(ex.spawn_local(make(stop.clone())));
+        let mut task = Box::pin(ex.spawn_local(make(stop)));
         (0..20).any(|_| {
             ex.tick();
             poll(&mut task, Waker::noop()).is_ready()

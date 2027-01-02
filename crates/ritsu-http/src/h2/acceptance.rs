@@ -465,6 +465,11 @@ fn d1_cancel_both_ways_and_hold_permits_until_join() {
 }
 
 pub(crate) fn full_head() -> Vec<u8> {
+    head_of(65536)
+}
+
+/// A request head of this many decoded bytes, counting 32 for each field.
+pub(crate) fn head_of(decoded: usize) -> Vec<u8> {
     use ritsu_http_proto::h2::hpack::{encode, Block, Field};
     let mut fields: Vec<_> = [
         (":method", "GET"),
@@ -479,7 +484,7 @@ pub(crate) fn full_head() -> Vec<u8> {
         sensitive: false,
     })
     .collect();
-    let mut left = 65536
+    let mut left = decoded
         - fields
             .iter()
             .map(|f| f.name.len() + f.value.len() + 32)
@@ -497,7 +502,7 @@ pub(crate) fn full_head() -> Vec<u8> {
 }
 
 #[test]
-fn d3_charge_one_hundred_full_heads_and_refuse_at_both_limits() {
+fn d3_charge_one_hundred_streams_and_refuse_at_both_limits() {
     let rt = Runtime::new(1, 256).unwrap();
     let server = Arc::new(Server::default());
     let mut d = Driver::new(Socket::default(), rt.spawner(), server.clone(), 1).unwrap();
@@ -506,20 +511,12 @@ fn d3_charge_one_hundred_full_heads_and_refuse_at_both_limits() {
     d.turn(&mut cx(), 0, &h).unwrap();
     d.wire.io.frame(4, 1, 0, &[]);
     let base = server.0.load(Relaxed);
-    let bytes = full_head();
     for i in 0..100 {
-        for (j, b) in bytes.chunks(PAGE).enumerate() {
-            d.wire.io.frame(
-                if j == 0 { 1 } else { 9 },
-                if (j + 1) * PAGE >= bytes.len() { 4 } else { 0 },
-                2 * i + 1,
-                b,
-            );
-        }
+        d.wire.io.frame(1, 4, 2 * i + 1, GET);
         pump(&mut d, &h, |d| d.tasks.len() == i as usize + 1);
     }
     let used = d.budget.used.load(Relaxed);
-    assert!(used >= base + 100 * 65536 && used <= 16 * MIB);
+    assert!(used >= base + 100 * 32 * 1024 && used <= 16 * MIB);
     assert_eq!(server.0.load(Relaxed), used);
     d.wire.io.frame(1, 4, 201, GET);
     d.turn(&mut cx(), 0, &h).unwrap();
@@ -554,6 +551,151 @@ fn d3_charge_one_hundred_full_heads_and_refuse_at_both_limits() {
     }
     drop((last, others, d, rt));
     assert_eq!(server.0.load(Relaxed), 0);
+}
+
+// A request head over as many frames as it needs, with the upload left open.
+fn send_head(d: &mut Driver<Socket>, id: u32, block: &[u8]) {
+    for (i, b) in block.chunks(PAGE).enumerate() {
+        d.wire.io.frame(
+            if i == 0 { 1 } else { 9 },
+            if (i + 1) * PAGE >= block.len() { 4 } else { 0 },
+            id,
+            b,
+        );
+    }
+}
+
+fn refused<H, F>(d: &mut Driver<Socket>, h: &Arc<H>, id: u32)
+where
+    H: Fn(Endpoint) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(), ()>> + Send + 'static,
+{
+    pump(d, h, |d| {
+        d.wire.io.frames().contains(&(3, 0, id, &[0, 0, 0, 7][..]))
+    });
+}
+
+#[test]
+fn d15_open_request_heads_of_one_connection_stop_at_one_mib() {
+    let rt = test_runtime(256);
+    let server = Arc::new(Server::default());
+    let mut d = Driver::new(Socket::default(), rt.spawner(), server.clone(), 1).unwrap();
+    let h = Arc::new(hang);
+    let heads = d.heads.clone();
+    let open = || heads.load(Relaxed);
+    let full = full_head();
+    // The peer never acknowledges our SETTINGS: a refusal must not send GOAWAY.
+    d.wire.io.frame(4, 0, 0, &[]);
+    send_head(&mut d, 1, &full);
+    pump(&mut d, &h, |d| d.tasks.len() == 1);
+    let one = open();
+    assert!(one > 65000 && one < HEADS / 16);
+    let fit = HEADS / one;
+    for n in 1..fit as u32 {
+        send_head(&mut d, 2 * n + 1, &full);
+        pump(&mut d, &h, |d| d.tasks.len() == n as usize + 1);
+    }
+    let over = 2 * fit as u32 + 1;
+    send_head(&mut d, over, &full);
+    refused(&mut d, &h, over);
+    assert_eq!((fit, d.tasks.len(), open()), (16, 16, fit * one));
+    assert_eq!(d.budget.used.load(Relaxed), BASE + fit * (32 * 1024 + one));
+    assert!(d.wire.io.frames().iter().all(|f| f.0 != 7));
+    // Another stream of the connection still fits beside them.
+    d.wire.io.frame(1, 4, over + 2, GET);
+    pump(&mut d, &h, |d| d.tasks.len() == fit + 1);
+    let small = open() - fit * one;
+    // The peer's reset and the end of the handler give one head back.
+    d.wire.io.frame(3, 0, 1, &[0; 4]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(open(), (fit - 1) * one + small);
+    send_head(&mut d, over + 4, &full);
+    pump(&mut d, &h, |d| d.tasks.len() == fit + 1);
+    assert_eq!(open(), fit * one + small);
+    // Exactly the limit is admitted, one byte more is not.
+    for (id, extra) in [(over + 6, 0), (over + 8, 1)] {
+        let padding = HEADS - small - open() + extra;
+        heads.fetch_add(padding, Relaxed);
+        d.wire.io.frame(1, 4, id, GET);
+        if extra == 0 {
+            pump(&mut d, &h, |d| d.tasks.len() == fit + 2);
+            assert_eq!(open(), HEADS);
+        } else {
+            refused(&mut d, &h, id);
+            assert_eq!(d.tasks.len(), fit + 2);
+        }
+        heads.fetch_sub(padding, Relaxed);
+    }
+    // The connection goes with its handlers still running.
+    drop(d);
+    drop(rt);
+    assert_eq!((open(), server.0.load(Relaxed)), (0, 0));
+}
+
+#[test]
+fn d15_every_exit_gives_the_open_head_back() {
+    let full = full_head();
+    let rt = test_runtime(256);
+    let server = Arc::new(Server::default());
+    let mut d = Driver::new(Socket::default(), rt.spawner(), server.clone(), 1).unwrap();
+    let heads = d.heads.clone();
+    let open = || heads.load(Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |mut x: Endpoint| {
+        let tx = tx.clone();
+        async move {
+            match x.stream_id {
+                // Returns without a response.
+                1 => Ok(()),
+                3 => panic!("the handler fails"),
+                // Hands the exchange on and returns.
+                5 => tx.send(x).map_err(drop),
+                7 => x.respond(Response::new(Status::OK), Headers::new()).await,
+                _ => hang(x).await,
+            }
+        }
+    });
+    d.wire.io.frame(4, 0, 0, &[]);
+    for id in [1, 3, 5, 7, 9] {
+        send_head(&mut d, id, &full);
+    }
+    let mut joined = 0;
+    pump(&mut d, &h, |d| d.tasks.len() == 5);
+    d.wire.io.frame(4, 1, 0, &[]);
+    let one = open() / 5;
+    while joined < 4 {
+        join(&rt, &mut d);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        joined += 1;
+    }
+    // The handed-on exchange and the waiting handler still hold theirs.
+    pump(&mut d, &h, |_| open() == 2 * one);
+    drop(rx.try_recv().unwrap());
+    pump(&mut d, &h, |_| open() == one);
+    // The 300 s age of the stream ends the last one.
+    d.turn(&mut cx(), 300_000, &h).unwrap();
+    join(&rt, &mut d);
+    d.turn(&mut cx(), 300_000, &h).unwrap();
+    assert_eq!(open(), 0);
+    drop(d);
+    assert_eq!(server.0.load(Relaxed), 0);
+
+    // No task slot is left for the handler of the second stream.
+    let rt = test_runtime(1);
+    let mut d = Driver::new(Socket::default(), rt.spawner(), server.clone(), 1).unwrap();
+    let heads = d.heads.clone();
+    let h = Arc::new(hang);
+    d.wire.io.frame(4, 0, 0, &[]);
+    send_head(&mut d, 1, &full);
+    pump(&mut d, &h, |d| d.tasks.len() == 1);
+    send_head(&mut d, 3, &full);
+    refused(&mut d, &h, 3);
+    assert_eq!(heads.load(Relaxed), one);
+    drop(d);
+    drop(rt);
+    assert_eq!((heads.load(Relaxed), server.0.load(Relaxed)), (0, 0));
 }
 
 #[test]
@@ -2297,7 +2439,7 @@ fn an_old_connection_serves_what_crossed_its_notice_and_then_closes() {
     peer.send(4, 1, 0, &[]);
     clock.advance(AGE - 1);
     turns();
-    assert_eq!(peer.cuts(), []);
+    assert!(peer.cuts().is_empty());
     clock.advance(1);
     turns();
     assert_eq!(peer.cuts(), [0x7fff_ffff]);
@@ -2355,7 +2497,7 @@ fn a_client_cannot_postpone_the_end_of_an_old_connection() {
         }
         let cuts = peer.cuts();
         if now < AGE {
-            assert_eq!(cuts, [], "at {now}");
+            assert!(cuts.is_empty(), "at {now}: {cuts:?}");
         } else if now < AGE + 10_000 {
             assert_eq!(cuts, [0x7fff_ffff], "at {now}");
         } else {

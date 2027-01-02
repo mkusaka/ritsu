@@ -28,6 +28,13 @@ direct  crates/ritsu-core-proto/src/task.rs join
 direct  crates/ritsu-core-proto/src/term.rs end
 direct  crates/ritsu-core-proto/src/term.rs portion
 direct  crates/ritsu-core-proto/src/timers.rs write
+direct  crates/ritsu-debug-tracing/src/lib.rs emit_runtime
+direct  crates/ritsu-debug/src/lib.rs from_env
+direct  crates/ritsu-debug/src/lib.rs poll
+direct  crates/ritsu-debug/src/lib.rs read
+direct  crates/ritsu-debug/src/lib.rs retire
+direct  crates/ritsu-debug/src/lib.rs spawn
+direct  crates/ritsu-debug/src/lib.rs worker
 direct  crates/ritsu-demo/src/log.rs event
 direct  crates/ritsu-demo/src/log.rs run
 direct  crates/ritsu-demo/src/metrics.rs add
@@ -77,9 +84,18 @@ direct  crates/ritsu/src/runtime.rs outstanding_on
 direct  crates/ritsu/src/runtime.rs set
 direct  crates/ritsu/src/runtime.rs spawn_observed
 direct  crates/ritsu/src/supervisor.rs submit
+direct  crates/ritsu/src/sync/locks.rs debug_owner
 direct  crates/ritsu/src/timed/condvar.rs wait_timeout
 direct  crates/ritsu/src/uring/wake.rs arm
 direct  crates/ritsu/src/uring/wake.rs take
+direct  crates/scopebudget/src/heap.rs drop
+direct  crates/scopebudget/src/heap.rs enter
+direct  crates/scopebudget/src/heap.rs record_alloc
+direct  crates/scopebudget/src/heap.rs stop_process
+direct  crates/scopebudget/src/process.rs allocated
+direct  crates/scopebudget/src/process.rs dealloc
+direct  crates/scopebudget/src/process.rs realloc
+direct  crates/scopebudget/src/stack.rs turn
 model-only  crates/verus-async/temporal/connect.rs
 model-only  crates/verus-memory/irc11/queue.rs
 model-only  crates/verus-memory/proofs/box_queue.rs

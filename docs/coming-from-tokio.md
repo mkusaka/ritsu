@@ -45,6 +45,11 @@ The phase labels `connection limit`, `connect`, `connection setup`, `request hea
 `Body`, `Write` and `StreamCleanup`. Their display strings are unchanged. A
 handler timeout does not send a 504 by itself.
 
+An accepted socket now counts toward `ServeConfig::max_connections` (default
+1,024) until it is closed, also after a handler handed it on as a WebSocket or
+another upgraded stream. A server that keeps more sockets than that open has to
+raise the limit, and reports `Event::ConnectionLimit` when it is full.
+
 ## First programs
 
 To move an HTTP service without preserving the Hyper stack, start with the

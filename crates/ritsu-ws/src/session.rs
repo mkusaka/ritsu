@@ -463,6 +463,8 @@ pub(crate) struct Outbound {
     delivered: u64,
     /// Bytes taken by the stream, to detect progress.
     pub(crate) written: u64,
+    /// Chunks that reached the end of their flush.
+    pub(crate) flushes: u64,
     pub(crate) peer_close: Option<CloseFrame>,
     shutdown: Shutdown,
 }
@@ -485,6 +487,7 @@ impl Outbound {
             accepted: 0,
             delivered: 0,
             written: 0,
+            flushes: 0,
             peer_close: None,
             shutdown: Shutdown::new(),
         }
@@ -562,7 +565,8 @@ impl Outbound {
             }
         }
         let mut bytes = chunk.recycle();
-        // Do not keep the memory of an unusually large message.
+        // Retain ordinary chunks, but the configured threshold can be usize::MAX.
+        #[deny(clippy::arithmetic_side_effects)]
         if bytes.capacity() > self.write_buffer.saturating_mul(2) {
             bytes = Vec::new();
         }
@@ -570,6 +574,17 @@ impl Outbound {
             .frames
             .load(&mut self.keys.0, bytes, chunk, self.accepted);
         Ok(true)
+    }
+
+    /// [`Self::load`] for a flush that began when [`Self::flushes`] was `start`.
+    /// What was queued then is in the chunk of that moment or in the next one.
+    /// After two chunks there is nothing left to wait for, although pings that
+    /// arrived meanwhile may have queued more answers.
+    pub(crate) fn load_owed(&mut self, chunk: &mut Chunk, start: u64) -> Result<bool, Error> {
+        if self.flushes.wrapping_sub(start) >= 2 {
+            return Ok(false);
+        }
+        self.load(chunk)
     }
 
     /// Record one step of [`Chunk::send`]. An error is final for this
@@ -582,6 +597,7 @@ impl Outbound {
         let stop = match result {
             Some(Ok(Sent::Flushed)) => {
                 chunk.flushed(&mut self.delivered, &mut self.close_sent);
+                self.flushes = self.flushes.wrapping_add(1);
                 return Ok(());
             }
             Some(Ok(Sent::Bytes(count))) if chunk.advance(count) => {
@@ -602,12 +618,16 @@ impl Outbound {
     }
 
     pub(crate) fn first_flush(&mut self, chunk: &mut Chunk, done: bool) -> bool {
-        chunk.first_flush(
+        let done = chunk.first_flush(
             done,
             self.send_timeout.is_some(),
             &mut self.delivered,
             &mut self.close_sent,
-        )
+        );
+        if done {
+            self.flushes = self.flushes.wrapping_add(1);
+        }
+        done
     }
 
     /// Give up on output. The first reason stays.

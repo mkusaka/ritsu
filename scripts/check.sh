@@ -121,6 +121,7 @@ case "${1:-all}" in
   miri-sync)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test blocking --test fanout --test rendezvous --test pipe --test phaser --test priority --test actor --test committed --test mailbox --test future_set --test stream --test task_local --test supervisor --test time
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib blocking::drain_tests
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --features runtime-debug --test native_sync guard_restores_mutations_before_failed_notification_and_cancellation
     ;;
   miri-io)
     # In-memory HTTP/2 transport; the response Date field needs the wall clock.

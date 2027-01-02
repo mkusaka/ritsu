@@ -23,6 +23,22 @@ pub(super) use ledger::MIB;
 // Wire buffers, stream tables, control queue and one bounded HPACK decode.
 pub(super) const BASE: usize = 448 * 1024;
 pub(super) const HEAD: usize = 256 * 1024;
+/// The fixed storage of one stream, beside its request head.
+const STREAM: usize = 32 * 1024;
+/// Most bytes that the open request heads of one connection keep beyond [STREAM] each.
+pub(super) const HEADS: usize = MIB;
+
+/// What a request head keeps beyond [STREAM].
+pub(super) fn head_bytes(r: &Request) -> usize {
+    // The packed decoder already compacts. Include the 12-byte prefix and allow every
+    // name to have a separately owned sensitivity mark.
+    let mut bytes =
+        r.target().len() + r.scheme().len() + r.authority().len() + r.method.as_str().len();
+    for (name, value) in r.headers().iter() {
+        bytes += 12 + name.len() * 2 + value.len() + size_of::<String>();
+    }
+    bytes
+}
 pub(crate) const CHUNK: usize = 8192;
 pub(crate) struct Server(pub AtomicUsize, pub usize);
 #[cfg(test)]
@@ -245,25 +261,35 @@ pub(crate) struct Mail {
     pub changed: Notify,
     pub budget: Arc<Budget>,
     _charge: Charge,
+    // The open heads of the connection, and this stream's part of them.
+    heads: Arc<AtomicUsize>,
+    head: usize,
+}
+impl Drop for Mail {
+    fn drop(&mut self) {
+        Tally(&self.heads).release(self.head);
+    }
 }
 impl Mail {
-    pub fn new(mut charge: Charge, request: Option<&Request>, end: bool) -> Arc<Self> {
-        // The packed decoder already compacts. Include the 12-byte prefix and allow every
-        // name to have a separately owned sensitivity mark. Reserve trailers up front.
-        // A built-in 501 never creates an Endpoint to drop.
+    /// None when the request head does not fit beside the heads already open.
+    pub fn new(
+        mut charge: Charge,
+        heads: &Arc<AtomicUsize>,
+        request: Option<&Request>,
+        end: bool,
+    ) -> Option<Arc<Self>> {
+        // Reserve trailers up front. A built-in 501 never creates an Endpoint to drop.
         let returned = request.is_none();
-        let mut retained = 32 * 1024;
-        if let Some(r) = request {
-            retained +=
-                r.target().len() + r.scheme().len() + r.authority().len() + r.method.as_str().len();
-            for (name, value) in r.headers().iter() {
-                retained += 12 + name.len() * 2 + value.len() + size_of::<String>();
-            }
+        let head = request.map_or(0, head_bytes);
+        if !Tally(heads).claim(head, HEADS) {
+            return None;
         }
-        charge.shrink(retained);
-        Arc::new(Self {
+        charge.shrink(STREAM + head);
+        Some(Arc::new(Self {
             budget: charge.budget.clone(),
             _charge: charge,
+            heads: heads.clone(),
+            head,
             changed: Notify::new(),
             dirty: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -280,7 +306,7 @@ impl Mail {
                 started: returned,
                 returned,
             }),
-        })
+        }))
     }
     pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         #[cfg(test)]

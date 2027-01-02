@@ -237,7 +237,8 @@ the responsibility of the application:
 - Bound the time of a handler. The timeouts here only cover waiting for the
   client
 - Limit connections and requests per client address. `max_connections` is shared
-  by all clients, so one address can use it up
+  by all clients, so one address can use it up unless `max_connections_per_peer`
+  is set, see [Listening](#listening). Requests are not limited
 
 ## Upgrades
 
@@ -250,11 +251,10 @@ bytes received after the request. The client side is
 `ClientConnection::upgrade`, and `ClientConnection::connect` for tunnels. Both
 consume the connection and return it if the server refuses.
 
-If the handler hands off the upgraded stream and the HTTP connection task
-ends, the stream no longer counts toward the server's `max_connections`.
-Limit those streams separately: acquire an application permit before sending
-101, refuse the upgrade if no permit is available, and keep the permit with
-the stream until it is dropped. Leave descriptor headroom for both limits.
+A handler may hand the upgraded stream on and return. Its socket still counts
+toward `max_connections`, and toward the limit of its address, until it is
+closed. With many long sessions, raise `max_connections` to hold them and the
+ordinary requests, and leave headroom in descriptors.
 
 ## Listening
 
@@ -268,8 +268,11 @@ then shut down the runtime. Reversing the order can cancel active requests.
 task on a `ritsu::runtime::Spawner`. `serve_with` first converts each stream
 inside its own task, which suits a TLS handshake.
 
-- At most `max_connections` are served at once. A stream kept after its
-  connection task ends no longer counts. Others wait in the listen backlog
+- At most `max_connections` sockets are open at once, handed-out ones included.
+  Others wait in the listen backlog
+- `max_connections_per_peer`, unset by default, closes at once what one address,
+  or one IPv6 /64, opens beyond it. Behind a proxy all clients share one address:
+  leave it unset there. [What it does not do](https://github.com/mkusaka/ritsu/blob/main/docs/fair-admission.md#a-limit-for-each-address)
 - Running out of descriptors or memory delays the next accept, from
   `min_backoff` first, then doubling up to `max_backoff`. Open connections continue
 - A runtime at capacity delays an accepted connection instead of dropping it

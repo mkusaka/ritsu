@@ -1,4 +1,14 @@
 //! Consume only the wire prefix certified by the HTTP/1 decoder.
+#![deny(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic
+)]
 use super::{
     proto::{BodyDecoder, BodyEvent, ParseError},
     server_steps::{drain, Next},
@@ -24,6 +34,11 @@ use vstd::prelude::*;
             },
         },
 ))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "take verifies the input cursor and the decoded prefix bounds for both slices"
+)]
 pub(crate) fn take(
     body: &mut BodyDecoder,
     input: &[u8],
@@ -64,6 +79,11 @@ pub(crate) fn take(
         out == Ok(None) || out == Ok(Some(true)) ==> old(body).consumed(*final(body),
             input@.subrange(*old(start) as int, *final(start) as int), *old(left) - *final(left)),
 ))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "drain_buffer maintains start <= input.len() through every decoded prefix"
+)]
 pub(super) fn drain_buffer(
     body: &mut BodyDecoder,
     input: &[u8],

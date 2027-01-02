@@ -1,5 +1,6 @@
 use super::chunk_size;
 use crate::framing::{line_byte, LineStep};
+use alloc::vec::Vec;
 
 fn hex(byte: u8) -> Option<u64> {
     Some(u64::from(match byte {

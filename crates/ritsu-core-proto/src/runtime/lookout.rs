@@ -143,9 +143,12 @@ impl Shared {
                 }
                 Action::Collect if !first && self.driver.duty.is_used() => {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
-                    let wakers = self.driver.rescue(batch);
+                    let _wakers = self.driver.rescue(batch);
                     drop(gate);
-                    task::deliver(wakers);
+                    #[cfg(feature = "runtime-debug")]
+                    batch.deliver_traced();
+                    #[cfg(not(feature = "runtime-debug"))]
+                    task::deliver(_wakers);
                     gate = state.lock().unwrap();
                 }
                 _ => {}

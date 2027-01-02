@@ -147,6 +147,7 @@ pub struct LocalTask<T> {
 ///
 /// # Panics
 /// Panics outside of a worker.
+#[cfg_attr(feature = "runtime-debug", track_caller)]
 pub fn spawn_local<F>(future: F) -> LocalTask<F::Output>
 where
     F: Future + 'static,

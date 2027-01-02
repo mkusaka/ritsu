@@ -11,11 +11,14 @@ on:
         description: Runtimes in one comparison
         default: ritsu,tokio,proto-lazy
       only:
-        description: Scenario regex, or burst100 (paced) or profile (server stacks) for h2-native
+        description: Scenario regex, burst100/profile for h2-native, or upload-verify for h2-attribution
         default: closed-1000-64
       group:
-        description: dissect, threads, instructions, profile, prototype-scaling, h2-native, h2-counts, h2-upload-2 or arm-host
+        description: dissect, threads, instructions, profile, prototype-scaling, h2-native, h2-counts, h2-gate, h2-attribution, h2-upload-2 or arm-host
         default: dissect
+      revision:
+        description: Full main commit to measure for h2-gate or h2-attribution (fixture comes from the dispatch ref)
+        default: ''
       runner:
         description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
         type: choice
@@ -122,7 +125,7 @@ jobs:
           name: arm-pilot-calibration
           path: results
   dissect:
-    if: inputs.group != 'h2-counts' && inputs.group != 'arm-host' && inputs.group != 'h2-upload-2'
+    if: inputs.group != 'h2-counts' && inputs.group != 'arm-host' && inputs.group != 'h2-gate' && inputs.group != 'h2-attribution' && inputs.group != 'h2-upload-2'
     runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.group == 'instructions' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || (inputs.group == 'instructions' && vars.SHORT_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: ${{ inputs.arm_mode == 'pilot' && 60 || 120 }}
     strategy:
@@ -197,3 +200,123 @@ jobs:
           python3 perf/baseline.py "$GROUP" --runtimes "$RUNTIMES" --only "$ONLY" --rounds "$ROUNDS" --workers "$WORKERS" | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always() && inputs.group != 'h2-native'
         run: python3 perf/arm-host.py finish results
+  h2-gate:
+    if: inputs.group == 'h2-gate'
+    # Unlike the older comparisons, this rehearsal must use free runners only.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        host: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - env:
+          SUBJECT: ${{ inputs.revision }}
+          HOST_ID: ${{ github.run_id }}-${{ matrix.runner }}-${{ matrix.host }}
+        run: |
+          set -euo pipefail
+          [[ "$SUBJECT" =~ ^[0-9a-f]{64}$ ]]
+          git merge-base --is-ancestor "$SUBJECT" origin/main
+          fixture=$(git rev-parse HEAD)
+          overlay=$(mktemp)
+          git archive "$fixture" perf/h2.py perf/h2_gate.py perf/h2-gate perf/test_h2_gate.py > "$overlay"
+          git switch --detach "$SUBJECT"
+          tar -xf "$overlay"
+          rm "$overlay"
+          [[ "$(git rev-parse HEAD)" == "$SUBJECT" ]]
+          lscpu > host-topology.txt
+          python3 -B perf/test_h2_gate.py
+          python3 -B perf/h2_gate.py run --smoke --release --output smoke
+          python3 -B perf/h2_gate.py run --host "$HOST_ID" --fixture "$fixture" \
+            --server-cpus 0 --peer-cpus 2 --peer-workers 1 --pacer-cpu 3 --output gate | tee rehearsal.txt
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: h2-gate-${{ matrix.runner }}-${{ matrix.host }}
+          path: |
+            gate
+            rehearsal.txt
+            host-topology.txt
+  h2-attribution:
+    if: inputs.group == 'h2-attribution'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          rustup toolchain install "$BASELINE_RUST" --profile minimal
+          sudo apt-get update -q
+          sudo apt-get install -qy strace valgrind
+          if sudo apt-get install -qy "linux-tools-$(uname -r)"; then
+            sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
+          fi
+      - env:
+          SUBJECT: ${{ inputs.revision }}
+          HOST_ID: ${{ github.run_id }}-${{ matrix.host }}
+          ATTRIBUTION_ONLY: ${{ inputs.only }}
+          CARGO_PROFILE_RELEASE_DEBUG: '1'
+        run: |
+          set -euo pipefail
+          [[ "$SUBJECT" =~ ^[0-9a-f]{64}$ ]]
+          git merge-base --is-ancestor "$SUBJECT" origin/main
+          fixture=$(git rev-parse HEAD)
+          overlay=$(mktemp)
+          git archive "$fixture" perf/h2.py perf/h2_gate.py perf/h2-gate perf/h2_attribution.py perf/h2_profile.py perf/test_h2_attribution.py > "$overlay"
+          git switch --detach "$SUBJECT"
+          tar -xf "$overlay"
+          rm "$overlay"
+          mkdir -p h2-report
+          { lscpu; git rev-parse HEAD; echo "$fixture"; rustc +"$BASELINE_RUST" -Vv; } > h2-report/host.txt
+          python3 -B perf/test_h2_attribution.py
+          cargo +"$BASELINE_RUST" test --locked -p ritsu-http --lib upload_counts -- --nocapture 2>&1 | tee h2-report/native-replay.txt
+          python3 -B perf/h2_gate.py run --smoke --release --output h2-report/smoke
+          build() {
+            cargo +"$BASELINE_RUST" build --release --locked --manifest-path perf/h2-gate/Cargo.toml --target-dir target
+          }
+          cp target/release/h2gate h2-report/control
+          credit=crates/ritsu-http/src/h2/credit.rs
+          trap 'git restore -- "$credit"' EXIT
+          python3 - "$credit" <<'PY'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          original = p.read_text()
+          call = 'let n = s.grant_coalesced(key, force);'
+          assert original.count(call) == 1
+          p.write_text(original.replace(call, 'let n = s.grant_coalesced(key, force || key.is_some());'))
+          PY
+          build
+          cp target/release/h2gate h2-report/credit
+          git restore -- "$credit"
+          trap - EXIT
+          sha256sum h2-report/{control,credit} >> h2-report/host.txt
+          mv h2-report/{control,credit} "$RUNNER_TEMP/"
+          args=(--profile)
+          if [[ "$ATTRIBUTION_ONLY" == upload-verify ]]; then
+            args=(--upload-only)
+          else
+            python3 -B perf/h2_gate.py run --cells burst100 mixed --host "$HOST_ID" --fixture "$fixture" \
+              --server-cpus 0 --peer-cpus 2 --peer-workers 1 --pacer-cpu 3 --output h2-report/pace | tee h2-report/pace.txt
+          fi
+          python3 -B perf/h2_attribution.py "$RUNNER_TEMP/control" h2-report --credit "$RUNNER_TEMP/credit" "${args[@]}"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: h2-attribution-${{ matrix.host }}
+          path: h2-report

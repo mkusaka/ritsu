@@ -3,6 +3,8 @@ use super::{hpack, Error};
 use crate::{
     encode::is_forbidden_trailer, framing, headers::trim, valid_host, valid_target, Headers, Method,
 };
+use alloc::boxed::Box;
+use core::str;
 use Error::Protocol;
 
 /// Validated fields returned only for an admitted request or final trailers.
@@ -48,16 +50,28 @@ impl Request {
     }
 
     /// Original URI scheme.
+    #[expect(
+        clippy::string_slice,
+        reason = "Request::new stores the length of the first complete UTF-8 component"
+    )]
     pub fn scheme(&self) -> &str {
         &self.headers.uri()[..self.scheme_end]
     }
 
     /// Authority, falling back to Host when the pseudo-field is absent.
+    #[expect(
+        clippy::string_slice,
+        reason = "Request::new stores the two ends of complete UTF-8 components"
+    )]
     pub fn authority(&self) -> &str {
         &self.headers.uri()[self.scheme_end..self.authority_end]
     }
 
     /// Undecoded path and query or OPTIONS asterisk.
+    #[expect(
+        clippy::string_slice,
+        reason = "Request::new stores the end of the first two complete UTF-8 components"
+    )]
     pub fn target(&self) -> &str {
         &self.headers.uri()[self.authority_end..]
     }
@@ -89,7 +103,7 @@ pub(super) fn decode(
     let mut first = 0;
     for i in 0..list.len() {
         let (raw, value, _) = list.get(i);
-        let name = std::str::from_utf8(raw).map_err(|_| Protocol)?;
+        let name = str::from_utf8(raw).map_err(|_| Protocol)?;
         if name.bytes().any(|b| b.is_ascii_uppercase()) || trim(value) != value {
             return Err(Protocol);
         }
@@ -106,7 +120,7 @@ pub(super) fn decode(
                 _ => return Err(Protocol),
             };
             if slot
-                .replace(std::str::from_utf8(value).map_err(|_| Protocol)?)
+                .replace(str::from_utf8(value).map_err(|_| Protocol)?)
                 .is_some()
             {
                 return Err(Protocol);
@@ -120,7 +134,7 @@ pub(super) fn decode(
             _ if trailers && is_forbidden_trailer(name.as_bytes()) => return Err(Protocol),
             "te" if !value.eq_ignore_ascii_case(b"trailers") => return Err(Protocol),
             "host" => {
-                let text = std::str::from_utf8(value).map_err(|_| Protocol)?;
+                let text = str::from_utf8(value).map_err(|_| Protocol)?;
                 if host.replace(text).is_some() {
                     return Err(Protocol);
                 }

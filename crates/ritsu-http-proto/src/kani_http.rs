@@ -1,5 +1,6 @@
 //! Bounded, sequential checks on the production codecs; no transport or allocation failures.
 use crate::h3::{frame, varint};
+use alloc::vec::Vec;
 
 #[kani::proof]
 #[kani::unwind(20)]

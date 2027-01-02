@@ -7,6 +7,23 @@ on:
       n:
         description: N for the N/2N map samples
         default: '200'
+      qualify:
+        description: Qualify deterministic costs on four free runners per architecture
+        type: boolean
+        default: false
+      copies:
+        description: Run copy, Arc, and plain instruction diagnostics instead of the usual cost map
+        type: boolean
+        default: false
+      configured_x86:
+        description: Use the configured short runner for non-qualifying x86 copy diagnostics
+        type: boolean
+        default: false
+      trial:
+        description: Optional paired intervention or public-facade comparison
+        type: choice
+        options: [none, duplicate, h1-collect, h2-collect, proto-borrow-waker, public-pair, arc-h2, gate-h1-borrow-shutdown, gate-copy-trials, gate-proto-borrow-waker, gate-event-receipts]
+        default: none
       msrv_trials:
         description: Space-separated independent trial commits; with base, run only the Rust version screen
         type: string
@@ -18,6 +35,14 @@ on:
         description: Diagnostic restoring runtime LSE selection without requiring a newer CPU
         type: boolean
         default: false
+      arm_lse:
+        description: Run the native ARM64 LSE scope and supported-remedy matrix
+        type: boolean
+        default: false
+      arm_lse_controls:
+        description: Assert the five native ARM64 receipt controls
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -26,6 +51,7 @@ env:
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
   costs:
+    if: '!inputs.copies && !inputs.qualify && !inputs.arm_lse && !inputs.arm_lse_controls'
     strategy:
       fail-fast: false
       matrix:
@@ -40,9 +66,10 @@ jobs:
       - if: inputs.msrv_trials == '' && !inputs.msrv_spawn && !inputs.msrv_lse
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy valgrind strace binutils
+          sudo apt-get install -qy valgrind strace binutils gdb
           rustup toolchain install "$COST_TOOLCHAIN" --profile minimal
           python3 perf/test_cost_map.py -v
+          python3 perf/test_lse_receipt.py -v
       - name: Compare compiler versions and source trials
         if: inputs.msrv_trials != '' || inputs.msrv_spawn || inputs.msrv_lse
         env:
@@ -80,6 +107,7 @@ jobs:
           { git rev-parse HEAD; rustc +"$COST_TOOLCHAIN" -Vv; valgrind --version; lscpu; } > host.txt
           python3 perf/cost-map.py --n "$N" | tee cost-map.tsv
           if [[ -n "$BASE" ]]; then
+            if [[ "$RUNNER_ARCH" == ARM64 ]]; then rustup toolchain install 1.100.0 --profile minimal; fi
             python3 perf/cost-map.py --n "$N" --compare "$BASE" HEAD | tee comparison.tsv
           fi
       - name: Count activations, lookout trips and worker parks
@@ -101,3 +129,192 @@ jobs:
             comparison.tsv
             wake-counts.txt
             wake-trial.txt
+  qualify:
+    if: inputs.qualify
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        host: [1, 2, 3, 4]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build and count independent processes
+        env:
+          HOST: ${{ matrix.host }}
+        run: |
+          tools=(valgrind strace binutils)
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then tools+=(gdb); fi
+          sudo apt-get install -qy --no-install-recommends "${tools[@]}" || {
+            sudo apt-get update -q
+            sudo apt-get install -qy --no-install-recommends "${tools[@]}"
+          }
+          rustup toolchain install "$COST_TOOLCHAIN" --profile minimal
+          python3 perf/test_costgate.py
+          controls=()
+          if [[ "$HOST" == 1 ]]; then controls=(--controls); fi
+          python3 perf/costgate.py sample --repeats 3 --validate 8 "${controls[@]}" --out results/sample.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: costgate-${{ matrix.os }}-${{ matrix.host }}
+          path: results/sample.json
+          if-no-files-found: error
+  record:
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: costgate-ubuntu-*
+          path: target/costgate/receipts
+      - name: Generate the ledger and verify held-out runs and controls
+        shell: bash
+        run: python3 perf/costgate.py record target/costgate/receipts --update | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: costgate-ledger
+          path: |
+            perf/baseline/costgate.csv
+            perf/baseline/costgate-functions.json
+          if-no-files-found: error
+
+  arm-lse:
+    if: inputs.arm_lse || inputs.arm_lse_controls
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.arm_lse_controls && '["controls"]' || '["aarch64-unknown-linux-gnu","aarch64-unknown-linux-musl","workloads"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          sudo apt-get update -q
+          set -o pipefail
+          sudo apt-get install -qy gdb binutils lld mold musl-tools
+          python3 perf/test_lse_receipt.py -v
+          versions=(1.100.0 1.101.0)
+          if [[ $TARGET == aarch64-* ]]; then versions+=(beta nightly); fi
+          rustup toolchain install "${versions[@]}" --profile minimal
+          if [[ $TARGET == aarch64-* ]]; then
+            for v in "${versions[@]}"; do rustup target add --toolchain "$v" "$TARGET"; done
+          fi
+          { git rev-parse HEAD; uname -a; lscpu; ld.bfd --version; ld.lld --version; mold --version; } > host.txt
+          python3 perf/arm-lse-matrix.py "$TARGET" | tee arm-lse.jsonl
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm-lse-${{ matrix.target }}
+          path: |
+            host.txt
+            arm-lse.jsonl
+  copy-diagnostics:
+    if: inputs.copies && !inputs.qualify && !inputs.arm_lse && !inputs.arm_lse_controls
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && inputs.configured_x86 && vars.SHORT_RUNNER || matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy valgrind strace binutils
+          rustup toolchain install "$COST_TOOLCHAIN" --profile minimal
+      - name: Select copy diagnostics arms
+        if: ${{ inputs.copies }}
+        env:
+          TRIAL: ${{ inputs.trial }}
+        run: |
+          case "$TRIAL" in
+            none|arc-h2|gate-*) exit 0 ;;
+            duplicate) echo 'COPY_ARMS=--duplicate' >> "$GITHUB_ENV" ;;
+            h1-collect|h2-collect|proto-borrow-waker) echo "COPY_ARMS=--trial $TRIAL" >> "$GITHUB_ENV" ;;
+            public-pair)
+              echo 'COPY_ARMS=--core ritsu --public-pair 9807ea7976cf0d7cbfec2440f325d9a526d5f73597681ec51cb7614c04d75407 a105ab109ea55cc842252598826484eb6aa6af568030f720def2644f372ee91a' >> "$GITHUB_ENV"
+              ;;
+            *) exit 2 ;;
+          esac
+      - name: Compare copy interventions in costgate windows
+        if: ${{ inputs.copies && startsWith(inputs.trial, 'gate-') }}
+        env:
+          TRIAL: ${{ inputs.trial }}
+        run: |
+          set -o pipefail
+          { git rev-parse HEAD; echo "runner=$RUNNER_ENVIRONMENT"; rustc +"$COST_TOOLCHAIN" -Vv; lscpu; } > host.txt
+          case "$TRIAL" in
+            gate-h1-borrow-shutdown) trial=h1-borrow-shutdown ;;
+            gate-copy-trials) trial=all ;;
+            gate-proto-borrow-waker) trial=proto-borrow-waker ;;
+            gate-event-receipts)
+              trial=event-receipts
+              rustup component add --toolchain "$COST_TOOLCHAIN" rust-src
+              ;;
+            *) exit 2 ;;
+          esac
+          python3 perf/copy-costgate.py "$trial" | tee copy-costgate.tsv
+      - name: Count linked copy calls and bytes by caller
+        if: ${{ inputs.copies && inputs.trial != 'arc-h2' && !startsWith(inputs.trial, 'gate-') }}
+        env:
+          N: ${{ inputs.n }}
+        run: |
+          set -o pipefail
+          { git rev-parse HEAD; echo "runner=$RUNNER_ENVIRONMENT"; rustc +"$COST_TOOLCHAIN" -Vv; lscpu; } > host.txt
+          python3 perf/test_copy_sites.py -v
+          read -r -a arms <<< "${COPY_ARMS:-}"
+          python3 perf/copy-sites.py --n "$N" "${arms[@]}" | tee copy-sites.tsv
+      - name: Attribute native HTTP/2 Arc traffic
+        if: ${{ inputs.copies && inputs.trial == 'arc-h2' }}
+        env:
+          N: ${{ inputs.n }}
+        run: |
+          set -o pipefail
+          { git rev-parse HEAD; echo "runner=$RUNNER_ENVIRONMENT"; rustc +"$COST_TOOLCHAIN" -Vv; lscpu; } > host.txt
+          python3 perf/test_copy_sites.py -v
+          rustup component add --toolchain "$COST_TOOLCHAIN" rust-src
+          python3 perf/copy-sites.py --arcs --arc-stacks --core ritsu --operation h2-native --n "$N" | tee arc-stacks.tsv
+      - name: Count Arc clone and drop sites
+        if: ${{ !cancelled() && inputs.copies && inputs.trial != 'arc-h2' && !startsWith(inputs.trial, 'gate-') }}
+        env:
+          N: ${{ inputs.n }}
+        run: |
+          set -o pipefail
+          rustup component add --toolchain "$COST_TOOLCHAIN" rust-src
+          read -r -a arms <<< "${COPY_ARMS:-}"
+          python3 perf/copy-sites.py --arcs --n "$N" "${arms[@]}" | tee arc-sites.tsv
+      - name: Count ordinary-release instructions and RMWs
+        if: ${{ !cancelled() && inputs.copies && inputs.trial != 'arc-h2' && !startsWith(inputs.trial, 'gate-') }}
+        env:
+          N: ${{ inputs.n }}
+        run: |
+          set -o pipefail
+          read -r -a arms <<< "${COPY_ARMS:-}"
+          python3 perf/copy-sites.py --plain --n "$N" "${arms[@]}" | tee plain-sites.tsv
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cost-map-${{ matrix.os }}
+          path: |
+            host.txt
+            copy-sites.tsv
+            arc-sites.tsv
+            arc-stacks.tsv
+            copy-costgate.tsv
+            plain-sites.tsv
