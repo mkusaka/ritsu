@@ -867,13 +867,23 @@ async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<
     }
     // Keep the sleeping pacer alive across both CPU snapshots so its CPU is counted.
     let (control, pace) = std::sync::mpsc::channel();
+    let precise_pacer = std::env::var_os("RITSU_FRESH_PACER_GUARD").is_some();
     let pacer = (load.rate > 0).then(|| {
         std::thread::spawn(move || -> Result<()> {
             let (start, queues): (Instant, Vec<tokio::sync::mpsc::Sender<Instant>>) =
                 pace.recv()?;
+            let guard = Duration::from_micros(if precise_pacer { 150 } else { 0 });
             for i in 0..load.requests {
                 let due = start + Duration::from_nanos(i as u64 * 1_000_000_000 / load.rate);
-                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                std::thread::sleep(
+                    due.saturating_duration_since(Instant::now())
+                        .saturating_sub(guard),
+                );
+                if precise_pacer {
+                    while Instant::now() < due {
+                        std::hint::spin_loop();
+                    }
+                }
                 queues[i % load.lanes].try_send(due)?;
             }
             let _ = pace.recv();

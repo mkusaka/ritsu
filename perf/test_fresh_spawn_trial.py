@@ -1,10 +1,18 @@
 import unittest
 
 from defaults import Failure
-from fresh_spawn_trial import fresh_join
+from fresh_spawn_trial import NamedTail, fresh_join
+from quota_trace import probes
 
 
 class FreshSpawnTests(unittest.TestCase):
+    def test_named_trace_has_one_end_and_clears_its_map(self):
+        trace = NamedTail.__new__(NamedTail)
+        trace.server = (0, 1)
+        script = probes(trace.server, 20000, [10], trace.end_action) + trace.extra_probes({10: {}})
+        self.assertEqual(script.count('END {'), 1)
+        self.assertIn('END { clear(@named);', script)
+
     def test_join_keeps_unmatched_and_ambiguous_wakes_unassigned(self):
         marks = ['S 16 20 1 0', 'A 16 10 1 0', 'P 16 40 2 1',
                  'A 17 50 1 1', 'S 17 60 1 1', 'P 17 100 2 0',

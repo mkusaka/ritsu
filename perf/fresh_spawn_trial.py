@@ -184,6 +184,16 @@ def fresh(args):
             if held['lost'] or held['held_p99_us'] > 3000:
                 raise Failure(f'{variant} failed the 3 ms blocked-turn probe')
         for protocol in FRESH:
+            guarded = os.environ.get('RITSU_FRESH_PACER_GUARD') == '1'
+            if guarded:
+                calibrated = True
+                for arm, copy in order(('present', 'tokio'), args.host):
+                    row = p.sample(built, arm, protocol, 'fresh', 'paced', cpus, False, 2)
+                    print(json.dumps(dict(protocol=protocol, variant=arm, copy=copy, mode='calibration', **row)),
+                          file=out, flush=True)
+                    calibrated &= bool(row['valid'])
+                if not calibrated:
+                    continue
             for mode in ('timing', 'pmu', 'trace'):
                 if mode == 'trace' and protocol != 'h1':
                     continue
@@ -237,6 +247,8 @@ def fresh(args):
 
 
 class NamedTail(Tail):
+    end_action = 'clear(@named);'
+
     def extra_probes(self, tids):
         self.identities = {}
         cpus = ' || '.join(f'cpu == {cpu}' for cpu in self.server)
@@ -245,7 +257,6 @@ tracepoint:sched:sched_switch /({cpus}) && args.prev_pid > 0 && !@named[args.pre
     @named[args.prev_pid] = 1;
     printf("N %d %d %d %s\\n", args.prev_pid, pid, cpu, comm);
 }}
-END {{ clear(@named); }}
 '''
 
     def task_identity(self, tid, group, cpu, name):

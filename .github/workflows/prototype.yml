@@ -72,6 +72,8 @@ jobs:
   fresh-spawn-pilot:
     if: inputs.replacement_pilot == 'fresh-spawn-pilot'
     uses: ./.github/workflows/fresh-spawn-pilot.yml
+    with:
+      retime: ${{ inputs.only == 'fresh-retime' }}
   replacement-pilot:
     if: inputs.replacement_pilot != '' && inputs.replacement_pilot != 'none' && inputs.replacement_pilot != 'help-cost' && inputs.replacement_pilot != 'sleep-attribution' && inputs.replacement_pilot != 'stage2-attribution' && inputs.replacement_pilot != 'fresh-spawn-pilot'
     uses: ./.github/workflows/replacement-pilot.yml

@@ -558,6 +558,7 @@ row itself only when new evidence confirms or refines it.
 | 0524 | 2027-01-02 | Defer all local spawn calls until the next poll or the existing lookout | rejected | The model leaves two published children behind a blocked parent for about 11 ms with one free but sleeping peer, above the 3 ms help budget. | [Deferred spawn schedule](fresh-spawn-trial.md#deferred-local-spawn-rejected-before-timing) |
 | 0525 | 2027-01-02 | Prefer an awake worker for external fresh spawns | open | The trial changes only the admission home hint and retains the ordinary checked publication and notify path because the sleeper mask can be stale. | [Fresh spawn criteria](fresh-spawn-trial.md#criteria-before-timing) |
 | 0526 | 2027-01-02 | Pin workers only as a migration control | open | Linux thread migration is not task migration, so compare exact per-thread deltas and paired server CPU before assigning the fresh lifecycle gap. | [Fresh spawn criteria](fresh-spawn-trial.md#criteria-before-timing) |
+| 0527 | 2027-01-02 | Retest Ubicloud pacing with a bounded early-spin guard | open | All 112 native windows missed the 100 µs launch check, so require present and Tokio duplicate controls to qualify before reading any retimed trial. | [First pilot and retry](fresh-spawn-trial.md#first-pilot-and-retry) |
 
 ## Core experiment decisions by branch
 

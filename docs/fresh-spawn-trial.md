@@ -22,6 +22,37 @@ This is a counterexample to using the existing adaptive lookout for the
 unconditional deferral, not a benchmark or an OS latency proof. Do not build
 a timed arm without an independently armed, bounded help path.
 
+## First pilot and retry
+
+[Run 53278620808](https://github.com/mkusaka/ritsu/actions/runs/53278620808)
+completed on two Ubicloud Neoverse-N1 hosts. Current and awake-home both
+passed 200 blocked turns on each host with zero loss (1.981–2.004 ms p99).
+All 112 native windows missed the unchanged 100 µs launch check, so no
+CPU or latency balance from those windows is admissible. The hardware
+placement probe did work: in these invalid H1 windows the candidate's
+worker-affinity intervention reduced Linux migration counts from
+1.95–1.98 to 0.017–0.024 per connection, with most unpinned moves on
+`ritsu-proto-0/1`, not the accepting thread. The unqualified marked
+windows show a direct acceptor wake and a switch-in to the first poll TID
+for 988–1,000 of 1,000 H1 connections per candidate/awake-home capture.
+Only 13–23 first polls per capture used the acceptor's CPU, despite both
+CPU slots being available to the process. That observes who started the
+work in this fixture, not a CPU saving or
+proof that every wake was issued for that connection.
+
+The hosted x86-64 controls produced no identity trace in the first run:
+bpftrace rejected two `END` probes. The retry uses one `END`, clearing the
+trace-local identity map before printing the end marker. Do not infer a
+process name or modify the server/client placement from the failed run.
+
+For the ARM64 retry, the same client CPU sleeps until 150 µs before the
+original deadline and then spins until that deadline. Same workload,
+threads and CPU limit; the spin is charged to the client's existing 90%
+cap. Run both present and Tokio duplicate labels first for each protocol;
+if any is invalid, skip that protocol on that host. This is an opt-in
+pilot setting, not a retime of the first receipt or a replacement condition.
+The retry uses two more ARM64 hosts, four total, with a 60-minute cap.
+
 ## Branch overlap
 
 Only the opt-in external home choice touches product code in this trial.

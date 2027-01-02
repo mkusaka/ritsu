@@ -15,7 +15,7 @@ from defaults import Failure
 RECORD = struct.Struct('<QQIHBx')  # monotonic ns, sequence, TID, peer port, kind
 
 
-def probes(cpus, port, tids):
+def probes(cpus, port, tids, end_action=''):
     def known(field):
         return ' || '.join(f'{field} == {tid}' for tid in tids)
 
@@ -43,11 +43,13 @@ kprobe:sock_def_readable /((struct sock *)arg0)->__sk_common.skc_num == {port}/ 
     printf("K %llu %u\\n", nsecs(monotonic), bswap($remote));
 }}
 interval:s:5 {{ exit(); }}
-END {{ printf("end\\n"); }}
+END {{ {end_action} printf("end\\n"); }}
 '''
 
 
 class Trace:
+    end_action = ''
+
     def __init__(self, path, server, client, tracer):
         if not server or not client or set(server) & set(client) or tracer in server:
             raise Failure('trace needs separate server and client CPUs and an off-server tracer')
@@ -78,7 +80,7 @@ class Trace:
     def start(self, pid, port):
         tids = self.threads('before', pid)
         source = self.path / 'kernel.bt'
-        source.write_text(probes(self.server, port, tids) + self.extra_probes(tids))
+        source.write_text(probes(self.server, port, tids, self.end_action) + self.extra_probes(tids))
         self.launch(source)
 
     def launch(self, source):
