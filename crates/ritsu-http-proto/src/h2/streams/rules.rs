@@ -114,11 +114,11 @@ pub(super) fn release(c: &mut Credit, n: u32) {
 }
 
 #[cfg_attr(verus_only, verus_spec(due =>
-    ensures due == (c.free == 0 || (c.pending > 0 && c.pending >= c.free / 2)),
+    ensures due == (c.free == 0 || 2 * c.pending >= window),
     no_unwind
 ))]
-pub(super) fn grant_due(c: &Credit) -> bool {
-    c.free == 0 || (c.pending > 0 && c.pending >= c.free / 2)
+pub(super) fn grant_due(c: &Credit, window: u32) -> bool {
+    c.free == 0 || 2 * c.pending as u64 >= window as u64
 }
 
 #[cfg_attr(verus_only, verus_spec(n =>

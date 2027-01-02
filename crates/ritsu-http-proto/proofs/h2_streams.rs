@@ -353,11 +353,11 @@ pub closed spec fn consumed(a: Streams, b: Streams, k: Key, through: u32, n: u32
 
 pub closed spec fn due(a: Streams, key: Option<Key>, r: bool) -> bool {
     match key {
-        None => r == (a.receive.free == 0 || (a.receive.pending > 0 && a.receive.pending >= a.receive.free / 2)),
+        None => r == (a.receive.free == 0 || 2 * a.receive.pending >= MIB),
         Some(k) => (stale_key(a,k) ==> !r) && forall|i: int| 0 <= i < a.live.len()
             && #[trigger] a.live@[i].id == k.id && k.connection == a.connection ==> {
                 let c = a.live@[i].receive;
-                r == (c.free == 0 || (c.pending > 0 && c.pending >= c.free / 2))
+                r == (c.free == 0 || 2 * c.pending >= INITIAL)
             },
     }
 }
@@ -1436,7 +1436,7 @@ fn withhold(mut s: Streams)
 #[cfg(h2_lost_credit)]
 #[verifier::spinoff_prover]
 fn lost_credit(mut s: Streams)
-    requires valid(s), s.receive.free >= 4, s.receive.pending == 1,
+    requires valid(s), s.receive.free > 0, s.receive.pending == 1,
 {
     let _ = s.grant_coalesced(None, false);
     let ghost pending = s.receive.pending;
