@@ -65,7 +65,8 @@ default; a pilot on it is not a result on released Ritsu.
 | `strace` | Count calls (including failed calls) and identify the calling thread or wait primitive. | Changes batching; extra epoll calls under tracing did not reproduce in untraced scheduler counts in the [burst trial](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#what-the-counters-locate). A call count has no native CPU weight. | `strace -f -c`, via [perf/cost-map.py](../perf/cost-map.py); use the [wake-count replay](cost-map.md#after-rest-what-to-count-before-changing-the-scheduler) separately. |
 | Fixed-window operation counts | Catch regressions in a completed, scripted operation and rank the functions that grew. | Calibrate per architecture on four hosted runners; qualify exact ARM64 heap and syscall counters independently of its instruction/RMW pair. Freeze the benchmark clock and report named library self costs separately; moving-core results remain diagnostic, not a latency or contention claim. Gungraun and iai-callgrind do not supply this calibration and acceptance flow. | `python3 perf/costgate.py check --base origin/main`; [calibration](zero-cost-checks.md#qualification-rule), [141 x86-64 and 95 ARM64 limits](zero-cost-checks.md#fixed-clock-requalification). |
 | Role traces | Join registration, waiter, expiry and next poll by thread and operation. For p99, join `sched_waking`, `sched_wakeup`, switch-in and driver/user marks; validate with a planted delay. | Do not infer the actor from a role bit or impute missing joins. Tracing and marks perturb timing; guest events do not reveal physical CPU sleep or hypervisor delay. | [Single-tail trace dispatch](single-tail.md#before-tracing); [marked sleep trial collector](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/perf/sleep_attribution.py). |
-| Runtime flight recorder | Separate time spent polling, ready for a worker, and suspended; find the longest individual poll and scheduling delay by timestamp. | A wait hint is not proof of a lost wake; sequence gaps and ring wrap limit conclusions. Feature-off echo code matched the parent. Every cell in the first Linux screen saturated its load client, so the server ratios are inconclusive; a paced screen measures a different, explicitly bounded workload. In the separate span bridge, IR located a 128-byte Arc per boundary; inline storage removed warmed allocations but did not make the 0.5 µs span target repeatable. | [Task timeline, Perfetto and paired CPU controls](runtime-debug.md). |
+| Runtime flight recorder | Separate time spent polling, ready for a worker, and suspended; find the longest individual poll and scheduling delay by timestamp. | Full recording missed the 5% CPU bar on both paced workloads and architectures. Sampling one task in ten passed the first screen but missed on one ARM64 HTTP host in the lock-era repeat. Use it for diagnosis, not as a CPU guarantee. A wait hint is not proof of a lost wake. The separately opt-in tracing bridge removed warmed allocations but has not qualified at 0.5 µs per span. | [Task timeline, Perfetto and paired CPU controls](runtime-debug.md). |
+| Lock recording | Rank application locks by cumulative wait and distinguish holds across pending polls from expensive acquisition counts. Use the worker-local counters to see where runtime lock calls fall back to blocking. | Keep the switch off outside targeted captures: full ARM64 HTTP with locks cost 1.165–1.178× feature-off in the paced screen. The repair skips the shared suspension lookup when the task has no observed holds; the hosted cost is not yet measured after that change. Never infer kernel sleeping from a failed `try_lock` or deadlock from an inversion. | [Lock report, controls and cost](runtime-debug.md#lock-recording). |
 | Allocation counts | Tell allocation churn from retained live blocks/bytes. Count setup, steady work and return from idle separately. | Rust global allocator counts are not RSS, all libc allocations or allocator time. A smaller idle footprint may move work to the next request. | `python3 perf/cost-map.py` (separate instrumented allocator run); [scoped dev assertions](scopebudget.md), [idle census and reuse](connection-memory.md), [gate inputs](../perf/baseline/limits.csv). |
 | Heap-site and poll-stack checks | Find a new allocation site in a warmed HTTP/1.1 request or worker spawn; sample how far measured protocol polls write into their worker stack. | Trace capture perturbs work. Optimized unwinding may omit inlined names. A painted watermark is a lower observation, not an upper bound or a worker stack setting. | [Memory assertions and reproduction](memory-assertions.md#heap-sites-on-hot-paths), [site inventory](../perf/baseline/heap-sites.csv). |
 | Core-only build | Refuse ordinary heap APIs in shared wire rules before link time. | Coverage stops at the features and bodies actually compiled; this is not a runtime count or a guarantee for std callers. | [Bare-metal check and planted control](no-alloc-protocol.md#build-boundary). |
@@ -82,6 +83,10 @@ planned user-only catalog did not qualify. These are descriptive ranks,
 not a causal attribution to locks or switches, or a cross-host speed claim.
 In a VM, [interrupt re-enable can concentrate CPU-clock samples](prof-assert.md)
 at the unlock site; do not count that share as lock contention.
+[Advisory function budgets](zero-cost-checks.md#function-budgets-in-the-same-window)
+reuse these windows when the operation total might hide movement between
+functions. They are not a replacement gate or a source-level bound.
+
 The pinned [costgate CSV](https://github.com/mkusaka/ritsu/blob/e3da1d8125df037ea75bf113491922a29f5cfaed70c0b7da01c11bd04c64a76a/perf/baseline/costgate.csv)
 contains x86-64 Rust 1.101.0 minima from **different, instrumented 16-operation
 windows** (H1 reuse uses a 32-minus-16 slope).
@@ -163,22 +168,23 @@ windows** (H1 reuse uses a 32-minus-16 slope).
 | Require inline LSE in the candidate | Trial rejection 0495: real saving, not portable and still over the CPU limit ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
 | Raise the Rust floor for slice splitting or per-function size optimization | Neither source trial qualified: an isolated x86-64 scan improved, but HTTP/1 duplicate spread obscured whole-request effects and the size attribute grew `.text` on both hosts ([compiler-only control and source trials](rust-version.md#results), run 53270926783). |
 | Attribute the Rust 1.101 ARM64 spawn jump to async inlining | Removing the hint recovered only 74 present-core instructions and 14 moving-core instructions; outlined helpers explain the large change despite similar atomic counts ([released-compiler attribution](rust-version.md#spawnjoin-attribution), run 53279049296). Check which helper path actually executed before changing scheduler code. |
-
 | Read HTTP/1.1 payload directly into a large caller slice | Reject: only ARM64 fixed plaintext passed both timing bars; exact controls found small-request instruction increases and higher live heap under held uploads despite passing idle heap ([0519](decisions.md#decisions), [run results](h1-direct-body.md#results-drop-the-direct-read)). |
+| Combine the visible owner queue, idle cuts, and a borrowed waker | Rejected: 26.97 RMWs per reply did not buy CPU parity (1.050× Tokio, 1.115× present on ARM64); one Xeon single-tail vote was 5.54× present and another could not vote. [Paired pilot](tokio-burst-gap.md#serialized-retry-pilot). |
 
 ## Isolated HTTP/2 upload repair
 
-- [0615](decisions.md#decisions): batching saved 15.5% cleartext and 5.1%
-  TLS upload CPU. Retest unresolved p99 with [paired host intervals and exact
-  counts](http2-upload-2.md#follow-up-guard); an underpowered duplicate is not
-  evidence against the candidate.
-- [0616](decisions.md#decisions): reject the four-row start; it reduced idle
-  RSS but raised cleartext duplex CPU 4.8%. The [16-row alternative](http2-upload-2.md#follow-up-guard)
-  targets 1,936 requested bytes through 16 streams without early growth.
-- [0622](decisions.md#decisions): test half-remaining credit and paired
-  output against batching alone. Keep the 1 MiB connection window and
-  immediate stall/discard credit. [Credit cadence](http2-upload-2.md#credit-cadence).
-- [0617](decisions.md#decisions): quiet buffers do not lower idle RSS in the
+- [0644](decisions.md#decisions): reject this batching arm. It saves upload
+  CPU but adds one reallocation and 16,393 allocated bytes to duplex on all
+  ten hosts. An underpowered p99 duplicate is not a tail miss; more hosts
+  cannot remedy the [exact count miss](http2-upload-2.md#follow-up-verdict).
+- [0645](decisions.md#decisions): reject four rows; clear duplex CPU rose
+  4.8%. [0652](decisions.md#decisions): reject the 16-row start too; idle
+  RSS fell but the recorded stream window added 160–176 instructions.
+- [0651](decisions.md#decisions): reject paired half-remaining credit as
+  built. It adds 3,821 x86 mixed instructions vs batching and leaves
+  32.125 WINDOW_UPDATEs/MiB versus Hyper's 18.875. The byte limits and
+  immediate stall/discard progress remain unchanged.
+- [0646](decisions.md#decisions): quiet buffers do not lower idle RSS in the
   isolated comparison; immediate parked RSS still crosses 3%.
   [Pilot and host counts](http2-upload-2.md#ten-host-verdict).
 - [Arc trials](http2-upload-2.md#arc-pilot-results): reject nonblocking join,

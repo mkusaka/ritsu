@@ -34,13 +34,13 @@ use crate::{
 };
 use ritsu::{
     io::{AsyncRead, AsyncWrite},
-    time::timeout_at,
+    time::{self, timeout_at},
 };
 use ritsu_http::{
     proto::{Headers, ResponseHead, Status},
     ClientConnection, Error as HttpError, Exchange, Response, Upgrade, Upgraded,
 };
-use std::{fmt, time::Instant};
+use std::fmt;
 
 /// Lets a handler use `?` on both kinds of errors.
 impl From<Error> for HttpError {
@@ -168,7 +168,7 @@ pub async fn connect<S: AsyncRead + AsyncWrite>(
     let headers = handshake.headers().filter(|(name, _)| own(name));
     let headers = Headers::from_pairs(headers)?;
     let limit = config.handshake_timeout;
-    let end = limit.and_then(|limit| Instant::now().checked_add(limit));
+    let end = limit.and_then(|limit| time::now().checked_add(limit));
     let answer = timeout_at(end, connection.upgrade(handshake.target(), &headers)).await;
     match answer.map_err(|_| Error::HandshakeTimeout)?? {
         Upgrade::Refused(head, connection) => Ok(Err(Refused { head, connection })),

@@ -475,7 +475,10 @@ where
         let waker = Waker::from(self.clone());
         let mut context = Context::from_waker(&waker);
         #[cfg(feature = "runtime-debug")]
-        let turn = self.debug.poll();
+        let turn = {
+            crate::debug::locks::poll();
+            self.debug.poll()
+        };
         let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));
         #[cfg(feature = "metric-times")]
         crate::metrics::end_turn(_measurement);
@@ -710,6 +713,9 @@ impl<T: Send> Join<T> for Ended<T> {
     }
 
     fn join(&self, _: &Waker, _: &mut Option<Side<Option<Waker>>>) -> Poll<Result<T, JoinError>> {
+        #[cfg(feature = "runtime-debug")]
+        let result = runtime_lock!(&self.0, TaskCell).take();
+        #[cfg(not(feature = "runtime-debug"))]
         let result = self.0.lock().unwrap().take();
         Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))
     }

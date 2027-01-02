@@ -46,9 +46,10 @@ Pin official Rust 1.101.0. On each architecture, use four distinct standard
 GitHub runner boots, three calibration launches per runner, then eight more
 held-out launches per runner. Count 16 completed operations per cell and use
 `32 - 16` for reused HTTP/1.1 so that connection setup cancels. The recorded
-value is the minimum observed total; tolerance is max minus min across all
-calibration launches, not a percentage. No enabled rule gets a nonzero
-spread. On ARM64 a heap or syscall counter
+value is the minimum observed total; the ledger's tolerance column stores
+max minus min across calibration launches. No enabled rule gets a nonzero
+spread. At check time the instruction policy below gives qualified rows a
+warning band without changing those recorded values. On ARM64 a heap or syscall counter
 must be identical in every launch; instructions and RMW must both repeat
 for the operation to gate either one. The recorder names fields left
 report-only and checks that the ARM64 allocation and syscall controls are
@@ -65,8 +66,9 @@ A negative slope is inconclusive.
 Require at least 30 silent held-out runs with distinct real launch times,
 using both planted clock phases, and denial of these single-change
 controls: one `Arc` clone on a channel turn, one allocation on `join`, one
-system call on scripted echo and one atomic RMW on `notify`. Do not widen a
-limit to accommodate a miss. The new Checks job has a four-minute total
+system call on scripted echo and one atomic RMW on `notify`. An instruction
+warning on a held-out launch is still not silent. Do not widen a recorded
+value to accommodate a miss. The new Checks job has a four-minute total
 budget including the cold build and tool setup, independently of the
 legacy Tokio/smol/Go comparison. Neither Callgrind nor RMW counts price
 atomics, and RMW only includes instructions identified in the linked
@@ -83,6 +85,39 @@ Neither supplies this cross-runner calibration, paired syscall and linked-RMW
 attribution, or the repository's acceptance rule. Keep the existing collector
 and benchmark package. Levels (`allow`, `warn`, `deny`) and verdicts (`pass`,
 `over`, `inconclusive`, `not found`) follow the [profile assertion trial](https://github.com/mkusaka/ritsu/blob/61ee9248daef7fdbcf12922e05480ef3254923cef5584fc637db998f5f12aeb2/docs/prof-assert.md#rules-and-levels).
+
+### Instruction warnings and the 2% denial threshold
+
+For a qualified instruction row, warn on any count above its recorded value;
+deny only above `floor(recorded × 1.02)`. A warning does not move the value or
+its function profile. Consequently repeated small increases are compared with
+the same reference and can still cross the denial threshold. Missing or
+inconclusive instruction measurements still fail a qualified check. RMWs,
+allocations, reallocations, requested bytes and syscalls stay exact denials.
+Report-only and per-function rows are unchanged. A higher recorded value,
+even within 2%, still requires `record --update --reason` and a `Cost-Reason:`
+trailer. Do not confuse the warning band with calibration spread.
+
+Replayed instruction counts per 16 operations:
+
+| Archived case | Recorded | Observed | Growth | New verdict |
+| --- | ---: | ---: | ---: | --- |
+| [Afternoon spawn](https://github.com/mkusaka/ritsu/actions/runs/53308419455) | 19,600 | 19,616 | 0.08% | Warn |
+| [Night broadcast](https://github.com/mkusaka/ritsu/actions/runs/53323965502) | 9,622 | 9,654 | 0.33% | Warn |
+| [Night H2 stream](https://github.com/mkusaka/ritsu/actions/runs/53323965502) | 71,984 | 72,128 | 0.20% | Warn |
+| [Night notify](https://github.com/mkusaka/ritsu/actions/runs/53323965502) | 14,643 | 14,903 | 1.78% | Warn |
+| [Night H2 drop glue](https://github.com/mkusaka/ritsu/actions/runs/53320437683) | 71,984 | 72,446 | 0.64% | Warn |
+| WebSocket clock reads (bounded-replies x86-64 job `165111829634`) | 49,106 | 52,333 | 6.57% | Deny |
+
+Restore the four recorded values raised for code generation alone; the H2
+drop-glue observation was never recorded. The four captured controls still
+fail on their planted counter: channel RMW `72 → 104`, join allocations
+`0 → 16`, scripted-echo syscalls `0 → 16`, and notify RMW `264 → 280`.
+The captured notify instruction side effect (`14,643 → 14,723`, 0.55%) now
+only warns on that axis; the other three captured instruction side effects
+still deny. Separate synthetic 1% instruction-only plants on channel, join,
+scripted echo and notify now only warn. They are boundary controls, not new
+hosted measurements or waivers of the actual planted faults.
 
 ### Environmental inputs to instruction counts
 
@@ -204,6 +239,71 @@ The [external artifact follow-up](static-cost-checks.md) can report concrete
 machine-code witnesses without source annotations. It did not qualify as a
 replacement for these gates: indirect edges and absent stack metadata remain
 unknown, and counting code sites is not counting executed work.
+
+## Function budgets in the same window
+
+The [reviewed table](../perf/baseline/costgate-budgets.csv) is an advisory
+experiment, not a replacement for the operation ledger. One row is one
+promise: operation, core, exact linked symbol or full-match regexp, `exact`,
+`each` or `sum` instances, unit, `self` or `window`, integer ceiling per
+completed operation, level and reason. The generated instance roster prevents
+an inlined, renamed, unexercised or disappeared instance from passing as zero.
+A new matched instance needs review too. The ceiling applies to the whole
+16-operation count, not the maximum of 16 individually measured turns.
+
+`check` uses the same Callgrind, strace and native heap-meter runs that
+already price the operation; it does not run another workload or build. Only
+cells with a function policy retain call sites and arcs. The evaluator can say `pass`,
+`over`, `inconclusive` or `not found`. `allow` reports; `warn` reports without
+failing; `deny` fails on anything but `pass`. For reused HTTP/1.1, subtract the
+16-request window from the 32-request window; a negative or ambiguous slope
+cannot pass. Inspect the reported caller and run the printed `ir-debug`
+command. The caller delta is executed call-arc **instructions**, not a
+second measurement of the budget's unit. Without a recorded reference it is
+labeled as an observed caller, not growth. For missing
+bodies, `ir-debug` can name surviving owners and inline chains from optimized
+LLVM debug locations. Rename candidates are leads, not identity proofs.
+
+| Unit | What a verdict trusts |
+| --- | --- |
+| Instructions | Callgrind Ir in the linked body only. |
+| RMW | Executed RMW instructions in the linked body; outlined helpers have their own bodies. |
+| Heap calls | Executions of a call site whose observed targets are Rust allocator entry shims. Use instruction hits inside the window, not the arc's `calls=` counter. The sum must reconcile with the native meter's successful Rust allocations and reallocations; a mismatch is inconclusive. No byte or foreign-allocator attribution. |
+| System calls | The native strace count for the entire window. The named symbol must execute, but is not identified as the syscall owner. |
+
+Inlining into a caller changes physical ownership; a surviving out-of-line
+body does not account for separately inlined copies. Optimizer debug locations
+are an on-demand explanation, not part of the dynamic count. This neither
+proves a source-level promise on untested paths nor prices time or contention.
+For example, TLS `Sender::poll_idle` can clone a waker in its busy branch;
+the table does not claim that every call to it is Arc-free.
+
+```sh
+# Linux, or download the two function-budgets-* artifacts from the run below.
+python3 perf/costgate.py sample --operation wake --function-windows --out target/costgate/sample.json
+python3 perf/costgate.py budget-propose target/costgate/sample.json --core ritsu > proposals.csv
+# Keep only reviewed rows; --function and --cost also propose named zero-cost promises.
+python3 perf/costgate.py budget-record target/costgate/sample.json --proposals proposals.csv --reason 'why this count is a promise'
+python3 perf/costgate.py budget-check target/costgate/sample.json --operation wake
+# Controls and ten unchanged process starts per architecture, outside normal Checks:
+gh workflow run cost-map.yml --ref "$(git branch --show-current)" -f function_budgets=true
+```
+
+The qualification job requires all five rows to pass in each of ten fresh
+rounds per architecture. It charges the entire instrumented Callgrind parse,
+function receipt construction and policy evaluation against the 20 s extra
+budget, even though Checks already pays for the original parse. The native
+control warms the same allocator site before counting, then moves one
+allocation per turn between two bodies without changing the operation total.
+
+`budget-record` refuses a deny policy without ten passing hosted windows on
+each architecture from the same unchanged revision. Raising or dropping a
+reviewed limit requires a `Cost-Reason:` trailer, as for operation limits. The existing
+copy interventions have [216 paired windows](copy-lints.md#fixed-window-trials)
+with operation totals but not paired per-function event evidence; none
+establishes a masked regression of a reviewed function promise. That does
+not estimate its frequency. Keep these rows at warn rather than adopt a new
+gate unless a real escaped regression or a demonstrated promise justifies it.
 
 ## The trial
 

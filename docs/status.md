@@ -1,7 +1,7 @@
 # Where the work stands
 
-Updated 2027-01-03. The main baseline is `4297a1fc`; the integration
-trains below are candidates, not yet on `main`.
+Updated 2027-01-03. The main baseline is `60c7d039` (evening, all 38 jobs
+passed). The night and January 4 morning trains are candidates.
 See the [roadmap](plan.md) for order and the [1.0 checklist](one-zero.md) for release gates.
 
 ## Landed on 2027-01-02
@@ -69,7 +69,19 @@ before selecting anything for the joint hash. Neither branch is a pass.
   flush and qualified monitor and spawn costs. The hosted count screen isolated
   an extra HTTP/1.1 configuration byte charge; registration now selects at the
   listener call sites without a stored flag. Full Checks of the repaired train
-  remain the landing gate.
+  passed before landing at `60c7d039`.
+- Night adds the bounded-reply repairs and elapsed WebSocket message timeout,
+  the five advisory function budgets, and separately enabled lock recording.
+  Handler-book redesign, HTTP/2 upload work, and HTTP/1 allocation work are
+  excluded. [Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53326668768)
+  at `d2bf440e` failed the WebSocket counts and macOS lint deadline; land only
+  the morning train with those repairs.
+- January 4 morning starts at `d2bf440e`. Qualified instruction counts now warn
+  above the recorded value and deny above 2%; all exact non-instruction gates
+  remain. The Linux lock-price rerun was in progress at its single status read.
+  The queue/idle/waker package is [rejected](tokio-burst-gap.md#serialized-retry-pilot);
+  only its documentation is included. The morning landing gate is the Linux
+  counts replay followed by full Checks on the repaired head.
 
 ## Known problems
 

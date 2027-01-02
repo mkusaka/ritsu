@@ -59,7 +59,7 @@ def cut(text, expected, wrong, label):
     print(f"Pinned: {label}", flush=True)
 
 
-def verify(name, parts, controls, crate=HTTP):
+def verify(name, parts, controls, crate=HTTP, refused=REFUSED):
     layout = (crate / "proofs/support" / f"link_{name}.rs").read_text()
     for key, part in parts.items():
         layout = replace(layout, "/* " + key + " */", part)
@@ -75,7 +75,7 @@ def verify(name, parts, controls, crate=HTTP):
             result = subprocess.run([verus, proof, "--triggers-mode", "silent"], text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT)
             if result.returncode != 1 or "verification results::" not in result.stdout or not any(
-                    message in result.stdout for message in REFUSED):
+                    message in result.stdout for message in refused):
                 raise SystemExit(f"not refused: {label}\n{result.stdout}")
             print(f"Rejected: {label}", flush=True)
 
@@ -234,7 +234,8 @@ def exchange():
     reader = body(client, "fn read_message<T>( &mut self, start: Option<Instant>, limit: Duration, timeout_phase: TimeoutPhase, "
                   "mut parse: impl FnMut(&mut Self, bool) -> Result<Option<T>, Error>, ) -> Result<T, Error>")
     cut(reader, "if let Some(value) = parse(self, false)? { return Ok(value); } "
-        "if self.upload.ended().is_some() && !self.io.is_unflushed() { break; } match self.receive(true).await?",
+        "if self.upload.ended().is_some() && !self.io.is_unflushed() { break; } "
+        "match self.receive(true, &mut moved).await?",
         ("return Ok(value);", "drop(value);"), "a duplex wait follows only a request for more input")
     cut(reader, "if let Some(value) = parse(self, eof)? { return Ok(value); } if eof { return Err(Error::UnexpectedEof); }",
         ("if eof {", "if false {"), "a plain refill follows only an incomplete parse without EOF")
@@ -263,9 +264,10 @@ def exchange():
         check = replace(check, old, new)
 
     receive = body("duplex.rs", "fn receive<S: AsyncRead + AsyncWrite>( io: &mut Transport<S>, upload: &mut Upload, "
-                   "reading: &mut bool, read: bool, write_timeout: Duration, ) -> Result<Option<usize>, Error>")
+                   "reading: &mut bool, read: bool, write_timeout: Duration, moved: &mut Option<Instant>, ) "
+                   "-> Result<Option<usize>, Error>")
     blocked = receive[receive.index("if written.is_none() {") + len("if written.is_none() {"):].strip()
-    first = blocked[:blocked.index("let left =")]
+    first = blocked[blocked.index("if look {"):blocked.index("let hold")]
     last = group(blocked, "if left.is_zero() {")
     first = replace(first, "now(|| io.fill()).await", "io.fill_now()")
     for old, new in [("now(|| io.fill()).await", "io.fill_now()"),
@@ -299,7 +301,7 @@ def exchange():
         ("reuse after a failed read", read, replace(read, "self.phase = advance(self.phase, Event::Fail);", "")),
         ("send the rest before the response is read", "|| !self.body.done", ""),
         ("accept a probe that saw input", "if !checked.is_idle() {", "if false {"),
-        ("drop the retry of the last look", last, replace(last, "if read { if let Some(filled) = io.fill_now() "
+        ("drop the retry of the last look", last, replace(last, "if look { if let Some(filled) = io.fill_now() "
          "{ *reading = true; return Ok(Some(filled?)); } }", "")),
     ])
 

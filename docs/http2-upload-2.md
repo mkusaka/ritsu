@@ -130,6 +130,96 @@ peer has less than one maximum DATA frame of room. Opening credit, discards
 and a stalled stream are not deferred. This changes selection, not credit
 conservation, the 1 MiB/65,535 B limits, or the h2spec recovery paths.
 
+## Follow-up verdict
+
+All ten hosts (five x86-64 and five ARM64) completed [run 53326911689](https://github.com/mkusaka/ritsu/actions/runs/53326911689)
+at `cc84718b`. **Reject all three arms on exact costs.** There is no reason to
+spend the second cohort on unresolved tails: ten more hosts cannot reverse
+an exact byte miss on ten independent boots. The branch returns to the
+native base implementation; no pilot ceiling is lowered or raised.
+
+| Arm | Exact miss | What improved |
+| --- | --- | --- |
+| `d64f8e84` batching | Duplex **+1 reallocation and +16,393 allocated B** versus base, on all 30 captures on each arm (three per host); allocation count unchanged. New windows allow zero growth. | x86-64 duplex −13,988 instructions / −65 RMWs; mixed −96,515 / −82. Upload CPU fell on both architectures and transports. |
+| `4d089791` batching + cadence | Same duplex bytes vs base; independently **+3,821 x86-64 mixed instructions** vs batching (zero tolerance), despite −8,451 duplex instructions. | Clear upload CPU/p99 fell further vs batching; x86-64 idle RSS was +6.65% clear / +3.63% TLS vs base, so cadence did not clear the memory guard either. |
+| `62926331` batching + 16 rows | Same duplex bytes vs base; independently **+160 x86-64 / +176 ARM64 `h2-stream` instructions** in both cores vs base (zero tolerance, total per 16 streams). x86-64 mixed also adds 49 vs batching. | Idle RSS −7.54% / −4.59% clear/TLS on x86-64, −8.37% / −4.46% on ARM64; incremental parked RSS −0.90% to −1.30%. |
+
+All tested variants matched base allocation counts and mixed allocated bytes.
+The stream counts for batching and cadence were unchanged where stable;
+ARM64 instructions and RMWs fluctuated within the three launches on all
+five duplex and mixed hosts, so neither unit provides an ARM64 exact pass.
+The byte and reallocation receipts were stable on both architectures.
+The dry counted windows exercise native clear scripted I/O, not TLS or
+Hyper. The ready replay on all hosts for all three variants remained
+17 wakes, 17 signals, 16 writes and 129 positive reads/MiB.
+
+### p99 guard by cell
+
+Ratios are candidate/control, median `[exact sign-test interval]`. Pool the
+independent host medians, not requests. Valid hosts are 5/5 (x86-64/ARM64)
+except where shown. A missing interval cannot decide against 1.03. Only the
+bold duplicate cells establish power; among the candidate/base comparisons,
+only 16 rows on small TLS then clears the p99 bound. The other tails remain
+inconclusive, not misses. Burst100 was not run.
+
+| Cell | Duplicate/batch | Batch/base | Cadence/base | 16 rows/base |
+| --- | --- | --- | --- | --- |
+| Small clear | 1.0165 [0.9701, 1.0709] | 0.9958 [0.9658, 1.0225] | 1.0045 [0.9708, 1.0422] | 0.9952 [0.9589, 1.0239] |
+| Small TLS | **0.9966 [0.9686, 1.0078]** | 1.0096 [0.9913, 1.0307] | 1.0112 [0.9840, 1.0355] | **1.0026 [0.9865, 1.0239]** |
+| Reply 16 KiB clear | 1.0405 [0.9930, 1.0790] | 0.9696 [0.9281, 0.9933] | 0.9822 [0.9456, 1.0655] | 0.9750 [0.9448, 1.1657] |
+| Reply 16 KiB TLS | 1.0032 [0.9444, 1.0309] | 0.9956 [0.9649, 1.0293] | 0.9920 [0.9588, 1.0065] | 0.9952 [0.9403, 1.0453] |
+| Upload clear | **0.9953 [0.9614, 1.0063]** | 0.9506 (4/5) | 0.8902 (4/5) | 0.9394 (4/5) |
+| Upload TLS | 0.9973 (3/5) | 0.9819 (3/5) | 0.9581 (3/5) | 0.9888 (3/5) |
+| Mixed clear | 0.9958 [0.8791, 1.2300] | 0.9972 [0.9544, 1.0662] | 0.9875 [0.9087, 1.0872] | 0.9929 [0.9413, 1.2317] |
+| Mixed TLS | 1.0174 [0.9778, 1.0504] | 1.0038 [0.9750, 1.1281] | 0.9938 [0.9351, 1.0556] | 1.0255 [0.9556, 1.0976] |
+| Duplex clear | 1.0122 [0.9903, 1.0718] | 0.9734 [0.9395, 1.0844] | 0.9900 [0.9611, 1.0857] | 1.0098 [0.9615, 1.1335] |
+| Duplex TLS | 0.9997 [0.9754, 1.0305] | 0.9956 [0.9484, 1.0166] | 0.9861 [0.9623, 1.0610] | 0.9940 [0.9142, 1.0135] |
+| Churn clear | 0.9769 [0.9018, 1.0604] | 1.0143 [0.9773, 1.1487] | 0.9928 [0.9331, 1.0254] | 1.0026 [0.9651, 1.1198] |
+| Churn TLS | **0.9914 [0.9693, 1.0138]** | 0.9803 [0.9544, 1.0424] | 1.0038 [0.9660, 1.0317] | 0.9983 [0.9668, 1.0465] |
+
+Cadence/batch did clear the paired p99 bound for clear upload (0.9461
+[0.8896, 0.9919]) and small TLS; 16 rows/batch also cleared small TLS.
+Neither result overrides the exact or other-cell guards.
+
+### Upload gaps to Hyper
+
+Per-architecture medians of paired CPU / p99 ratios, with valid hosts in
+parentheses. Five hosts per architecture cannot qualify a 10-host sign
+interval. The clear candidate/Hyper pairs had all ten hosts, but every
+p99 interval overlapped 1.03, including cadence versus Hyper/Ritsu
+[0.9828, 1.0476] and Hyper/Tokio [0.9854, 1.0722]. TLS had at most nine
+valid hosts for these comparisons, so there is no qualifying interval.
+
+| Architecture | Transport | Arm | Native base | Hyper/Ritsu | Hyper/Tokio |
+| --- | --- | --- | --- | --- | --- |
+| x86-64 | Clear | Base | — | 1.3188 / 1.1994 (4) | 1.3569 / 1.2095 (4) |
+| x86-64 | Clear | Batch | 0.8687 / 0.9362 (4) | 1.1265 / 1.1023 (5) | 1.1684 / 1.1106 (5) |
+| x86-64 | Clear | Cadence | 0.8092 / 0.8524 (4) | 1.0587 / 1.0221 (5) | 1.0963 / 1.0223 (5) |
+| x86-64 | Clear | 16 rows | 0.8693 / 0.9328 (4) | 1.1304 / 1.0954 (5) | 1.1602 / 1.1128 (5) |
+| x86-64 | TLS | Base | — | 1.0671 / 1.0638 (4) | 1.0682 / 1.0645 (4) |
+| x86-64 | TLS | Batch | 0.9715 / 0.9777 (3) | 0.9807 / 1.0154 (3) | 0.9854 / 1.0411 (3) |
+| x86-64 | TLS | Cadence | 0.9294 / 0.9843 (3) | 1.0018 / 0.9865 (3) | 1.0080 / 0.9927 (3) |
+| x86-64 | TLS | 16 rows | 0.9864 / 0.9934 (3) | 1.0018 / 1.0547 (3) | 1.0034 / 1.0749 (3) |
+| ARM64 | Clear | Base | — | 1.2430 / 1.1103 (5) | 1.3630 / 1.0823 (5) |
+| ARM64 | Clear | Batch | 0.9281 / 0.9615 (5) | 1.1256 / 1.0850 (5) | 1.2270 / 1.0234 (5) |
+| ARM64 | Clear | Cadence | 0.8706 / 0.8902 (5) | 1.0891 / 0.9977 (5) | 1.2072 / 0.9921 (5) |
+| ARM64 | Clear | 16 rows | 0.9155 / 0.9394 (5) | 1.1340 / 1.0361 (5) | 1.2452 / 1.0261 (5) |
+| ARM64 | TLS | Base | — | 1.1090 / 1.0339 (5) | 1.0984 / 1.0495 (5) |
+| ARM64 | TLS | Batch | 0.9522 / 0.9861 (5) | 1.0601 / 1.0354 (5) | 1.0553 / 1.0248 (5) |
+| ARM64 | TLS | Cadence | 0.9342 / 0.9424 (5) | 1.0392 / 0.9781 (5) | 1.0328 / 1.0168 (5) |
+| ARM64 | TLS | 16 rows | 0.9473 / 0.9875 (5) | 1.0496 / 1.0355 (5) | 1.0382 / 1.0119 (5) |
+
+The retained base's pooled upload CPU gap to Hyper/Ritsu and Hyper/Tokio
+is +29.5%/+36.3% clear and +10.9%/+9.8% TLS. The corresponding p99 gaps are
++11.2%/+10.2% clear and +3.4%/+6.2% TLS, descriptive only (9 valid hosts).
+These are measurements of the pinned base, not of the merged morning tip.
+In clear wire captures on both architectures, cadence leaves the batch's
+32.125 WINDOW_UPDATEs/MiB unchanged versus 18.875 for either Hyper arm.
+All three arms read about 129.4 times/MiB versus 133.5 for both Hyper arms
+and 160.4–160.5 for base. First attribute the extra 16,393 B duplex growth
+before retesting batching; do not treat cadence's CPU saving as evidence
+that it removed WINDOW_UPDATEs.
+
 ## Fixed criteria
 
 - Use stable 1.101.0; require exact replies and at least five of six valid
