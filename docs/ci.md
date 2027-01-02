@@ -571,7 +571,8 @@ A new suite needs a part in `check.sh` and a row in `ci-select.py` with its
 group, its inputs and its usual minutes.
 [scripts/test-ci-select.py](../scripts/test-ci-select.py) holds a table of
 example changes and the suites that they must select. Add a line there with
-every new rule. It runs before each push and in `quick`. It also fails if
+every new rule and run it when changing suite selection. It runs in `quick`
+and also fails if
 a file with code for macOS does not start the macOS workflow.
 
 ### Why not an existing tool

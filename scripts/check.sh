@@ -206,7 +206,7 @@ case "${1:-all}" in
     python3 scripts/kani_checks.py "${@:2}"
     ;;
   affected)
-    # Run this before each push. Check selection when a workflow or macOS trigger may change.
+    # Optional local preflight. Check selection when a workflow or macOS trigger may change.
     python3 scripts/test-ci-select.py --changed "${2:-}"
     cargo +stable fmt --all -- --check
     python3 scripts/tcb.py
