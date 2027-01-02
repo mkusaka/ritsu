@@ -11,6 +11,9 @@ spawn=${MSRV_SPAWN:-0}
 arms=(old new "$@")
 cores=(ritsu)
 ops=(channel timer spawn host h1)
+bench=(perf/connmem)
+meter=crates/ritsu-check/tests/memory_support/process.rs
+if git cat-file -e "$base:$meter" 2>/dev/null; then bench+=("$meter"); fi
 if [[ $spawn == 1 ]]; then
     arms=(old 1.96.0 1.97.0 1.98.0 1.99.0 1.100.0 new unhinted-old unhinted)
     if [[ ${MSRV_LSE:-0} == 1 ]]; then
@@ -36,7 +39,7 @@ for arm in "${arms[@]}"; do
     # Use extraction times so that Cargo detects changed sources in a reused target dir.
     git archive "$sha" | tar -xmf - -C "$work/source"
     # All arms use the base benchmark and its lockfile.
-    git archive "$base" perf/connmem | tar -xmf - -C "$work/source"
+    git archive "$base" -- "${bench[@]}" | tar -xmf - -C "$work/source"
     if [[ $arm == unhinted* ]]; then
         python3 - "$work/source/perf/connmem/src/bin/cost_work.rs" <<'PY'
 from pathlib import Path
