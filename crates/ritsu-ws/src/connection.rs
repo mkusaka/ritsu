@@ -481,15 +481,14 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
                 return Ok(false);
             }
             let result = pin!(unconstrained(self.stream.write(self.chunk.remaining()))).poll(cx);
-            return match result {
-                Poll::Pending => Ok(false),
-                Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
-                Poll::Ready(result) => {
+            if let Poll::Ready(result) = result {
+                if !matches!(&result, Err(error) if error.kind() == io::ErrorKind::Interrupted) {
                     self.out
                         .sent(&mut self.chunk, Some(result.map(Sent::Bytes)))?;
-                    Ok(true)
+                    return Ok(true);
                 }
-            };
+            }
+            return Ok(false);
         }
         let done = match pin!(unconstrained(self.stream.flush())).poll(cx) {
             Poll::Ready(Err(error)) if error.kind() != io::ErrorKind::Interrupted => {
