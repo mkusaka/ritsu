@@ -1,4 +1,5 @@
 //! One server connection. Requests are handled strictly in order.
+use crate::Phase;
 use crate::{
     handlers::Registered,
     monitor::{Monitor, Stage},
@@ -339,7 +340,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 })
                 .await
             };
-            match wait::scanned(scan, result, Error::Timeout("request head"))? {
+            match wait::scanned(scan, result, Error::Timeout(Phase::RequestHead))? {
                 wait::Scanned::Idle(next) => permit = next,
                 wait::Scanned::Parsed(head, parsed) => return Ok(Some((head, parsed))),
             }
@@ -416,7 +417,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         let result = if spent {
             self.io
                 .take_body(&mut self.body, dst)
-                .and_then(|piece| piece.ok_or(Error::Timeout("body")))
+                .and_then(|piece| piece.ok_or(Error::Timeout(Phase::Body)))
         } else {
             let limit = wait::body(&self.config, rate, self.waited);
             let _clock = Stopwatch::start(&mut self.waited);

@@ -25,6 +25,8 @@ identities run out. Iterating `values()` scans even the vacant slots.
 results have not been returned. A completed child can still be in the set
 without using a worker place. Rejection returns the future without inserting
 a child. Dropping a pending `spawn_wait` drops the future without inserting it.
+At the public boundary both cores wrap the arena key in `runtime::JoinKey`;
+callers do not need the storage crate or the `internals` feature.
 
 The [member table](../crates/ritsu/src/runtime/children.rs) queues each new
 key for a first probe. A queued key invites a poll, not removal. A pending

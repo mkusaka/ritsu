@@ -1,7 +1,7 @@
 //! `JoinSet`, `TaskGroup` and `shield` with real workers. The tests come from
 //! crates/ritsu/tests/join_set.rs and shield.rs, and keep their names.
 use ritsu_core_proto::{
-    runtime::{self, Builder, Runtime},
+    runtime::{self, Builder, JoinKey, Runtime},
     task::JoinError,
 };
 use std::{
@@ -91,7 +91,7 @@ fn abandoned_join_removes_parent_then_abort_retains_key() {
     for workers in [1, 2] {
         let runtime = runtime(workers);
         let mut set = runtime.join_set();
-        let keys: Vec<_> = (0..8).map(|_| set.spawn(pending::<usize>())).collect();
+        let keys: Vec<JoinKey> = (0..8).map(|_| set.spawn(pending::<usize>())).collect();
         let (one, two) = (Arc::new(Counter::default()), Arc::new(Counter::default()));
         {
             let mut wait = pin!(set.join_next());
@@ -306,7 +306,7 @@ fn detach_on_either_side_of_finish_and_join_after_take() {
     let mut taken = runtime.spawn(std::future::ready(Loud(drops.clone(), false)));
     let output = block_on(&mut taken).unwrap();
     let mut set = runtime.join_set();
-    let key = set.add(taken);
+    let key: JoinKey = set.add(taken);
     let (joined, result) = block_on(set.join_next()).unwrap();
     assert!(joined == key && cancelled(&result));
     assert!(block_on(set.join_next()).is_none());

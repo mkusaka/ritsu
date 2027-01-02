@@ -16,6 +16,11 @@ impl<T> Member for reply::Handle<T, Completion> {
     }
 }
 
+/// An opaque identifier for a child in a [`JoinSet`]. A key is valid only in
+/// the set that issued it, until that child is joined.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct JoinKey(Key);
+
 /// A cancellation-safe collection. Simultaneously ready children have
 /// no ordering guarantee. Dropping the set aborts its remaining children.
 ///
@@ -44,11 +49,13 @@ impl<T: Send + 'static> JoinSet<T> {
     }
     /// Start a child and return its key. A rejected future is returned in
     /// the error and leaves the set unchanged.
-    pub fn spawn<F>(&mut self, future: F) -> Result<Key, SpawnError<F>>
+    pub fn spawn<F>(&mut self, future: F) -> Result<JoinKey, SpawnError<F>>
     where
         F: Future<Output = T> + Send + 'static,
     {
-        Ok(self.tasks.insert(self.spawner.spawn_observed(future)?))
+        Ok(JoinKey(
+            self.tasks.insert(self.spawner.spawn_observed(future)?),
+        ))
     }
     /// Start a child, waiting for capacity. See [`Spawner::spawn_wait`].
     ///
@@ -58,22 +65,22 @@ impl<T: Send + 'static> JoinSet<T> {
     pub fn spawn_wait<F>(
         &mut self,
         future: F,
-    ) -> impl Future<Output = Result<Key, SpawnError<F>>> + use<'_, T, F>
+    ) -> impl Future<Output = Result<JoinKey, SpawnError<F>>> + use<'_, T, F>
     where
         F: Future<Output = T> + Send + 'static,
     {
         let admission = self.spawner.spawn_observed_wait(future);
-        crate::future::map(admission, |task| Ok(self.tasks.insert(task?)))
+        crate::future::map(admission, |task| Ok(JoinKey(self.tasks.insert(task?))))
     }
     /// Split off a cancellation right for one child. Unknown or already
     /// joined keys return None.
-    pub fn abort_handle(&self, key: Key) -> Option<AbortHandle> {
-        self.tasks.get(key).map(reply::Handle::abort_handle)
+    pub fn abort_handle(&self, key: JoinKey) -> Option<AbortHandle> {
+        self.tasks.get(key.0).map(reply::Handle::abort_handle)
     }
     /// See RemoteTask::compact_abort_handle. Unknown or retired keys return None.
-    pub fn compact_abort_handle(&mut self, key: Key) -> Option<AbortHandle> {
+    pub fn compact_abort_handle(&mut self, key: JoinKey) -> Option<AbortHandle> {
         self.tasks
-            .get_mut(key)
+            .get_mut(key.0)
             .map(reply::Handle::compact_abort_handle)
     }
     /// Request cancellation for every child without waiting. Each still
@@ -90,7 +97,9 @@ impl<T: Send + 'static> JoinSet<T> {
     /// every result in the set.
     pub fn join_next(
         &mut self,
-    ) -> impl Future<Output = Option<(Key, Result<T, JoinError>)>> + use<'_, T> {
-        self.tasks.join_next()
+    ) -> impl Future<Output = Option<(JoinKey, Result<T, JoinError>)>> + use<'_, T> {
+        crate::future::map(self.tasks.join_next(), |joined| {
+            joined.map(|(key, result)| (JoinKey(key), result))
+        })
     }
 }

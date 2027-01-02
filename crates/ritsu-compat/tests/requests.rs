@@ -27,7 +27,7 @@ use ritsu_compat::{Compat, HyperExecutor};
 use ritsu_http::{
     proto::{Headers, Method, Status},
     requests::{serve_requests, Protocol, RequestExchange},
-    Error, Response, ServeConfig,
+    Error, Phase, Response, ServeConfig,
 };
 
 async fn echo<S: PollRead + PollWrite>(mut x: RequestExchange<S>) -> Result<(), Error> {
@@ -363,8 +363,14 @@ fn http2_body_read_uses_the_configured_total_before_the_stall_limit() {
         stop.clone(),
         |io| async move { Ok((io, Protocol::H2)) },
         |mut x| async move {
-            assert!(matches!(x.read_chunk().await, Err(Error::Timeout("body"))));
-            assert!(x.read(&mut [0; 1]).await.is_err());
+            assert!(matches!(
+                x.read_chunk().await,
+                Err(Error::Timeout(Phase::Body))
+            ));
+            assert!(matches!(
+                x.read(&mut [0; 1]).await,
+                Err(Error::InvalidState(_))
+            ));
             Ok(())
         },
     );

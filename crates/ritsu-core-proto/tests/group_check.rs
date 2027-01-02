@@ -166,7 +166,8 @@ const OWNER: Effort = Effort {
 };
 
 check!(join_set, Family, lib = [ritsu_core_proto, ritsu_core_loom, ritsu_core_shuttle] => {
-    use lib::{group::{Key, Lock, Set}, task::{self, Handle, Runnable, Schedule}};
+    use lib::{group::{Lock, Set}, task::{self, Handle, Runnable, Schedule}};
+    use ritsu::internal::children::Key;
 
     pub struct Nowhere;
     impl Schedule for Nowhere {

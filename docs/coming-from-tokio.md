@@ -34,7 +34,7 @@ HTTP/1.1 and HTTP/2, with explicit connection, body and memory budgets. This
 is an unstable native alternative, not a requirement for migration.
 
 - **TCP chat:** call `subscribe()` for each peer; decide whether to disconnect a lagging reader. Race whole read and write loops, not a fresh `read_until` against each outgoing message.
-- **HTTP JSON:** set `max_connections` on a mutable `ServeConfig` before `serve`. Its `setup_timeout` does not bound handlers. See the `ritsu_http` crate docs for a timed blocking lookup.
+- **HTTP JSON:** set `max_connections` on a mutable `ServeConfig` before `serve`. Its `setup_timeout` does not bound handlers. Label a handler deadline with `Error::Timeout(Phase::Application("lookup"))`. See the `ritsu_http` crate docs for a timed blocking lookup that sends a 504 response.
 - **HTTPS:** enable `http` on **ritsu-tls**, not ritsu-http. See `ritsu_tls::http` for a bounded batch. Pool slots count connections, not unfinished application work.
 - **WebSocket relay:** use `WebSocket::into_split` to drive sending and receiving concurrently. Keep both peers' receivers running; see the `ritsu_ws` crate docs.
 
@@ -85,16 +85,18 @@ LocalExecutor::new().run_until(async {
 });
 ```
 
-For a **file copy**, `File::write_all` takes a `Vec` by value. Use `Transfer` to
-reuse a borrowed buffer (also works with a TCP write half). Check cancellation
-between chunks: dropping an in-flight write does not undo it. Report only
-complete chunks. The destination retains a prefix on cancellation; this is
-not an atomic replacement or a guarantee of durability.
+For a **file copy**, `File::write_all` borrows a slice and copies the chunk for
+the file job; `File::write_all_owned` moves a vector instead. `Transfer` still
+tracks progress across completed writes, and can resume after cancellation on
+sinks like TCP where a dropped write has no effect. For a file, check
+cancellation between chunks: dropping an in-flight write does not undo it.
+Report only complete chunks. The destination retains a prefix on cancellation;
+this is not an atomic replacement or a guarantee of durability.
 
 ```rust
-use ritsu::{fs::File, io::{AsyncRead, Transfer}, sync::CancellationToken};
+use ritsu::{fs::File, io::AsyncRead, sync::CancellationToken};
 
-async fn copy(src: &mut File<'_>, dst: &mut File<'_>, stop: &CancellationToken)
+async fn copy(src: &mut File<'_>, dst: &File<'_>, stop: &CancellationToken)
     -> std::io::Result<()>
 {
     let mut buf = [0; 16384];
@@ -102,7 +104,7 @@ async fn copy(src: &mut File<'_>, dst: &mut File<'_>, stop: &CancellationToken)
     while !stop.is_cancelled() {
         let n = src.read(&mut buf).await?;
         if n == 0 { return Ok(()); }
-        Transfer::new(&buf[..n]).write_all(dst).await?;
+        dst.write_all(&buf[..n]).await?;
         copied += n as u64;
         println!("{copied} bytes copied");
     }

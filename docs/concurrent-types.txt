@@ -65,6 +65,7 @@ core/closing.rs  Phase, Roll, Toll, Alone, Bell, Done  check closing_check::clos
 core/closing.rs  Exits  none 2026-12-29 It waits for threads and has no result to compare. tests/shutdown.rs, shutdown_shuttle.rs and blocking_wakers.rs run it
 core/executor.rs  LocalExecutor  none 2026-12-30 Single-owner polling. local_park models remote publication; local_executor and removal_during_delivery test migration and service, not a sequential call specification
 core/group.rs  JoinSet  check group_check::join_set
+core/group.rs  JoinKey  none 2027-01-02 An immutable arena key wrapper with no shared state; tests/groups.rs checks that a retired key still cannot address a child
 core/group.rs  TaskGroup, DetachOnDrop  none 2026-12-28 Each belongs to one task. tests/groups.rs runs them, and tests/task_loom.rs an abandoned wait
 core/readiness.rs  Readiness, Seen, Signs, Ticket  check readiness_check::receivers
 core/runtime.rs  Spawner, Stuck, Builder, Runtime  none 2026-12-28 Its promises are about service and not about the results of calls. Simulation, Loom and a proof check them

@@ -5,6 +5,7 @@ use ritsu_core_proto::{
     net::{TcpListener, TcpStream},
     runtime::{Builder, Spawner},
 };
+use ritsu_http::Phase;
 use ritsu_http::{
     proto::{Headers, Method, Status},
     ClientConnection, ConnectionConfig, Exchange, Response, ServerConfig, ServerConnection,
@@ -123,7 +124,7 @@ fn expired_http_response_cannot_reuse_a_prototype_socket() {
         let host = Headers::from_pairs([("Host", "a")]).unwrap();
         let result = client.send(&Method::Get, "/first", &host, b"").await;
         assert!(
-            matches!(result, Err(Error::Timeout("response head"))),
+            matches!(result, Err(Error::Timeout(Phase::ResponseHead))),
             "{result:?}"
         );
         assert!(!client.is_reusable());

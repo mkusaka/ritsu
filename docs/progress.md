@@ -5439,6 +5439,39 @@ requiring the submitted future to be `Sync`. These are loopback and API
 checks, not fairness or scheduling proofs. Sustained-load latency and the
 replacement core remain unmeasured.
 
+## 2027-01-02 — Four changes for the API freeze
+
+The [API review](api-review.md) shows before/after callers and the source breaks.
+Counts are edited calls, assignments, patterns or annotations, not diff lines
+added by formatting: 9 file writes (including examples in docs), 50 HTTP
+phase sites (16 production, 33 assertions or test setups, 1 README), 8 client
+field assignments, and 7 explicit join-key annotations. Three source-check
+anchors for HTTP and the prototype checker's internal key import also changed.
+Mini-Redis has no affected sites: its writes are TCP writes, it uses neither HTTP
+configuration nor HTTP errors, and it does not use `JoinSet`.
+
+On macOS arm64 with stable Rust, targeted tests passed for `ritsu`'s `fs`,
+`blocking_shared`, and `join_set`; `ritsu-core-proto`'s `groups`; and HTTP's
+`age`, `client`, `close`, `duplex`, `server`, and doctests. The HTTP phase tests
+passed before the field rename, and the same duplex tests hit the real-time
+`a_ready_response_can_win_the_expiry_poll_but_not_a_later_turn` pending-poll
+assertion in the parallel run after the rename (101). The serial duplex rerun
+passed all 16 (0); no deadline or assertion changed. The TLS `https_duplex`
+test passed; the changed TLS `https` and compat `new_core` and `requests` tests
+compiled. `group_check` compiled, but the modeling cases were not run in the
+targeted pass. The first affected check rejected the changed `join_next`
+wrapper at the arena source link (30/31, exit 1). The updated link pins the
+key conversion, including a control that drops the joined output; the targeted
+arena replay verified 136 items and rejected the wrapper and JoinSet controls
+(exit 0). The model still uses the raw arena key; this does not add a proof
+of the scheduler or establish timing or full cross-platform compatibility.
+The first full Checks caught three remaining arena-key annotations in
+`join_set_properties` (build exit 101 on Windows, stable, Ohm and ring).
+The follow-up changes only those types and the import; the property test
+passes locally (0) with its original history generator and assertions.
+[Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53220810737)
+passed on the follow-up.
+
 ## 2027-01-02 — The larger HTTP/2 connection grant does not pass its gate
 
 A grant of 100 stream windows (`e39e8ae2`) gave the hundredth stream a full
@@ -5490,11 +5523,34 @@ end-to-end proofs or performance results. Next: decide the receive-window
 policy, strengthen the H2 child-cleanup boundary, and repeat the adoption
 screen on the replacement core before stabilizing the entry point.
 
+## 2027-01-02 — Accept the four API freeze changes
+
+The owner accepted [all four changes](api-review.md#accepted-for-the-10-freeze-2027-01-02).
+After merging the one-listener server and receive-window rule, three new
+call sites use `Phase::Body`; the shared TLS fixture now takes its error
+from the exported facade. On stable macOS arm64, `cargo +stable test --locked
+-p ritsu-compat --features hyper --test requests -- --test-threads=1` passed
+11 cases and `cargo +stable test --locked -p ritsu-http-proto --features
+unstable-h2 --lib h2::streams` passed 38 cases. These are tests of the merged
+code, not new scheduling proofs or timing results. Stabilizing the opt-in
+listener remains a separate decision.
+
 ## 2027-01-02 — One listener: handlers, header limits and replays
 
 The unstable listener reports unfinished handlers by connection and stream, applies configured head limits to HTTP/2 and has a [compiled TLS example](serve-both.md). Tests through the public entry cover the grace cut, a vanished peer, a panicking handler and a handler that blocks its poll, on both versions. Seven flood and field-budget fixtures run on a test transport and five peer replays on loopback, each beside a healthy loopback neighbour that must answer 32 of 32 requests with p99 at most 500 ms. These are tests on one shared host, not proofs or timings. A replay first sent its SETTINGS acknowledgement before reading the server's SETTINGS and was refused as it should be; it now waits for them. An empty-DATA burst sized for the model's single instant did not trip the allowance in real time and is sent twice. The trailer refusal first sat inside the delivery arm that a proof reads, and merging the window rule left duplicate decision rows; both were corrected. The first handler book kept its entry in the future of each connection and failed the Linux count limits by about 290 bytes a connection. The entry now lives beside that future and the HTTP/1.1 registration inside the boxed handler; locally (macOS, `perf/baseline`, `counts http`) that is 48 to 57 bytes above main. A copy of the peer address in that handler future then cost 16 bytes a request, over the limit; it is read from the exchange now. The first full run also refused an unnamed table type in a test under Clippy, which the local affected check does not run over tests.
 
 Observed on an Apple M1 Max, macOS arm64, stable 1.101.0, debug build: p99 of the healthy neighbour between 0.4 and 44 ms. Commands: `cargo test --locked -p ritsu-compat --features hyper --test requests` (17 passed) and `--test h2_driver public_entry -- --nocapture`. Not replayed against the public entry: the queued-control flood, the tiny-frame stream and the control-queue case. Open: the [adoption gate](http2-design.md#is-it-worth-maintaining).
+
+## 2027-01-02 — Integrate the API freeze with listener supervision and core findings
+
+The merge keeps the typed HTTP timeout and the new handler identity exports.
+The [listener guide](serve-both.md) explains body and application timeouts,
+and the listener test distinguishes the body deadline from a later read on
+that failed body. `cargo +stable test --locked -p ritsu-compat --features
+hyper --test requests -- --test-threads=1` passed all 18 tests on macOS arm64.
+This exercises the public facade and trusts the scheduler and loopback; it is
+not a proof or a timing comparison. The moving-core [diagnostics](task-core-swap-checks.md)
+land as documentation, not a core replacement.
 
 ## 2027-01-02 — Floods from real sockets, the open-head limit
 

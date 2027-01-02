@@ -82,6 +82,9 @@ fn run(stop: CancellationToken) -> Result<ServeReport, Box<dyn Error>> {
 - **Stream large bodies instead of raising the collector's cap.** Alternate
   `read` and `write` as needed, then explicitly `finish` a streamed response.
   A flush is local, not peer acknowledgement. Do not retry a cancelled write.
+  A body read deadline reports `ritsu_http::Error::Timeout(ritsu_http::Phase::Body)`;
+  the `?` in the echo handler propagates that error. Use
+  `Phase::Application("dependency")` for an application deadline instead.
 - **Handle shutdown explicitly.** Cancel `stop` on the first termination signal
   and drive the listener from outside its worker pool. Before calling the stop
   clean, inspect `aborted`, `running` and `running_handlers`; report remaining

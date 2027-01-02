@@ -1,5 +1,6 @@
 //! Unstable HTTP/1.1 and HTTP/2 server. Requires `unstable-h2`.
 //! The setup callback selects one protocol before any HTTP bytes are read.
+use crate::Phase;
 use crate::{
     h2::{
         driver::{Driver, HeaderPolicy},
@@ -137,7 +138,7 @@ async fn wait_body<T>(
     let _clock = Stopwatch::start(spent);
     timeout(left, read)
         .await
-        .map_err(|_| Error::Timeout("body"))?
+        .map_err(|_| Error::Timeout(Phase::Body))?
         .map_err(failed)
 }
 
@@ -282,7 +283,7 @@ impl<S: PollRead + PollWrite> RequestExchange<S> {
     }
     async fn settle_read<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
         let result = self.body_result(result);
-        if matches!(result, Err(Error::Timeout("body"))) {
+        if matches!(result, Err(Error::Timeout(Phase::Body))) {
             if let Side::Two(x) = &mut self.side {
                 if !x.started {
                     x.respond(Response::new(Status::REQUEST_TIMEOUT), Headers::new())
@@ -595,7 +596,7 @@ where
                         )
                         .await;
                     if live != 0 {
-                        return Err((Stage::Handler, Error::Timeout("stream cleanup")));
+                        return Err((Stage::Handler, Error::Timeout(Phase::StreamCleanup)));
                     }
                     result.map_err(|code| (Stage::Protocol, Error::Http2(code)))
                 }

@@ -451,7 +451,7 @@ fn setup_deadline_reclaims_the_only_slot() {
                     events.try_recv(),
                     Some(Event::Failed {
                         stage: Stage::Setup,
-                        error: Error::Timeout("connection setup"),
+                        error: Error::Timeout(Phase::ConnectionSetup),
                         ..
                     })
                 ));

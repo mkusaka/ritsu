@@ -156,18 +156,20 @@ buffer of 8 KiB for each wait.
 
 ### Errors at the handler boundary
 
-Name the dependency before `?` turns an elapsed timer into a generic
-application timeout. Convert the job error separately so it keeps its source.
+Label the dependency with `Phase::Application` before `?` converts an elapsed
+timer to the generic `Phase::Application("application")`. Protocol deadlines
+have their own variants, such as `Phase::ResponseHead`. Match with a fallback
+for future phases. Convert the job error separately so it keeps its source.
 
 ```rust
 use ritsu::{blocking, io::{AsyncRead, AsyncWrite}, time::timeout};
-use ritsu_http::{Error, Exchange, Response, proto::Status};
+use ritsu_http::{Error, Exchange, Phase, Response, proto::Status};
 use std::time::Duration;
 
 async fn quota<S: AsyncRead + AsyncWrite>(mut ex: Exchange<S>) -> Result<(), Error> {
     let job = blocking::spawn(|| std::env::var("QUOTA"));
     let value = timeout(Duration::from_secs(1), job).await
-        .map_err(|_| Error::Timeout("quota lookup"))?
+        .map_err(|_| Error::Timeout(Phase::Application("quota lookup")))?
         .map_err(Error::other)?
         .map_err(Error::other)?;
     ex.respond(Response::text(Status::OK, value)).await
@@ -178,10 +180,11 @@ async fn quota<S: AsyncRead + AsyncWrite>(mut ex: Exchange<S>) -> Result<(), Err
 
 For a GET, finish the response after EOF. For a PUT, write to a temporary
 file and publish it only after success. `Exchange` has its own methods;
-`Transfer` handles short slice writes without calling `File::write_all(Vec<u8>)`.
+`File::write_all` copies each borrowed chunk into a file job. Cancelling the
+upload does not roll back a write to the temporary file.
 
 ```rust
-use ritsu::{fs::File, io::{AsyncRead, AsyncWrite, Transfer}};
+use ritsu::{fs::File, io::{AsyncRead, AsyncWrite}};
 use ritsu_http::{Error, Exchange, proto::{Headers, Status}};
 
 async fn download<S: AsyncRead + AsyncWrite>(mut ex: Exchange<S>, mut file: File<'_>)
@@ -196,13 +199,13 @@ async fn download<S: AsyncRead + AsyncWrite>(mut ex: Exchange<S>, mut file: File
     ex.finish().await
 }
 
-async fn upload<S: AsyncRead + AsyncWrite>(ex: &mut Exchange<S>, file: &mut File<'_>)
+async fn upload<S: AsyncRead + AsyncWrite>(ex: &mut Exchange<S>, file: &File<'_>)
     -> Result<(), Error> {
     let mut buf = [0; 8192];
     loop {
         let n = ex.read(&mut buf).await?;
         if n == 0 { return Ok(()); }
-        Transfer::new(&buf[..n]).write_all(file).await?;
+        file.write_all(&buf[..n]).await?;
     }
 }
 ```
@@ -410,6 +413,9 @@ direction once and then waits in the one that moved last, switching after 2 to
 and a dropped write accepted no bytes, and where a read can finish while output
 is blocked. Ritsu sockets qualify. A stream that sends blocked output before
 reading, as some TLS implementations do, can still stall.
+`ConnectionConfig::write_stall_timeout` bounds inactivity in both directions
+while writing. It does not limit a productive upload or time spent waiting for
+its body source.
 
 ## Current limits
 

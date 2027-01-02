@@ -16,21 +16,27 @@ For item 4, start with `let mut cfg = ritsu_http::ClientConfig::default();` and 
 
 ## Before the freeze: 2026-12-30
 
-No accepted change remains outside the core migration. At `ff09a852` all 18 definitions in 0205 have `#[non_exhaustive]`: ten settings start with `Default`, `ChildSpec` has `new`, and seven observations are outputs. Builders with private fields already prevent external literals. `ritsu_tls::rustls` remains public; the [release check](one-zero.md#api-comparison) covers dependency identity separately from signatures.
+At `ff09a852` all 18 definitions in 0205 have `#[non_exhaustive]`: ten settings start with `Default`, `ChildSpec` has `new`, and seven observations are outputs. Builders with private fields already prevent external literals. `ritsu_tls::rustls` remains public; the [release check](one-zero.md#api-comparison) covers dependency identity separately from signatures.
 
 Three smaller findings below are closed. `Limited` now propagates through `?` with the retry delay intact (0332). `ClientResponse` supports `unwrap_err` even for a stream without `Debug`; only the numeric status prints (0333). The [upgrade example](../crates/ritsu-ws/src/http.rs) maps the configured public scheme explicitly (0334). Cancelling `Client::get` cannot retract a request. For a pooled response, cancelling `read` loses nothing, but `read_to_end` discards its accumulated bytes; `finish_request` can resume.
 
+## Accepted for the 1.0 freeze: 2027-01-02
+
+The owner accepted [decisions 0480–0483](decisions.md#decisions): distinct
+owned and borrowed file writes, typed HTTP timeout phases, the HTTP client's
+`write_stall_timeout`, and opaque `runtime::JoinKey` on both cores. These
+changes do not wait for the core replacement.
+
 ## Five first programs: ranked proposals
 
-**Decide 1 and 2 before 1.0.** Both change existing call sites. The rest
-can wait. These are proposals, not decisions or working replacements. Rank
-reflects the cost of a mistake first, then repeated caller code. See the
-[first programs](coming-from-tokio.md#first-programs) for today's recipes.
+Items 1 and 2 are accepted. Rank reflects the cost of a mistake first, then
+repeated caller code. See the [first programs](coming-from-tokio.md#first-programs)
+for current recipes.
 
-| Rank and task | Before | Proposed after | Recommendation |
+| Rank and task | Before | After or proposal | Decision or recommendation |
 | --- | --- | --- | --- |
-| 1. Copy: distinguish owned and borrowed writes | `file.write_all(bytes).await?;` or `Transfer::new(&buf[..n]).write_all(&mut file).await?;` | `file.write_all_owned(bytes).await?;` or `file.write_all(&buf[..n]).await?;` | Decide the inherent name before freeze. Renaming breaks callers; a trait method alone can be hidden by the owned method. Preserve the option to resume a `Transfer` and warn that cancelling a write cannot roll it back. |
-| 2. JSON: distinguish an application timeout from a protocol timeout | `Error::Timeout("metadata")` | `Error::Timeout(Phase::Application("metadata"))` | Decide the phase enum below before freeze. Keep dependency labels; changing string matches later breaks error handling. A handler that wants a JSON 504 must still send it. |
+| 1. Copy: distinguish owned and borrowed writes | `file.write_all(bytes).await?;` or `Transfer::new(&buf[..n]).write_all(&mut file).await?;` | `file.write_all_owned(bytes).await?;` or `file.write_all(&buf[..n]).await?;` | Accepted: borrowing reads naturally, and moving a `Vec` still avoids a copy. Existing by-value calls must rename the method; borrowed calls copy the slice for one cursor job. `Transfer` stays available for progress tracking and resuming on cancellation-safe sinks. Cancelling a file write cannot roll it back. |
+| 2. JSON: distinguish an application timeout from a protocol timeout | `Error::Timeout("metadata")` | `Error::Timeout(Phase::Application("metadata"))` | Accepted: a dependency named `"connect"` is no longer mistaken for the client's connect deadline. String constructors and patterns change; `Error::Timeout(_)` and the display text stay the same. A handler that wants a JSON 504 must still send it. |
 | 3. JSON: avoid repeated header construction | `Response::new(status).header("content-type", "application/json")?.body(bytes)` | `Response::json_bytes(status, bytes)` | Additive; consider only for already encoded bytes. It would neither validate JSON nor add a serializer dependency. |
 | 4. Relay: specialize the common TCP split | `socket.into_split(TcpStream::into_split)` | `socket.into_tcp_split()` | Defer. One shorter call does not justify a method per transport. Keep the explicit splitter for TLS and custom streams. |
 | 5. HTTPS: bound a batch | `if jobs.len() == 8 { jobs.join_next().await; }` plus spawn and final drain | `buffered(requests, 8.try_into().unwrap()).await` | Already available. Prefer it for a finite batch when retaining results is acceptable. Keep status checks and body consumption inside each future. No HTTP-specific scheduler. |
@@ -38,18 +44,18 @@ reflects the cost of a mistake first, then repeated caller code. See the
 
 ## Owner choices
 
-These are recommendations, not accepted changes. Costs are inferred from callers and signatures.
+Only the rows marked accepted are decided. Costs come from callers and signatures.
 The [Mini-Redis port](mini-redis-port.md#original-findings-ranked-by-caller-risk-and-repeated-work)
 adds a real caller for submission errors and scoped clocks. `SpawnErrorKind`
 now implements `Display` and `Error` (decision 0467); this does not change the accepted
 future-recovery contract or the scheduled admission changes.
 
-| Question | Recommendation | Cost |
+| Question | Decision or recommendation | Cost |
 | --- | --- | --- |
-| What key can a user store for `JoinSet`? | Wrap `verus_memory::Key` in an opaque `runtime::JoinKey` at the public boundary during migration. The five current methods infer the helper type, but `future::Key` is different and the helper re-export requires `internals`. | Update both cores and explicit key annotations; helper-specific operations stop compiling. |
+| What key can a user store for `JoinSet`? | Accepted: `runtime::JoinKey`. `let key: verus_memory::Key = jobs.spawn(work())?;` → `let key: ritsu::runtime::JoinKey = jobs.spawn(work())?;`. Both cores hide the arena type without changing its stale-key rules. | Inferred key uses are unchanged. Explicit arena-key annotations or helper-specific operations break; `future::Key` still cannot be used here. |
 | Should `Events::try_recv` distinguish empty from closed? | Keep `Option` for this best-effort monitor and document that both yield `None`; await `recv` for definitive closure. | Poll-only consumers need another shutdown signal, unlike users of `channel::Receiver::try_recv`. |
-| Should HTTP timeout phases be matchable like WebSocket timeout variants? | Replace `Error::Timeout(&'static str)` with a non-exhaustive phase enum before freeze. | Breaks string constructors and matches; maintain a phase mapping for application and protocol deadlines. |
-| Should write limits share a name? | Keep distinct contracts and rename the HTTP client field to `write_stall_timeout`: progress in either direction counts, unlike server `write_timeout` or WebSocket `send_timeout`. All use `Duration`. | Client field accesses and configuration adapters change; no timer behavior changes. |
+| How are HTTP timeout phases matched? | Accepted: `matches!(err, Error::Timeout("connect"))` → `matches!(err, Error::Timeout(Phase::Connect))`. Keep a wildcard arm when matching the non-exhaustive `Phase`. | Only phase-specific matches and constructors change; see the application example above. |
+| Should write limits share a name? | Accepted: `cfg.write_timeout = limit` → `cfg.write_stall_timeout = limit` for `ConnectionConfig`, since progress in either direction counts. Server `write_timeout` and WebSocket `send_timeout` are unchanged. | Client field accesses and configuration adapters change; the type, default and timer behavior stay the same. |
 | Does rate configuration need a checked constructor? | Keep the two existing constructors and validate a nonzero period at configuration load time. | Each loader must check it or risk a panic; no extra constructor to maintain. |
 | Which features get compatibility guarantees? | Freeze the supported sets in [api-diff.py](../scripts/api-diff.py), excluding `internals`, `test-clock` and `unstable-*`. | Consumers of excluded features must pin revisions; both TLS provider paths still need testing. |
 

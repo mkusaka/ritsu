@@ -301,7 +301,7 @@ pub trait AsyncSeek: Send {
 /// LocalExecutor::new().run_until(async {
 ///     let fs = FileSystem::shared();
 ///     let mut file = fs.create(&path).await?;
-///     file.write_all(b"hello world".to_vec()).await?;
+///     file.write_all(b"hello world").await?;
 ///     // Ask the system to write the data to the disk.
 ///     file.sync_all().await?;
 ///
@@ -450,9 +450,19 @@ impl File<'_> {
         })
         .await
     }
-    /// Write all bytes at the cursor. On error an unknown prefix may have been
-    /// written.
-    pub async fn write_all(&self, bytes: Vec<u8>) -> io::Result<()> {
+    /// Copy the slice into an owned buffer and write it at the cursor.
+    ///
+    /// On error an unknown prefix may have been written. Dropping this future
+    /// cannot roll back a write that has reached the queue. Use
+    /// [`crate::io::Transfer`] to track progress across completed writes, not
+    /// to blindly resume a cancelled write to a file.
+    pub async fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
+        self.write_all_owned(bytes.to_vec()).await
+    }
+
+    /// Write an owned buffer at the cursor without copying it. Errors and
+    /// cancellation work as in [`Self::write_all`].
+    pub async fn write_all_owned(&self, bytes: Vec<u8>) -> io::Result<()> {
         self.run(move |mut f| f.write_all(&bytes)).await
     }
     /// Write once from several buffers. The count can be short.
