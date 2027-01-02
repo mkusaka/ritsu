@@ -477,6 +477,56 @@ fn a_late_handle_leaves_the_next_local_task_alone() {
     });
 }
 
+#[test]
+fn stale_local_handles_do_not_change_reused_entries_in_histories() {
+    within(|| {
+        let builder = Builder::new(1);
+        #[cfg(feature = "replacement-candidate")]
+        let builder = builder.replacement_candidate(true);
+        let runtime = builder.build().unwrap();
+        let (done, histories) = mpsc::channel();
+        block_on(runtime.spawn(async move {
+            spawn_local(async move {
+                for seed in 0..if cfg!(miri) { 2 } else { 64 } {
+                    let mut rng = ritsu_check::Rng::new(seed);
+                    let drops = Arc::new(AtomicUsize::new(0));
+                    let mut stale = Vec::new();
+                    for n in 0..=rng.below(8) {
+                        let guard = Count(drops.clone());
+                        let old = spawn_local(async move {
+                            let _guard = guard;
+                            pending::<u64>().await
+                        });
+                        old.abort();
+                        while drops.load(SeqCst) == n {
+                            yield_now().await;
+                        }
+                        stale.push(old);
+                    }
+                    let next = spawn_local(async move { seed });
+                    if rng.below(2) == 0 {
+                        yield_now().await;
+                    }
+                    while !stale.is_empty() {
+                        let old = stale.swap_remove(rng.below(stale.len()));
+                        match rng.below(3) {
+                            0 => drop(old),
+                            1 => old.detach(),
+                            _ => assert_eq!(old.await, Err(JoinError::Cancelled), "seed {seed}"),
+                        }
+                    }
+                    assert_eq!(next.await, Ok(seed), "seed {seed}");
+                }
+                done.send(()).unwrap();
+            })
+            .detach();
+        }))
+        .unwrap();
+        histories.recv().unwrap();
+        runtime.shutdown(LIMIT).unwrap();
+    });
+}
+
 /// Panics when it is dropped, and before that in its poll if it has no output.
 struct Hostile<T>(Option<T>);
 impl<T> Drop for Hostile<T> {
