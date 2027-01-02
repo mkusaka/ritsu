@@ -344,6 +344,42 @@ fn a_callback_is_not_a_wait_even_with_a_remembered_deadline() {
     });
 }
 
+fn signal_after_unlock(recheck: bool) {
+    loom::model(move || {
+        use loom::sync::{Arc, Mutex};
+        let mut alarm = AlarmLook::new();
+        let committed = alarm.wait_until(10_000);
+        let gate = Arc::new(Mutex::new((alarm, committed)));
+        let peer = gate.clone();
+        let notify = move |gate: &Mutex<(AlarmLook<u64>, u64)>, due| {
+            let owed = gate.lock().unwrap().0.enroll(due) == Enroll::Shorten;
+            if owed {
+                loom::thread::yield_now();
+                let mut state = gate.lock().unwrap();
+                // Model the receiver seeing the signal, not a second enrollment.
+                if !recheck || !state.0.covers(due) {
+                    state.1 = state.0.wait_until(10_000);
+                }
+            }
+        };
+        let publisher = loom::thread::spawn(move || notify(&peer, 1_001));
+        notify(&gate, 2_000);
+        publisher.join().unwrap();
+        assert_eq!(gate.lock().unwrap().1, 1_001, "lost a promised signal");
+    });
+}
+
+#[test]
+fn a_signal_earned_before_unlock_survives_a_second_publisher() {
+    signal_after_unlock(false);
+}
+
+#[test]
+#[should_panic(expected = "lost a promised signal")]
+fn rechecking_coverage_after_unlock_can_cancel_the_only_signal() {
+    signal_after_unlock(true);
+}
+
 fn event_departure_race(skip_rest_wake: bool) {
     loom::model(move || {
         use loom::{

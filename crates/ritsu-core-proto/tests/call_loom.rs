@@ -180,6 +180,42 @@ fn a_claim_and_an_independent_notice_ring_once_if_parked() {
     });
 }
 
+// The thief emptied the first prefix. It can now arm before or after the final offer.
+fn last_batch_offer(skip: bool) {
+    loom::model(move || {
+        // Loom 0.7 models SC accesses as AcqRel. Model the SC store-load edges explicitly.
+        use loom::sync::atomic::{fence, Ordering::SeqCst};
+        let (marks, mut seats) = marks::Marks::new(2);
+        let marks = Arc::new(marks);
+        marks.offer(marks::Pile::behind(0, 1));
+        marks.withdraw(marks::Empty::seen(0, &mut ()));
+        let publisher = marks.clone();
+        let signal = loom::thread::spawn(move || {
+            if skip {
+                return false;
+            }
+            let mut need = Some(publisher.offer(marks::Pile::behind(0, 1)));
+            fence(SeqCst);
+            publisher.sleepers(&mut need) & 2 != 0
+        });
+        marks.set_asleep(&mut seats[1]);
+        fence(SeqCst);
+        let visible = marks.offers(&mut seats[1]) & 1 != 0;
+        assert!(signal.join().unwrap() || visible, "missed the final prefix");
+    });
+}
+
+#[test]
+fn a_last_offer_covers_a_peer_reparking_after_theft() {
+    last_batch_offer(false);
+}
+
+#[test]
+#[should_panic(expected = "missed the final prefix")]
+fn the_first_offer_can_be_withdrawn_before_the_last_push() {
+    last_batch_offer(true);
+}
+
 #[test]
 fn a_worker_that_sleeps_does_not_count_as_searching() {
     loom::model(|| {

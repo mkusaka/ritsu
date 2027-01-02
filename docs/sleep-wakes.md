@@ -5,9 +5,12 @@ Start at [the shared candidate base](sleep-gate.md#candidate-base-only),
 worker wakes. Predict that offers after a batch and reattending the next
 alarm dominate, not the cost of switching the tree minimum. Tokio 1.55.0
 can delay notification until the driver returns (see the [scheduler
-comparison](tokio-burst-gap.md#follow-one-reply)); a Ritsu callback may
+comparison](https://github.com/mkusaka/ritsu/blob/81d7255a2ea692273083f9a819bd76f8f805cf2d4335d8c7ee0558d3feb0b12c/docs/tokio-burst-gap.md#follow-one-reply)); a Ritsu callback may
 forward one wake and block forever. Do not borrow a queue, waker or FIFO
-change from `exp/tokio-burst-gap` at `69101aef`.
+change from `exp/tokio-burst-gap` at `81d7255a`. That head also limits
+retry to one waiting peer. Our disposable edits touch only offer dispatch
+in `Shared::schedule`, the timer delivery guard and lookout notification;
+no speculative queue or poll-reference changes.
 
 ## Counts before timing
 
@@ -101,6 +104,13 @@ because its previous poll was short.
 
 ## Screen fixed before measuring
 
+Run `prototype.yml` with `replacement_pilot=sleep-offers`, `groups=[]`,
+`checks=false`. The [generator](../perf/sleep_offers.py) repeats the
+count-only trace on each host first, then builds uninstrumented `base`
+(`8e048a96`), `trial` (`39c8cbef`), `batch`, `unlock`, and `joint` (both).
+Reject an unreconciled trace, retain independent timing samples. Test all
+four candidate configurations once per held shape with 200 observations;
+the duplicates below are for the 100-sleeper and serial call comparisons.
 One free GitHub screen: five ubuntu-24.04 and five ubuntu-24.04-arm hosts,
 Rust 1.101.0, disjoint placement. Keep `39c8cbef` as control, also compare
 CPU and p99 against the original moving base. Two fresh processes in reversed
@@ -114,3 +124,13 @@ adjusted held p99s ≤3 ms with no loss, actual throttling for half quota,
 Loom and Verus including fault controls. No missing pairs, retries of valid
 windows, timing from logging builds, deadline grouping or worker pinning.
 No change to any replacement limit.
+
+`call_loom::last_batch_offer` races repark with the last offer after a
+withdrawal. The first harness failed (exit 101): Loom 0.7.3 treats ordinary
+SC accesses as AcqRel (see its README, limitations). Explicit **model-only**
+SC fences represent the two SC store-to-load edges. No production ordering
+changed. `lookout_park::signal_after_unlock` races two publishers with a
+committed long wait. Both tests reject the planted omissions. The usual
+Verus `watch` proof and `duty-proof` mutations still check the unmodified
+sleep/offer machinery. Neither verifies the generated code, wake identity,
+scheduling progress or real latency.

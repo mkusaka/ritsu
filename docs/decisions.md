@@ -572,6 +572,8 @@ row itself only when new evidence confirms or refines it.
 | 0538 | 2027-01-02 | Move timer service to the registering worker | open | The trees are already per worker and 33,383 of 45,556 x86 trial stacks were empty, so the cost saved by changing service ownership remains unknown. | [Sites and design](sleep-gate.md#ten-thousand-and-the-timer-stores) |
 | 0539 | 2027-01-02 | Accept 39c8cbef as the shared candidate base only, not as a replacement | adopted | Serial calls 2.108 / 2.104 meet 2.7 unlike 8.970 / 7.436 and HTTP calls and held p99 pass, with x86 CPU at 100 still 1.152× base and one of 30 serial p99 windows at 105 µs. | [Scope and remaining costs](sleep-gate.md#candidate-base-only) |
 | 0540 | 2027-01-02 | Attribute sleep notifications by object, issuer and kernel result | adopted | Only 945 of 3,018 WAKE entries in one 100-sleeper trace addressed a worker condition and only 910 of those woke a thread. | [Count before timing](sleep-wakes.md#first-attribution-and-breaking-schedules) |
+| 0541 | 2027-01-02 | Make one final offer for 2–32 recognized timer callbacks | open | In one trace 56 of 572 successful due offers found nothing and another 80 fit the turn budget, but a foreign callback can block. | [Batch schedule](sleep-wakes.md#first-attribution-and-breaking-schedules) |
+| 0542 | 2027-01-02 | Capture a lookout alarm signal under the gate and pay it just after unlocking | open | The gate accounted for 1,259 of 3,018 WAKE calls and the next publisher must not cancel the first one's signal. | [Unlock schedule](sleep-wakes.md#first-attribution-and-breaking-schedules) |
 
 ## Core experiment decisions by branch
 
