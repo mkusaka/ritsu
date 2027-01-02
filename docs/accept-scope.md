@@ -47,7 +47,8 @@ not notice peer EOF. A disconnected socket is not itself a cancellation signal.
 
 Shutdown drops the listener, signals closing, joins for 30 s, then aborts and
 allows 5 s for cleanup (abort token cuts grace short). `running` reports
-unjoined drivers, not their escaped work. Dropping `serve` cancels without
+unjoined drivers; `running_handlers` also names unfinished handlers whose H2
+driver can already be gone. Neither reports explicitly independent work. Dropping `serve` cancels without
 waiting. Bounds require a polled supervisor independent of stuck workers.
 
 ## What is bounded today

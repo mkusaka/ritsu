@@ -1,8 +1,9 @@
 //! An accept loop with a connection limit and graceful shutdown.
 use crate::{
+    handlers::{ConnectionHandlers, HandlerBook},
     monitor::{Event, Monitor, Stage},
     transport::{guarded_inline, now},
-    Error, Exchange, ServerConfig, ServerConnection,
+    Error, Exchange, HandlerId, ServerConfig, ServerConnection,
 };
 use ritsu::{
     future::{either, Either},
@@ -136,6 +137,12 @@ pub struct ServeReport {
     /// Their tasks still exist. They block a worker, or wait for one that
     /// another task blocks.
     pub running: Vec<SocketAddr>,
+    /// Admitted handlers not yet destroyed at the cleanup deadline. These
+    /// can outlive their driver or wire stream after cancellation.
+    /// A task that never entered a handler is not listed here.
+    pub running_handlers: Vec<HandlerId>,
+    /// Contained handler panics observed by the listener before return.
+    pub panicked_handlers: u64,
 }
 
 /// Accept TCP connections and serve each one as a task on the runtime.
@@ -153,8 +160,9 @@ pub struct ServeReport {
 ///
 /// # Limits of the bound
 /// A task cannot be dropped while it blocks its thread in a poll or a
-/// destructor. Such connections are left behind and appear in
-/// [ServeReport::running], together with others that wait for the same worker.
+/// destructor. Remaining drivers appear in [ServeReport::running], and
+/// unfinished handlers in [ServeReport::running_handlers]. No new handler
+/// can enter after the forced cut, but a blocked poll cannot be preempted.
 /// [Runtime::shutdown_timeout](ritsu::Runtime::shutdown_timeout) then names
 /// the worker. Dropping the runtime instead waits for it without limit.
 ///
@@ -201,7 +209,7 @@ where
 {
     let limits = Arc::new(config.connection.clone());
     let shared = Arc::new((setup, handler, config.clone()));
-    let connect = move |stream: TcpStream, peer, closing: CancellationToken| {
+    let connect = move |stream: TcpStream, peer, closing: CancellationToken, handlers| {
         let (shared, limits) = (shared.clone(), limits.clone());
         async move {
             let (setup, handler, config) = &*shared;
@@ -212,6 +220,7 @@ where
                 .peer(peer)
                 .shutdown(closing)
                 .monitor(config.monitor.clone())
+                .supervise(handlers)
                 .run_staged(handler)
                 .await
         }
@@ -274,7 +283,10 @@ pub(crate) async fn accept_loop<A: Accept, C, F>(
     connect: C,
 ) -> io::Result<ServeReport>
 where
-    C: Fn(A::Stream, SocketAddr, CancellationToken) -> F + Clone + Send + 'static,
+    C: Fn(A::Stream, SocketAddr, CancellationToken, ConnectionHandlers) -> F
+        + Clone
+        + Send
+        + 'static,
     F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,
 {
     if config.max_connections == 0 {
@@ -290,6 +302,7 @@ where
     let mut tasks = spawner.join_set();
     let mut peers = HashMap::new();
     let mut report = ServeReport::default();
+    let handlers = HandlerBook::default();
     let mut backoff = config.min_backoff;
     let mut broken = 0;
 
@@ -332,7 +345,11 @@ where
         };
         backoff = config.min_backoff;
         broken = 0;
-        report.accepted += 1;
+        let Some(id) = report.accepted.checked_add(1) else {
+            break Err(io::Error::other("connection identities exhausted"));
+        };
+        report.accepted = id;
+        let connection_handlers = handlers.connection(id, peer);
         config.monitor.connected();
         let mut seat = Seat {
             monitor: config.monitor.clone(),
@@ -344,7 +361,7 @@ where
         let failed = failed.clone();
         let connection = Box::pin(async move {
             // Made here, so that the task has room for it only once.
-            let result = connect(stream, peer, closing).await;
+            let result = connect(stream, peer, closing, connection_handlers).await;
             seat.ended = true;
             if let Err((stage, error)) = result {
                 failed.fetch_add(1, Ordering::Relaxed);
@@ -366,27 +383,32 @@ where
     drop(listener);
     let grace_end = ritsu::time::now().checked_add(config.grace);
     closing.cancel();
-    let finished = timeout(config.grace, async {
+    let finished = timeout_at(grace_end, async {
         while let Some((key, _)) = tasks.join_next().await {
             peers.remove(&key);
         }
+        handlers.empty().await;
     });
     let finished = either(finished, config.abort.cancelled()).await;
     if !matches!(finished, Either::Left(Ok(()))) {
-        report.aborted = tasks.len();
-        tasks.abort_all();
         // An abort can come before the end of the grace period. Being late
         // must not move the deadline.
         let cut = ritsu::time::now();
         let cut = grace_end.map_or(cut, |end| end.min(cut));
+        handlers.seal();
+        report.aborted = tasks.len();
+        tasks.abort_all();
         let destroyed = async {
             while let Some((key, _)) = tasks.join_next().await {
                 peers.remove(&key);
             }
+            handlers.empty().await;
         };
         let _ = timeout_at(cut.checked_add(config.cleanup), destroyed).await;
         report.running = peers.into_values().collect();
     }
+    report.running_handlers = handlers.remaining();
+    report.panicked_handlers = handlers.panicked();
     report.failed = failed.load(Ordering::Relaxed);
     result.map(|()| report)
 }
@@ -507,7 +529,7 @@ mod tests {
         let stop = CancellationToken::new();
         let sum = Arc::new(AtomicUsize::new(0));
         let (seen, token) = (sum.clone(), stop.clone());
-        let connect = move |n: u32, _, _| {
+        let connect = move |n: u32, _, _, _| {
             let (seen, token) = (seen.clone(), token.clone());
             async move {
                 if seen.fetch_add(n as usize, Ordering::Relaxed) + n as usize == 3 {
@@ -541,7 +563,7 @@ mod tests {
         let listener = Fake::new(errors.into_iter().chain([Ok(1)]));
         let stop = CancellationToken::new();
         let token = stop.clone();
-        let connect = move |_, _, _| {
+        let connect = move |_, _, _, _| {
             token.cancel();
             async { Ok(()) }
         };
@@ -557,7 +579,7 @@ mod tests {
         let listener = Fake::new([Ok(1)].into_iter().chain((0..100).map(|_| broken())));
         let ended = Arc::new(AtomicUsize::new(0));
         let count = ended.clone();
-        let connect = move |_, _, closing: CancellationToken| {
+        let connect = move |_, _, closing: CancellationToken, _| {
             let count = count.clone();
             async move {
                 closing.cancelled().await;
@@ -599,7 +621,7 @@ mod tests {
             let done = Arc::new(AtomicUsize::new(0));
             let token = stop.clone();
             let total = done.clone();
-            let connect = move |_, _, _| {
+            let connect = move |_, _, _, _| {
                 let (live, done, token) = (live.clone(), done.clone(), token.clone());
                 async move {
                     assert!(live.fetch_add(1, Ordering::SeqCst) < 2);
@@ -639,7 +661,7 @@ mod tests {
         let drops = Arc::new(AtomicUsize::new(0));
         let stop = CancellationToken::new();
         let (counter, token) = (drops.clone(), stop.clone());
-        let connect = move |_, _, _| {
+        let connect = move |_, _, _, _| {
             let (count, token) = (Count(counter.clone()), token.clone());
             async move {
                 let _count = count;
@@ -682,7 +704,7 @@ mod tests {
             let (stop, end) = (CancellationToken::new(), CancellationToken::new());
             let started = Arc::new(AtomicBool::new(false));
             let (token, running) = (end.clone(), started.clone());
-            let connect = move |_, _, _| {
+            let connect = move |_, _, _, _| {
                 let (token, running) = (token.clone(), running.clone());
                 async move {
                     running.store(true, Ordering::SeqCst);
@@ -741,7 +763,7 @@ mod tests {
         let spawner = runtime.spawner();
         runtime.shutdown();
         let stop = CancellationToken::new();
-        let connect = |_, _, _| async { Ok(()) };
+        let connect = |_, _, _, _| async { Ok(()) };
         let serving = accept_loop(Fake::new([Ok(1)]), spawner, config(), stop, connect);
         assert!(within(serving).is_err());
     }

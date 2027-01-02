@@ -1,5 +1,6 @@
 //! One server connection. Requests are handled strictly in order.
 use crate::{
+    handlers::ConnectionHandlers,
     monitor::{Monitor, Stage},
     proto::{
         encode_chunk, encode_interim, encode_last_chunk, encode_response, BodyDecoder, BodyLength,
@@ -8,7 +9,7 @@ use crate::{
     },
     transport::{attempt, guarded, Stopwatch, Transport},
     upgrade::Upgraded,
-    Error,
+    Error, HandlerStream,
 };
 use ritsu::{
     future::{either, Either},
@@ -948,6 +949,7 @@ pub struct ServerConnection<S> {
     core: Box<Core<S>>,
     peer: Option<SocketAddr>,
     monitor: Monitor,
+    handlers: Option<ConnectionHandlers>,
 }
 
 impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
@@ -962,7 +964,13 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             core: Box::new(Core::new(stream, config, CancellationToken::new())),
             peer: None,
             monitor: Monitor::new(),
+            handlers: None,
         }
+    }
+
+    pub(crate) fn supervise(mut self, handlers: ConnectionHandlers) -> Self {
+        self.handlers = Some(handlers);
+        self
     }
 
     /// Count the requests of this connection here. Without [serve](crate::serve),
@@ -1015,6 +1023,7 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             mut core,
             peer,
             monitor,
+            handlers,
         } = self;
         let mut parser = RequestParser::new(core.config.limits);
         let desk = Arc::new(Desk {
@@ -1022,6 +1031,7 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             returned: Notify::new(),
         });
         let mut permit = wait::first();
+        let mut sequence = 0u64;
         loop {
             let (head, parsed) = match core.next_head(permit, &mut parser).await {
                 Ok(Some(head)) => head,
@@ -1063,6 +1073,18 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
                     return Err((Stage::Head, Error::Unsupported(what)));
                 }
             };
+            let active = if let Some(handlers) = &handlers {
+                sequence = sequence.checked_add(1).ok_or((
+                    Stage::Handler,
+                    Error::InvalidState("request identities exhausted"),
+                ))?;
+                let Some(active) = handlers.admit(HandlerStream::Http1(sequence)) else {
+                    return Ok(());
+                };
+                Some(active)
+            } else {
+                None
+            };
             let request = monitor.request();
             let exchange = Exchange {
                 core: Some(core),
@@ -1071,10 +1093,14 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
                 peer,
             };
             // Before the next wait, so that the connection does not keep the outcome too.
-            let failure = steps::failure(
-                guarded(|| async { handler(exchange).await }).await,
-                Error::HandlerPanicked,
-            );
+            let outcome = guarded(|| async { handler(exchange).await }).await;
+            if outcome.is_none() {
+                if let Some(active) = &active {
+                    active.panicked();
+                }
+            }
+            drop(active);
+            let failure = steps::failure(outcome, Error::HandlerPanicked);
             let returned = desk.collect().await;
             let Some((returned, settled)) = wait::settle(handling, returned) else {
                 return failure.map_or(Ok(()), |error| Err((Stage::Handler, error)));

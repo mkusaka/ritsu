@@ -375,6 +375,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let handler = handler.clone();
             let mail = s.mail.clone();
             let endpoint = Endpoint {
+                stream_id: key.id(),
                 request,
                 mail: mail.clone(),
                 started: false,

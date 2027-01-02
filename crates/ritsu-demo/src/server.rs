@@ -242,7 +242,7 @@ async fn serve(
         let mut outcome = Outcome::Clean;
         for (listener, report) in [("http", &plain), ("https", &secure)] {
             let Ok(report) = report else { continue };
-            if report.aborted > 0 {
+            if report.aborted > 0 || !report.running_handlers.is_empty() {
                 outcome = Outcome::Forced;
             }
             if !report.running.is_empty() {

@@ -560,5 +560,5 @@ opt-in; each step brings its own tests, proof boundary and decision log entries.
 
 ## Questions for the owner
 
-See the [one-server owner decisions](one-server.md#owner-decisions-before-stabilization).
+See the [one-server decisions](one-server.md#decisions-before-stabilization).
 Parity is sufficient only with a demonstrated resource guarantee; the gate above still applies.

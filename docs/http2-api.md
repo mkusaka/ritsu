@@ -519,9 +519,10 @@ setup, before parsing. It is not shared across separate calls/listeners.
 - Shutdown stops acceptance and cancels `shutdown_token()` for both arms.
   H1 stops reuse; H2 stops admitting streams and sends GOAWAY. The outer
   loop enforces one grace period (30 s), then aborts and allows 5 s cleanup;
-  `ServeConfig::abort` cuts grace short. `ServeReport` describes connections,
-  not individual streams. The driver aborts children on teardown. It cannot
-  interrupt blocking user code or join arbitrary tasks started by a handler.
+  `ServeConfig::abort` cuts grace short. `ServeReport` distinguishes unfinished
+  drivers from admitted handlers still being destroyed, named by connection and
+  stream. Dropping a driver cannot lose an active handler's identity. The
+  listener cannot preempt user code or join arbitrary tasks started by it.
   As on H1, a client that leaves between requests did not fail, nor did an
   idle connection that times out: it ends with GOAWAY(NO_ERROR). If every
   response was flushed, handlers that are still busy may finish within
@@ -559,5 +560,5 @@ arm of the [CI upload comparison](http2-measure.md).
 These are tests, not proofs or timings. The [seven h2spec differences](http2-design.md#h2spec-differences)
 remain. No new runtime dependency, client, HTTP/3 support or change to the stable server.
 
-See the [five owner decisions](one-server.md#owner-decisions-before-stabilization)
+See the [integrator's decisions](one-server.md#decisions-before-stabilization)
 and apply the linked gate against both hyper arms and unchanged H1 before shipping.

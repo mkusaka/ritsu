@@ -316,6 +316,8 @@ impl Mail {
 }
 
 pub(crate) struct Endpoint {
+    #[allow(dead_code, reason = "Read by the facade, not driver-only replays.")]
+    pub stream_id: u32,
     pub request: Request,
     pub mail: Arc<Mail>,
     pub started: bool,

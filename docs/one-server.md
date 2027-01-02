@@ -113,11 +113,13 @@ handler; the server does not synthesize a WebSocket close frame.
 connections, drivers aborted by the supervisor and drivers still running
 at the cleanup deadline. HTTP/2 fatal errors report `Stage::Protocol` with
 `Error::Http2(code)`; an ordinary stream reset or a rejected stream is not a
-failed connection. Connection counters are not per-stream or task counters:
-if the supervisor drops a driver, its join set requests child cancellation
-but the report cannot identify each surviving child. Successful shutdown of
-a handler cannot preempt blocking code or destroy detached work. Never retry
-a cancelled write; visible bytes cannot be retracted. A completed flush is
+failed connection. `running_handlers` names unfinished invocations by TCP
+connection and H1 request sequence or H2 stream ID, independently of the
+driver list. Queued tasks that never entered a handler cannot start one after
+the force cut. A clean return leaves no admitted handler alive. No shutdown
+can preempt a blocked poll or destroy detached work. Never retry
+a cancelled write; visible bytes cannot be retracted. `serve` and
+`serve_with` fill `running_handlers` and `panicked_handlers` in the same way. A completed flush is
 local only, and streaming handlers must explicitly finish on both versions.
 
 ## Prior art at fixed revisions
@@ -129,12 +131,44 @@ local only, and streaming handlers must explicitly finish on both versions.
 | Go [`net/http`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3084-L3182) and [`Shutdown`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3252-L3274) | Assume H1 permits interleaved reads and writes without `EnableFullDuplex`, or that shutdown joins a hijacked socket | No duplex switch. Track a WebSocket while its original handler owns it, and explicitly exclude escaped work |
 | Deno [`serve`](https://github.com/denoland/deno/blob/7ab62a769be154c0926fe8be640d48674eb79614/ext/http/00_serve.ts#L398-L416) and [`shutdown`](https://github.com/denoland/deno/blob/7ab62a769be154c0926fe8be640d48674eb79614/ext/http/00_serve.ts#L1056-L1078) | Treat aborting the `AbortSignal` like graceful `shutdown()`, or assume an accepted upgrade is an ordinary response body | Name graceful stop and abort separately and report the driver cleanup bound; keep transfer of transport ownership explicit |
 
-## Owner decisions before stabilization
+## Supervision and header-policy follow-up
 
-| Question | Recommendation | Cost to change later |
+The accept loop is the lifetime owner. Keep handler identities in a listener
+book independent of protocol rows: a reset can retire a row while its task is
+still being destroyed. Seal the book before cancellation and never hold its
+mutex while polling, spawning, waking or destroying a user future. A clean
+return requires both the driver set and the handler book to be empty. At the
+existing bounded cleanup deadline, report the exact remaining identities;
+Rust cannot preempt a poll or destructor that never returns. Never call such
+a report clean. Explicitly independent tasks are not registered.
+
+HTTP/1.1 retains inline handlers and its admission order. A half-close can
+be a legal end of request input, not a signal that the peer cannot receive a
+response. In particular an HTTP/1.1 handler parked outside I/O cannot be
+notified of arbitrary remote disappearance; observe server shutdown separately.
+HTTP/2 continues observing the socket and owns cancellation of its children.
+The alternative, to keep supervision in the HTTP/2 driver only, loses identity
+when that driver is dropped or cannot be polled. Moving all H1 handlers into
+new tasks would add admission and context switches but would not distinguish
+half-close from full close.
+
+Acceptance gates: join cooperative handlers on stop, peer departure where
+observable and panic; block one poll and compare the reported identity with
+the admitted request, then release it. If
+replaying existing peer cases alongside a separate healthy connection, require
+exact content for 32/32 serial probes, p99 at most 500 ms, and a bounded replay
+that reaches each named disposition. This is a responsiveness smoke gate, not
+an adoption benchmark; record the observed host and values separately.
+
+## Decisions before stabilization
+
+Accepted by the integrator for the unstable listener. These do not certify
+the server for release or supersede the adoption gate.
+
+| Question | Decision | Cost to change later |
 | --- | --- | --- |
 | Which handler and names? | Keep typed `RequestExchange<S>` and `serve_requests` experimental; do not replace typed H1. Settle names with the [API review](api-review.md#owner-choices) before freezing | Renaming or erasing `S` later changes annotations and WebSocket splitters |
 | What does absent ALPN mean? | HTTP/1.1 on mixed HTTPS only; use explicit h2-only setup when needed and never sniff | Changing the fallback disconnects older clients; a new explicit policy is additive |
 | Is HTTP/2 WebSocket a release condition? | No. Keep RFC 6455 on HTTP/1.1 and defer RFC 8441 until stream-backed upgrades have flow-control, cancellation and admission tests | Later support adds a stream session variant; promising a raw socket for every upgrade would block it |
-| How strict should common limits be? | Keep today's defaults, fixed codec caps and optional request count. Decide decoded header limits and unread-stream isolation with the [window trial](http2-window-sharing.md) before freezing | A new default changes which clients survive; changing accounting needs measured memory and executable checks |
-| What must the release report promise? | Keep driver counts now; require evidence for supervised H2 child cleanup and stream-local diagnostics before claiming complete shutdown reporting | Accurate stream totals/stragglers need retained identities beyond driver drop, not another error string |
+| How strict should common limits be? | Keep today's defaults, including fixed codec caps and the unset optional request count. The [receive window](http2-window-sharing.md) stays 1 MiB; a rule that cancels the unread holder instead of the waiting stream is on branch `feat/http2-window-grant`, not here | A new default changes which clients survive; changing accounting needs measured memory and executable checks |
+| What must the release report promise? | Keep driver counts distinct from exact unfinished handler identities, in both versions, including handlers whose driver can be joined already | Accurate stream totals/stragglers need retained identities beyond driver drop, not another error string |

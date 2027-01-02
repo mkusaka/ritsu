@@ -353,7 +353,7 @@ def server():
     # Places and byte charges are returned by ownership. Pin who owns them.
     serve = body("serve.rs", "fn accept_loop<A: Accept, C, F>( listener: A, spawner: Spawner, config: ServeConfig, "
                  "shutdown: CancellationToken, connect: C, ) -> io::Result<ServeReport> where "
-                 "C: Fn(A::Stream, SocketAddr, CancellationToken) -> F + Clone + Send + 'static, "
+                 "C: Fn(A::Stream, SocketAddr, CancellationToken, ConnectionHandlers) -> F + Clone + Send + 'static, "
                  "F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,")
     cut(serve, "Err(error) => { drop(permit);", ("drop(permit)", "std::mem::forget(permit)"),
         "a failed accept returns its place")
