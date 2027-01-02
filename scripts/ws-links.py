@@ -156,6 +156,9 @@ def pins():
         # The one poll of a flush: only over a written chunk, and its error is recorded.
         (connection_rs, "if self.link.chunk.flush_pending() && self.link.turn.is_none()",
          ("flush_pending()", "is_done()"), "a flush is polled once only when nothing is left to write"),
+        (connection_rs, "&& poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await? { "
+         "if !self.link.out.pending() { break; } continue; }",
+         ("!self.link.out.pending()", "true"), "a successful probe may finish only with no queued frames"),
         (connection_rs, "self.out.sent(&mut self.chunk, Some(Err(error)))?; false } "
          "poll => matches!(poll, Poll::Ready(Ok(()))), }; Ok(self.out.first_flush(&mut self.chunk, done))",
          ("Poll::Ready(Ok(()))", "Poll::Ready(_)"), "only a successful flush is done"),

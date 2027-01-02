@@ -6731,9 +6731,13 @@ justify changing the ordering of future destruction and result publication.
 The x86 WebSocket increase of 576 instructions splits into 480 in
 `Outbound::load_owed`, 80 in `WebSocket::flush` and 16 in `Whole::poll_flush`,
 with unchanged RMW and allocation counts. All are part of the bounded flush
-path. The archive-only [fast-exit trial](../perf/copy-trials/ws-flush-exit.patch)
-avoids reloading after a successful flush probe with no queued work. It
-preserves the two-chunk check. Both liveness regressions passed. The outbound
-proof verified 209 items with zero errors; the local negative-control suite
-timed out after it had rejected eight wrong rules. The extra exit is pinned
-to an empty outgoing queue. No limit moves until the hosted receipts qualify.
+path. The [fast-exit trial](https://github.com/mkusaka/ritsu/actions/runs/53309008029)
+avoids reloading after a successful flush probe with no queued work. In
+three x86 windows it changed 49,682 to 48,978 instructions, below the old
+49,106 limit, without changing any other unit. On ARM64 the range was
+50,253–50,257 instructions versus 50,813, and 109–110 RMWs versus 109, inside
+the recorded report-only RMW band. The stalled and split paths retain the
+two-chunk guard. Both liveness regressions passed and the outbound proof
+verified 209 items with zero errors; the local negative-control suite timed
+out after rejecting eight wrong rules. The extra exit is pinned to an empty
+outgoing queue. Adopt the fast exit without raising the WebSocket limit.
