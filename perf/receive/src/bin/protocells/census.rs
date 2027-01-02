@@ -25,6 +25,15 @@ fn heap_bytes() -> i128 {
     }
 }
 
+#[cfg(feature = "census")]
+pub(super) fn allocation_totals() {
+    let s = HEAP.stats();
+    line(format_args!(
+        "{},{},{},{},{}",
+        s.allocations, s.deallocations, s.reallocations, s.bytes_allocated, s.bytes_deallocated
+    ));
+}
+
 /// Free bytes that glibc still holds in all arenas, large and small, Rust and foreign.
 #[cfg(feature = "census")]
 pub(super) fn allocator_free() -> usize {

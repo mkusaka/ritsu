@@ -52,7 +52,7 @@ on:
       replacement_pilot:
         description: Count attempt 1, pilot immediate delivery, or diagnose the attempt 2 base; never a gate
         type: choice
-        options: [none, counts, pilot, help, base, base-half, sleep-trace, alarm-screen, help-cost, sleep-attribution]
+        options: [none, counts, pilot, help, base, base-half, sleep-trace, alarm-screen, help-cost, sleep-attribution, stage2-attribution]
         default: none
 permissions:
   contents: read
@@ -66,8 +66,11 @@ jobs:
   sleep-attribution:
     if: inputs.replacement_pilot == 'sleep-attribution'
     uses: ./.github/workflows/sleep-attribution.yml
+  stage2-attribution:
+    if: inputs.replacement_pilot == 'stage2-attribution'
+    uses: ./.github/workflows/stage2-attribution.yml
   replacement-pilot:
-    if: inputs.replacement_pilot != '' && inputs.replacement_pilot != 'none' && inputs.replacement_pilot != 'help-cost' && inputs.replacement_pilot != 'sleep-attribution'
+    if: inputs.replacement_pilot != '' && inputs.replacement_pilot != 'none' && inputs.replacement_pilot != 'help-cost' && inputs.replacement_pilot != 'sleep-attribution' && inputs.replacement_pilot != 'stage2-attribution'
     uses: ./.github/workflows/replacement-pilot.yml
     with:
       group: ${{ inputs.replacement_pilot }}

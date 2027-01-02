@@ -157,6 +157,11 @@ fn controls(
                     continue;
                 }
                 #[cfg(feature = "census")]
+                "allocations" => {
+                    census::allocation_totals();
+                    continue;
+                }
+                #[cfg(feature = "census")]
                 "allocator-free" => {
                     line(census::allocator_free());
                     continue;

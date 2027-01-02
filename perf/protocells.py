@@ -131,9 +131,10 @@ def settled(server, expected, closed):
         time.sleep(.01)
 
 
-def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=False):
+def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=False,
+           reuse=False, observe=None):
     up, down, offered = CELLS[cell]
-    fresh = cell == 'fresh'
+    fresh = cell == 'fresh' and not reuse
     lanes = 1 if serial else 2 if smoke else 16
     requests = 4 if smoke else offered * seconds
     rate = (100 if smoke else offered) if load == 'paced' else 0
@@ -158,6 +159,8 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=Fal
                         raise ValueError(f'missing client {label} barrier')
                     if label == 'ready':
                         settled(server, (lanes, lanes), lanes if fresh else 0)
+                    if observe is not None:
+                        observe(label, server)
                     counts = None if smoke else (snapshot(server), snapshot(client))
                     print('go', file=client.stdin, flush=True)
                     return counts
