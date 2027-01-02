@@ -22,6 +22,16 @@ PATHS = {
         'Arm Check Publish Queue Tell SetToken Refused LeaveA Poll',
         'Arm Check Publish Queue ParkA Spurious Tell LeaveA SetToken Poll Arm Check Refused LeaveA',
     ]),
+    'Descriptor': ('place saved waiting edge calls', [
+        'Capture Close Move Subscribe LateA ReadyB DeliverB Return',
+        'Close Move ReadyB Subscribe DeliverB Return',
+        'Capture Close Move Subscribe ReadyB Return LateA',
+    ]),
+    'Worker': ('worker generation ending token returned', [
+        'Spawn Shutdown Enter Exit ThreadReturn Reap',
+        'Spawn Enter Shutdown Exit ThreadReturn Reap',
+        'Spawn Enter Park Shutdown Wake Exit ThreadReturn Reap Replace Enter Park Shutdown Wake Exit ThreadReturn Reap',
+    ]),
     'Handoff': ('head tail seat calls third inner', [
         'Replace ObserverDrop Panic Recheck Release',
         'Join Replace ObserverDrop Panic Recheck ReturnB PollA Release',
@@ -249,7 +259,7 @@ def check(name, args):
     tlc(name, 'SPECIFICATION Spec\nCONSTANT Init <- Defect\nPROPERTY Progress',
         marker='Temporal properties were violated', code=13)
     own = OWN_MUTANTS if args.cut and args.cut.endswith('true') else []
-    for what, old, new in MUTANTS[name] + own:
+    for what, old, new in MUTANTS.get(name, []) + own:
         if source.count(old) != 1:
             raise SystemExit(f'{name} mutant does not apply: {what}')
         Path(name + '.tla').write_text(source.replace(old, new))
