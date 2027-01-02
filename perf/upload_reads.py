@@ -138,9 +138,13 @@ class Instructions:
                         self.count = int(fields[0])
 
 
-def run(base, host, out):
-    if not re.fullmatch(r'[0-9a-f]{40}', base) or p.revision(base)[1] != base:
+def validate_control(base):
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', base) or p.revision(base)[1] != base:
         raise ValueError('pass a full, available control commit')
+
+
+def run(base, host, out):
+    validate_control(base)
     tip = p.git(p.ROOT, 'rev-parse', 'HEAD')
     subprocess.run(['git', 'merge-base', '--is-ancestor', base, tip], check=True)
     cpus = p.placement(False)

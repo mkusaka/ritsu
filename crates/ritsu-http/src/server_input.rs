@@ -53,8 +53,6 @@ pub(crate) fn take(
     Ok(result)
 }
 
-pub(super) const DIRECT_MAX: usize = 64 * 1024;
-
 /// A direct read never reaches framing or bytes of the following request.
 #[cfg_attr(verus_only, verus_spec(n => ensures
     n <= room, n <= 65536,
@@ -64,7 +62,7 @@ pub(super) fn direct_window(body: &BodyDecoder, room: usize) -> usize {
     let Some(left) = body.remaining() else {
         return 0;
     };
-    room.min(left.min(DIRECT_MAX as u64) as usize)
+    room.min(left.min(64 * 1024) as usize)
 }
 
 /// Commit a successful direct read through the same decoder as a buffered one.
@@ -74,9 +72,12 @@ pub(super) fn direct_window(body: &BodyDecoder, room: usize) -> usize {
         old(body).consumed(*final(body), bytes@, bytes.len() as int),
 ))]
 pub(super) fn direct_body(body: &mut BodyDecoder, bytes: &[u8]) -> Result<usize, ParseError> {
-    let (n, _) = body.decode(bytes, bytes.len())?;
+    let (n, _event) = body.decode(bytes, bytes.len())?;
     #[cfg(verus_only)]
-    proof! { assert(bytes@.take(n as int) =~= bytes@); }
+    proof! {
+        assert(bytes@.take(n as int) =~= bytes@);
+        assert(match _event { BodyEvent::Data(data) => data.len() == bytes.len(), _ => false });
+    }
     Ok(n)
 }
 

@@ -5663,4 +5663,8 @@ The [first full Checks run](https://github.com/mkusaka/ritsu/actions/runs/532792
 failed the borrowed-stream method inventory on stable and Ohm and reported
 three new similar method pairs. Exercise the forwarded append window in the
 inventory test and keep the window clamp in the existing append helper,
-where both native read paths share it.
+where both native read paths share it. The framing root also rejected the
+unverified window constant, so the bound is now in the shared verified body.
+The [first pilot dispatch](https://github.com/mkusaka/ritsu/actions/runs/53279278820)
+stopped before measuring because the control validator rejected SHA-256 commit
+IDs. The regression exercises this repository's exact object format.

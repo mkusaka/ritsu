@@ -1,9 +1,16 @@
 import unittest
 
-from upload_reads import ratios, read_sizes
+import protocells as p
+from upload_reads import ratios, read_sizes, validate_control
 
 
 class PilotTests(unittest.TestCase):
+    def test_control_accepts_the_repositories_object_format_but_not_an_abbreviation(self):
+        base = p.git(p.ROOT, 'rev-parse', 'HEAD^')
+        validate_control(base)
+        with self.assertRaises(ValueError):
+            validate_control(base[:12])
+
     def test_only_completed_server_tcp_reads_are_counted(self):
         seen = read_sizes([
             'read(3<pipe:[6]>, "", 64) = 12',
