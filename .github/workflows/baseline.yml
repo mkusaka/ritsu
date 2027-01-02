@@ -2,6 +2,10 @@ name: Baseline against Tokio, smol and Go
 on:
   workflow_dispatch:
     inputs:
+      counts_only:
+        description: Run the same Linux counts suite as Checks, without timing screens
+        type: boolean
+        default: false
       arm_mode:
         description: Hosted qualifying evidence or a three-host ARM64 readiness pilot
         type: choice
@@ -18,17 +22,37 @@ on:
       rounds:
         description: Rounds of all runtimes for each scenario
         default: '5'
-# Measurements take turns, so that they do not hold all slots of the account.
+# Timing screens take turns; the isolated counts suite uses one runner.
 concurrency:
-  group: measurements
+  group: ${{ inputs.counts_only && format('baseline-counts-{0}', github.ref) || 'measurements' }}
   queue: max
 permissions:
   contents: read
 env:
   BASELINE_RUST: 1.101.0
 jobs:
+  counts:
+    if: inputs.counts_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.24.3
+          cache: false
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal --component clippy,rustfmt
+      - run: |
+          sudo apt-get install -qy --no-install-recommends valgrind strace || {
+            sudo apt-get update -q
+            sudo apt-get install -qy --no-install-recommends valgrind strace
+          }
+      - run: bash scripts/check.sh counts
   plan:
-    if: ${{ !inputs.runtime_debug }}
+    if: ${{ !inputs.counts_only && !inputs.runtime_debug }}
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
@@ -103,7 +127,7 @@ jobs:
           if-no-files-found: ignore
   report:
     needs: measure
-    if: always() && !inputs.runtime_debug
+    if: always() && !inputs.counts_only && !inputs.runtime_debug
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
@@ -134,7 +158,7 @@ jobs:
           path: baseline.csv
           if-no-files-found: ignore
   runtime-debug:
-    if: inputs.runtime_debug
+    if: inputs.runtime_debug && !inputs.counts_only
     strategy:
       fail-fast: false
       max-parallel: 3

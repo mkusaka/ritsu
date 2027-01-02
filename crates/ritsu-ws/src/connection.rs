@@ -275,80 +275,73 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
         let start = self.link.out.flushes;
         while self.link.load_owed(start)? {
             ritsu::coop::checkpoint().await;
-            if self.link.turn.is_none() && !self.link.out.is_closing() && !self.inbound.unfinished()
-            {
-                if !self.link.chunk.flush_pending() {
-                    let step = self.link.first_write().await;
-                    self.finish_output_turn(step, SLICE).await?;
-                    continue;
-                }
-                if poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await? {
+            let fresh = self.link.turn.is_none()
+                && !self.link.out.is_closing()
+                && !self.inbound.unfinished();
+            let (end, pause) = if fresh {
+                if self.link.chunk.flush_pending()
+                    && poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await?
+                {
                     if !self.link.out.pending() {
                         break;
                     }
                     continue;
                 }
-            }
-            let now = time::now();
-            let deadline = self.link.out.output_deadline();
-            if deadline.is_some_and(|end| end <= now) {
-                if probed {
-                    self.link.out.halt(Stop::CloseTimeout);
-                    continue;
-                }
-                probed = true;
-                // The last chance goes to the output, not to a turn of the input.
-                self.link.turn = None;
-                ritsu::coop::yield_now().await;
-            }
-            let first = Turn::Output {
-                end: now + SLICE,
-                pause: SLICE,
-            };
-            match *self.link.turn.get_or_insert(first) {
-                Turn::Output { end, pause } => {
-                    let end = deadline.map_or(end, |deadline| deadline.min(end));
-                    let step = attempt(Some(end), || self.link.step()).await;
-                    self.finish_output_turn(step, pause).await?;
-                }
-                Turn::Input { end } => {
-                    // The deadline has passed, so this is a single attempt.
-                    if let Ok(result) = timeout_at(now, self.link.step()).await {
-                        result?;
-                        if !self.link.load_owed(start)? {
-                            break;
-                        }
+                (None, SLICE)
+            } else {
+                let now = time::now();
+                let deadline = self.link.out.output_deadline();
+                if deadline.is_some_and(|end| end <= now) {
+                    if probed {
+                        self.link.out.halt(Stop::CloseTimeout);
+                        continue;
                     }
-                    self.link.turn = self.read_ahead(end).await.then(|| Turn::Input {
-                        end: time::now() + SLICE,
-                    });
+                    probed = true;
+                    // The last chance goes to the output, not to a turn of the input.
+                    self.link.turn = None;
+                    ritsu::coop::yield_now().await;
                 }
+                let first = Turn::Output {
+                    end: now + SLICE,
+                    pause: SLICE,
+                };
+                match *self.link.turn.get_or_insert(first) {
+                    Turn::Output { end, pause } => {
+                        (Some(deadline.map_or(end, |due| due.min(end))), pause)
+                    }
+                    Turn::Input { end } => {
+                        // The deadline has passed, so this is a single attempt.
+                        let step = poll_fn(|cx| Poll::Ready(pin!(self.link.step()).poll(cx))).await;
+                        if let Poll::Ready(result) = step {
+                            result?;
+                            if !self.link.load_owed(start)? {
+                                break;
+                            }
+                        }
+                        self.link.turn = self.read_ahead(end).await.then(|| Turn::Input {
+                            end: time::now() + SLICE,
+                        });
+                        continue;
+                    }
+                }
+            };
+            if let Some(result) = self.link.write_turn(end).await {
+                result?;
+                self.link.turn = None;
+            } else {
+                let now = time::now();
+                let pause = (pause * 2).min(MAX_SLICE);
+                self.link.turn = Some(if self.read_ahead(now).await {
+                    Turn::Input { end: now + SLICE }
+                } else {
+                    Turn::Output {
+                        end: now + pause,
+                        pause,
+                    }
+                });
             }
         }
         self.link.turn = None;
-        Ok(())
-    }
-
-    async fn finish_output_turn(
-        &mut self,
-        step: Option<Result<(), Error>>,
-        pause: Duration,
-    ) -> Result<(), Error> {
-        if let Some(result) = step {
-            result?;
-            self.link.turn = None;
-        } else {
-            let now = time::now();
-            let pause = (pause * 2).min(MAX_SLICE);
-            self.link.turn = Some(if self.read_ahead(now).await {
-                Turn::Input { end: now + SLICE }
-            } else {
-                Turn::Output {
-                    end: now + pause,
-                    pause,
-                }
-            });
-        }
         Ok(())
     }
 
@@ -486,7 +479,7 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
             })
     }
 
-    async fn first_write(&mut self) -> Option<Result<(), Error>> {
+    async fn write_turn(&mut self, end: Option<Instant>) -> Option<Result<(), Error>> {
         let Self {
             chunk,
             stream,
@@ -494,18 +487,16 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
             turn,
             ..
         } = self;
-        attempt_deferred(
-            || {
+        let mut step = pin!(chunk.send(stream, out.send_timeout, |chunk, result| {
+            out.sent(chunk, result)
+        }));
+        attempt_deferred(step.as_mut(), || {
+            end.or_else(|| {
                 let end = time::now() + SLICE;
                 *turn = Some(Turn::Output { end, pause: SLICE });
                 Some(end)
-            },
-            || {
-                chunk.send(stream, out.send_timeout, |chunk, result| {
-                    out.sent(chunk, result)
-                })
-            },
-        )
+            })
+        })
         .await
     }
 
@@ -568,7 +559,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
                 // Attempt what is possible now. Waiting for the write would keep
                 // input from being read.
                 let before = self.out.written;
-                let done = timeout_at(now, self.pump()).await.is_ok();
+                let done = poll_fn(|cx| Poll::Ready(pin!(self.pump()).poll(cx).is_ready())).await;
                 self.retry = (!done).then(|| {
                     let pause = match pause {
                         Some(pause) if self.out.written == before => (pause * 2).min(SLICE),

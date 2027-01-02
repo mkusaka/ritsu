@@ -6951,6 +6951,36 @@ progress at its single status read. Imported the
 [rejected burst package report](tokio-burst-gap.md#serialized-retry-pilot),
 not its queue, idle, or waker code.
 
+## 2027-01-04 — Repair the night failures on morning
+
+Night [53322120906](https://github.com/mkusaka/ritsu/actions/runs/53322120906)
+also failed `suites / counts`: job `165133374560` measured 1.958 allocations
+and 19,592.668 requested bytes per 10 KiB echo. This was omitted from the
+initial report. Both that run and
+[53326668768](https://github.com/mkusaka/ritsu/actions/runs/53326668768) hit
+the same buffer bug: cancelling the first read left a zero-length vector,
+and the timed retry treated it as a short completed read and discarded its
+capacity. The latter run also exceeded the idle WebSocket limit at 2619.840 B
+per connection after the write-order repair increased the echo task frame.
+
+Keep capacity after an empty cancelled read, not after a short completed
+read. A new test polls two cancelled reads over one large buffer. Borrow the
+pinned step from the deferred timer state, share the output wait, and keep
+single output polls from storing a pump across suspension. The native macOS
+release smoke changed the 10 KiB echo from 1.978 allocations / 19,782.820 B to
+1 / 10,000 B, and idle live bytes from 3076.160 to 2933.440 per connection.
+The repaired task is 1984 B in the macOS compiler layout. These readings
+reproduce the extra allocation and show the frame reduction, not a Linux
+limit verdict. Use the baseline workflow's `counts_only` input to run the
+unchanged `scripts/check.sh counts` on x86-64 Linux before full Checks.
+
+The other failure on `53326668768` was the macOS defect-lint wall deadline,
+not a finding. Skip valid punctuation and branches with no candidate while
+retaining syntax checks on erroneous subtrees, including missing punctuation.
+The exact CI command with the unchanged five-second cap passed three times
+on macOS (scan wall time 1.80–2.32 s). Next: check Linux counts and dispatch
+only the morning train.
+
 ## 2027-01-03 — Price the recorder on paced Linux bursts
 
 The [paired CPU verdict](runtime-debug.md#paced-linux-verdict-at-105) retains all 24 valid task-only cells from `53306137001` and all 46 valid lock-era cells from `53316250077`. Full recording missed all four workload/architecture groups in both screens. One-in-ten passed the first screen; in the repeat, ARM64 HTTP recorded a valid 1.0525× miss and one sampled ARM64 echo host had 9.48% duplicate drift. Full recording plus locks cost 1.1651–1.1777× on ARM64 HTTP. Use the sampled recorder with locks off for targeted diagnosis and keep recording off when the 1.05× ceiling is required.

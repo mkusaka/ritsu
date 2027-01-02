@@ -16,7 +16,7 @@ use std::{
     future::{poll_fn, Future},
     io::{self, Error as IoError, ErrorKind},
     num::NonZeroUsize,
-    pin::pin,
+    pin::{pin, Pin},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -75,36 +75,43 @@ pub(crate) async fn attempt<F: Future>(
 
 /// Start a fresh deadline on the first pending poll, without replacing or
 /// repolling the operation while arming the timer.
-pub(crate) async fn attempt_deferred<F: Future>(
-    deadline: impl FnOnce() -> Option<Instant>,
-    make: impl FnOnce() -> F,
-) -> Option<F::Output> {
-    let mut future = pin!(make());
-    let result = {
-        let mut deadline = Some(deadline);
-        let mut timer = None;
-        poll_fn(|cx| {
-            if let Poll::Ready(output) = future.as_mut().poll(cx) {
-                return Poll::Ready(Some(output));
-            }
-            if let Some(deadline) = deadline.take() {
-                timer = deadline().map(Timer::at);
-            }
-            if timer
-                .as_mut()
-                .is_some_and(|timer| pin!(timer).poll(cx).is_ready())
-            {
-                Poll::Ready(None)
-            } else {
-                Poll::Pending
-            }
-        })
-        .await
-    };
-    match result {
-        Some(output) => Some(output),
-        None => again(|| future).await,
+pub(crate) fn attempt_deferred<'a, F: Future + 'a, D: FnOnce() -> Option<Instant> + 'a>(
+    mut future: Pin<&'a mut F>,
+    deadline: D,
+) -> impl Future<Output = Option<F::Output>> + 'a {
+    enum State<D> {
+        Fresh(D),
+        Running(Timer),
+        Untimed,
+        Expired(u32),
     }
+    let mut state = State::Fresh(deadline);
+    poll_fn(move |cx| {
+        if let State::Expired(left) = &mut state {
+            return poll_again(future.as_mut(), cx, left);
+        }
+        if let Poll::Ready(output) = future.as_mut().poll(cx) {
+            return Poll::Ready(Some(output));
+        }
+        if matches!(state, State::Fresh(_)) {
+            let State::Fresh(deadline) = std::mem::replace(&mut state, State::Untimed) else {
+                unreachable!()
+            };
+            if let Some(end) = deadline() {
+                state = State::Running(Timer::at(end));
+            }
+        }
+        if let State::Running(timer) = &mut state {
+            if Pin::new(timer).poll(cx).is_ready() {
+                state = State::Expired(REPEATS);
+                let State::Expired(left) = &mut state else {
+                    unreachable!()
+                };
+                return poll_again(future.as_mut(), cx, left);
+            }
+        }
+        Poll::Pending
+    })
 }
 
 /// Look once more after a limit. Pending counts only if nothing has woken the task
@@ -114,19 +121,21 @@ pub(crate) async fn attempt_deferred<F: Future>(
 async fn again<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
     let mut future = pin!(make());
     let mut left = REPEATS;
-    poll_fn(|cx| {
-        let alarm = Arc::new(Alarm {
-            rung: AtomicBool::new(false),
-            task: cx.waker().clone(),
-        });
-        let waker = Waker::from(alarm.clone());
-        let poll = coop::look(|| future.as_mut().poll(&mut Context::from_waker(&waker)));
-        waits::settle(
-            waits::look(poll, alarm.rung.load(Ordering::Acquire)),
-            &mut left,
-        )
-    })
-    .await
+    poll_fn(|cx| poll_again(future.as_mut(), cx, &mut left)).await
+}
+
+fn poll_again<F: Future>(
+    future: Pin<&mut F>,
+    cx: &mut Context<'_>,
+    left: &mut u32,
+) -> Poll<Option<F::Output>> {
+    let alarm = Arc::new(Alarm {
+        rung: AtomicBool::new(false),
+        task: cx.waker().clone(),
+    });
+    let waker = Waker::from(alarm.clone());
+    let poll = coop::look(|| future.poll(&mut Context::from_waker(&waker)));
+    waits::settle(waits::look(poll, alarm.rung.load(Ordering::Acquire)), left)
 }
 
 /// Limits and timing of a connection.
@@ -290,11 +299,13 @@ impl Chunk {
         let rest = &self.bytes[self.sent..];
         let result = if let Some(limit) = limit {
             loop {
-                let result = attempt_deferred(
-                    || waits::arm(&mut self.deadline, limit, time::now),
-                    || Self::step(rest, writer),
-                )
-                .await;
+                let result = {
+                    let mut step = pin!(Self::step(rest, writer));
+                    attempt_deferred(step.as_mut(), || {
+                        waits::arm(&mut self.deadline, limit, time::now)
+                    })
+                    .await
+                };
                 // A caller that was away until now gives the peer one more chance.
                 if !waits::retry_write(
                     &mut self.deadline,
@@ -758,13 +769,41 @@ const IDLE: usize = 1024;
 impl Input {
     /// Replace what is left by new input. Dropping the future loses none.
     pub(crate) async fn read<R: AsyncRead>(&mut self, reader: &mut R) -> io::Result<usize> {
-        // Keep a large buffer only while the peer fills it.
-        if self.bytes.len() <= IDLE && self.bytes.capacity() > IDLE {
+        // A cancelled read leaves an empty buffer, not evidence of a small read.
+        if !self.bytes.is_empty() && self.bytes.len() <= IDLE && self.bytes.capacity() > IDLE {
             self.bytes = Vec::new();
         }
         self.bytes.clear();
         self.start = 0;
         append_some(reader, &mut self.bytes, self.limit).await
+    }
+}
+
+#[test]
+fn a_pending_probe_does_not_discard_the_large_read_buffer() {
+    struct Pending;
+    impl AsyncRead for Pending {
+        async fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+    let mut bytes = vec![0; 20_000];
+    bytes.truncate(10_000);
+    let mut input = Input {
+        bytes,
+        start: 10_000,
+        limit: 16 << 10,
+    };
+    let capacity = input.bytes.capacity();
+    let mut reader = Pending;
+    for _ in 0..2 {
+        {
+            let read = pin!(input.read(&mut reader));
+            assert!(read
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+        }
+        assert_eq!(input.bytes.capacity(), capacity);
     }
 }
 

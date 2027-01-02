@@ -163,15 +163,16 @@ def pins():
         (split_rs, "while self.with(|out| out.load_owed(&mut port.chunk, start))? {",
          ("load_owed(&mut port.chunk, start)", "load(&mut port.chunk)"), "the split flush is bounded"),
         # The one poll of a flush: only over a written chunk, and its error is recorded.
-        (connection_rs, "if !self.link.chunk.flush_pending() { let step = self.link.first_write().await;",
-         ("!self.link.chunk.flush_pending()", "false"), "a fresh write keeps its operation through the wait"),
-        (connection_rs, "if poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await? { "
+        (connection_rs, "if let Some(result) = self.link.write_turn(end).await {",
+         ("self.link.write_turn(end).await", "None"), "fresh and resumed writes use the same turn"),
+        (connection_rs, "&& poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await? { "
          "if !self.link.out.pending() { break; } continue; }",
          ("!self.link.out.pending()", "true"), "a successful flush probe can end only with no queued frames"),
-        (connection_rs, "|| { chunk.send(stream, out.send_timeout, |chunk, result| { out.sent(chunk, result) }) },",
+        (connection_rs, "let mut step = pin!(chunk.send(stream, out.send_timeout, |chunk, result| { out.sent(chunk, result) }));",
          ("out.sent(chunk, result)", "Ok(())"), "the fresh write commits before retiring the timer"),
         (session_rs, "if let Poll::Ready(output) = future.as_mut().poll(cx) { return Poll::Ready(Some(output)); } "
-         "if let Some(deadline) = deadline.take() { timer = deadline().map(Timer::at); }",
+         "if matches!(state, State::Fresh(_)) {",
+
          ("future.as_mut().poll(cx)", "Poll::Pending"), "the same operation is polled before arming its timer"),
         (session_rs, "let rest = &self.bytes[self.sent..];",
          ("self.sent..", ".."), "a write captures only the uncommitted suffix"),

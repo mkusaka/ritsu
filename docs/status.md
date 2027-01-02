@@ -74,12 +74,14 @@ before selecting anything for the joint hash. Neither branch is a pass.
   the five advisory function budgets, and separately enabled lock recording.
   Handler-book redesign, HTTP/2 upload work, and HTTP/1 allocation work are
   excluded. [Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53326668768)
-  was dispatched at `d2bf440e`.
+  at `d2bf440e` failed the WebSocket counts and macOS lint deadline; land only
+  the morning train with those repairs.
 - January 4 morning starts at `d2bf440e`. Qualified instruction counts now warn
   above the recorded value and deny above 2%; all exact non-instruction gates
   remain. The Linux lock-price rerun was in progress at its single status read.
   The queue/idle/waker package is [rejected](tokio-burst-gap.md#serialized-retry-pilot);
-  only its documentation is included. No morning full Checks dispatched.
+  only its documentation is included. The morning landing gate is the Linux
+  counts replay followed by full Checks on the repaired head.
 
 ## Known problems
 
