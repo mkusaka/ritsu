@@ -552,6 +552,7 @@ row itself only when new evidence confirms or refines it.
 | 0518 | 2027-01-02 | Release the fixture's SETTINGS acknowledgment only after complete server output | adopted | The planted partial-write check failed before sequencing and passed after it, so the budget replay no longer depends on whether the scheduler writes SETTINGS before reading the peer input. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
 
 | 0519 | 2027-01-02 | Isolate ready HTTP/2 upload batching and paired grants | open | The previous bundle reached 17 ready-peer wakes and signals per MiB; isolate the delivery change without idle or table changes before attributing its cost. | [Batch arm](http2-upload-2.md#batching) |
+| 0520 | 2027-01-02 | Grow the open-stream table with observed concurrency | open | The fixed 12,100 B table became 484 B with one stream and 1,936 B with sixteen in the bundled pilot; isolate old allocator classes from the current live allocation at 100 streams. | [Table arm](http2-upload-2.md#table-growth) |
 
 ## Core experiment decisions by branch
 

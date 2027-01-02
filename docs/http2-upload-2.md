@@ -31,3 +31,11 @@ retention or reserve the protocol stream table differently. It keeps one
 notification per reader for the ready batch, no waiting to fill a batch, and
 keeps paired credit inside the output-selection limit. The original bundle's
 17 wakes and 17 signals/MiB motivate this arm, not a standalone timing claim.
+
+## Table growth
+
+The second arm starts with four rows (480 B) and four order bytes, reaches
+1,920 + 16 B at 16 streams and caps at 12,000 + 100 B at 100. Report the
+current live classes at each depth. A previous size class returning to the
+allocator is not a live table allocation; distinguish it from resident pages.
+Admission continues to charge for the worst case.

@@ -117,6 +117,9 @@ default; a pilot on it is not a result on released Ritsu.
 
 - [0519](decisions.md#decisions): isolate the ready-only upload batch after
   the original bundle missed the parked-stream RSS guard. [Experiment](http2-upload-2.md#batching).
+- [0520](decisions.md#decisions): distinguish live protocol table bytes from
+  allocator size classes and retained freed storage at peak concurrency.
+  [Experiment](http2-upload-2.md#table-growth).
 
 ## Open questions
 
