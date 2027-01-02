@@ -53,6 +53,8 @@ direct  crates/ritsu-http/src/monitor.rs report
 direct  crates/ritsu-http/src/monitor.rs request
 direct  crates/ritsu-http/src/pool_open.rs decrement
 direct  crates/ritsu-http/src/pool_open.rs increment
+direct  crates/ritsu-http/src/serve.rs admit
+direct  crates/ritsu-http/src/serve.rs give_back
 direct  crates/ritsu-http/src/transport.rs wake
 direct  crates/ritsu-stress/src/probe.rs wake
 direct  crates/ritsu-tls/src/stream.rs poll_input
