@@ -84,6 +84,7 @@ has recipes and limits.
 | Who waits for whom? | Join scheduler and runtime traces by thread and operation; check the join with a planted delay. |
 | Which task was running, ready or suspended before the stall? | The opt-in [runtime flight recorder and task dump](runtime-debug.md) retain bounded history and export a local Perfetto trace. Missing events are not evidence of no wake. |
 | Which application span or await surrounds that task interval? | The separate [tracing bridge](runtime-debug.md#use-tracing-not-a-second-span-api) preserves poll-scoped span context. Capture no field values unless explicitly allowed. |
+| Which locks cost tasks time? | [Opt-in lock recording](runtime-debug.md#lock-recording) ranks application sites by cumulative wait, not acquisitions, and reports per-worker runtime contention. An inversion is not a deadlock. |
 
 Counts are not time. Judge CPU and latency in separate, untraced runs. Use
 matching builds on both arms: the same official stable compiler, target flags

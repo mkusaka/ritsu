@@ -13,7 +13,7 @@
 | Every tenth | ARM64 echo | 1.090; 5.36% | 1.031; 2.95% | 1.043; 1.43% | 1 |
 | Every tenth | ARM64 HTTP | 1.016; 0.54% | 1.015; 1.36% | 1.020; 0.89% | 0 |
 
-ARM64 sampled echo host 1 also failed the <5% duplicate-spread check. The follow-up gives the client a real 2 ms slot for each eight-peer burst and refuses a host if at least 1% of slots run late. It measures **paced burst cost**, not the previous saturated closed loop. The 1.05×, client and duplicate bars are unchanged. The recorder is unchanged: `ir-debug` confirms task and worker-ring lock paths and the recorder's indirect clock call in release code, but static call sites don't say how much Linux CPU they consume.
+ARM64 sampled echo host 1 also failed the <5% duplicate-spread check. The follow-up gives the client a real 2 ms slot for each eight-peer burst and refuses a host if at least 1% of slots run late. It measures **paced burst cost**, not the previous saturated closed loop. The 1.05×, client and duplicate bars are unchanged. That rerun did not change the recorder: `ir-debug` confirms task and worker-ring lock paths and the recorder's indirect clock call in release code, but static call sites don't say how much Linux CPU they consume. [Screen 53306137001](https://github.com/mkusaka/ritsu/actions/runs/53306137001) was still queued at the single status check.
 
 ```sh
 out=$(mktemp -d)
@@ -52,6 +52,44 @@ Read `request.report.{txt,json}` first. The text prints up to eight spawn sites 
 Open `request.trace.json` as a **local file** in [Perfetto](https://ui.perfetto.dev), not via a shared URL. Worker tracks show who ran; task tracks show colored running, ready and suspended slices, plus wake-to-poll arrows. Application spans appear in their enclosing poll. The real faulty and clean captures imported in the published **Perfetto v60.0** processor with networking denied: 134 slices / 6 flows and 70 slices / 5 flows respectively, with no reported import errors. The tracing example imported two application span slices and six app markers. This verifies the UI's local file format through its processor, not a browser session.
 
 Use `debug::capture(dir)` from a control thread, including while a worker is blocked. A guard from `debug::automatic(dir, duration)` arms a one-shot deadline and installs a first-panic capture that chains the existing hook. `*.txt` and `*.json` without a `report` or `timeline` suffix are live task dumps. A poll still running at 20 ms is `blocked_poll`. Linux kernel stack symbols are opportunistic; user stacks and macOS worker stacks are not collected. Files use create-new and 0600 on Unix; a failed write can leave a partial set. No socket, upload or payload collection. An eventual live view would need a local authenticated endpoint, schema versioning, bounded subscriber backpressure, explicit field policies and separate perturbation tests; none ships here.
+
+## Lock recording
+
+Set `RITSU_DEBUG_LOCKS=1` **before** starting a `runtime-debug` session. It is separate from task recording and off by default. Use `request.report.txt` for the six rows with the most cumulative wait time and `request.report.json` for all rows, order observations and worker counts. The lock summary is process-wide even with a task filter.
+
+```sh
+cargo +stable test --locked -p ritsu-core-proto --features runtime-debug --test debug_locks -- --nocapture
+```
+
+Excerpt from the planted control (µs; `total/max`):
+
+```text
+Locks worth looking at (µs; omitted=0, open holds=0, skipped=false)
+kind | created -> acquired | acquired/waited | wait total/max | hold total/max | observed holder | held across await
+Semaphore | debug_locks.rs:46 -> debug_locks.rs:72 | 1/1 | 60372/60372 | 12/12 | #1 debug_locks.rs:56 | 0
+RwLock | debug_locks.rs:45 -> debug_locks.rs:71 | 1/1 | 60354/60354 | 14/14 | #1 debug_locks.rs:55 | 0
+Mutex | debug_locks.rs:43 -> debug_locks.rs:70 | 1/1 | 60335/60335 | 29/29 | #1 debug_locks.rs:54 | 0
+Mutex | debug_locks.rs:43 -> debug_locks.rs:54 | 1/0 | 0/0 | 66235/66235 | - | 1 at debug_locks.rs:58
+Mutex | debug_locks.rs:44 -> debug_locks.rs:66 | 1200/0 | 0/0 | 4264/73 | - | 0
+lock order inversion: debug_locks.rs:88 -> debug_locks.rs:89 / debug_locks.rs:92 -> debug_locks.rs:93 (not a deadlock)
+```
+
+- **Application:** a row groups `Mutex`, `RwLock` or `Semaphore` by creation and acquisition line. Count successful acquisitions, including successful `try` and owned operations. Wait time runs from the first observed queue registration to successful acquisition and includes time waiting to be polled again. Budget deferrals, cancelled acquisitions and holds outside tracked tasks are not counted. The holder shown is one observed at the start of the longest wait (the earliest tracked holder if there were several), not necessarily the only blocker. Hold time counts completed holds; dropped guards can finish the measurement on another thread. An outstanding hold associated with a task when it returns `Pending` is reported with its first known await line. Use `debug::at` if the future does not provide a site. Transferring a guard can make its acquisition task differ from its current owner; polling a select can leave several await hints. Neither an inversion nor a holder observation proves a deadlock. No live cycle detector is included.
+- **Bounds:** up to 4,096 site pairs, live holds and order pairs each. Look at at most 16 already-held acquisitions per order observation. `omitted` counts skipped observations at these limits; `open holds` excludes incomplete durations, and a best-effort capture can show `skipped=true` for a busy application tracker. The task report's sampling and untracked counts also apply. No lock data, permit values or addresses are exported.
+- **Runtime:** run queue, timer store, registration (driver sources and readiness), task cell (the immediate-ended result slot; ordinary task cells use atomic rights, not a mutex), and lookout gate. Each registered worker lane has a single writer; the lookout has its own lane with zero polls. Each rate is per 1,000 actual worker task polls, including unsampled polls; no rate for a lane with none. Outside/wake threads without a lane are excluded. `contended` counts failed initial tries, `retries` counts their blocking fallback, and `parked` counts explicit condition-variable waits. The standard mutex does not say whether a blocking fallback actually slept or retried internally. A snapshot is not synchronized across workers.
+
+In the burst trial, **26% fewer atomics per reply did not lower CPU**. Contention and sleeping cost time; an uncontended lock costs little by comparison. Use [costgate](../perf/costgate.py) for executed atomic counts, [IR debug](../scripts/ir-debug.py) for release call sites, and this report to find where tasks actually waited.
+
+### Lock recording cost
+
+The hosted screen pairs recorder-only and recorder+locks with the same feature-off and duplicate controls and keeps the **1.05×** bar for both. Echo prices runtime lock counting; the HTTP fixture also acquires one application mutex per reply. Local macOS arm64 release smokes (eight starts per arm, 200 paced bursts per start) measured the following; neither is Linux qualification:
+
+| Protocol | Recorder/off | Recorder+locks/off | Locks/recorder | Duplicate spread | Peak late slots | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Echo | 1.087× | 1.027× | 0.893× | 3.5% | 36.5% | Inconclusive |
+| HTTP | 1.006× | 1.117× | 1.099× | 11.1% | 31.0% | Inconclusive |
+
+Reproduce with `python3 perf/runtime_debug.py OFF ON --compare-locks --bursts 200 --protocol echo` (or `--protocol http`). The local client missed the late-slot gate; the HTTP duplicate also exceeded 5%. Neither the apparent echo saving nor the HTTP increase is a valid acceptance result. Keep the lock switch separate until the hosted profiles qualify.
 
 ## What the times mean
 

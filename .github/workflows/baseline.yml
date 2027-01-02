@@ -148,7 +148,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
-      - name: Compare recording off, on and sampled on the same host
+      - name: Compare full and sampled recording, with and without locks, on the same host
         env:
           ARCH: ${{ matrix.arch }}
         run: |
@@ -171,8 +171,8 @@ jobs:
             cp target/release/examples/debug_http "binaries/http-$arm"
           done
           for protocol in echo http; do
-            python3 perf/runtime_debug.py "binaries/$protocol-off" "binaries/$protocol-on" --protocol "$protocol" --json "results/$protocol.json" | tee -a "$GITHUB_STEP_SUMMARY"
-            python3 perf/runtime_debug.py "binaries/$protocol-off" "binaries/$protocol-on" --protocol "$protocol" --every 10 --json "results/$protocol-sampled.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 perf/runtime_debug.py "binaries/$protocol-off" "binaries/$protocol-on" --protocol "$protocol" --compare-locks --json "results/$protocol.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 perf/runtime_debug.py "binaries/$protocol-off" "binaries/$protocol-on" --protocol "$protocol" --every 10 --compare-locks --json "results/$protocol-sampled.json" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -198,8 +198,9 @@ jobs:
 
           root = Path('runtime-debug-results')
           passed = []
-          for suffix in ('', '-sampled'):
+          for suffix, locks in (('', False), ('-sampled', False), ('', True), ('-sampled', True)):
               rows = []
+              label = ('sampled' if suffix else 'full') + (' + locks' if locks else '')
               for arch in ('x86_64', 'aarch64'):
                   for protocol in ('echo', 'http'):
                       cell = []
@@ -210,12 +211,15 @@ jobs:
                               rows.append(False)
                               continue
                           r = json.loads(path.read_text())
+                          if locks:
+                              r = r['locks']
+                          extra = f", vs recorder {r['incremental_ratio']:.3f}" if locks else ''
                           cell.append(f"{r['ratio']:.3f} ({r['status']}; drift {r['drift']:.1%}, "
-                                      f"client {r['client_share']:.1%}, late {r['late_share']:.2%})")
+                                      f"client {r['client_share']:.1%}, late {r['late_share']:.2%}{extra})")
                           rows.append(r['status'] == 'pass')
-                      print(f"{arch} {protocol}{suffix}: {', '.join(cell)}")
+                      print(f"{arch} {protocol} {label}: {', '.join(cell)}")
               if all(rows):
-                  passed.append(suffix or 'full recording')
+                  passed.append(label)
           print('Qualified CPU profiles:', ', '.join(passed) if passed else 'none')
           raise SystemExit(0 if passed else 1)
           PY

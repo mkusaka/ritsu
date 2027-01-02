@@ -30,7 +30,10 @@ mod demo {
             .run(&|mut request| {
                 let lock = lock.clone();
                 async move {
-                    if faults {
+                    if mode == 3 {
+                        // Price one ordinary application acquisition per benchmark reply.
+                        drop(lock.lock().await);
+                    } else if faults {
                         match mode {
                             0 => sleep(LONG).await,
                             1 => {
@@ -91,7 +94,7 @@ mod demo {
                     2 if !bench => spawner
                         .spawn(named("CPU hog handler", answer(stream, 2, faults, lock)))
                         .detach(),
-                    _ => spawner.spawn(answer(stream, 0, false, lock)).detach(),
+                    _ => spawner.spawn(answer(stream, 3, false, lock)).detach(),
                 }
             }
         });
