@@ -230,6 +230,13 @@ for DATA and HEADERS. A timeout, disconnect, DATA or another error fails this re
 tests the live branch, not the timing of the original CI run, for which there is
 no frame trace.
 
+**Why 5.1/6 needs the same hold.** In [full Checks](https://github.com/mkusaka/ritsu/actions/runs/53279197853),
+the second HEADERS could arrive after the five-byte reply retired the stream.
+For that case only the exact final DATA observation takes the race path. Every
+run still requires `RST_STREAM(1, STREAM_CLOSED)` with the first request's data
+credit held at zero and after its response HEADERS, through both server entries.
+A timeout, another reset code, or DATA fails this live-stream check.
+
 Keep these seven exceptions in [the gate](../scripts/h2spec.py). The numbers
 are [v2.6.0 HTTP/2 cases](https://github.com/summerwind/h2spec/tree/v2.6.0/http2),
 not RFC 9113 section numbers. In the table, S means a stream error, C a

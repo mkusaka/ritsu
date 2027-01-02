@@ -28,7 +28,7 @@ Rust symbol hashes. An inline decision can move cost between rows without
 changing total instructions. Each executable is an ordinary optimized release
 build except for fixed ELF addresses and unwind
 tables for inspection; no allocator instrumentation in the instruction run.
-Builds and traces are temporary. Use the manual [free-runner job](../.github/workflows/cost-map.yml),
+Builds and traces are temporary. Use the manual [cost-map workflow](../.github/workflows/cost-map.yml),
 not `check.sh affected`: this requires two release builds and three runs at each
 sample size for every arm. We have not established a sub-60-second bound.
 

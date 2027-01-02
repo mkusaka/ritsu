@@ -3,6 +3,11 @@ on:
   # The ref of the run gives the fixture, peers and rules. Each server comes from its own commit.
   workflow_dispatch:
     inputs:
+      arm_mode:
+        description: Hosted qualifying evidence or a three-host ARM64 pilot
+        type: choice
+        options: [qualifying, pilot]
+        default: qualifying
       candidate:
         description: Full commit ID of the candidate
         required: true
@@ -20,68 +25,40 @@ permissions:
 defaults:
   run:
     shell: bash
-env:
-  SCREEN_RUST: 1.101.0
-  CARGO_INCREMENTAL: '0'
 jobs:
+  build:
+    uses: ./.github/workflows/screen-build.yml
+    with:
+      benchmark: h2bench
+      candidate: ${{ inputs.candidate }}
+      present: ${{ inputs.present }}
+      hosts: ${{ inputs.arm_mode == 'pilot' && 3 || 25 }}
+      pilot: ${{ inputs.arm_mode == 'pilot' }}
+      rust: '1.101.0'
   measure:
+    needs: build
     strategy:
       fail-fast: false
       max-parallel: 6
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        arch: ${{ fromJSON(inputs.arm_mode == 'pilot' && '["aarch64"]' || '["x86_64","aarch64"]') }}
         # Hosts after the tenth measure only the paced cells.
-        host: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
-        include:
-          - runner: ubuntu-24.04
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
-    runs-on: ${{ matrix.runner }}
+        host: ${{ fromJSON(needs.build.outputs.hosts) }}
+    runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - run: rustup toolchain install "$SCREEN_RUST" --profile minimal
-      - name: Build the candidate and the matched control twice with the same fixture
+      - run: python3 perf/arm-host.py start results
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries-h2bench-${{ matrix.arch }}
+      - name: Verify the four binaries for this host
         env:
-          CANDIDATE: ${{ inputs.candidate }}
-          PRESENT: ${{ inputs.present }}
-          EXPECTED_ARCH: ${{ matrix.arch }}
           HOST: ${{ matrix.host }}
-        run: |
-          test "$(uname -m)" = "$EXPECTED_ARCH"
-          for rev in "$CANDIDATE" "$PRESENT"; do [[ "$rev" =~ ^[0-9a-f]{64}$ ]]; done
-          git merge-base --is-ancestor "$PRESENT" "$CANDIDATE"
-          mkdir -p control results
-          {
-            git rev-parse HEAD "$CANDIDATE" "$PRESENT"
-            rustc "+$SCREEN_RUST" -Vv
-            uname -srm
-            lscpu
-            taskset -pc $$
-          } > results/environment.txt
-          src=perf/receive
-          # A build at another path has other bits. So the layout differs by arm and by host.
-          for arm in present candidate present2 candidate2; do
-            case $arm in
-              candidate*) rev=$CANDIDATE ;;
-              present*) rev=$PRESENT ;;
-            esac
-            tree="control/$HOST-$arm-src"
-            mkdir -p "$tree"
-            git archive "$rev" | tar -x -C "$tree"
-            mkdir -p "$tree/$src/src/bin"
-            cp "$src"/Cargo.{toml,lock} "$tree/$src/"
-            rm -rf "$tree/$src/src/bin/h2bench"
-            cp -R "$src/src/bin/h2bench" "$src/src/bin/h2bench.rs" "$tree/$src/src/bin/"
-            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$tree/$src/Cargo.toml" --bin h2bench --target-dir "$PWD/screen-target/$HOST-$arm"
-            cp "screen-target/$HOST-$arm/release/h2bench" "control/$arm"
-          done
-          cmp "control/$HOST-candidate-src/$src/Cargo.lock" "control/$HOST-present-src/$src/Cargo.lock"
-          sha256sum control/{present,candidate,present2,candidate2} >> results/environment.txt
+          ARCH: ${{ matrix.arch }}
+        run: bash perf/screen-binaries.sh unpack "$HOST" "$ARCH"
       - name: Verify the fixture and rotate within each host
         env:
           HOST: ${{ matrix.host }}
@@ -92,13 +69,15 @@ jobs:
           python3 -B perf/http1_screen.py measure --h2 "${args[@]}" --cases "$CASES" --smoke
           python3 -B perf/http1_screen.py measure --h2 "${args[@]}" --cases "$CASES" > results/samples.csv
       - if: always()
+        run: python3 perf/arm-host.py finish results
+      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: h2-screen-${{ matrix.arch }}-${{ matrix.host }}
           path: results
   judge:
     needs: measure
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,4 +89,11 @@ jobs:
           path: results
       - env:
           CASES: ${{ inputs.cases }}
-        run: python3 -B perf/http1_screen.py judge --h2 --cases "$CASES" results/h2-screen-*/samples.csv | tee -a "$GITHUB_STEP_SUMMARY"
+          MODE: ${{ inputs.arm_mode }}
+        run: |
+          if [[ "$MODE" == pilot ]]; then
+            python3 perf/arm-host.py review results samples.csv --pilot | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            python3 perf/arm-host.py review results samples.csv | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 -B perf/http1_screen.py judge --h2 --cases "$CASES" results/h2-screen-*/samples.csv | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
