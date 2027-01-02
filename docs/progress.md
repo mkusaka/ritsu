@@ -5894,3 +5894,18 @@ tests and all three borrowed forwarding tests; the ready replay still takes
 129 positive reads, 17 wakes and 17 signals/MiB. These are functional and
 synthetic results, not a live RSS pass. Both Arc-specific failures were handed
 back separately in the pilot notes.
+
+## 2027-01-02 — Remove the unqualified upload trials
+
+The [ten-host verdict](http2-upload-2.md#ten-host-verdict) keeps all three
+interventions off the tip: clear upload CPU and table residency improved,
+but p99 duplicates fail the original calibration and quiet receivers still
+cross the immediate parked RSS guard. The measured revision's full Checks
+passed. Hosted replay logs repeated the old test binary; the measured
+release binaries and local replays are separate evidence. The next upload
+question is the driver/peer cost of stream-credit feedback.
+
+The [Arc readout](http2-upload-2.md#arc-pilot-results) rejects all four trials.
+Inlining saved 30–33 allocations per window and 120 requested live bytes
+per parked stream, but added instructions in every pair and grew the spawn
+frame to 14,104 B. No Arc production changes are imported.

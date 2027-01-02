@@ -8,6 +8,56 @@ parent, and both matched Hyper arms. The successive deltas add only delivery
 batching, table growth, then quiet-buffer reclamation. Also include the original
 bundle for the allocation/RSS attribution, not as the candidate or duplicate.
 
+## Ten-host verdict
+
+[Hosted pilot 53300177220](https://github.com/mkusaka/ritsu/actions/runs/53300177220)
+completed on five hosts per architecture. [Full Checks 53300176804](https://github.com/mkusaka/ritsu/actions/runs/53300176804)
+passed on the measured revision `63360bf3`; correctness does not qualify a
+performance change. No trial enters the next train: the three product changes
+are removed from the tip, and the pinned subjects remain reproducible.
+
+| Change (adjacent control) | Upload outcome | Resident / table outcome | Disposition |
+| --- | --- | --- | --- |
+| Batching (`8f4d2197` vs base) | Local ready replay 17 wakes, 17 signals, 16 grant writes, 129 reads/MiB. Hosted CPU median −15.5% clear / −5.1% TLS; p99 −6.5% / −1.1%, not calibrated. | Idle RSS medians 0.0% clear / −0.6% TLS; incremental parked −0.1% / +0.1%. | Inconclusive beyond upload CPU: the other-cell p99 guard is unproved. Remove from tip. |
+| Table (`bf136c90` vs batch) | CPU +0.3% clear / −0.3% TLS; p99 −1.4% / −0.1%, descriptive. | Idle RSS −10.8% clear / −7.7% TLS; incremental parked −0.3% / −1.3%. 484/1,936/12,100 requested table bytes at 1/16/100 slots, vs 12,100 fixed; no old block remains live in the local site census. | Memory win, but not a performance pass: clear duplex CPU medians hit +4.8% and p99 is not calibrated. Remove from tip. |
+| Quiet receivers (`2caeaba6` vs table) | CPU +0.2% clear / +0.5% TLS; p99 −0.4% / −0.3%, descriptive. | Idle RSS +0.25% clear / +0.08% TLS; immediate incremental parked +2.4% / +0.9%, with a calibrated clear host at +3.01%. Quiet requested bytes are not the immediate RSS guard. | Drop: no measurable idle RSS win and the original parked-memory guard still does not pass. |
+
+Valid hosts below are x86-64/ARM64 (at least five of six valid pairs in the
+reported adjacent comparisons). Same-binary calibration uses the entire
+pair range, not the host median. The duplicate trial repeats the quiet
+binary only; it cannot establish narrower noise for the other arms.
+
+| Cell | Clear valid hosts | TLS valid hosts | Duplicate p99 within 3%, clear / TLS (all hosts) |
+| --- | ---: | ---: | ---: |
+| Small | 5/5 | 5/5 | 0 / 1 |
+| 16 KiB reply | 5/5 | 5/5 | 0 / 0 |
+| 1 MiB upload | 5/5 | 4/5 | 0 / 1 |
+| Burst100 | 0/0 (not run) | 0/0 (not run) | — |
+| Mixed | 5/5 | 5/5 | 0 / 0 |
+| Duplex | 5/5 | 5/5 | 0 / 0 |
+| Churn | 5/5 | 5/5 | 0 / 0 |
+| Memory | 5/5 | 5/5 | n/a |
+
+The hosted test builds shared a replay target; all six archived labels printed
+the old 65-wake/65-signal serial control and the old 64/96-wake ready fixtures.
+They are not six independent replay receipts for the new code. The 17/17 result
+is the previous six-host replay and the isolated local replay, not a live wake
+count. Use separate targets and require the new fixture marker on reruns. The
+release executables were separately compiled and the timed upload results do
+not come from the replay executable.
+
+The following ratios are medians of paired host medians, not chained across
+references. The complete tested candidate (`quiet`) still cost 1.095×/1.184×
+cleartext CPU vs matched Hyper on Ritsu/Tokio and 1.069×/1.085× under TLS.
+Upload p99 ratios were 1.006×/1.010× clear and 1.030×/1.042× TLS; p99 did not
+have qualifying duplicate coverage. Versus old native, its CPU/p99 ratios were
+0.846×/0.924× clear and 0.947×/0.981× TLS. These figures are not for the reverted,
+merged tip. The next cause to isolate is **stream-credit feedback cadence**:
+price how many separate credit publications/flushes cause driver and peer
+turns after matching reads, keeping the 1 MiB connection window and the
+single-page progress guarantee. Do not repeat eager grants or the dropped
+Arc changes.
+
 ## Fixed criteria
 
 - Use stable 1.101.0; require exact replies and at least five of six valid
@@ -84,12 +134,32 @@ One fixture, compiler, and peer build are used throughout. On the branch:
 gh workflow run dissect.yml --ref perf/http2-upload-2 -f group=h2-upload-2
 ```
 
-## Arc handoff to copylint
+## Arc pilot results
 
-Keep `perf/h2-arcs` separate. `6390c5f1` added the cancellation-test wake
-counter that trips proof coverage and atomic review; use the shared
-non-atomic recorder or review those test sites. `fc298142` leaves the boxed
-`guarded` helper unused in the standalone H2 driver fixture under
-`-D dead-code`; scope that fixture import without weakening the warning.
-The common borrowed-read forwarding failure is fixed here, not in the Arc
-stack. No Arc changes are included in this pilot.
+Imported as documentation only from [`8b7810da`](https://github.com/mkusaka/ritsu/commit/8b7810da).
+[Run 53301811041, job 165069127343](https://github.com/mkusaka/ritsu/actions/runs/53301811041/job/165069127343)
+completed on hosted x86-64 (EPYC 7763, Rust 1.101.0). Each range is the
+minimum and maximum across three paired deltas of 64 minus 32 verified
+uploads, against the preceding arm. Positive is more work. The two labels
+for the unchanged baseline quantify noise, not a product change.
+
+| Trial | Arc increments | RMWs | Instructions | Allocations | Requested bytes | Decision |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Base duplicate | −263 to +456 | −597 to +46 | −52,269 to +14,037 | −4 to 0 | −552 to +424 | Control |
+| Nonblocking join (`cf006515`) | −77 to +165 | −448 to +881 | −244,146 to +43,841 | −6 to −1 | −616 to −32 | Drop: RMW regression and no stable saving |
+| Cancellation reuse (`8d658c2f`) | −311 to +51 | −947 to −193 | −54,189 to +148,352 | 0 to +2 | 0 to +488 | Drop: instruction regression despite fewer RMWs |
+| Inline handler (`e9e35958`) | −262 to +272 | −1,227 to +218 | +111,870 to +221,192 | −33 to −30 | −3,872 to −3,341 | Drop: allocation win trades for more instructions and stack |
+| Retained mailbox wait (`ca2b760f`) | −134 to +32 | −650 to +317 | −297,862 to +32,984 | 0 to +4 | −424 to +128 | Drop: inconsistent, with instruction and allocation increases |
+
+Only the inline cut was profiled for layout and live heap, against its
+immediate parent. The actual spawned future grew from 464 B to 6,896 B
+on both transports; the old 6,560 B inner handler future moved into it.
+The largest captured handler spawn-path frame grew from 1,320 B
+(`JoinSet::spawn`) to 14,104 B (`Spawner::spawn_observed`), and its guarded
+poll frame grew from 24 B to 536 B. These are static frames, not peak stack
+usage. Requested quiet-held heap minus idle fell by 120 B per stream
+at 1, 16 and 100 streams per connection on both transports; usable live
+heap fell by 104–121 B per stream. This is a live-memory improvement, not
+an RSS or latency result. It does not offset the consistent instruction
+regression. No trial is active at the branch tip; no CPU/p99 pilot or
+new full Checks were dispatched for those trials.

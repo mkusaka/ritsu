@@ -42,7 +42,10 @@ jobs:
             cp target/plain/release/h2gate "bins/plain/$arm/release/"
             bins/plain/"$arm"/release/h2gate future-sizes | tee "results/$arm-layout.txt"
             cargo +"$BASELINE_RUST" test --locked --manifest-path "$tree/Cargo.toml" -p ritsu-http \
-              --target-dir "$PWD/target/replay" --lib upload_counts -- --nocapture 2>&1 | tee "results/$arm-replay.txt"
+              --target-dir "$PWD/target/replay-$arm" --lib upload_counts -- --nocapture 2>&1 | tee "results/$arm-replay.txt"
+            case "$arm" in
+              bundle|batch|table|quiet) grep -F 'ready MiB: receives=' "results/$arm-replay.txt" ;;
+            esac
           done
           sha256sum bins/plain/*/release/h2gate >> results/host.txt
           python3 -B perf/h2_upload2.py run bins results plain --wire | tee -a "$GITHUB_STEP_SUMMARY"

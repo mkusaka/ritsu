@@ -115,14 +115,16 @@ default; a pilot on it is not a result on released Ritsu.
 
 ## Isolated HTTP/2 upload repair
 
-- [0519](decisions.md#decisions): isolate the ready-only upload batch after
-  the original bundle missed the parked-stream RSS guard. [Experiment](http2-upload-2.md#batching).
-- [0520](decisions.md#decisions): distinguish live protocol table bytes from
-  allocator size classes and retained freed storage at peak concurrency.
-  [Experiment](http2-upload-2.md#table-growth).
-- [0521](decisions.md#decisions): trim an empty receive window by time since
-  input, not by handler count; measure the active and quiet held plateaus
-  separately. [Experiment](http2-upload-2.md#quiet-receivers).
+- [0519](decisions.md#decisions): ready-only batching saved 15.5% cleartext
+  upload CPU, but ten hosts still do not qualify the other-cell p99 guard.
+- [0520](decisions.md#decisions): the smaller live table reduces idle RSS,
+  but the clear duplex CPU/p99 guard does not pass.
+- [0521](decisions.md#decisions): quiet buffers do not lower idle RSS in the
+  isolated comparison; immediate parked RSS still crosses 3%.
+  [Pilot and host counts](http2-upload-2.md#ten-host-verdict).
+- [Arc trials](http2-upload-2.md#arc-pilot-results): reject nonblocking join,
+  cancellation reuse, inline handler and mailbox wait retention; the inline
+  allocation saving adds up to 221,192 instructions and a 14,104 B spawn frame.
 
 ## Open questions
 

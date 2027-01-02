@@ -85,9 +85,6 @@ impl<T: PollRead + ?Sized> PollRead for &mut T {
     ) -> Poll<io::Result<usize>> {
         (**self).poll_read(state, cx, dst)
     }
-    fn relax_read_buffer(&mut self) {
-        (**self).relax_read_buffer();
-    }
 }
 
 impl<T: PollWrite + ?Sized> PollWrite for &mut T {

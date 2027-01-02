@@ -479,15 +479,11 @@ def h2_wire():
     ]:
         cut(reading[:first], expected, wrong, label)
     reading = reading[first:]
-    cut(reading, "if self.pos == self.end { self.prepare_input(now, header.len()); let dst =",
-        ("header.len()", "0"), "prepare the page before offering its slices")
     for old, new in [
-        ("self.prepare_input(now, header.len()); ", ""),
-        ("self.quiet_after = now.saturating_add(1000); ", ""),
         ("let dst = match self.incoming {", "let (from, to) = match self.incoming {"),
         ("&mut self.buf[filled..len + header.len()]", "(filled, len + header.len())"),
         ("&mut self.buf[filled..len]", "(filled, len)"),
-        ("None if self.next_header => &mut self.buf[..DATA_PREFIX],", "None if self.next_header => (0, DATA_PREFIX),"),
+        ("None if self.next_header => &mut self.buf[..9],", "None if self.next_header => (0, 9),"),
         ("None => &mut self.buf[..],", "None => (0, self.buf.len()),"),
         ("poll_read_some(&mut self.io, &mut self.state, cx, dst)", "self.read_range(from, to)"),
         ("Poll::Ready(Ok(0) | Err(_))", "Polled::Ready(Ok(0) | Err(_))"),
@@ -506,7 +502,7 @@ def h2_wire():
     ]:
         incoming = replace(incoming, old, new)
     incoming = "if let Some((stream, flags, len, filled)) = self.incoming { " + incoming + " }"
-    shortcut = group(frames, "if (len >= PAGE / 2 || input.len() <= DATA_PREFIX) && input.len() < len + 9 {")
+    shortcut = group(frames, "if (len >= PAGE / 2 || input.len() == 9) && input.len() < len + 9 {")
     for old, new in [("self.buf.copy_within(self.pos + 9..self.end, 0);", "self.shift(self.pos + 9, self.end);"),
                      ("return Ok(None);", "")]:
         shortcut = replace(shortcut, old, new)
@@ -516,14 +512,6 @@ def h2_wire():
                             ("self.attempt(cx)", "self.attempt()", 2),
                             ("self.io.poll_flush(&mut self.state, cx)", "self.poll_flush()", 1)]:
         fail = replace(fail, old, new, count)
-    cut(flat((HTTP / "src" / source).read_text()), "const DATA_PREFIX: usize = 9 + 16 + 9;",
-        ("9 + 16 + 9", "PAGE + 1"), "a read ahead is only two headers and a short DATA remainder")
-    prepare = body(source, "fn prepare_input(&mut self, now: u64, ahead: usize)")
-    cut(prepare, "if now >= self.quiet_after && self.incoming.is_none() && self.partial.is_none() {",
-        ("&& self.incoming.is_none()", ""), "a quiet period cannot release a partial DATA page")
-    cut(prepare, "len + ahead > IDLE_PAGE", ("len + ahead", "len"), "growth allows the read-ahead header")
-    cut(prepare, "page[..filled].copy_from_slice(&self.buf[..filled]); self.buf = page;",
-        ("&self.buf[..filled]", "&self.buf[..0]"), "growth retains the unread DATA prefix")
     driver = flat((HTTP / "src/h2/driver.rs").read_text())
     cut(driver, "let whole = self.wire.incoming.is_none() && self.wire.pos == self.wire.end && codec.finish().is_ok();",
         ("self.wire.incoming.is_none()", "true"), "a peer that leaves inside a frame has not left cleanly")
@@ -642,15 +630,14 @@ def h2_mail():
 
 def h2_delivery():
     source = "h2/driver.rs"
-    taken = body(source, "fn input_page( &mut self, cx: &mut Context<'_>, now: u64, "
-                 "blocks: &mut usize, limit: usize, notify: &mut bool, ) -> Result<usize, Error>")
+    taken = body(source, "fn input(&mut self, cx: &mut Context<'_>, now: u64) -> Result<(), Error>")
     arm = group(taken, "Action::Data(key, _, _) | Action::Trailers(key) => {")
     for old, new in [
         ("let mut state = s.mail.lock();", "let state = &mut s.mail.state;"),
         ("if let Action::Data(_, b, end) = action {", "if let Some((b, end)) = data {"),
         ("else if let Some(Fields::Trailers(t)) = fields {", "else if let Some(t) = trailers {"),
-        ("drop(state); if let", "if let"), ("continue;", "return Ok(());"), ("drop(state); s.notify_input",
-         "s.notify_input"),
+        ("drop(state); if let", "if let"), ("continue;", "return Ok(());"), ("drop(state); s.mail.changed",
+         "s.mail.changed"),
     ]:
         arm = replace(arm, old, new)
 
@@ -673,8 +660,7 @@ def h2_delivery():
         "a collected DATA frame comes out before anything is decoded")
     whole = flat((HTTP / "src" / source).read_text())
     for expected, wrong, label in [
-        ("let direct = self.wire.incoming.is_some() && self.wire.buf.len() == PAGE; "
-         "let Some(f) = self.wire.next(now)? else { break };",
+        ("let direct = self.wire.incoming.is_some(); let Some(f) = self.wire.next(now)? else { break };",
          ("incoming.is_some()", "incoming.is_none()"), "a direct install needs a collected frame"),
         ("routes::admit( &mut self.live, routes::open(key, mail, request, command, now + 300000), );",
          ("open(key,", "open(last,"), "a new mailbox belongs to the stream that opened"),
@@ -711,8 +697,8 @@ def h2_delivery():
     for expected, wrong, label in [
         ("self.ponged |= f.flags & 1 != 0 && matches!(f.payload, Payload::Ping(b) if b == AGE_PING);",
          ("f.flags & 1 != 0", "true"), "only the reply to our PING ends the round trip"),
-        ("let input_again = self.input(cx, now, batch)?; routes::retire( &mut self.age, &mut self.streams, &mut self.stopped, "
-         "&mut self.goaway, now, std::mem::take(&mut self.ponged), );", ("self.goaway, now,", "self.goaway, 0,"),
+        ("self.input(cx, now)?; routes::retire( &mut self.age, &mut self.streams, &mut self.stopped, "
+         "&mut self.goaway, now, std::mem::take(&mut self.ponged), );", ("now,", "0,"),
          "every turn looks at the age with its own tick"),
         ("self.wire.goaway(last, Error::NoError); if last == routes::NOTICE { self.wire.send(6, 0, 0, &AGE_PING); }",
          ("self.wire.send(6, 0, 0, &AGE_PING);", ""), "the PING follows the notice"),
@@ -721,21 +707,14 @@ def h2_delivery():
 
     # The connection's returned credit and the reaping of a handler's seat.
     select = body(source, "fn select(&mut self, remaining: &mut usize, ready: &mut Ready) -> Result<bool, Error>")
-    hand_over = select[select.index("let connection_grant = credit::grant("):
-                       select.index("if connection_grant &&")]
+    hand_over = select[select.index("if credit::grant("):select.index("let mut last = None;")]
     hand_over = replace(hand_over, "std::mem::take(&mut self.return_credit)", "take(&mut self.return_credit)")
     joined = body(source, "fn joined(&mut self, key: Key)")
     joined = replace(joined, "s.mail.revisit();", "s.mail.revisit(Ghost(()));")
     for expected, wrong, label in [
-        ("if std::mem::take(&mut s.notify_input) { s.mail.changed.notify_one(); }",
-         ("&mut s.notify_input", "&mut s.draining"), "the input batch wakes each marked reader at most once"),
         ("Action::None if data => self.return_credit = true,", ("= true", "= false"),
          "DATA for a closed stream owes the connection its credit"),
         ("self.return_credit |= s.draining;", ("|=", "&="), "a draining reader's progress owes it too"),
-        ("if connection_grant && (*remaining == 0 || self.goaway.is_some() || !self.wire.controls.is_empty()) "
-         "{ return Ok(true); }", ("*remaining == 0", "*remaining > 0"), "a second grant needs a remaining selection"),
-        ("if connection_grant { *remaining -= 1; } ready.cursor", ("-= 1", "-= 0"),
-         "both grants spend their selection"),
         ("if let Ok(key) = result { self.joined(key); }", ("self.joined(key);", ""),
          "a joined handler releases its seat"),
         ("if let Poll::Ready(Some((_, Ok(key)))) = next { self.joined(key); }", ("self.joined(key);", ""),
@@ -755,9 +734,8 @@ def h2_delivery():
         ("overlook the departure of a task", "s.mail.revisit(Ghost(()));", ""),
         ("store the bytes in another stream", "keyed(&self.live, key).unwrap();",
          "keyed(&self.live, key).unwrap(); let i = 0usize;"),
-        ("move the buffer of a frame that came in one read", "if direct && (len >= PAGE / 2 || state.needs_page())",
-         "if len >= PAGE / 2 || state.needs_page()"),
-        ("forget to notify a reader about new bytes", "s.notify_input = true;", "s.notify_input = false;"),
+        ("move the buffer of a frame that came in one read", "if direct && state.needs_page()",
+         "if state.needs_page()"),
         ("install a page shorter than the frame", "&mut self.wire.buf, len, end)", "&mut self.wire.buf, len / 2, end)"),
         ("forget the credit of a refused store", "self.return_credit = true; ", ""),
         ("reset another stream", "self.reset(id, e);", "self.reset(0, e);"),

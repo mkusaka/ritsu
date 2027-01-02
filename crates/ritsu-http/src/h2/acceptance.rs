@@ -1,4 +1,4 @@
-use super::{cx, driver::Driver, mail::*, Error, Socket, DATA_PREFIX, FULL, PAGE};
+use super::{cx, driver::Driver, mail::*, Error, Socket, FULL, PAGE};
 use crate::{Response, ServeConfig};
 use ritsu::{sim::Clock, sync::CancellationToken, Runtime};
 use ritsu_http_proto::{Headers, Status};
@@ -844,41 +844,6 @@ fn data_pages_expire_or_fail_without_waiting() {
 }
 
 #[test]
-fn parked_upload_releases_the_receive_page_and_resumes_a_split_frame() {
-    let (rt, mut d) = setup();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let h = Arc::new(move |x: Endpoint| {
-        tx.send(x).unwrap();
-        async { Ok(()) }
-    });
-    d.wire.io.frame(1, 4, 1, GET);
-    d.turn(&mut cx(), 0, &h).unwrap();
-    join(&rt, &mut d);
-    let mut x = rx.try_recv().unwrap();
-    d.turn(&mut cx(), 999, &h).unwrap();
-    assert_eq!(d.wire.buf.len(), PAGE);
-    d.turn(&mut cx(), 1000, &h).unwrap();
-    assert_eq!(d.wire.buf.capacity(), super::IDLE_PAGE);
-    let small = d.wire.buf.as_ptr();
-    d.turn(&mut cx(), 2000, &h).unwrap();
-    assert_eq!(d.wire.buf.as_ptr(), small);
-
-    let data: Vec<_> = (0..PAGE).map(|i| (i % 251) as u8).collect();
-    d.wire.io.frame(0, 1, 1, &data);
-    d.turn(&mut cx(), 2001, &h).unwrap();
-    assert_eq!(d.wire.incoming, Some((1, 1, PAGE, super::IDLE_PAGE - 9)));
-    d.wire.io.pause_read = true;
-    d.turn(&mut cx(), 3001, &h).unwrap();
-    assert_eq!(d.wire.buf.len(), PAGE);
-    assert_eq!(d.wire.partial, Some(2001));
-    d.turn(&mut cx(), 3002, &h).unwrap();
-    assert_eq!(rt.block_on(x.read_chunk()).unwrap(), data);
-    assert!(rt.block_on(x.read_chunk()).unwrap().is_empty());
-    d.turn(&mut cx(), 4002, &h).unwrap();
-    assert_eq!(d.wire.buf.len(), super::IDLE_PAGE);
-}
-
-#[test]
 fn window_remainders_preserve_page_alignment() {
     let (rt, mut d) = setup();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -898,7 +863,7 @@ fn window_remainders_preserve_page_alignment() {
     for n in [1, 2, 3] {
         d.wire.io.frame(0, 0, 1, &vec![2; n]);
         d.wire.read(&mut cx(), 2).unwrap();
-        assert_eq!(d.wire.end, 9 + n);
+        assert_eq!(d.wire.end, 9);
         d.turn(&mut cx(), 2, &h).unwrap();
         assert_eq!(d.frames, 1);
         assert_eq!(rt.block_on(x.read_chunk()).unwrap(), vec![2; n]);
@@ -906,9 +871,14 @@ fn window_remainders_preserve_page_alignment() {
     // No prefetch when the peer paused for window credit.
     d.wire.io.frame(0, 0, 1, &[3]);
     d.wire.io.frame(0, 1, 1, &[4; PAGE]);
-    d.turn(&mut cx(), 3, &h).unwrap();
+    for _ in 0..2 {
+        d.turn(&mut cx(), 3, &h).unwrap();
+    }
     assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [3]);
-    assert_eq!(d.wire.incoming, Some((1, 1, PAGE, DATA_PREFIX - 19)));
+    d.wire.read(&mut cx(), 3).unwrap();
+    assert_eq!(d.wire.end, 9);
+    d.turn(&mut cx(), 3, &h).unwrap();
+    assert_eq!(d.wire.incoming, Some((1, 1, PAGE, 0)));
     d.turn(&mut cx(), 3, &h).unwrap();
     assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [4; PAGE]);
 }
@@ -973,7 +943,7 @@ fn split_data_moves_the_read_page_and_preserves_the_next_frame() {
         assert_eq!(d.wire.deadline(), 10001);
         d.wire.io.read = 997;
         let reads = d.wire.io.reads;
-        // The small header offer can take this padded frame in one read.
+        // One page, then a separate header and padded payload after a direct read.
         while !d.wire.io.input.is_empty() {
             assert!(d.wire.io.reads - reads < PAGE.div_ceil(997) + 2);
             d.turn(&mut cx(), 3, &h).unwrap();
@@ -981,7 +951,7 @@ fn split_data_moves_the_read_page_and_preserves_the_next_frame() {
         if first >= 9 {
             assert_eq!(
                 d.wire.io.reads - reads,
-                (PAGE + 9 - first).div_ceil(997) + 1
+                (PAGE + 9 - first).div_ceil(997) + 2
             );
         }
         assert_eq!(d.budget.used.load(Relaxed), base + 2 * PAGE);
@@ -1357,10 +1327,7 @@ fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
         d.wire.io.frame(0, u8::from(i == 64), 1, &[i; PAGE]);
         d.turn(&mut cx(), 0, &h).unwrap();
         if i > 1 {
-            assert_eq!(
-                d.wire.incoming,
-                Some((1, u8::from(i == 64), PAGE, DATA_PREFIX - 9))
-            );
+            assert_eq!(d.wire.incoming, Some((1, u8::from(i == 64), PAGE, 0)));
         }
         d.turn(&mut cx(), 0, &h).unwrap();
         assert!(d.wire.io.out.is_empty());

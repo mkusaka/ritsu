@@ -277,73 +277,29 @@ impl<S: PollRead + PollWrite> Driver<S> {
         Ok(())
     }
 
-    fn input(&mut self, cx: &mut Context<'_>, now: u64, batch: bool) -> Result<bool, Error> {
-        self.frames = 0;
-        let mut blocks = 0;
-        let mut notify = false;
-        let mut bytes = 0;
-        let mut pages = 0;
-        loop {
-            // Two field decodes are allowed only with at most 32 KiB of input.
-            let limit = if bytes <= PAGE { 2 } else { 1 };
-            bytes += self.input_page(cx, now, &mut blocks, limit, &mut notify)?;
-            pages += 1;
-            if !batch
-                || self.wire.end == 0
-                || self.frames == 32
-                || blocks != 0
-                || pages == 12
-                || bytes > 4 * PAGE
-                || !(notify || self.wire.incoming.is_some() || self.wire.next_header)
-            {
-                break;
-            }
-        }
-        if notify {
-            for s in &mut self.live {
-                if std::mem::take(&mut s.notify_input) {
-                    s.mail.changed.notify_one();
-                }
-            }
-        }
-        // A bounded batch did not reach Pending; keep the read runnable.
-        Ok(pages > 1 && self.wire.end != 0)
-    }
-
-    fn input_page(
-        &mut self,
-        cx: &mut Context<'_>,
-        now: u64,
-        blocks: &mut usize,
-        limit: usize,
-        notify: &mut bool,
-    ) -> Result<usize, Error> {
-        // If a short remainder was prefetched, collect its suffix and the
-        // next header together. The normal direct path handles large frames.
-        if self.wire.pos == 0
-            && (9..=DATA_PREFIX).contains(&self.wire.end)
-            && self.wire.incoming.is_none()
-        {
+    fn input(&mut self, cx: &mut Context<'_>, now: u64) -> Result<(), Error> {
+        // Read a window remainder now, but keep the collection turn before a
+        // large payload so consumed credit can go out before the next stall.
+        if self.wire.pos == 0 && self.wire.end == 9 && self.wire.incoming.is_none() {
             if let Some((stream, flags, len)) = self.wire.codec.data_header(&self.wire.buf[..9]) {
-                let filled = self.wire.end - 9;
-                if (filled + 1..PAGE / 2).contains(&len) {
-                    self.wire.buf.copy_within(9..self.wire.end, 0);
-                    self.wire.incoming = Some((stream, flags, len, filled));
-                    self.wire.pos = self.wire.end;
+                if (1..PAGE / 2).contains(&len) {
+                    self.wire.incoming = Some((stream, flags, len, 0));
+                    self.wire.pos = 9;
                 }
             }
         }
         let mut header = [0; 9];
-        let read = self.wire.pos == self.wire.end;
         let ahead = self.wire.read_into(cx, now, &mut header)?;
-        let bytes = if read { self.wire.end + ahead } else { 0 };
-        while self.frames < 32 && *blocks < limit {
-            let direct = self.wire.incoming.is_some() && self.wire.buf.len() == PAGE;
+        let mut blocks = 0;
+        self.frames = 0;
+        // 16 KiB read, two 64 KiB decodes, leaving room for 96 KiB of writes.
+        while self.frames < 32 && blocks < 2 {
+            let direct = self.wire.incoming.is_some();
             let Some(f) = self.wire.next(now)? else { break };
             self.frames += 1;
             let complete = matches!(f.payload, Payload::Headers(_) | Payload::Continuation(_))
                 && f.flags & 4 != 0;
-            *blocks += usize::from(complete);
+            blocks += usize::from(complete);
             let mut charge = if complete
                 && !self.stopped
                 // Streams counts open IDs. Driver records also retain receipts until join.
@@ -430,7 +386,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         s.draining = self.streams.grant_due(Some(key));
                         s.check_grant |= s.draining;
                         let len = b.len();
-                        let stored = if direct && (len >= PAGE / 2 || state.needs_page()) {
+                        let stored = if direct && state.needs_page() {
                             state.install(&self.budget, &mut self.wire.buf, len, end)
                         } else {
                             state.push(&self.budget, b, end)
@@ -448,8 +404,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         state.eof = true;
                     }
                     drop(state);
-                    s.notify_input = true;
-                    *notify = true;
+                    s.mail.changed.notify_one();
                 }
                 Action::Cancelled(key, _) => {
                     if let Some(i) = routes::keyed(&self.live, key) {
@@ -467,7 +422,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             self.wire.next_header = false;
             self.wire.partial = Some(now);
         }
-        Ok(bytes)
+        Ok(())
     }
     fn launch<H, F>(&mut self, handler: &Arc<H>) -> Result<(), Error>
     where
@@ -584,16 +539,13 @@ impl<S: PollRead + PollWrite> Driver<S> {
             }
             routes::First::Data => (),
         }
-        let connection_grant = credit::grant(
+        if credit::grant(
             &mut self.wire.codec,
             &mut self.wire.selected,
             &mut self.streams,
             None,
             std::mem::take(&mut self.return_credit),
-        );
-        if connection_grant
-            && (*remaining == 0 || self.goaway.is_some() || !self.wire.controls.is_empty())
-        {
+        ) {
             return Ok(true);
         }
         let mut last = None;
@@ -611,17 +563,9 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     s.draining,
                 )
             {
-                if connection_grant {
-                    *remaining -= 1;
-                }
                 ready.cursor = i;
                 ready.set(i, s.command.is_some());
                 return Ok(true);
-            }
-            // A stalled reader can reopen both windows in one write, without
-            // selecting a response ahead of the next control turn.
-            if connection_grant {
-                continue;
             }
             let Some(cmd) = &s.command else {
                 ready.set(i, false);
@@ -675,7 +619,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             ready.set(i, s.command.is_some());
             return Ok(true);
         }
-        Ok(connection_grant || self.wire.control(&mut self.streams))
+        Ok(self.wire.control(&mut self.streams))
     }
     // Give the next ready stream the second frame, including a second lap
     // of the same stream. Do not bypass a smaller frame to make a pair.
@@ -761,15 +705,14 @@ impl<S: PollRead + PollWrite> Driver<S> {
         H: Fn(Endpoint) -> F + Send + Sync + 'static,
         F: Future<Output = Result<(), ()>> + Send + 'static,
     {
-        Ok(self.step(cx, now, handler, false)? || self.wire.end != 0)
+        Ok(self.step(cx, now, handler)? || self.wire.end != 0)
     }
 
-    pub(super) fn step<H, F>(
+    fn step<H, F>(
         &mut self,
         cx: &mut Context<'_>,
         now: u64,
         handler: &Arc<H>,
-        batch: bool,
     ) -> Result<bool, Error>
     where
         H: Fn(Endpoint) -> F + Send + Sync + 'static,
@@ -783,7 +726,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         while let Action::Reset(id, e) = self.streams.tick_with(now, self.pace.0, self.pace.1)? {
             self.reset(id, e);
         }
-        let input_again = self.input(cx, now, batch)?;
+        self.input(cx, now)?;
         routes::retire(
             &mut self.age,
             &mut self.streams,
@@ -848,11 +791,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         if self.live.is_empty() {
             self.wire.idle.get_or_insert(now);
         }
-        Ok(input_again
-            || again
-            || more
-            || self.wire.pos != self.wire.end
-            || self.wire.controls.len() != controls)
+        Ok(again || more || self.wire.pos != self.wire.end || self.wire.controls.len() != controls)
     }
 
     // As on HTTP/1.1, a client may leave when nothing is owed to it.
@@ -900,11 +839,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     self.age = routes::Age::Young(now.saturating_add(age));
                 }
                 let turn = poll_fn(|cx| {
-                    if self.step(cx, now, &handler, true)? {
+                    if self.step(cx, now, &handler)? {
                         return Poll::Ready(Ok(true));
                     }
-                    // Rearm once after a single-page turn. A multi-page batch
-                    // reached Pending or asked for another turn itself.
+                    // Rearm once after a drained page. Two reads fit the 256 KiB
+                    // quota (32 input + 128 decode + 96 output); never decode twice.
                     if self.wire.end != 0 && !self.stopped {
                         self.wire.read(cx, now)?;
                         if self.wire.end != 0 {

@@ -57,23 +57,6 @@ fn layout() {
 }
 
 #[test]
-fn live_storage_starts_small_and_stops_at_the_stream_limit() {
-    let mut s = Streams::new(1);
-    let first = s.open(1, false);
-    assert_eq!((s.live.capacity(), s.order.capacity()), (4, 4));
-    s.cancel(first).unwrap();
-    s.control_sent();
-    for id in (3..=201).step_by(2) {
-        s.open(id, false);
-        assert!(s.live.capacity() <= MAX && s.order.capacity() <= MAX);
-    }
-    assert_eq!(
-        s.feed(203, 4, Payload::Headers(&[])),
-        Ok(Action::Reset(203, Error::Refused))
-    );
-}
-
-#[test]
 fn sparse_ids_survive_swap_removal_and_slot_reuse() {
     let mut s = Streams::new(91);
     let keys: Vec<_> = (0..100).map(|n| s.open(1 + 200_000 * n, false)).collect();

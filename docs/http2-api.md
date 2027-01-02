@@ -366,12 +366,12 @@ individual terminal offset completes a receipt. See [counts](http2-measure.md#wa
 at EOF). The application owns that storage and must bound what it keeps.
 For large unpadded DATA spanning reads, check the whole header at a frame
 boundary, move the initial fragment down once and read the rest directly
-into that page. After a nonfinal split, offer room for two nine-byte headers
-and a 16-byte remainder. This keeps a short remainder from needing its own
-body read, while moving only a bounded prefix of the next full page. Charge
-before handing off the page. Large directly collected pages move even if a
-previous page has room; small frames still pack. Split headers and padding
-can fall back to the incremental codec. A partial `read` before `read_chunk`
+into that page. After a nonfinal split, read the next 9-byte header on its
+own. Another full DATA frame takes two reads either way but now needs no
+move. A shorter successor can cost an extra read. Charge a replacement
+before handing off the page. Preserve
+packing when a previous page has room. Split headers, padding and small
+frames still use the incremental codec. A partial `read` before `read_chunk`
 can require compaction. With less than one page of body allowance left,
 use `read` including its one-byte overflow probe.
 
@@ -379,9 +379,7 @@ Release to pending credit as before. Normally select WINDOW_UPDATE at 32,768
 stream bytes or 524,288 connection bytes. Never wait for that threshold at
 zero credit. Flush both releases when draining a stalled stream until the
 peer resumes (D14), and return connection credit promptly after a failed
-page reservation or discarded DATA on a closed stream. When both grants are
-ready and no control is queued, select them into one write. A bounded ready
-read batch marks each mailbox once; it never waits for a second page. The [verified
+page reservation or discarded DATA on a closed stream. The [verified
 selection](http2-proof.md#from-single-calls-to-histories) in `grant_coalesced`
 leaves all credit intact on deferral. Only `grant` moves pending credit to
 free, and it suppresses stream grants after remote end.

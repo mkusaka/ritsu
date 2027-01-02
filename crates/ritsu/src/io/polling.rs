@@ -53,11 +53,6 @@ pub trait PollRead: Send {
         cx: &mut Context<'_>,
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>>;
-
-    /// A prolonged idle period permits releasing unused receive storage.
-    /// Preserve unread bytes and pending registrations. Readers without spare
-    /// storage may ignore the hint.
-    fn relax_read_buffer(&mut self) {}
 }
 
 /// Poll a prefix as with [`super::read_some`]. Interrupted calls spend the poll
