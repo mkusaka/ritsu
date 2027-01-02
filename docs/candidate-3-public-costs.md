@@ -185,6 +185,46 @@ are +0.16%; the public +480 are +0.34%. This does not convert the old
 exact-limit failures into passes. The instruction policy was not changed
 here; RMWs, allocations, bytes and system calls still require exact counts.
 
+## Public repair count replay
+
+[Linux Counts at `8eeaa30b`](https://github.com/mkusaka/ritsu/actions/runs/53336341553/job/165178693745)
+uses the same ceilings and workloads as `99869c71`:
+
+| Gate | Before → after | Source and remaining work |
+| --- | --- | --- |
+| Accepted connection calls, limit 11.3 | 11.786 → 8.24 (upper envelope 8.8) | `crates/ritsu/src/io/driver.rs:43–48` leaves uncharged accepts unregistered until WouldBlock. The `epoll_ctl` pair per connection disappeared from the listed trace; the `epoll_pwait` row fell from 3.00 to 2.01. The whole-process change is −3.55 calls, not a universal per-accept saving. |
+| H1 allocations per request, limit 5.1 | 5.989 / 5.986 → 5.000 / 5.000 | `crates/ritsu/src/core/waiters.rs:302–311` keeps a small row after taking a single waiter, avoiding its next allocation. |
+| H1 allocations per connection, limit 10.5 | 11.325 → 11.320 | Still +0.820. `crates/ritsu/src/core/source.rs:205` calls `Table::holding`; `crates/ritsu/src/core/waiters.rs:323` boxes the promoted table even before the first waiter. A charged accept cannot use the uncharged path: `Keep` must retain the seat after descriptor teardown and until its last owner leaves. |
+
+For allocation attribution, compare three `counts http` invocations per
+build on macOS ARM64 with stable 1.101.0: `cargo +stable build --release
+--locked -j4 --manifest-path perf/baseline/Cargo.toml --bin counts`, then
+run `counts http` from the resulting release directory. Measure the
+unchanged fixture (2,000 requests per head width, 200 connection opens).
+With just the waiter and accept cuts reversed, both request widths measured
+5.931–5.973 and 5.963–5.988, and all three connection windows gave 12.325.
+`8eeaa30b` gave 5.000 for all requests and 12.320–12.330 for opens. In a
+disposable control changing only `Table::Many` to inline its two rows,
+requests stayed at 5.000 and opens fell to 11.320–11.335: one fewer open
+allocation by median, not a Linux pass. Do not inline the entire table in
+production: it enlarges every ordinary readiness object. Instead permit a
+held seat in the small readiness form and carry it into the promoted table
+only when necessary. Check the ordinary-source bytes, both split/drop
+orders, failed registration, and the exact Linux ceilings before adoption.
+
+The memory gate's extra 13 bytes were not another submitted future. The
+macOS debug trace shows `std::sys::pal::unix::stack_overflow::thread_info::set_current_info`
+cloning the thread name into `Box<str>` in `Thread::new::thread_start`.
+The length matches the default `ritsu-lookout` name from
+`crates/ritsu/src/core/runtime.rs:2087`, not the fixture's worker or libtest
+name. The [Linux x86-64 release job](https://github.com/mkusaka/ritsu/actions/runs/53336341553/job/165178364323)
+observed the same one-call, 13-byte site without resolved frames; the debug
+job and both ARM64 runs saw only the 80-byte submission. Record one observed
+13-byte cold-thread allocation separately. The process window at
+`crates/ritsu-tls/tests/memory_cost.rs:133–135` can start before that
+thread does; leave the spawn gate exact rather than filtering unknown
+allocations by size. A deterministic startup boundary is still needed.
+
 ## Where the counts grew
 
 Function deltas below join the archived map against

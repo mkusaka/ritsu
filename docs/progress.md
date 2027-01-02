@@ -7734,3 +7734,26 @@ The new waiter and accept tests exercise storage and registration, not
 an end-to-end progress bound. The next open question is whether the
 exact Linux replay clears the remaining allocations without shifting
 cost to a different connection path.
+
+## 2027-01-03 — Drive the H2 response while testing head release
+
+In [Checks 53331847028](https://github.com/mkusaka/ritsu/actions/runs/53331847028)
+at `853ea328`, the H2 head-release test timed out after the expected
+handler panic. It joined a responding handler while the in-memory driver
+was stopped. The handler cannot return until its terminal response is
+flushed. The fixture now samples its five head charges before releasing
+handlers, and pumps the wire while polling the response join. Holding the
+response until after the prior driver's turn deterministically reproduced
+`Elapsed` with the blocking join under Ohm; the repaired acceptance suite
+passed all 83 tests. No production scheduling or protocol rule changed.
+The separate TLS instruction denial was +0.16%, below the owner's planned
+2% margin; this branch does not change the gate.
+
+In the public [Linux count replay](candidate-3-public-costs.md#public-repair-count-replay),
+uncharged accept and H1 request allocations passed after `8eeaa30b`.
+Charged connection setup still exceeded the allocation limit by 0.820.
+A disposable macOS census removed exactly one open allocation by inlining
+promoted waiter storage, but that also enlarged the ordinary source table.
+Keep the experiment out of the candidate. The x86 release memory gate saw
+one separate 13-byte runtime thread-start allocation; do not add it to the
+per-spawn allowance or silently discard it.
