@@ -22,7 +22,7 @@ on:
       trial:
         description: Optional paired intervention or public-facade comparison
         type: choice
-        options: [none, duplicate, h1-collect, h2-collect, proto-borrow-waker, public-pair, arc-h2, gate-h1-borrow-shutdown, gate-copy-trials, gate-proto-borrow-waker, gate-event-receipts]
+        options: [none, duplicate, h1-collect, h2-collect, proto-borrow-waker, public-pair, arc-h2, gate-h1-borrow-shutdown, gate-copy-trials, gate-proto-borrow-waker, gate-event-receipts, gate-ws-flush-exit]
         default: none
       msrv_trials:
         description: Space-separated independent trial commits; with base, run only the Rust version screen
@@ -263,6 +263,18 @@ jobs:
             gate-h1-borrow-shutdown) trial=h1-borrow-shutdown ;;
             gate-copy-trials) trial=all ;;
             gate-proto-borrow-waker) trial=proto-borrow-waker ;;
+            gate-ws-flush-exit)
+              if [[ "$RUNNER_ARCH" == ARM64 ]]; then sudo apt-get install -qy gdb; fi
+              python3 perf/costgate.py sample --repeats 3 --operation ws-message --out ws-flush-base.json
+              git apply perf/copy-trials/ws-flush-exit.patch
+              python3 perf/costgate.py sample --repeats 3 --operation ws-message --out ws-flush-candidate.json
+              if [[ "$RUNNER_ARCH" == X64 ]]; then
+                python3 scripts/ir-debug.py --against origin/main --view asm \
+                  --manifest-path perf/connmem/Cargo.toml --bin cost-work --no-default-features --features cost-gate \
+                  crates/ritsu/src/executor_output.rs:50-61 > spawn-ir.txt 2>&1 || echo "IR inspection exit $?" >> spawn-ir.txt
+              fi
+              exit 0
+              ;;
             gate-event-receipts)
               trial=event-receipts
               rustup component add --toolchain "$COST_TOOLCHAIN" rust-src
@@ -317,4 +329,7 @@ jobs:
             arc-sites.tsv
             arc-stacks.tsv
             copy-costgate.tsv
+            ws-flush-base.json
+            ws-flush-candidate.json
+            spawn-ir.txt
             plain-sites.tsv
