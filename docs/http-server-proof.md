@@ -170,10 +170,15 @@ A stopped send denies another send and return to parsing. On completion
 the head has been cleared and the transport still needs the successful
 flush path to release admission. The stream must report the actual prefix
 and the async caller must pass the actual `resume` result to `end_send`.
-That step releases poison only on success. The projected production `finish`
-returns an error without modifying a poisoned core, even when the fixed
-length is already zero. Removing that check fails verification. The cut
-regression sends two of four bytes, drops the write, then asks to finish.
+That step releases poison only on success. `respond`, `write` and `finish`
+all obtain their body framing through `body_output`, which refuses a poisoned
+transport before any body action, including a discard. Source checks pin the
+buffered and streamed paths to the gate. The projected `finish` returns an
+error without modifying a poisoned core, even when the fixed length is zero.
+Removing the shared guard or bypassing it in `finish` fails verification.
+The fixed-body regression sends two of four bytes, drops the write and
+checks explicit and automatic finish. The HEAD regression cancels after two
+response-head bytes and checks that even a discarded write reports the error.
 `connection` carries the poison gate through
 all sends: at every admission the concatenation of their receipts equals
 the concatenation offered, including any previously sent interim prefix
