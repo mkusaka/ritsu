@@ -112,6 +112,51 @@ callback batch is treated as potentially blocking from entry, not timed; when ba
 is needed, the existing claim and ring still cost RMWs. This is a path inspection,
 not a dynamic atomic count.
 
+## Attendance review of `475e3e17`
+
+**The repair holds for both shared drivers** in every schedule tested. No breaking schedule
+was found. Native tests and deletion mutants cover part of it; the rest is argument, not proof,
+and two points below stay unproved.
+
+| Attack | Result |
+| --- | --- |
+| Queue waiter blocks second | Tested: timer, socket, remote wake. All three fail with the public `b911b6e1` runtime files, and in the prototype with the three worker checks deleted. |
+| Lookout blocks second | Holds. New [public test](../crates/ritsu/tests/alarm_coverage.rs) `a_lookout_that_blocks_second_hands_off_the_timer`: 15/15 runs pass; 14/15 fail without the `attend` in `lookout_calling`. Ignored because timing picks the order. |
+| Weaker orderings | Read: the role and search words and the flag load are `SeqCst`; the store is `Release` followed by a `SeqCst` fence. That gives the order the argument needs, on paper. |
+| Flag raised late, cleared early, or stuck by a panic | Read: set under the gate before unlock, then `attend`; only the lookout thread writes it and clears it after the batch returns; [task::deliver](../crates/ritsu/src/core/task/requests.rs) contains each waker's unwind. |
+| The called sleeper blocks too, pinned work | Read: delivery, a poll and retirement each follow a check. A bell-woken searcher that finds nothing clears the claim as it goes back to sleep and claims the free role itself. |
+| One worker, more workers than bells | Read: with one worker there is no idle peer. `Driver::new` makes one bell per worker, and `call` picks only published sleepers. Only the shared driver gets a lookout, so the drivers with no bells never set the bit. |
+| Earlier clock, deferred self alarm | Read: enrollment attends itself or notifies the live lookout; the deferred alarm is transferred after its poll. |
+| Prototype and public core | Same repair. The extra prototype lines are the split-queue `sweep` check (Linux `few-cpus`, not compiled here), the `runtime-debug` label and tests. The opt-in owned queues still call wakers without the bit; each has one possible waiter, so this handoff rule does not apply to them. |
+| Planted fault in the Shuttle model | It removes the worker check only, and strands the alarm in each order. With the event waiter first, the lookout keeps its call, as the old rule did for a pending alarm. With the lookout first, its call is not modeled, so the model does not test it. |
+| Rewritten batch tests | An unbounded `GATE_BATCH` fails the first; never releasing the search claim before a poll fails the second. Removing the offer before a poll fails neither. |
+
+Low, what the checks do not pin:
+
+- `scripts/duty-proof.py` reads the **prototype** adapter. Its source check still passes
+  with any public recheck removed, or with the old public lookout. [core-park-proof.md](core-park-proof.md#attendance-across-callbacks)
+  does not say that the public call sites are unpinned.
+- Deleting only the check before a poll, only the one before retirement, or the fence fails
+  no test run here, in either core. With the delivery check also removed, the remote-wake test
+  needs them. No test forces the window where a search claim suppresses the lookout's call.
+- The late-lookout test exists for the public core only. Deleting the `attend` in the
+  prototype's `lookout_calling` fails no prototype test.
+- The Loom model passes without its fence: it tests the gate order only. The Shuttle
+  model's call always succeeds, so a search claim or an empty sleeper set is not modeled.
+  Its planted old rule does strand the alarm in each of the two orders separately.
+
+Unproved:
+
+- The ended-task drop in the worker loop runs before the check before a poll, and a
+  nonblocking look can release the role before it with no delivery check. By reading, a
+  movable yielded task has already passed the block that takes `ended`, unless another task
+  ends inside its poll. That this cannot happen, or that the drop runs no user code, is not shown.
+- Shutdown. `retire` checks once, then runs destructors and polls. Whether a peer can still
+  be owed service then was not examined.
+
+Not checked: Linux, Miri, the Verus roots for this commit, `premise-links.py`, and weak
+memory on the ungated recheck beyond the written argument.
+
 ## Low findings
 
 | Finding | Evidence | Cause |
