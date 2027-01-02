@@ -425,6 +425,8 @@ class Replacement(unittest.TestCase):
             self.assertEqual(baseline.depth_sample('closed-83-64', ARMS[2], ([0, 1], [2, 3]))['counts'], 1)
             cell, _, options = sample.call_args.args
             self.assertEqual((cell['conns'], cell['workers'], options.place(1)), (83, 1, ([0], [2, 3])))
+            baseline.depth_sample('closed-125-64', 'trial@w1', ([0, 1], [2, 3]), server_command=['custom', 'proto'])
+            self.assertEqual(sample.call_args.kwargs['server_command'], ['custom', 'proto'])
             sample.return_value = v | {'client_busiest': .90}
             self.assertEqual(baseline.depth_sample('closed-125-64', ARMS[2], ([0, 1], [2, 3]))['counts'], 0)
 

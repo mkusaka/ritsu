@@ -680,7 +680,7 @@ def capacity_sample(case, runtime, cpus):
     return sample(cell, runtime, argparse.Namespace(place=lambda workers: cpus))
 
 
-def depth_sample(scene, runtime, cpus):
+def depth_sample(scene, runtime, cpus, *, server_command=None):
     from multicore.measure import sample
     own, workers = placed(runtime, cpus[0])
     depths = DEPTH_ONE if workers == 1 else DEPTH if workers == 2 else {}
@@ -688,7 +688,8 @@ def depth_sample(scene, runtime, cpus):
         raise defaults.Failure("queue depth needs the selected Linux server width and two client CPUs")
     cell = dict(workers=workers, conns=depths[scene], load="closed", mode="plain", noisy=1,
                 payload=SMALL, window=PACED_WINDOW)
-    row = sample(cell, runtime, argparse.Namespace(place=lambda _: (own[:workers], cpus[1])))
+    row = sample(cell, runtime, argparse.Namespace(place=lambda _: (own[:workers], cpus[1])),
+                 server_command=server_command)
     row["counts"] = int(row["counts"] and row["fewest_of_a_connection"] > 0
                         and 0 < row["client_busiest"] < .90 and row["busy_workers"] >= .9 * workers)
     return row

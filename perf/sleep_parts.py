@@ -1,5 +1,6 @@
 """Ten free hosts. Price the original parts separately from the two repaired clocks."""
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -35,7 +36,7 @@ def between(text, begin, end):
     return text[start:text.index(end, start + len(begin))]
 
 
-def sources():
+def sources(previous=None):
     names = ['driver.rs', 'runtime.rs', 'runtime/self_wait.rs', 'runtime/lookout.rs', 'runtime/alarm_look.rs',
              'task.rs', 'timers.rs', 'timers/queue.rs']
     current = {name: (SRC / name).read_text() for name in names}
@@ -50,6 +51,9 @@ def sources():
                                    'pub use crate::group::JoinKey;\npub use inspect::Inventory;')
         return files
 
+    if previous:
+        return {'base': prior(BASE), 'previous': {name: sp.check_output(
+            ['git', 'show', f'{previous}:{SRC / name}'], text=True) for name in names}, 'trial': current}
     base, old = prior(BASE), prior(OLD)
     direct = between(old['driver.rs'], '            #[cfg(feature = "replacement-candidate")]\n            let direct',
                      '            #[cfg(feature = "counters")]')
@@ -81,12 +85,15 @@ def sources():
     return variants, direct
 
 
-def build(scratch):
-    variants, direct = sources()
+def build(scratch, variants=None, *, store=False):
+    original = variants is None
+    if original:
+        variants, direct = sources()
     cargo = ['cargo', f'+{b.RUST}']
     release = ['--locked', '--release']
     sp.run([*cargo, 'build', *release, '--bin', 'server', '--bin', 'probe', '--bin', 'multicore_client'], cwd=b.HOME, check=True)
-    sp.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-c', 'perf/sleep_profile.c', '-o', scratch / 'profile.o'], check=True)
+    if original:
+        sp.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-c', 'perf/sleep_profile.c', '-o', scratch / 'profile.o'], check=True)
     target = b.built(b.CANDIDATE)
     try:
         for name, files in variants.items():
@@ -100,7 +107,14 @@ def build(scratch):
             sp.run([*cargo, 'build', *args, '--bin', 'server'], cwd=b.HOME, check=True)
             for exe in ('probe', 'server'):
                 shutil.copy2(target / 'release' / exe, scratch / f'{name}-{exe}')
-            if name in ('base', 'old', 'trial'):
+            if store:
+                sp.run([*cargo, 'build', *args, '--config', 'profile.release.debug=1'], cwd=b.HOME, check=True)
+                shutil.copy2(target / 'release/probe', scratch / f'{name}-profile')
+            elif not original and name != 'group':
+                sp.run([*cargo, 'build', *release, '--features', 'proto-candidate,proto-counters',
+                        '--target-dir', target, '--bin', 'server'], cwd=b.HOME, check=True)
+                shutil.copy2(target / 'release/server', scratch / f'{name}-counters')
+            if original and name in ('base', 'old', 'trial'):
                 # The late C object needs the libc linker script again for the ARM64 stack guard.
                 sp.run([*cargo, 'rustc', *args, '--config', 'profile.release.package.ritsu-core-proto.debug=1',
                         '--', '-Cdebuginfo=1', f'-Clink-arg={scratch}/profile.o', '-Clink-arg=-lc'], cwd=b.HOME, check=True)
@@ -109,7 +123,11 @@ def build(scratch):
         for path, text in variants['trial'].items():
             (SRC / path).write_text(text)
     sp.run(['git', 'diff', '--exit-code', '--', SRC], check=True)
+    if store:
+        return
     attempt2_http.build_pair(scratch, deadline_aware=BASE)
+    if not original:
+        return
     public = scratch / 'public'
     file = public / 'crates/ritsu/src/core/driver.rs'
     timeout = between(direct, '            let direct = self', '            #[cfg(not(') + direct[direct.index('            if let Some(due)'):]
@@ -118,7 +136,7 @@ def build(scratch):
     shutil.copy2(public / 'perf/baseline/target/release/probe', scratch / 'http-direct')
 
 
-def count_window(lines):
+def count_window(lines, detail=None):
     active = ended = False
     calls = 0
     for line in lines:
@@ -135,6 +153,8 @@ def count_window(lines):
             active, ended = False, True
         elif active:
             calls += 1
+            if detail is not None:
+                detail[m[1]] += 1
     if not ended or not calls:
         raise ValueError('empty or incomplete window')
     return calls
@@ -146,9 +166,10 @@ def steady(cmd, cell, raw):
     count, least = map(int, result.split())
     if (begin, end) != ('WINDOW_BEGIN', 'WINDOW_END') or least < 1:
         raise ValueError('not all sleepers made progress')
+    detail = Counter()
     with raw.open() as stream:
-        calls = count_window(stream)
-    return dict(calls=calls / count, total=calls, n=count, least=least)
+        calls = count_window(stream, detail)
+    return dict(calls=calls / count, total=calls, n=count, least=least, detail=detail)
 
 
 def cpu(cmd, cell, n):
@@ -192,11 +213,15 @@ def profile(cmd, output):
     return dict(cpu=cost / 2_000_000, samples=sum(map(int, numbers)))
 
 
-def report(host, out, scratch, cpus):
+def report(host, out, scratch, cpus, *, echo_arms=ECHO, follow_up=None, store=False):
     def cmd(arm, binary='probe'):
         if arm in ('ritsu', 'tokio'):
             return b.program(binary, arm)
-        return ['env', 'PROTO_CANDIDATE_LAYOUT=shared', scratch / f'{arm}-{binary}', 'proto']
+        settings = ['env', 'PROTO_CANDIDATE_LAYOUT=shared']
+        if arm in ('local', 'both'):
+            settings.append('SLEEP_LOCAL=1')
+            arm = 'trial' if arm == 'local' else 'group'
+        return [*settings, scratch / f'{arm}-{binary}', 'proto']
 
     def order(arms, n):
         at = (host + n // 2) % len(arms)
@@ -205,19 +230,21 @@ def report(host, out, scratch, cpus):
 
     def run(cell, tool, arm, n, action):
         nonlocal failed
-        for attempt in range(2 if tool in ('echo', 'trace') else 1):
+        for attempt in range(2 if tool in ('echo', 'trace', 'scheduler', 'depth') else 1):
             try:
                 result = action()
                 print(json.dumps(dict(cell=cell, tool=tool, arm=arm, round=n, attempt=attempt, **result)), file=log, flush=True)
                 return
             except (sp.SubprocessError, b.defaults.Failure, ValueError) as error:
                 print(cell, tool, arm, n, attempt, str(error), flush=True)
+                with (out / 'invalid.jsonl').open('a') as invalid:
+                    print(json.dumps(dict(cell=cell, tool=tool, arm=arm, round=n, attempt=attempt, error=str(error))), file=invalid)
         failed = True
 
     pin = ['taskset', '-c', ','.join(map(str, cpus[0]))]
     failed = False
     with (out / 'parts.jsonl').open('w') as log:
-        for n in range(3):
+        for n in range(3 if not follow_up else 0):
             print('Sleep round', n, flush=True)
             for size in (1, 100, 10000):
                 cell = f'sleep-{size}'
@@ -235,11 +262,12 @@ def report(host, out, scratch, cpus):
                 exe = {'base': 'before', 'trial': 'after', 'direct': 'direct'}[arm]
                 run('http', 'calls', arm, n, lambda: residual([scratch / f'http-{exe}', 'ritsu'], 'http', cpus[0]))
         b.PACED_WINDOW = WINDOW
-        for case in (case for case in b.EVERY if case[0] in CELLS):
+        for case in (case for case in b.EVERY if not store and case[0] in CELLS):
             cell = case[0]
             print('Echo', cell, flush=True)
             for n in range(2):
-                for arm in order((*ECHO, 'ritsu', 'tokio'), n):
+                arms = echo_arms if cell.startswith('burst-') or not follow_up else ('base', 'trial')
+                for arm in order((*arms, 'ritsu', 'tokio'), n):
                     server = cmd(arm, 'server')
                     def echo():
                         row = b.socket_sample(case, arm, cpus, server_command=server)
@@ -248,18 +276,29 @@ def report(host, out, scratch, cpus):
                         return dict(cpu=row['cpu_us'], p99=row['p99_us'], rate=row['per_second'], replies=row['replies'])
                     b.WARM = 500
                     run(cell, 'echo', arm, n, echo)
-                for arm in order(ECHO, n):
+                for arm in order(arms, n):
                     def trace():
                         num, counts = count_sample(case, arm, cpus, scratch, 'strace', out / f'{cell}-{arm}-{n}.log', command=cmd(arm, 'server'))
                         return dict(calls=counts['syscalls'] / num, n=num, detail=counts)
                     b.WARM = 0
                     run(cell, 'trace', arm, n, trace)
+                    if follow_up and n == 0 and cell.startswith('burst-'):
+                        def scheduler():
+                            num, counts = count_sample(case, arm, cpus, scratch, 'scheduler', out / f'{cell}-{arm}-counts.log',
+                                                       command=cmd(arm, 'counters'))
+                            return dict(n=num, detail=counts)
+                        b.WARM = 500
+                        run(cell, 'scheduler', arm, n, scheduler)
+        if follow_up:
+            follow_up(out, scratch, cpus, pin, cmd, order, run)
+        if store:
+            return int(failed)
         quota = Path(os.environ['BASELINE_SERVER_CGROUP'])
         if (quota / 'cpu.max').read_text().strip() != '50000 100000':
             raise ValueError('unexpected quota')
         for mode, assigned, path in [('two', cpus[0], None), ('one', cpus[0][:1], None), ('half', cpus[0][:1], quota)]:
             for work in ('help', 'help-bare', 'held-timer', 'held-socket', 'held-forward'):
-                for arm in order(('trial', 'direct'), 0):
+                for arm in order(('trial',) if follow_up else ('trial', 'direct'), 0):
                     cell = f'{work}-{mode}'
                     def held():
                         row = help_sample(cmd(arm), None, assigned, 2, b.HELP_BLOCKS, out / f'{cell}-{arm}.log', path, work)
@@ -270,12 +309,14 @@ def report(host, out, scratch, cpus):
     return int(failed)
 
 
-def main():
+def main(pilot=None):
     assert count_window(['1 write(1, "WINDOW_BEGIN\\n", 13) = 13', '2 futex( <unfinished ...>',
                          '2 <... futex resumed>) = 0', '1 write(1, "WINDOW_END\\n", 11) = 11']) == 1
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', type=int, choices=range(1, 6), required=True)
     parser.add_argument('--out', type=Path, required=True)
+    if pilot:
+        parser.add_argument('--store', action='store_true')
     args = parser.parse_args()
     cpus = b.processors()
     server, client = map(b.physical_cpus, cpus)
@@ -286,6 +327,8 @@ def main():
                                                              kernel=os.uname().release)))
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp)
+        if pilot:
+            return pilot(args, scratch, cpus)
         build(scratch)
         return report(args.host, args.out, scratch, cpus)
 

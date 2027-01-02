@@ -43,3 +43,68 @@ Reproduce each named test with `cargo +stable test --locked -p ritsu-core-proto
 These are bounded schedules and a native test. [The store contract](core-timers-proof.md#from-a-due-position-to-a-request)
 does not prove driver progress, publication refinement, a time bound on lock
 acquisition or allocation, or termination of user callbacks.
+
+## Screen fixed before dispatch
+
+Timerfd is the working clock. [0501](sleep-parts.md#ten-host-results) still
+rejects that build. Compare against **both precision and cost**: Tokio batches
+these 1 ms sleeps roughly **1.1 ms late** at small populations; low CPU per
+sleep alone does not buy the same service. At 100, present Ritsu is the better
+target: .708 / .670 µs CPU with 31 / 16 µs p99 lateness (x86-64 / ARM64).
+See [the Linux, Tokio and Go paths](sleep-floor.md) and the [prior controls](sleep-parts.md#echo-attribution).
+
+At most two free `prototype.yml` dispatches, `groups=[]`, `checks=false`,
+`replacement_pilot=sleep-gate` then, only after that diagnosis, `sleep-store`.
+Five GitHub Ubuntu 24.04 jobs per architecture, stable 1.101.0, two workers
+and disjoint physical client CPUs. Use [the harness](../perf/sleep_gate.py)
+with the [same slopes, steady windows and help fixtures](sleep-parts.md#rules-fixed-before-the-five-host-pilot).
+Take within-host medians, divide within host, then take the five-host median.
+Report maxima too. Require every pair; one retry only for invalid echo,
+counted echo or depth windows. Log invalid attempts. Never repeat a valid
+window. Do not use traced or instrumented samples for timing.
+
+1. Echo first. Base `8e048a96`, previous `0fe551e5`, trial `5b101231`.
+   On bursts compare `poll` (remove outside-poll singleton wake offers) and
+   `quiet` (remove those in polls too). Both leave spawn and pre-turn offers
+   alone. They are **negative controls**, not repairs: a forwarding callback
+   may block. Predict fewer traced futex calls from `poll`; a further decrease
+   with `quiet` implicates poll wakes. Use existing scheduler counters in a
+   separate process. Repeat all four 5,000/s cells twice in reverse order for
+   base and trial with present and Tokio timing controls. Check one-worker
+   depths 83 and 125 twice with `depth_ok`. For causal evidence only use the
+   [duplicate spread rule](sleep-parts.md#rules-fixed-before-the-five-host-pilot);
+   an unreplicated crossing does not establish equivalence.
+2. Then run three rounds at one and 100. `group` lets only the next blocking
+   wait on the same worker group a still-future deadline up to **20 µs** after
+   detaching a timer-only batch. No early fire, spin, change to the stored key
+   or suppression of remote rearming. `local` uses existing `spawn_local` on
+   the worker running each launcher; `both` combines them. This pins the task,
+   **not** timer service, and cannot replace movable tasks that need help.
+   Predict fewer timerfd arms from grouping and fewer peer wakes from affinity.
+   Compare steady syscall categories and thread CPU/switch deltas in a separate
+   1.8 s interior of a 2 s untraced window. Per-thread snapshots are not causal
+   wake edges. Reject an improvement that costs precision.
+3. Only then, at 10,000, collect three native and steady rounds and separate
+   1,999 Hz software DWARF samples, 200 turns per task. Attribute insertion,
+   removal and ARM outlined helpers by caller, not symbol name alone. Retain
+   unresolved stacks and compare to disassembled direct branch sites. A static
+   site is not a dynamic count, and samples do not price a replacement tree.
+
+**Adoption is stricter.** No worse than base in each cell (cost and p99 ≤1,
+rate ≥1; show worst lateness separately), serial p99 <30 µs, ≤2.7 calls per
+1 ms sleep, ≤6.8 per HTTP request on the ported adapter, zero lost and every
+adjusted held p99 ≤3 ms in all 15 shapes. Keep [the written gates](task-core-swap-checks.md):
+echo CPU <1.03 against present and Tokio; depth CPU and p99 <1.03 and rate
+> .98 against each. No relaxation of the other echo, depth, load or help
+rules. Two processes and five hosts cannot qualify a replacement.
+
+**Overlaps from the common moving base.** With `exp/tokio-burst-gap` at
+`a74f9ceb`: the `Shared::schedule` current borrow and pop/retirement in
+`runtime.rs`, `scripts/duty-proof.py`, both pilot workflows and the idle note.
+With `exp/stage2-attribution` at `ab0f082f`: `runtime/lookout.rs` (its test
+module, our gated collection), `prototype.yml` and the timer proof page.
+Both also touch atomic inventory, decisions, guide, principles and progress.
+Preserve both sets of controls. Reuse `count_sample` / `scheduler_counts` and
+`socket_calls.counts` as in the burst experiment, its disassembly check, and
+stage 2's per-thread snapshot and software stack recording. No new runtime
+counters or repeated serial role tracing.

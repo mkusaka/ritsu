@@ -718,6 +718,20 @@ mod on_proto {
         let builder = baseline::prototype_builder(WORKERS).watch(watch());
         if let Some(n) = population(work) {
             let runtime = builder.limit(n).build().unwrap();
+            if std::env::var_os("SLEEP_LOCAL").is_some() {
+                return sleepers(
+                    n,
+                    count,
+                    |job| {
+                        runtime
+                            .spawn(async move {
+                                ritsu_core_proto::local::spawn_local(job).detach();
+                            })
+                            .detach();
+                    },
+                    sleep,
+                );
+            }
             return sleepers(n, count, |job| runtime.spawn(job).detach(), sleep);
         }
         let runtime = builder.build().unwrap();
