@@ -523,6 +523,9 @@ No claim about the HTTP/2 server follows from these checks.
 
 ## Is it worth maintaining?
 
+The [promotion gate](http2-gate.md) inventories the release conditions and
+runs the public-listener comparison. The dedicated requirements follow.
+
 Extend [receive](receive.md) with a server comparison: native/Ritsu, hyper on
 Ritsu via Compat, hyper on Tokio. Same locked hyper, release compiler, CPU sets,
 rustls/ALPN, payloads, flush points, fixed windows and concurrency. Also report

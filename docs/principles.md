@@ -20,6 +20,12 @@ to measure something. Each of them costs more than it gains in some load, see [w
 
 Words for the evidence: **shown** by a test or a measurement in Ritsu, **read** in the source of another system, **idea** without evidence here.
 
+**Calibrate both directions.** A [same-binary duplicate](http2-measure.md#two-runs-without-a-sound-verdict)
+can show runner drift, but not the effect of building at a different path.
+A known loss also checks that the test can distinguish a slowdown from that
+noise; the [public HTTP/2 rehearsal](http2-gate.md#rehearsal-contract-fixed-before-timing)
+plants a large one. Detecting it would not establish sensitivity near 3%.
+
 ## 1. Let go of work before code of the user runs
 
 A waker, a destructor and a poll can stop for any time. Whatever the thread still holds then stops as well.

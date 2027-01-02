@@ -1,6 +1,8 @@
 # HTTP/2 server comparison
 
-**The server is private until the owner decides.** With bursts of 100 small
+**The native server is a [public opt-in experiment](one-server.md), not stable.**
+The [promotion gate](http2-gate.md) compares the public package; the first
+measurements below used the replay build. With bursts of 100 small
 replies on one connection it used less CPU than hyper on Tokio, about 15% on
 x64 and 25% on ARM, but two of the four cells are inconclusive by the rules.
 Serial small replies cost 19% more CPU on x64 and 12% more on ARM.

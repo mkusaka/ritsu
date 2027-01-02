@@ -9,8 +9,11 @@ on:
         description: Scenario regex, or burst100 (paced) or profile (server stacks) for h2-native
         default: closed-1000-64
       group:
-        description: dissect, threads, instructions, profile, prototype-scaling, h2-native (fixed arms, seven rounds, one worker) or h2-counts (instructions against the merge base with main)
+        description: dissect, threads, instructions, profile, prototype-scaling, h2-native, h2-counts or h2-gate (public listener rehearsal)
         default: dissect
+      revision:
+        description: Full main commit to measure for h2-gate (fixture comes from the dispatch ref)
+        default: ''
       runner:
         description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
         type: choice
@@ -67,7 +70,7 @@ jobs:
           name: h2-counts
           path: results
   dissect:
-    if: inputs.group != 'h2-counts'
+    if: inputs.group != 'h2-counts' && inputs.group != 'h2-gate'
     runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 120
     strategy:
@@ -132,3 +135,48 @@ jobs:
           sudo prlimit --pid $$ --nofile=65536:65536
           sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.ipv4.tcp_max_tw_buckets=2000
           python3 perf/baseline.py "$GROUP" --runtimes "$RUNTIMES" --only "$ONLY" --rounds "$ROUNDS" --workers "$WORKERS" | tee -a "$GITHUB_STEP_SUMMARY"
+  h2-gate:
+    if: inputs.group == 'h2-gate'
+    # Unlike the older comparisons, this rehearsal must use free runners only.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        host: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - env:
+          SUBJECT: ${{ inputs.revision }}
+          HOST_ID: ${{ github.run_id }}-${{ matrix.runner }}-${{ matrix.host }}
+        run: |
+          set -euo pipefail
+          [[ "$SUBJECT" =~ ^[0-9a-f]{64}$ ]]
+          git merge-base --is-ancestor "$SUBJECT" origin/main
+          fixture=$(git rev-parse HEAD)
+          overlay=$(mktemp)
+          git archive "$fixture" perf/h2_gate.py perf/h2-gate perf/test_h2_gate.py > "$overlay"
+          git switch --detach "$SUBJECT"
+          tar -xf "$overlay"
+          rm "$overlay"
+          [[ "$(git rev-parse HEAD)" == "$SUBJECT" ]]
+          lscpu > host-topology.txt
+          python3 -B perf/test_h2_gate.py
+          python3 -B perf/h2_gate.py run --smoke --release --output smoke
+          python3 -B perf/h2_gate.py run --host "$HOST_ID" --fixture "$fixture" \
+            --server-cpus 0 --peer-cpus 2,3 --output gate | tee rehearsal.txt
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: h2-gate-${{ matrix.runner }}-${{ matrix.host }}
+          path: |
+            gate
+            rehearsal.txt
+            host-topology.txt

@@ -5551,3 +5551,23 @@ hyper --test requests -- --test-threads=1` passed all 18 tests on macOS arm64.
 This exercises the public facade and trusts the scheduler and loopback; it is
 not a proof or a timing comparison. The moving-core [diagnostics](task-core-swap-checks.md)
 land as documentation, not a core replacement.
+
+## 2027-01-02 — Freeze the public-listener HTTP/2 rehearsal
+
+The [adoption gate](http2-gate.md) inventories the existing conditions and
+separates a free-runner rehearsal from dedicated qualification. Its fixture
+uses the public Cargo package, not the scripted-peer manifest. The first
+fixture sent an explicit `Trailer` response field through the H1 exchange and
+received 500; it now uses the public `finish_with_trailers` contract and still
+checks the final trailer. The older request-cost harness stays on its separate
+manifest so pre-listener commits remain buildable. The first workflow edit
+failed the runner-selection check; a separate six-job matrix now pins the two
+free hosted Linux labels without changing the existing paid-runner rules.
+
+`cargo +stable test --locked --manifest-path perf/h2-gate/Cargo.toml --test smoke`
+passed the plain and TLS workloads on macOS ARM64. The Python judge unit tests
+check whole pairing, invalid and missing rows, same-binary ordering and a
+synthetic loss. These are test results, not timings or proofs. The Linux
+measurement trusts the OS counters and the peer's timing and ALPN checks; the
+next question is which paired cells qualify and whether the live 1 ms plant
+is detected on both architectures.
