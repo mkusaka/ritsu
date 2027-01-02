@@ -82,7 +82,10 @@ def counted(tree, cargo, target, library, check):
     cut(home / '../multicore/client.rs', '    say("done");', '''    say("done");
     io::stdin().lock().read_line(&mut line).unwrap();''')
     obj = tree / 'atomic_sites.o'
-    subprocess.run(['cc', '-O2', '-std=c11', '-c', Path(__file__).with_suffix('.c'), '-o', obj], check=True)
+    # Match the counted Rust sysroot: it does not supply the outlined GCC helpers.
+    subprocess.run(['cc', '-O2', '-std=c11', '-march=armv8-a+lse', '-mno-outline-atomics',
+                    '-c', Path(__file__).with_suffix('.c'), '-o', obj], check=True)
+    assert '__aarch64_' not in subprocess.check_output(['nm', '-u', obj], text=True)
     flags = f'-Ctarget-feature=+lse,-outline-atomics -Cdebuginfo=2 -Crelocation-model=static -Clink-arg={obj}'
     env = os.environ | dict(__CARGO_TESTS_ONLY_SRC_ROOT=str(copy), RUSTC_BOOTSTRAP='1', RUSTFLAGS=flags)
     subprocess.run([*cargo, 'check' if check else 'build', '--release', '--locked', '--target', target,
