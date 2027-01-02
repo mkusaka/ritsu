@@ -6887,4 +6887,15 @@ The five budgets are advisory and cover only the named collected work. The
 showed one Ohm failure in the guard layout test. Its bound now includes the
 16-byte hold token only with `runtime-debug`; the ordinary bound and address
 stability checks remain. The separate lock switch stays opt-in until its cost
-qualifies. Next: hosted costs of the exact integration train.
+qualifies.
+
+[Partial hosted counts](https://github.com/mkusaka/ritsu/actions/runs/53320437683)
+of `ea309857`: one x86-64 and three ARM64 receipts matched the H1 byte gates.
+On x86-64, broadcast counted 9,501 instructions, notify 13,774, and the
+WebSocket window 34,885 instructions and 44 RMWs, all below their ceilings.
+The new H2 stream miss (72,446 vs 71,984 instructions) was +480 in generic
+result drop glue, offset by −18 elsewhere. The fixture now binds and drops
+the already validated head explicitly inside the same window instead of
+dropping the generic action-and-fields tuple. Its stream/response checks,
+workload, and ceiling stay in place. Next: validate that shape in full Checks
+on the final head; do not record new operation limits from partial receipts.
