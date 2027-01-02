@@ -246,6 +246,35 @@ fn plain_thread_drives_both_waits_without_a_runtime() {
 
 #[cfg(all(test, unix, not(miri)))]
 #[test]
+fn an_uncharged_accept_registers_only_when_a_read_blocks() {
+    use crate::io::TcpListener;
+    use std::{future::poll_fn, io::Write, task::Poll};
+
+    Poller::owner().run_until(async {
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let driver = current().unwrap();
+        assert_eq!(driver.count_sources(), 1);
+        let mut peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        assert_eq!(driver.count_sources(), 1);
+        let mut bytes = [0];
+        {
+            let mut read = std::pin::pin!(socket.read(&mut bytes));
+            poll_fn(|cx| {
+                assert!(read.as_mut().poll(cx).is_pending());
+                assert_eq!(driver.count_sources(), 2);
+                peer.write_all(b"x").unwrap();
+                Poll::Ready(())
+            })
+            .await;
+            assert_eq!(read.await.unwrap(), 1);
+        }
+        assert_eq!(bytes, *b"x");
+    });
+}
+
+#[cfg(all(test, unix, not(miri)))]
+#[test]
 fn promotion_after_shutdown_still_unregisters_the_worker_key() {
     use super::{runtime, source::Io, LocalExecutor};
     use std::{future::poll_fn, io::Read, os::unix::net::UnixStream, task::Poll};

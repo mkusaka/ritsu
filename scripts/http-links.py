@@ -433,11 +433,18 @@ def server():
     io = "crates/ritsu/src/io.rs"
     cut(flat((ROOT / io).read_text()), "let keep = Keep(stream.keep()); (TcpStream(stream), keep)",
         ("stream.keep()", "Default::default()"), "the task shares the registration of its socket")
-    cut(flat((ROOT / io).read_text()), "impl Drop for Held { fn drop(&mut self) { self.0.run() } }",
-        ("self.0.run()", ""), "the last owner runs the release")
-    for driver in ("linux", "kqueue"):
-        cut(body(f"crates/ritsu/src/io/{driver}.rs", "fn keep(&self) -> Kept"), "self.interest.clone()",
-            ("self.interest.clone()", "Default::default()"), f"{driver} keeps that registration")
+    core = "crates/ritsu/src/core"
+    cut(flat((ROOT / core / "readiness.rs").read_text()),
+        "impl Drop for Held { fn drop(&mut self) { self.0.run(); } }",
+        ("self.0.run();", ""), "the last owner runs the release")
+    cut(body("crates/ritsu/src/io/driver.rs", "fn keep(&self) -> Kept"), "self.0.keep()",
+        ("self.0.keep()", "Default::default()"), "native socket hands out a registration owner")
+    cut(body(f"{core}/source.rs", "fn keep(&self) -> Arc<Readiness>"),
+        'self.place.get().expect("admitted source").readiness.clone()',
+        ('self.place.get().expect("admitted source").readiness.clone()', 'Arc::new(Readiness::default())'),
+        "the core retains the accepted registration")
+    cut(body("crates/ritsu/src/io/fallback.rs", "fn keep(&self) -> Kept"), "self.held.clone()",
+        ("self.held.clone()", "Default::default()"), "fallback socket retains its seat")
 
     capacity = "ritsu-http/src/capacity_steps.rs"
     seat_steps = "ritsu-http/src/seat_steps.rs"

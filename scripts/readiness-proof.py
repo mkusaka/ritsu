@@ -72,7 +72,9 @@ STORAGE = [
     ("drop the promoted waiters instead of forwarding them", "                    wake(waiter);", "                    drop(waiter);"),
     ("reverse the delivery order", "waiters.pop_front().unwrap()", "waiters.pop_back().unwrap()"),
     ("the inline batch loses its waiter", "Some(waiter) => Woken::One(waiter)", "Some(_) => Woken::Nobody"),
-    ("the promoted batch drains the wrong side", "&mut all, &mut lines[side as usize].waiting", "&mut all, &mut lines[1 - side as usize].waiting"),
+    ("the promoted batch drains the wrong side", "let waiting = &mut lines[side as usize].waiting;",
+     "let waiting = &mut lines[1 - side as usize].waiting;"),
+    ("the retained row loses its waiter", "Some((_, waiter)) => Woken::One(waiter)", "Some(_) => Woken::Nobody"),
     ("the promoted batch returns empty", "Woken::All(all)", "Woken::Nobody"),
     ("a promoted singleton looks empty", "waiting.len() == 0", "waiting.len() <= 1"),
 ]

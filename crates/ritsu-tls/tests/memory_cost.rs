@@ -152,7 +152,8 @@ fn connect(address: SocketAddr) -> TcpStream {
 
 fn http1_request_sites_and_stack() {
     const BODY: &str = "Hello from Ritsu\n";
-    let rt = Runtime::new(2, 16).unwrap();
+    // The warm-up must reach the thread that owns the measured scratch and date cache.
+    let rt = Runtime::new(1, 16).unwrap();
     let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let mut peer = connect(listener.local_addr().unwrap());
     let (tcp, _) = rt.block_on(listener.accept()).unwrap();

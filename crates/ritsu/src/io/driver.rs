@@ -23,7 +23,9 @@ pub(super) type Kept = std::sync::Arc<Readiness>;
 impl<T: AsFd> Async<T> {
     /// Set nonblocking mode and register in the current driver, if any.
     pub fn new(source: T) -> io::Result<Self> {
-        Self::new_held(source, None)
+        let io = Self::new_held(source, None)?;
+        io.0.watch_if_possible()?;
+        Ok(io)
     }
 
     fn new_held(source: T, held: Option<Held>) -> io::Result<Self> {
@@ -42,9 +44,8 @@ impl<T: AsFd> Async<T> {
         if let Some(held) = held {
             return Io::own_held(source, held).map(Self);
         }
-        let io = Io::new(source);
-        io.watch_if_possible()?;
-        Ok(Self(io))
+        // An uncharged accept can be closed or read before it needs the event queue.
+        Ok(Self(Io::new(source)))
     }
     pub(super) fn keep(&self) -> Kept {
         self.0.keep()

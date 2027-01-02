@@ -12,7 +12,11 @@ use std::{
 #[cfg(feature = "test-clock")]
 include!("timer_steps.rs");
 #[cfg(feature = "test-clock")]
-macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
+macro_rules! rust_items {
+    ($stamp:item $unregister:item) => {
+        $stamp
+    };
+}
 #[cfg(feature = "test-clock")]
 timer_steps!(rust_items);
 include!("deadline_steps.rs");
@@ -64,14 +68,14 @@ fn retire_wakers(old: Option<Waker>, unused: Option<Waker>) {
 pub struct Timer {
     source: Source,
     deadline: Deadline,
-    #[cfg(feature = "test-clock")]
-    key: Option<Key>,
 }
 
 enum Deadline {
     Idle(Option<Instant>),
     // The registration already holds the exact deadline as part of its key.
     Registered(SystemAlarm),
+    #[cfg(feature = "test-clock")]
+    Test(Key),
 }
 
 impl Timer {
@@ -97,17 +101,18 @@ impl Timer {
         Self {
             source,
             deadline: Deadline::Idle(deadline),
-            #[cfg(feature = "test-clock")]
-            key: None,
         }
     }
     fn remove(&mut self) {
-        if let Deadline::Registered(alarm) = &self.deadline {
-            self.deadline = Deadline::Idle(Some(alarm.deadline()));
-        }
-        #[cfg(feature = "test-clock")]
-        if let Some(key) = unregister(&mut self.key) {
-            crate::primitives::retire_observer(self.source.withdraw(key));
+        match &self.deadline {
+            Deadline::Idle(_) => {}
+            Deadline::Registered(alarm) => self.deadline = Deadline::Idle(Some(alarm.deadline())),
+            #[cfg(feature = "test-clock")]
+            Deadline::Test(key) => {
+                let key = *key;
+                self.deadline = Deadline::Idle(Some(key.0));
+                crate::primitives::retire_observer(self.source.withdraw(key));
+            }
         }
     }
     /// Replace the deadline. Poll again to register it.
@@ -133,6 +138,8 @@ impl Future for Timer {
             Deadline::Idle(None) => return Poll::Pending,
             Deadline::Idle(Some(due)) => *due,
             Deadline::Registered(alarm) => alarm.deadline(),
+            #[cfg(feature = "test-clock")]
+            Deadline::Test(key) => key.0,
         };
         if elapsed(due, self.source.now()) {
             self.remove();
@@ -142,11 +149,16 @@ impl Future for Timer {
         let timer = &mut *self;
         #[cfg(feature = "test-clock")]
         if timer.source.is_test() {
-            timer.source.enroll(&mut timer.key, due, cx.waker());
-            if timer.key.is_none() {
+            let mut key = match timer.deadline {
+                Deadline::Test(key) => Some(key),
+                _ => None,
+            };
+            timer.source.enroll(&mut key, due, cx.waker());
+            let Some(key) = key else {
                 timer.deadline = Deadline::Idle(None);
                 return Poll::Ready(due);
-            }
+            };
+            timer.deadline = Deadline::Test(key);
             #[cfg(feature = "runtime-debug")]
             crate::runtime_debug::waiting(timer.source.debug_wait(due));
             return Poll::Pending;
@@ -176,6 +188,12 @@ mod tests {
     fn timer_fits_the_system_sleep_budget() {
         assert!(std::mem::size_of::<Timer>() <= 48);
         assert!(std::mem::size_of_val(&crate::time::sleep(Duration::from_secs(1))) <= 80);
+    }
+
+    #[cfg(all(feature = "test-clock", target_pointer_width = "64"))]
+    #[test]
+    fn virtual_and_system_registrations_share_storage() {
+        assert!(std::mem::size_of::<Timer>() <= 48);
     }
 
     #[test]

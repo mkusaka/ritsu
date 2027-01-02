@@ -718,7 +718,7 @@ mod tests {
             let waker = unsafe { Waker::from_raw(clone(std::ptr::null())) };
             // A raw waker can run code on every drop, not just when its last clone is gone.
             PROBE.set(Some(Probe {
-                room: room.clone(),
+                room,
                 refund_on_clone,
                 unlocked: false,
             }));

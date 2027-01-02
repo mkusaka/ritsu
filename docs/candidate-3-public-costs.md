@@ -158,9 +158,11 @@ alarm-lock counts to disappear, not a recovered syscall or a qualifying
 file-read result without a Linux receipt. Shared runtime and fallback
 queues still perform the guarded recheck.
 
-The constant +2 RMWs are the moving local poller's `Arc<Seat>` clone into
-thread-local storage and its release on exit; `Queue::wait` itself still
-has two RMWs in both same-shaped echo and H2 windows.
+The constant +2 RMWs come from `Poller::enter` installing a clone of
+`Arc<Seat>` in `crates/ritsu/src/core/executor.rs:121` and `Restore::drop`
+releasing it when it restores the previous TLS slot at line 31. Keep this
+owner reference across nested runs and unwinding. `Queue::wait` itself
+still has two RMWs in both same-shaped echo and H2 windows.
 
 Fixed-clock TLS record is 139,633 → 140,113 x86-64 instructions; the
 [base job](https://github.com/mkusaka/ritsu/actions/runs/53324678850) also
@@ -168,8 +170,20 @@ missed its x86 instruction ceiling, at 139,857. The older apparent TLS
 saving is not a fixed-clock pass. The public Linux gross allocation count
 screen also reported 5.607/5.690 per H1 request (limit 5.1) and 11.325 per
 connection open (limit 10.5); those are separate from the deterministic
-windows and remain for the owner. Its previous syscall counts were 7.188
-per HTTP request and 4.096 per 1 ms sleep; these must be re-run on the port.
+windows. With `bf9c9e72` in `99869c71`, the [Linux counts job](https://github.com/mkusaka/ritsu/actions/runs/53328176568/job/165152745101)
+reports 2.11 calls per 1 ms sleep (limit 2.7; previously 4.096) and 3.24 per
+HTTP request (limit 6.8; maximum reported 3.8; previously 7.188). The same
+job still denies 5.989/5.986 allocations per request, 11.325 per connection
+and 11.786 calls per accepted connection (limit 11.3). Retaining a small
+single-waiter row avoids dropping its buffer on each readiness edge, and
+an uncharged native accept now registers only when needed. Neither change
+has a hosted count receipt here; charged accepts keep their seat registered.
+
+The owner plans to warn above baseline instructions and deny above +2%.
+For the old x86 TLS baseline of 139,633, the base's +224 instructions
+are +0.16%; the public +480 are +0.34%. This does not convert the old
+exact-limit failures into passes. The instruction policy was not changed
+here; RMWs, allocations, bytes and system calls still require exact counts.
 
 ## Where the counts grew
 
@@ -182,7 +196,7 @@ moving code between symbols affect attribution. File and line are for
 | Operations | Growing site | Interpretation |
 | --- | --- | --- |
 | H1 first, including body | `Limit::timer` (`crates/ritsu/src/time/limit.rs:104`, +2,576 / +3,296 instructions); `Monotonic::new` (`crates/ritsu/src/time.rs:68`, +3,552 / +4,736 attributed) | Clock work moved among callees; not all of this is new work. Even the buffered fixture goes through timeout wrappers (`Transport::fill`, `crates/ritsu-http/src/transport.rs:179`). |
-| H1 reuse, including body | Same sites, +1,130 / +1,850 at `Limit::timer`; `Timer::remove` (`crates/ritsu/src/io/time.rs:310`), +1,173 / +1,557 attributed | All six H1 cells add 256 bytes with unchanged allocation count (16 bytes per operation). The allocation counters have no function attribution; profile `ServerConnection::run_staged` (`crates/ritsu-http/src/server.rs:1031`) and its boxed waits under the new fixture before assigning those bytes. |
+| H1 reuse, including body | Same sites, +1,130 / +1,850 at `Limit::timer`; `Timer::remove` (`crates/ritsu/src/io/time.rs:310`), +1,173 / +1,557 attributed | All six H1 cells add 256 bytes with unchanged allocation count (16 bytes per operation). The boxed handler site is `server.rs:1112` → `transport/futures.rs:23`. Its I/O futures carry timeout state. The fixed-clock build enables `ritsu/test-clock`; `22e4bfa3:crates/ritsu/src/io/clock.rs:64–75` stores a virtual `Option<Key>` alongside the system deadline. The repair shares the slot at `io/clock.rs:68–78`, with a 48-byte limit for the timer. The layout test is not a paired fixed-clock H1 byte receipt. |
 | TLS record | `Sending::drop`, `Shared::{sending,poll_parts}` (`crates/ritsu-tls/src/stream.rs:158,355,456`): +2,832, +768 and +1,712 instructions | Net instructions went **down** by 5,296; the denied +2 RMWs also occur in the executor wait below. The fixture uses an in-memory transport; it does not prove a socket or crypto regression. |
 | WS message | `Timer::remove` (+1,152), `Frames::load` (`crates/ritsu-ws/src/outgoing.rs:363`, +976), `Limit::timer` (+624); flush turn (`crates/ritsu-ws/src/connection.rs:268`, +80 in `flush`) | About +0.56% net instructions; no new allocation or system call. A future change to the flush bound is outside this comparison. |
 | Echo, broadcast, channel, H2, join, lock, notify, select, semaphore; also first H1, TLS and WS | The new specialized `Queue::wait` (`crates/ritsu/src/executor.rs:91` in the merged rehearsal) appears as +2 RMWs in a symbol-name join | The old specialization also has two; matching the fixed-clock call sites attributes the net +2 to a different pair of owner operations, above. Do not charge it to HTTP/2 frame handling. Leave common executor accounting to the owner. |

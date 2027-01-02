@@ -1102,9 +1102,8 @@ fn a_release_callback_can_refill_the_lane_after_the_old_join_settled() {
             assert!(parent.poll(Pin::new(&mut old)).is_pending());
 
             let (done, delivered) = mpsc::channel();
-            let observer = parent.clone();
             on_release(&rt, async { 41 }, move |next| {
-                let old = observer.poll(Pin::new(&mut old));
+                let old = parent.poll(Pin::new(&mut old));
                 done.send((old, next)).unwrap();
             });
             abort.abort();

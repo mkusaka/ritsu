@@ -79,7 +79,8 @@ fn linked_arrival<W>(waiting: &mut BTreeMap<u64, (usize, W)>, next: &mut u64,
 struct Scratch { eligible: bool, owed: bool, called: bool }
 struct Driver {}
 impl Driver {
-    fn collect(&self, s: &mut Scratch)
+    fn collect(&self, s: &mut Scratch, gated: bool)
+        requires !gated,
         ensures final(s).owed == (old(s).owed || old(s).eligible),
             final(s).called == old(s).called,
     {

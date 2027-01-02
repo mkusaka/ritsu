@@ -233,5 +233,6 @@ ritsu-core-proto/source.rs:own_held ~ ritsu/core/source.rs:own_held
 
 # The public driver retains the shared-only facade; compare these separate alarm cuts.
 ritsu-core-proto/driver.rs:collect_timers ~ ritsu/core/driver.rs:collect_timers
+ritsu-core-proto/driver.rs:new ~ ritsu/core/driver.rs:new
 ritsu-core-proto/runtime/lookout.rs:end_event_wait ~ ritsu/core/runtime/lookout.rs:end_event_wait
 ritsu-core-proto/runtime/lookout.rs:enroll_alarm ~ ritsu/core/runtime/lookout.rs:enroll_alarm

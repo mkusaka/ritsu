@@ -299,8 +299,16 @@ impl<W> Table<W> {
                 }
             }
             Self::Many(lines) => {
+                let waiting = &mut lines[side as usize].waiting;
+                // Keep a small single-waiter buffer, but release large queues with the batch.
+                if waiting.len() <= 1 && waiting.capacity() <= 4 {
+                    return match waiting.pop_front() {
+                        Some((_, waiter)) => Woken::One(waiter),
+                        None => Woken::Nobody,
+                    };
+                }
                 let mut all = VecDeque::new();
-                std::mem::swap(&mut all, &mut lines[side as usize].waiting);
+                std::mem::swap(&mut all, waiting);
                 Woken::All(all)
             }
         }
@@ -339,6 +347,9 @@ pub type Row<W> = VecDeque<(Number, W)>;
 
 #[cfg(verus_only)]
 verus! {
+// Allocation capacity is not part of the waiter history. The proof covers both branches.
+pub assume_specification<T, A: std::alloc::Allocator>
+    [VecDeque::<T, A>::capacity] (_queue: &VecDeque<T, A>) -> usize;
 spec fn wide(n: NonZeroU32) -> Number {
     Number(vstd::std_specs::nonzero::nonzero_from_primitive(n@ as u64))
 }
@@ -414,7 +425,9 @@ impl<W> Table<W> {
             (Self::Many(a), Self::Many(b)) => {
                 &&& b[side].last == a[side].last
                 &&& b[1 - side] == a[1 - side]
-                &&& batch == Woken::All(a[side].waiting)
+                &&& (batch == Woken::All(a[side].waiting)
+                    || a[side].waiting@.len() == 0 && batch == Woken::Nobody
+                    || a[side].waiting@.len() == 1 && batch == Woken::One(a[side].waiting@[0].1))
             },
             _ => false,
         }
@@ -528,6 +541,32 @@ mod tests {
         assert!(lines[1].waiting.is_empty());
         assert_eq!(lines[0].waiting.capacity(), 1);
         assert_eq!(lines[1].waiting.capacity(), 0);
+    }
+
+    #[test]
+    fn a_single_promoted_waiter_keeps_only_small_storage() {
+        let mut read = Line::promote(NonZeroU32::MIN, None);
+        read.waiting = VecDeque::with_capacity(4);
+        let mut table = Table::Many(Box::new([read, Line::promote(NonZeroU32::MIN, None)]));
+        for value in [1, 2] {
+            assert!(table.put_alone(Side::Read, value).is_none());
+            assert!(matches!(table.take_all(Side::Read), Woken::One(found) if found == value));
+            assert!(matches!(table.take_all(Side::Read), Woken::Nobody));
+            let Table::Many(lines) = &table else {
+                panic!("promoted")
+            };
+            assert_eq!(lines[0].waiting.capacity(), 4);
+        }
+        let Table::Many(lines) = &mut table else {
+            panic!("promoted")
+        };
+        lines[0].waiting.reserve_exact(8);
+        table.put_alone(Side::Read, 3);
+        assert!(matches!(table.take_all(Side::Read), Woken::All(row) if row.len() == 1));
+        let Table::Many(lines) = &table else {
+            panic!("promoted")
+        };
+        assert_eq!(lines[0].waiting.capacity(), 0);
     }
 
     #[test]

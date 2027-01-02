@@ -7709,3 +7709,28 @@ an unused initial attendance obligation in the new test (stable and
 features, exit 101). The fixture now checks that no sleeper was present and
 the first obligation was consumed. Targeted Clippy with warnings denied and
 both test targets passed again, exit 0.
+
+## 2027-01-03 — Triage the candidate 3 full Checks
+
+The first two public syscall ceilings passed at `99869c71` in [Checks
+53328176568](https://github.com/mkusaka/ritsu/actions/runs/53328176568):
+2.11/2.7 calls per sleep and 3.24/6.8 per HTTP request. The [cost
+readout](candidate-3-public-costs.md#fixed-clock-checks-owner-disposition)
+records the remaining denies and the new source cuts; no threshold changed.
+
+| Old failed job | Cause and disposition |
+| --- | --- |
+| Base deterministic x86 costs | TLS +224 instructions per 16, +0.16%; still exceeds the recorded exact limit. The planned +2% owner policy is not in this change. |
+| Base quick | `ae07510a` records the separate seat-aware native accept adapters. Local similarity: 31 pairs, none unexplained. |
+| Base and public miri-proto | The refused-seat unit started a process fallback thread. `853ea328` scopes it to a local driver; `e204c1a7` carries it into public. The targeted Linux Miri test passed under both borrow models on both branches. |
+| Public quick | Imports `ae07510a` and adds the distinct native constructor pair exposed by the alarm port. Local similarity: 162 pairs, none unexplained. |
+| Public stable/Ohm, features, uring, Windows | `bf9c9e72` fixes the old clone lints and waits for a detached seat in the lifecycle fixture. Additional room/test clones are removed in this follow-up. The targeted lifecycle tests and stable lint builds, including portable Windows and Linux uring, passed locally; this is not a native uring run. |
+| Public liveness/library proofs | Relink the public timer delivery and HTTP accepted-seat cuts to the moving source, preserving the reordered-delivery and dropped-owner controls. |
+| Public memory assertions, both architectures | `bf9c9e72` updates the single submitted-future inventory but leaves H1 exposed to a cold worker after warm-up. The H1 fixture now stays on one worker for scratch and Date reuse. A local debug run passed with exactly five H1 calls; repeated runs also exposed an unrelated OS thread-startup allocation in the process-wide spawn window. |
+| Public deterministic costs, both architectures | Keep and attribute the owner reference pair. Share virtual and real timer storage; replay fixed-clock H1 bytes. See the cost readout for exact historical denials. |
+| Public counts | Sleep and HTTP syscalls passed; allocation and accepted-connection counts still failed. Retain a small waiter buffer and defer only uncharged accept registration. Replay the unchanged Linux windows before claiming an improvement. |
+
+The new waiter and accept tests exercise storage and registration, not
+an end-to-end progress bound. The next open question is whether the
+exact Linux replay clears the remaining allocations without shifting
+cost to a different connection path.
