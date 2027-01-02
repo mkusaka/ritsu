@@ -72,3 +72,6 @@ scopebudget/stack.rs:scan ~ scopebudget/stack.rs:scan
 # Both forward to System, but the scoped allocator holds an address ledger across
 # realloc while the quiet process meter only updates atomic totals on success.
 scopebudget/heap.rs:realloc ~ scopebudget/process.rs:realloc
+
+# TCP acceptance has separate native adapters but the same seat ownership contract.
+ritsu-core-proto/net.rs:accept_held ~ ritsu/io.rs:accept_held
