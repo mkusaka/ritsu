@@ -110,7 +110,9 @@ keeps its stream for up to 300 s. So about **143** connections of 100 such
 requests without a body, or **111** with 1 MiB of unread bodies each, fill the
 default budget (3.7 and 4.8 MB a connection, small heads; the first counted, the
 second calculated). Large request heads cost more, up to the cap of 16 MiB a
-connection, so **32** connections are the fewest that can fill it. Then new
+connection, so **32** connections are the fewest that can fill it; 100 heads at
+the 64 KiB decoded cap cost 10,277,452 bytes (counted), which is 52
+connections. Then new
 connections and streams are refused, uploads that need a page are reset and
 responses that need memory fail, until the streams are read, answered, closed or
 300 s old. A hostile client can repeat it.
@@ -120,8 +122,20 @@ For an operator:
 - Only `protocol_budget` of at least `max_connections` × 16 MiB (16 GiB at 1024)
   rules this out. With less, lower `max_connections` to `protocol_budget` / 16
   MiB, or accept the risk and size for small heads: 4.8 MB a connection.
+- Lower `ServerConfig::limits.head_bytes` to what your clients send. A refused
+  head keeps no storage.
 - Limit connections per client in front of the server.
 - Give handlers their own deadline, and read or answer the body.
+
+**Proposed, not built: 1 MiB for the open heads of one connection.** Count what
+the open heads of a connection keep beyond the fixed 32 KiB a stream, and
+refuse a stream past 1 MiB. One connection of 100 requests then costs at most
+about 4.8 MB without bodies instead of 10.3 MB, so about 112 connections of
+large heads fill the budget instead of 52 (calculated). The 32 above would rise
+too, but other storage still counts against the 16 MiB and it was not
+recalculated. It is not the default because a client within today's limits would
+be refused: 17 concurrent heads at the 64 KiB cap already exceed 1 MiB. A client
+whose heads average at most 10 KiB on 100 streams would not notice.
 
 ## Bulk results
 

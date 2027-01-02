@@ -73,6 +73,8 @@ fn run(stop: CancellationToken) -> Result<ServeReport, Box<dyn Error>> {
 - **Budget the resources that matter.** Connection seats include handshakes and
   idle sockets. Size the runtime for those tasks and HTTP/2 stream handlers;
   the protocol budget excludes TLS, application heap and kernel buffers.
+  The example's 64 MiB does not rule out that a few hostile connections
+  [fill it with held streams](http2-api.md#held-streams-can-fill-the-servers-budget).
   The decoded H2 header policy does not replace the stricter wire/HPACK caps.
   The default upload and reply rate checks remain on; adjust them deliberately
   for interactive endpoints. Apply independent tenant or edge limits if one
