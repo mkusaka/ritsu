@@ -527,6 +527,7 @@ row itself only when new evidence confirms or refines it.
 | 0493 | 2027-01-02 | Refuse HTTP/1.1 response finish after cancelled output | adopted | A fixed write owed four bytes, sent two and was dropped after debiting all four, so a zero balance cannot certify completion. | [Cancellation cut](http-server-proof.md#dropping-a-suspended-connection) |
 | 0494 | 2027-01-02 | Share one HTTP/1.1 gate for body output and finish | adopted | A cancelled HEAD response sent two head bytes but its discarded body write reported success, so buffered and streamed output and finish all check the transport before using the framing state. | [Output prefixes](http-server-proof.md#transport-prefixes) |
 | 0495 | 2027-01-02 | Replay h2spec cases whose bad frame follows END_STREAM on a live stream when the reply wins | adopted | Zero stream credit keeps the stream live after the five-byte reply would otherwise retire it, so the live replay requires the reset that the retired stream cannot send. | [h2spec differences](http2-design.md#h2spec-differences) |
+| 0496 | 2027-01-02 | Name the guard for each defect repair and performance finding | adopted | Requiring an old/fixed pair, a harmless case, at least half of reports right and zero open hits before denial separates demonstrated guards from probes. | [Guard rules and 48 candidates](finding-guards.md) |
 
 ## Core experiment decisions by branch
 
