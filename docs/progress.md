@@ -7198,3 +7198,18 @@ not future fleet stability. [Decision 0673](task-core-swap-checks.md#split-proto
 requires calibration for every vote and assigns the omitted combinations.
 Next: one longer-window controls repair, then larger hosts for remaining
 cells subject to approval. No candidate, paid run or switch authorized.
+
+## 2027-01-04 — Bound the approved paid replacement reservation
+
+[Decision 0674](multicore.md#paid-replacement-qualification) fixes three
+ARM64 and three x64 reservations, at most 255 machine-minutes. Only the
+free plan job can authorize them. Local receipt fixtures rejected missing
+IDs, another candidate SHA, a red run or job, non-free placement and an
+oversized request without publishing a paid matrix. The gate trusts the
+checked-in review for coverage and uses GitHub for run identity and status;
+green status alone cannot establish a measurement verdict.
+
+The dry plan priced the six jobs at about $2.10, capped at $5.63 at the
+reference rates. No paid run, candidate measurement or full Checks was
+dispatched. Next: finish and review the free stages on one exact candidate
+before publishing any passing inventory.

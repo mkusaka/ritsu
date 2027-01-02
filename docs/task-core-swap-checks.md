@@ -146,7 +146,7 @@ three arms are present, a new process of the same executable, and Tokio.
 Eight free jobs cover three hosts per architecture at the original worker
 widths, plus one extra paced host per architecture. A smaller closed client
 placement is a scout, not a pass for the wider placement. The
-[8/12-worker ARM64 gate](multicore.md#owner-options-for-the-arm64-812-worker-gate)
+[8/12-worker ARM64 gate](multicore.md#paid-replacement-qualification)
 is separate and remains open.
 
 #### Stage 2 checklist: the calibrated protocol slice
@@ -206,14 +206,50 @@ gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=[]' \
 | CPU, p99 and rates all block in both loads | At the same offered load judge server CPU/checked reply and deadline-to-checked-reply p99 only; both ≤1.10× present. At saturation judge checked replies/s and both byte rates, plus accepts and replied connections/s when fresh, each ≥0.90× present. Report the other columns. | A metronome sets moderate goodput. A closed loop changes the offered load when service slows. Lose busy-load CPU and tail vetoes; do not infer capacity from CPU/reply. |
 | 1 x64 / 2 ARM64 workers, 16 lanes; two physical paced client cores | One worker on a separate physical core, four paced lanes. x64 I/O and pacer on siblings of **one other** core (sum CPU ≤90%); ARM64 on separate cores (each ≤90%). Same 175 µs lead, p99 launch lag ≤100 µs; achieved rate within 1% of plan. | Check delivery directly. Does not cover ARM64 worker handoff or 16-lane paced queueing. SMT time is not exclusive capacity. |
 | Closed: four x64 / eight ARM64 client cores, short fixed counts | One server core, 16 lanes split over three physical client cores on free ARM64 or four on a larger host. Require ≥1 s, server CPU ≥95% of a core and busiest client ≤90% in each arm. No x64 free capacity vote. | Demand a busy server and spare clients together. Measures sustained checked closed throughput at this concurrency, not a maximum open-loop rate or SLO. |
-| 15 hosted jobs per calibrated candidate slice, ≥14 usable; original wider placements unavailable | Calibration: four free hosts per architecture, all required. Candidate: retain 14/15 free; on a separately approved larger venue require all three independent hosts, ten rotations with a fourth arm (present repeat) and ≥8 common rounds on each. Never pool placements. | Share larger reservations with 8/12 checks; three hosts offer less fleet coverage. No qualifying paid ARM64 route today. |
+| 15 hosted jobs per calibrated candidate slice, ≥14 usable; original wider placements unavailable | Calibration: four free hosts per architecture, all required. Candidate: retain 14/15 free; on a separately approved larger venue require all three independent hosts, ten rotations with a fourth arm (present repeat) and ≥8 common rounds on each. Never pool placements. | Share the [approved paid reservations](multicore.md#paid-replacement-qualification) with 8/12 checks after the free gates; three hosts offer less fleet coverage. |
 | Per-valid-host present bounds; Tokio reported; earlier controls judge checks the fleet median for duplicates and plants | Keep the per-host candidate bounds and matched Tokio report. Also require the duplicate within 0.90–1.10 and each single-metric plant rejected **on each calibration host**. | One noisy host must not disappear in a fleet median. |
 
 Keep the compiler/atomic receipts, exact counts and bytes, zero errors,
 reference IQR ≤10% and missing-evidence stop. A bad reply blocks; a client
 stall, unsaturated server in the capacity test or escaped plant cannot
 establish a server regression or a pass. An inconclusive required metric
-keeps the switch open. Paid work requires approval after the free screens.
+keeps the switch open. Decision 0674 permits only the bounded paid plan below,
+after the free screens; it does not pass an unresolved calibration or change a limit.
+
+#### Paid qualification after the free stages
+
+1. Finish correctness (including all Deep parts), Stage 1 and all free
+   Stage 2 measurements on the **exact public candidate**. Inspect the
+   free judges, calibration and audit evidence: a green Actions run can
+   still have an unfit cell. No pilot, predecessor-only run, skipped
+   required job or controls-only calibration can certify a candidate.
+2. Record the reviewed passing inventory in `.github/qualification-free.json`
+   on the published workflow ref. Use the shape `{"candidate": "FULL_SHA",
+   "present": "FULL_PREDECESSOR_SHA", "passing_runs": {"correctness": [IDS],
+   "stage1": [IDS], "stage2": [IDS]}}`, with distinct integer IDs and all
+   required runs, including all Deep parts. The review certifies completeness
+   and the measurement verdicts; it is not a dispatch input or a substitute
+   for those judgments. The free plan job separately checks the current
+   Actions run/job conclusions, workflow, exact candidate head SHA and
+   GitHub-hosted placement; unrelated skipped jobs do not count as receipts.
+3. Use `python3 perf/replacement_judge.py paid-plan` to print the six jobs,
+   minutes and price. Only the explicit `paid-qualifying` mode with
+   `work=qualify`, `machines=both`, the exact reviewed SHA/present and the
+   matching `free_runs` JSON can allocate them. The workflow ref must carry
+   the exact predecessor product sources and the approved harness. The
+   fixed caps are six jobs and 255 machine-minutes, about $2.10–$5.63 at
+   the reference rates; both caps include setup. No automatic or workflow rerun.
+4. Each ARM64 reservation runs the 8/12-worker spread and set and the four
+   capacity cells. Each x64 reservation runs only the four capacity cells.
+   Calibrate each capacity cell on that host before reading candidate rates;
+   use one server and four disjoint client cores, checked replies, the
+   unchanged CPU and rate limits, and a fourth arm that reruns the present
+   binary. Keep all three hosts per architecture and use the same compiler
+   and atomic receipts. A refused or partial reservation leaves the gate open.
+   Download the six `qualification-*` artifacts and use
+   `python3 perf/multicore/qualified_run.py report --out ARTIFACTS` for the
+   spread and capacity checks; review the paired set and all adoption gates
+   separately. These are not extra pilot votes.
 
 #### Timing follow-up by owner
 
