@@ -159,8 +159,34 @@ counters. A new qualification is required before enabling them in CI.
 The initial [full Checks](https://github.com/mkusaka/ritsu/actions/runs/53278921483)
 took 122 seconds for the dedicated job, including setup and checkout (71
 seconds for cold build and capture). The four x86-64 qualification jobs took
-73–76 seconds each for cold build and one round; the longer qualification
-workflow repeats the round six times and is not the normal CI budget.
+73–76 seconds each for cold build and one round. That original qualification
+repeated the round six times and is not the normal CI budget.
+
+### Fixed-clock requalification
+
+[Run 53290798414](https://github.com/mkusaka/ritsu/actions/runs/53290798414)
+re-recorded the merged train. Four hosts per architecture used identical
+plain and counted binaries within their architecture. All 32 held-outs per
+architecture were silent, with 16 starts per planted boundary phase. All four
+x86-64 controls and both ARM64 heap/syscall controls were denied. The cold
+build and first round took 60–99 seconds on x86-64 and 50–77 on ARM64,
+excluding tool installation.
+
+No x86-64 ceiling rose: 118 stayed the same and 23 instruction ceilings
+fell because their measurement boundary changed, not because the product
+became faster. In particular, the WebSocket window now records 49,106 gated
+and 272,136 report-only instructions per 16 messages, with the same heap,
+RMW and syscall counts. These are not directly comparable to the old
+whole-window instruction total.
+
+ARM64's native LSE receipt was `off` on all four hosts. It denies 72 exact
+heap counters and 23 exact syscall counters. File-read syscalls are
+report-only. Instructions and RMW are report-only for `spawn`, `wake`,
+`lock`, `channel`, `h1-first-1`, `h1-first-10`, `h1-first-body`,
+`h1-reuse-1`, `h1-reuse-10`, `h1-reuse-body`, `h2-stream`, `ws-message`,
+`tls-record`, `timer-arm`, `timer-cancel`, `timer-fire`, `select`, `join`,
+`timeout`, `file-read`, `semaphore`, `notify`, `broadcast`, and `echo-script`.
+No enabled ARM64 rule uses a nonzero tolerance.
 
 The [external artifact follow-up](static-cost-checks.md) can report concrete
 machine-code witnesses without source annotations. It did not qualify as a
