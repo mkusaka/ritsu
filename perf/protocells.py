@@ -132,15 +132,26 @@ def split_placement(groups, arch, load):
     return groups[0][0], clients, 1
 
 
-def calibration_cells(arch, load):
+def calibration_cells(arch, load, repair=False):
+    if repair and load not in SPLIT_LOADS:
+        raise ValueError('repair only covers the split calibration')
     if load in SPLIT_LOADS:
-        return [(p, c, load) for p, c in REPRESENTATIVES]
+        # Only ARM64 WSS capacity qualified in run 53345693753.
+        return [(p, c, load) for p, c in REPRESENTATIVES
+                if not (repair and load == 'capacity' and p == 'ws-tls')]
     pattern = re.compile(OPEN_CELLS[arch, load])
     return [k for k in itertools.product(SHIPPED, CELLS, (load,)) if pattern.fullmatch('/'.join(k))]
 
 
+def repair_window(load):
+    return 8 if load == 'moderate' else 4
+
+
 def request_count(protocol, cell, load, seconds):
-    return REPRESENTATIVES[protocol, cell] if load == 'capacity' else CELLS[cell][2] * seconds
+    # Closed windows are count-based: two nominal seconds denote the original batch.
+    if load == 'capacity':
+        return REPRESENTATIVES[protocol, cell] * seconds // 2
+    return CELLS[cell][2] * seconds
 
 
 def on_target(load, cell, row):
@@ -304,7 +315,7 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, headroom=F
                 return row
 
 
-def measure(args):
+def measure(args, *, repair=False):
     base = git(ROOT, 'rev-parse', 'HEAD')
     paths = ('--', 'crates', 'perf/h2-server') if args.smoke else ()
     if git(ROOT, 'status', '--porcelain', '--untracked-files=no', *paths):
@@ -316,8 +327,9 @@ def measure(args):
     arms = CONTROL_ARMS if args.controls else ARMS
     arch = platform.machine()
     trial = args.calibration_load in SPLIT_LOADS
+    seconds = repair_window(args.calibration_load) if repair else args.seconds
     cells = ([STAGE2_PACED] if args.stage2_paced else
-             calibration_cells(arch, args.calibration_load) if args.calibration_load else
+             calibration_cells(arch, args.calibration_load, repair) if args.calibration_load else
              [key for key in itertools.product(protocols, CELLS, ('closed', 'paced')) if args.only.fullmatch('/'.join(key))])
     if not cells:
         raise ValueError('no protocol cells selected')
@@ -337,7 +349,7 @@ def measure(args):
     target.mkdir(parents=True, exist_ok=True)
     metadata = dict(present=base, candidate=candidate[1] if candidate else None, toolchain=os.environ.get('BASELINE_RUST', 'stable'),
                     server_cpus=server, client_cpus={load: cpus[1] for load, cpus in placements.items()},
-                    workers=workers, host=args.host, seconds=args.seconds, rounds=1 if args.smoke else args.rounds,
+                    workers=workers, host=args.host, seconds=seconds, rounds=1 if args.smoke else args.rounds,
                     smoke=args.smoke, arch=arch, calibration=args.controls,
                     lanes=2 if args.smoke else 4 if args.calibration_load == 'moderate' else 16,
                     stage2_paced=args.stage2_paced, pacer_lead_us=PACER_LEAD_US if headroom and 'capacity' not in loads else 0)
@@ -376,11 +388,11 @@ def measure(args):
                 failed = False
                 for r in range(1, (1 if args.smoke else args.rounds) + 1):
                     for arm in orders[(r - 1) % len(orders)]:
-                        offered = 4 if args.smoke else request_count(protocol, cell, load, args.seconds)
+                        offered = 4 if args.smoke else request_count(protocol, cell, load, seconds)
                         info = dict(host=args.host, protocol=protocol, cell=cell, load=load, round=r, arm=arm, offered=offered)
                         signal.alarm(60)
                         try:
-                            row = sample(built, arm, protocol, cell, load, cpus, args.smoke, args.seconds, headroom=headroom)
+                            row = sample(built, arm, protocol, cell, load, cpus, args.smoke, seconds, headroom=headroom)
                         except (ValueError, RuntimeError, OSError) as error:
                             writer.writerow({**info, 'failure': str(error), 'valid': 0})
                             out.flush()
@@ -482,6 +494,7 @@ def main():
     parser.add_argument('--smoke', action='store_true', help='debug build and all cells, without timing output')
     parser.add_argument('--controls', action='store_true', help='compare present, a repeat of present and Tokio only')
     parser.add_argument('--calibration-load', choices=('closed', 'paced', *SPLIT_LOADS), help='select a controls-only workload')
+    parser.add_argument('--repair', action='store_true', help='longer windows for the eleven unqualified split cells')
     parser.add_argument('--stage2-paced', action='store_true', help='replay only the calibrated ARM64 WSS download placement')
     parser.add_argument('--only', type=re.compile, default=re.compile('.*'), help='match protocol/cell/load')
     parser.add_argument('--target-dir', type=Path, default=ROOT / 'target/protocols')
@@ -501,12 +514,14 @@ def main():
     if args.calibration_load and not args.controls:
         parser.error('--calibration-load is controls-only')
     if args.calibration_load in SPLIT_LOADS and (args.smoke or args.rounds != 10 or args.seconds != 2 or args.only.pattern != '.*'):
-        parser.error('split calibration requires ten rounds, two-second paced windows and no other selector')
+        parser.error('split calibration requires ten rounds, default --seconds and no other selector')
+    if args.repair and args.calibration_load not in SPLIT_LOADS:
+        parser.error('--repair needs --controls and --calibration-load moderate or capacity')
     if args.stage2_paced and (platform.machine() != 'aarch64' or args.smoke or args.calibration_load
                               or args.only.pattern != '.*' or args.rounds != 10 or args.seconds != 2):
         parser.error('--stage2-paced needs ARM64, ten two-second rounds and no other cell selector')
     signal.signal(signal.SIGALRM, timeout)
-    return measure(args)
+    return measure(args, repair=args.repair)
 
 
 if __name__ == '__main__':

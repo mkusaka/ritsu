@@ -7155,7 +7155,7 @@ placements.
 
 [Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04) fixes
 four representative loads before the free controls-only dispatch. The
-[old/new table](task-core-swap-checks.md#round-2-split-screen--proposed-integrator-decides)
+[old/new table](task-core-swap-checks.md#split-protocol-decision)
 is a proposal, not a change to the gate. `python3 perf/test_protocol_controls.py`
 checks duplicate, loss and invalid-input replays. Two Rust fixture tests and
 48 smoke replies passed; the local 150 ms pause was detected but even the
@@ -7187,3 +7187,14 @@ without raising a fixed-window limit. Both hosted counts suites and
 fixed-window checks passed in [run 53346056699](https://github.com/mkusaka/ritsu/actions/runs/53346056699).
 The four legacy instruction ceilings remain x86-64-only; ARM64 reports those
 counts separately. Next: qualify the combined train with full Checks.
+
+## 2027-01-04 — Only ARM64 WSS download capacity clears the split calibration
+
+[Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04) replays
+all eight artifacts from run 53345693753 with `perf/protocol_controls.py`.
+All 64 eligible plants were rejected, but 11 of 12 measured cells lacked
+four usable hosts. The resampling model trusts four hosts per architecture,
+not future fleet stability. [Decision 0673](task-core-swap-checks.md#split-protocol-decision)
+requires calibration for every vote and assigns the omitted combinations.
+Next: one longer-window controls repair, then larger hosts for remaining
+cells subject to approval. No candidate, paid run or switch authorized.

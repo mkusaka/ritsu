@@ -1,8 +1,53 @@
 # Protocol control headroom on free Linux runners
 
 - Board ID: `protocol-control-headroom`; latest stage: running.
-- Rounds: 1 cleared one placement of 39. Round 2 separates fixed load from capacity; no candidate.
-- Next: replay the controls once and take the coverage trade to the integrator.
+- Rounds: one of 39 placements cleared Round 1. Only ARM64 WSS download capacity cleared Round 2. Round 3 retries the other eleven measured cells once.
+- Next: calibrate unresolved placements on larger machines before a candidate can vote.
+
+## Round 3, 2027-01-04
+
+### Plan
+
+Keep the [Round 2 rules](../task-core-swap-checks.md#split-protocol-decision),
+clients, rates, lanes, topology, compilers, arm rotation and host counts.
+Change only the sample size. Longer windows may reduce the influence of
+isolated late pickups and unstable reference tails. They cannot fix a
+consistently saturated peer or persistent process-to-process variation.
+Require four of four eligible hosts per cell with the same duplicate,
+plant, IQR, lag and CPU cuts; any shortfall refutes free qualification for
+that cell. No cherry-picking hosts or combining rounds across runs.
+
+- Both architectures: four fixed loads, eight seconds instead of two
+  (16,000 H2, 800 per bulk direction, 4,000 fresh). Keep the separate
+  150 ms stop in the original two-second, 4,000-request H2 control.
+- ARM64 only: double closed counts to 256,000 H2, 8,192 upload and 16,384
+  fresh. The receipt's nominal `seconds=4` scales counts, not elapsed time.
+  Preserve the 1 s minimum and ≥95% server CPU. Do not rerun WSS capacity.
+
+### Do
+
+Merge `647cd1af` into the controls branch (`4597ff04`) first. The noon
+HTTP and runtime sources differ from Round 2; this is independent
+recalibration, not attribution of changes to window length. Present,
+same executable restarted, Tokio only. No paid or candidate jobs.
+
+```sh
+gh workflow run prototype.yml --ref chore/qualification-main -f protocol_work=calibrate-repair -f 'groups=[]' -f checks=false -f rounds=10 -f arm_mode=qualifying
+```
+
+### Check
+
+Replay the three Round 2 commands with `--repair` and the repair SHA and
+artifacts. The judge refuses Round 2 windows or an extra capacity cell.
+
+| Cell and unit | Control | Trial | Duplicate spread | Verdict |
+| --- | --- | --- | --- | --- |
+| Eight fixed CPU ns/reply and p99 ns; three ARM64 rates | present, Tokio | not recorded | not recorded | undecided |
+
+### Act
+
+No second free retry. Apply the [larger-host budget](#combined-run-budget)
+to every unresolved cell. An uncalibrated placement cannot vote.
 
 ## Round 2, 2027-01-04
 
@@ -13,8 +58,8 @@ loads on each free architecture without a second physical client core on
 x64. One unusable cell refutes full coverage. Separately, can one ARM64
 server worker keep three client cores below the limit while saturating its
 own core? Test each rate independently; no extrapolation to x64.
-[Proposed changes and losses](../task-core-swap-checks.md#round-2-split-screen--proposed-integrator-decides)
-are not a change to the replacement gate.
+The [proposed changes and losses](../task-core-swap-checks.md#split-protocol-decision)
+were not in force at dispatch.
 
 | Representative on both architectures | Fixed requests/s | Closed requests per arm and round | What the count guards miss |
 | --- | ---: | ---: | --- |
@@ -80,6 +125,82 @@ python3 perf/protocol_controls.py --revision "$SHA" --arch aarch64 --calibration
 
 ### Check
 
+**Job failures: none.** All eight jobs succeeded, all 1,440 measured rows
+reconciled, all eight stopped clients returned 4,000 replies and failed
+the launch check (p99 130.99–133.96 ms). The prediction failed: **no fixed
+cell and only one capacity cell** cleared all four hosts. No candidate ran.
+
+**Fixed load.** Hosts 1–4 in order. `Valid` identifies hosts with ≥8 common
+rounds, quiet references, stable duplicate and every plant rejected. Each
+other host failed for too few rounds (51 arm samples exceeded 100 µs) or
+reference IQR above 10%. `Lag` is median/max of launch p99 in µs, client
+occupancy median/max and server occupancy min–max in percent over **all**
+120 samples per line, including invalid ones. Server occupancy is server
+CPU per reply × replies / elapsed. `Repeat` is duplicate/present CPU and
+p99 on common rounds, diagnostic even on ineligible hosts. `Plants` counts
+rejected/tested metric plants on eligible hosts only, not credit for skips.
+
+| Arch | Workload | Common rounds | Valid IDs | Lag | Client % | Server % | Repeat CPU/p99 by host | Plants |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| x64 | H2 small | 6,10,10,10 | 3 | 18/166 | 42.1/47.9 | 3.8–8.7 | 1.001/1.341, .992/.938, 1.011/1.014, .995/1.025 | 2/2 |
+| x64 | H1 upload | 6,7,8,10 | 3 | 32/1616 | 4.2/5.2 | 3.3–9.9 | 1.012/1.235, 1.000/1.019, 1.002/1.006, .993/1.011 | 2/2 |
+| x64 | WSS download | 5,7,9,8 | none | 32/1485 | 9.3/15.6 | 3.5–11.3 | .934/1.063, .987/1.026, 1.015/.983, 1.004/1.004 | 0/0 |
+| x64 | HTTPS fresh | 7,6,10,10 | 3 | 19/1554 | 25.9/37.6 | 7.5–17.6 | 1.010/.986, .973/.989, 1.026/1.003, .994/.981 | 2/2 |
+| ARM64 | H2 small | 9,10,10,10 | 1 | 14/102 | 35.1/35.4 | 6.3–11.9 | 1.041/1.011, 1.007/.972, .978/.907, 1.061/.963 | 2/2 |
+| ARM64 | H1 upload | 9,9,10,10 | 2,3,4 | 28/256 | 3.0/4.5 | 6.1–10.3 | 1.015/1.009, 1.002/.996, .992/1.024, .999/.985 | 6/6 |
+| ARM64 | WSS download | 9,9,10,7 | 3 | 30/812 | 12.1/13.5 | 7.2–10.5 | .980/1.045, 1.024/.996, 1.000/1.015, .994/1.009 | 2/2 |
+| ARM64 | HTTPS fresh | 10,10,9,10 | 1,3,4 | 17/476 | 29.3/34.5 | 14.2–19.8 | 1.000/1.007, 1.011/1.052, 1.004/.997, 1.016/1.018 | 6/6 |
+
+Every fixed host with enough rounds that failed spread exceeded the p99
+IQR cut. ARM64 H2 hosts 2 and 4 also exceeded CPU IQR (12.48%, 10.01%).
+On x64 host 1 even the H2 and H1 upload duplicate tails crossed 1.10×,
+but those pairs already lacked rounds. Low average peer CPU did not ensure
+punctual pickup: ARM64 H1 upload launch p99 reached 255.52 µs while issue
+p99 never exceeded 21.92 µs. These observations do not identify an OS cause.
+
+**Capacity.** Closed, so launch lag is not applicable. All four x64 rates
+are unmeasured, not failed samples: the free host lacks separate client
+cores. ARM64 figures use the same conventions, one rate ratio per host;
+checked byte and fresh connection rates have the same ratio.
+
+| ARM64 workload | Common rounds | Valid IDs | Client % | Server % | Repeat rate by host | Plants | Verdict and cause |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| H2 small | 10,10,10,10 | 1,3,4 | 53.6/68.8 | 99.5–100 | 1.042, .978, 1.032, .996 | 9/9 | Open: host 2 present IQR 10.73% |
+| H1 upload | 10,10,10,10 | 1,2 | 7.3/16.8 | 99.8–100 | .927, .972, 1.080, 1.025 | 6/6 | Open: hosts 3/4 present IQR 14.58/11.47% |
+| WSS download | 10,10,10,10 | 1,2,3,4 | 55.3/58.2 | 99.5–100 | 1.007, 1.029, 1.027, .994 | 12/12 | **Pass** |
+| HTTPS fresh | 9,10,10,7 | 1,2,3 | 79.8/91.1 | 95.5–99.9 | 1.014, .984, 1.014, 1.018 | 15/15 | Open: four samples over 90% client CPU, three on host 4 |
+
+**Calibration only:** ARM64 WSS download present/Tokio checked replies/s
+were 1,322/1,413, 1,165/1,276, 1,230/1,362 and 1,292/1,395. The median
+of paired host ratios is **0.920×** (also byte rates). No other cell
+supports a comparison. All 64 eligible single-column plants were rejected.
+
+#### Sensitivity of the four-host calibration
+
+No cell reached **90% unconditional detection** in the model. Even the
+passing cell retained 89.36% of screens. This is not a new veto. Conditional
+MDL is the smallest modeled loss crossing the limit on every host in 90%
+of eligible draws, rounded in percent (CPU/p99 increases or rate decrease).
+Very sparse conditional estimates, especially two draws, are not reliable.
+
+| Workload | x64 fixed eligible / MDL | ARM64 fixed eligible / MDL | ARM64 capacity eligible / MDL |
+| --- | --- | --- | --- |
+| H2 small | 65 / 12.36, 20.79 | 123 / 14.19, 20.29 | 17,116 / 16.67 |
+| H1 upload | 78 / 13.29, 19.35 | 1,935 / 12.09, 15.39 | 3,660 / 15.38 |
+| WSS download | 2 / 14.70, 16.43 | 661 / 16.96, 21.38 | 44,681 / 14.36 |
+| HTTPS fresh | 698 / 15.30, 15.47 | 3,707 / 12.30, 11.26 | 22,730 / 12.46 |
+
+For each cell reset Python `Random(53345693753 + 4)`. In each of 50,000
+draws use `choices` on hosts 1–4 for four slots, then `choices` on each
+slot's ten chronological whole rounds for ten blocks including invalids.
+Stop drawing blocks at the first failed slot: require ≥8 common, quiet
+references and duplicate in [0.90, 1.10] on every judged column. Before
+planting, use the uncentered duplicate/present ratio `r` as in the actual
+plant. Take the worst host crossing (`1.10/r − 1` or `1 − .90/r`), then
+the nearest-rank 90th percentile over eligible draws. Ineligible draws
+never detect a loss. Unlike Round 1 this models all-host calibration, not
+the fleet median, a 15-host candidate screen or fresh independent builds.
+
 Local fixture checks, not hosted timings: `python3 perf/test_protocol_controls.py`
 accepts identical synthetic repeats, detects each +15% cost/tail and −15%
 rate plant, and refuses a single host whose 0.94× repeat hides the plant.
@@ -91,32 +212,36 @@ pacer lead or CPU accounting (snapshots stubbed), the release peer checked
 that peer cannot isolate the fault. The hosted pause and the clean control
 must both be checked, not just the synthetic replay.
 
-| Cell and unit | Control | Trial | Duplicate spread | Verdict |
-| --- | --- | --- | --- | --- |
-| Four fixed loads × two architectures, CPU ns/reply and p99 ns | present, Tokio | not recorded | not recorded | undecided |
-| Four ARM64 saturated loads, replies/s, B/s and fresh connections/s | present, Tokio | not recorded | not recorded | undecided |
-
 ### Act
 
-No adoption. Keep the [current checklist](../task-core-swap-checks.md#stage-2-checklist-the-calibrated-protocol-slice)
-until the integrator decides. If the split is accepted, reserve larger hosts
-only for the four x64 rates and each ARM64 rate without a valid saturation
-witness. A failed fixed-load calibration needs a new placement, not a waiver.
+[Decision 0673](../task-core-swap-checks.md#split-protocol-decision) accepts
+the split subject to calibration and assigned post-swap measurements. Retain
+only the passing ARM64 capacity profile. Run one free repair of the eleven
+open measured cells, not the passing profile or the four x64 rates. No
+replacement verdict follows from this calibration.
 
-**Budget, not authorization.** Use [screened machines and reference prices](../multicore.md#runs-and-cost),
-not a shared-core guest. On x64 use three m8i.8xlarge (16 physical cores);
-on ARM64 three m9g.8xlarge (32 physical cores). Reserve a system core and
-run one server plus four disjoint client cores, sequentially with other
-work. Budget four minutes per host to set up/build and three per cell
-(10 × 4 arms × 4 s including teardown, rounded up; keep the present repeat
-beside the candidate and Tokio). Four x64 rates cost 48 machine-minutes,
-about $0.90 at $0.01875/min. On the same three ARM64 reservations as 8/12,
-add zero if all rates clear, otherwise 12 + 9 minutes per missing cell
-across hosts, up to 48. Using the historical 55-minute spread estimate gives
-103–151 total machine-minutes including x64, about $1.93–$2.83 per layout,
-excluding retries, separate stable confirmation and overruns. A projection,
-not a quote. Current paid ARM64 jobs are pilot-only; combining needs an
-approved qualifying venue and time budget. Without approval keep the gate open.
+#### Combined run budget
+
+Use [screened hosts and reference prices](../multicore.md#runs-and-cost).
+Three m8i.8xlarge (16 physical cores) take the four x64 rates. On the three
+m9g.8xlarge (32 cores) run any ARM64 fallback sequentially with 8/12, never
+concurrently. Reserve a system core; one server, four closed clients or the
+fixed-load pair. Recalibrate each new placement with the same cuts and
+plants before counting its candidate. Keep the duplicate as a fourth arm.
+
+At $0.01875/min, allow four setup minutes per protocol host. For ten rounds
+× four starts use six minutes per eight-second fixed load; for the original
+closed counts allow six for H1 upload (up to 6.56 s observed per start),
+three each for H2, fresh and WSS. This replaces the earlier flat three-minute
+estimate. Three x64 hosts cost 3 × (4 + 6 + 3 + 3 + 3) = 57 minutes. With
+55 historical ARM64 spread minutes, **112 minutes ($2.10)** if repair clears
+all eleven. Add 18 minutes per unresolved fixed cell, 12 setup minutes once
+if any ARM64 fallback, and 18/9/9 for unresolved ARM64 upload/H2/fresh rates.
+If none recovers, **304 minutes ($5.70)** per layout. The worst ARM64 plan
+averages 58.3 minutes per job; split reservations if the 60-minute cap cannot
+hold. Estimates exclude retries, extra setup and stable confirmation. Paid
+ARM64 is pilot-only today; qualifying venue, budget and dispatch still need
+approval.
 
 ## Round 1, 2027-01-04
 

@@ -518,7 +518,7 @@ class Coverage(unittest.TestCase):
     def test_connection_census_dispatch(self):
         workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
         job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
-        self.assertIn('options: [protocol, memory, overload, smoke, calibrate, calibrate-split, protocol-stage2]\n        default: protocol', workflow)
+        self.assertIn('options: [protocol, memory, overload, smoke, calibrate, calibrate-split, calibrate-repair, protocol-stage2]\n        default: protocol', workflow)
         self.assertIn("inputs.protocol_work == 'protocol-stage2' && 'ubuntu-24.04-arm'", job)
         self.assertIn('python3 perf/protocells.py "${args[@]}" --stage2-paced', job)
         calibration = workflow.split('\n  protocol-calibration:\n')[1].split('\n  protocols:')[0]
@@ -526,7 +526,8 @@ class Coverage(unittest.TestCase):
         self.assertIn('inputs.protocol_candidate !=', calibration)
         self.assertIn('loads=(moderate)', calibration)
         self.assertIn('if [[ $RUNNER_ARCH == ARM64 ]]; then loads+=(capacity); fi', calibration)
-        self.assertIn('perf/protocells.py --controls --calibration-load "$load"', calibration)
+        self.assertIn('if [[ $PROTOCOL_WORK == calibrate-repair ]]; then extra+=(--repair); fi', calibration)
+        self.assertIn('perf/protocells.py --controls --calibration-load "$load" "${extra[@]}"', calibration)
         self.assertNotRegex(calibration, r'vars\.|ubicloud|--candidate')
         self.assertIn('timeout-minutes: 55', job)
         self.assertIn("inputs.protocol_work == 'memory' && '[2,8]'", job)

@@ -6,7 +6,7 @@ import re
 from statistics import median
 
 from protocells import (CONTROL_ARMS, PACER_LEAD_US, PLACEMENT, SPLIT_LOADS, calibration_cells,
-                        on_target, request_count, split_placement)
+                        on_target, repair_window, request_count, split_placement)
 from replacement_atomic import ARM_RUST, NAME as ATOMIC_RECEIPT, X64_RUST, require as require_atomics
 from replacement_judge import (FEWER, MISS, OPEN, PASS, SLOWER, checked_protocol, csv_rows,
                                json_file, num, protocol_metrics, quiet, screened)
@@ -54,8 +54,8 @@ def fit(info, arch, load):
             and set(server).isdisjoint(clients))
 
 
-def report(roots, revision, arch, load):
-    wanted = calibration_cells(arch, load)
+def report(roots, revision, arch, load, *, repair=False):
+    wanted = calibration_cells(arch, load, repair)
     trial = load in SPLIT_LOADS
     cells = defaultdict(lambda: defaultdict(dict))
     narrow = set()
@@ -69,7 +69,8 @@ def report(roots, revision, arch, load):
         host = info['host']
         if not (info.get('calibration') and not info.get('smoke') and info.get('candidate') is None
                 and info['present'] == revision and info['toolchain'] == toolchain and info['rounds'] == 10
-                and info['seconds'] == 2 and info['lanes'] == (4 if load == 'moderate' else 16)
+                and info['seconds'] == (repair_window(load) if repair else 2)
+                and info['lanes'] == (4 if load == 'moderate' else 16)
                 and info['pacer_lead_us'] == (0 if load == 'capacity' else PACER_LEAD_US)
                 and host in expected and host not in hosts):
             raise ValueError(f'different revision, calibration profile or duplicate host: {path}')
@@ -149,9 +150,10 @@ def main():
     p.add_argument('--revision', required=True)
     p.add_argument('--arch', choices=PLACEMENT, required=True)
     p.add_argument('--calibration-load', choices=('closed', 'paced', *SPLIT_LOADS), required=True)
+    p.add_argument('--repair', action='store_true', help='require the longer repair profile')
     p.add_argument('roots', type=Path, nargs='+')
     args = p.parse_args()
-    return report(args.roots, args.revision, args.arch, args.calibration_load)
+    return report(args.roots, args.revision, args.arch, args.calibration_load, repair=args.repair)
 
 
 if __name__ == '__main__':

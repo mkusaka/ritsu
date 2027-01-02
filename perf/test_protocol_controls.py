@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from protocells import (CELLS, CONTROL_ARMS, FIELDS, OPEN_CELLS, PACER_LEAD_US, SHIPPED,
-                        calibration_cells, control_placement, distribute, measure, split_placement)
+                        calibration_cells, control_placement, distribute, measure, repair_window, request_count, split_placement)
 from protocol_controls import fit, report, screen
 from replacement_atomic import X64_RUST
 from replacement_judge import MISS, OPEN, PASS
@@ -31,6 +31,17 @@ class Controls(unittest.TestCase):
         self.assertEqual(control_placement(cores[:3], 'aarch64', 'paced'), ('0,1', ['2'], 2))
         shards = distribute(['0', '1', '2'], 16, 201)
         self.assertEqual(shards, [('0', 6, 67), ('1', 5, 67), ('2', 5, 67)])
+
+    def test_repair_only_lengthens_unqualified_cells(self):
+        for arch in ('aarch64', 'x86_64'):
+            fixed = calibration_cells(arch, 'moderate', repair=True)
+            self.assertEqual(fixed, calibration_cells(arch, 'moderate'))
+            self.assertEqual([request_count(*key, repair_window('moderate')) for key in fixed], [16000, 800, 800, 4000])
+        closed = calibration_cells('aarch64', 'capacity', repair=True)
+        self.assertEqual([p for p, _, _ in closed], ['h2', 'h1', 'h1-tls'])
+        self.assertEqual([request_count(*key, repair_window('capacity')) for key in closed], [256000, 8192, 16384])
+        with self.assertRaises(ValueError):
+            calibration_cells('aarch64', 'paced', repair=True)
 
     def test_split_placement_and_capacity_witness(self):
         groups = [['0'], ['1'], ['2'], ['3']]
@@ -79,7 +90,7 @@ class Controls(unittest.TestCase):
 
         built = dict.fromkeys(CONTROL_ARMS, Path(__file__))
         built['tokio'] = Path(__file__).with_name('protocells.py')
-        with TemporaryDirectory() as temp, patch('protocells.git', side_effect=['present', ''] * 4), \
+        with TemporaryDirectory() as temp, patch('protocells.git', side_effect=['present', ''] * 8), \
                 patch('protocells.platform.machine', return_value='x86_64'), patch('protocells.sample', sample), \
                 patch('protocells.core_groups', return_value=[['0', '2'], ['1', '3']]), patch('replacement_atomic.record'), \
                 patch('protocells.build', return_value=built), \
@@ -93,6 +104,8 @@ class Controls(unittest.TestCase):
                 (out.parent / 'runner.json').write_text(json.dumps(dict(environment='github-hosted', arch='x86_64', seconds=60)))
             replay = ([root], 'present', 'x86_64', 'moderate')
             self.assertEqual(report(*replay), 0)
+            with self.assertRaisesRegex(ValueError, 'calibration profile'):
+                report(*replay, repair=True)
             path = out / 'protocol-cells.csv'
             with path.open() as f:
                 rows = list(csv.DictReader(f))
@@ -106,6 +119,13 @@ class Controls(unittest.TestCase):
             self.assertEqual(report(*replay), 2)
             (out / 'client-stall.json').unlink()
             with self.assertRaisesRegex(ValueError, 'client stall'):
+                report(*replay)
+            for n in range(1, 5):
+                args.host = str(n)
+                args.out = root / str(n) / 'moderate'
+                self.assertEqual(measure(args, repair=True), 0)
+            self.assertEqual(report(*replay, repair=True), 0)
+            with self.assertRaisesRegex(ValueError, 'calibration profile'):
                 report(*replay)
 
     def test_stage2_candidate_and_controls_use_the_same_isolated_cell(self):
