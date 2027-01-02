@@ -30,6 +30,8 @@ Merge `647cd1af` into the controls branch (`4597ff04`) first. The noon
 HTTP and runtime sources differ from Round 2; this is independent
 recalibration, not attribution of changes to window length. Present,
 same executable restarted, Tokio only. No paid or candidate jobs.
+[Repair run 53349564188](https://github.com/mkusaka/ritsu/actions/runs/53349564188)
+was dispatched once at `71aac7f0d61e211e4934a740d87633f790c1507f078ac630696e27d697b85bac`.
 
 ```sh
 gh workflow run prototype.yml --ref chore/qualification-main -f protocol_work=calibrate-repair -f 'groups=[]' -f checks=false -f rounds=10 -f arm_mode=qualifying
