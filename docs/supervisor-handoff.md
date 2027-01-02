@@ -183,3 +183,17 @@ abort with a single blocked worker; the caller must report it running
 before releasing it. Keep the ordinary held-turn test separately. Predict
 that moving acceptance saves the round trip, not enough child CPU to
 match Tokio on ARM64. No change to native limits or host counts.
+
+## Reproduction
+
+On [the prototype workflow](../.github/workflows/prototype.yml), select
+`groups=[]`, `checks=false`, `replacement_pilot=fresh-spawn-pilot`.
+`only=lifecycle-supervisor` runs the diagnostic; `supervisor-batch` and
+`supervisor-pump` each select a [single screen](../.github/workflows/supervisor-screen.yml).
+The latter first run tests and the production proof controls on a separate
+`d6501f71` archive. They do not verify the trial's new control flow.
+Download a completed screen with `gh run download RUN -D results/RUN`
+and use `python3 perf/supervisor_report.py results/RUN batch` (or `pump`).
+The first `candidate` digest in `binaries.txt` identifies unmodified moving,
+the last the trial. `native.jsonl` labels them separately. Do not promote
+partial host medians, a missing control or an unavailable proof to a pass.
