@@ -107,6 +107,7 @@ rescreen it as a source pattern.
 | Unsafe and atomic source inventories | In use | [Trusted code](tcb.md), [checkers](checkers.md) |
 | Allocation, instruction and syscall limits | In use | [Zero-cost checks](zero-cost-checks.md) |
 | Controlled histories and proof controls | In use | [Checking](checking.md), [checkers](checkers.md) |
+| Ordinary mutations of WebSocket, TLS and HTTP | Scheduled | [Weekly protocol mutations and survivor ledger](checking.md#weekly-protocol-mutations) |
 | Termination of the WebSocket flush and pump loops | In use | [WebSocket proof](websocket-proof.md#flush-loops-end) |
 | Near-verbatim function duplication | In use | Decision 0071 in [decisions](decisions.md) |
 | Guarded waker and interrupted success | In trial | `exp/defect-lints-2` |

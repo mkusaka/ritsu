@@ -104,6 +104,43 @@ production callback order. Unexplained survivors fail the
 need a reason in [mutation-gaps.txt](mutation-gaps.txt). See the
 [original costs](record/checking.md#mutations-on-a-push).
 
+### Weekly protocol mutations
+
+[Protocol mutations](../.github/workflows/protocol-mutants.yml) replaces the
+nightly HTTP-proto slices. It uses the core campaign's deterministic
+round-robin split so each shard gets edits from across the source tree.
+The workflow runs one area per scheduled day at 09:13 UTC. Runs are serialized,
+and the planner finishes before the matrix starts, so this workflow holds at
+most six of the 20 shared hosted slots, including when a smoke run is queued.
+
+| Day | Mutated sources | Listed edits | Shards | Cargo test packages |
+| --- | --- | ---: | ---: | --- |
+| Monday | `ritsu-ws` | 1,115 | 18 | `ritsu-ws` (HTTP/2 upgrade and test clock enabled) |
+| Wednesday | `ritsu-tls` | 706 | 12 | `ritsu-tls` (HTTPS, test clock and both root sources enabled; default AWS-LC provider) |
+| Saturday | `ritsu-http`, `ritsu-http-proto` | 2,547 + 2,615 | 84 | Both source crates plus `ritsu-ws` (HTTP/2, HTTP/3 parser and test-clock coverage) |
+
+Counts are source listings at `647cd1af` with cargo-mutants 27.1.0, not
+executable coverage. Kani-only files and `#[path]` imports outside the source
+roots are excluded. The [area selector](../scripts/protocol-mutants.sh) sets the
+same features for the unmodified tests and mutants. TLS mutations exercise the
+Ritsu wrapper, not the dependency implementations or the separate memory-cost
+job. Each compile gets 600 seconds and each test run 400; a shard gets a
+210-minute step inside a 240-minute job so partial results can still upload.
+
+```sh
+bash scripts/protocol-mutants.sh http 0/1 --list   # all HTTP candidates, no build
+bash scripts/protocol-mutants.sh http 0/84 --list  # first scheduled shard
+# Once the workflow is on the default branch, dispatch runs just one small shard:
+gh workflow run protocol-mutants.yml --ref "$branch" -f area=http
+```
+
+The [survivor ledger](mutation-gaps.txt) keeps exact source-and-mutation keys
+with reasons. A new survivor fails; an unfinished shard is no verdict and also
+fails. A timeout counts as caught only if the log shows an unfinished test.
+The historical HTTP ledger and the smoke results seed the baseline; mutants
+not covered by that evidence are not preapproved. Read the `mutations-AREA-*`
+artifacts to triage new keys after the first scheduled passes.
+
 ### Nightly mutation triage, 2027-01-01
 
 [Run 53081618274](https://github.com/mkusaka/ritsu/actions/runs/53081618274)
@@ -154,14 +191,14 @@ The swap generator stopped at an external test module declaration in both
 `runtime.rs` files, so this run did not measure swap coverage of the later
 code in those files. See the [scanner repair](#runtime-swap-scan).
 
-To rerun only the six mutation workloads on a pushed branch (the unused
-matrix entries skip the work):
+To rerun the runtime and swap workloads on a pushed branch (the unused
+matrix entries skip the work). The old HTTP partition was retired in favor
+of the [weekly protocol campaign](#weekly-protocol-mutations):
 
 ```sh
 for area in time channel sync swaps; do
   gh workflow run deep-checks.yml --ref "$branch" -f area="$area" -f part=1
 done
-gh workflow run deep-checks.yml --ref "$branch" -f area=http -f part=1 -f http_slice=2
 ```
 
 ### Runtime swap scan

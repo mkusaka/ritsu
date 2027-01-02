@@ -1,0 +1,82 @@
+name: Protocol mutations
+on:
+  schedule:
+    - cron: '13 9 * * 1' # WebSocket
+    - cron: '13 9 * * 3' # TLS
+    - cron: '13 9 * * 6' # HTTP and HTTP wire formats
+  workflow_dispatch:
+    inputs:
+      area:
+        description: Run one small smoke shard for this area
+        type: choice
+        required: true
+        options: [ws, tls, http]
+permissions:
+  contents: read
+# A manual smoke run must not overlap a scheduled matrix, even across refs.
+concurrency:
+  group: protocol-mutants
+  cancel-in-progress: false
+env:
+  MUTANTS_VERSION: 27.1.0
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      area: ${{ steps.plan.outputs.area }}
+      slices: ${{ steps.plan.outputs.slices }}
+      total: ${{ steps.plan.outputs.total }}
+    steps:
+      - id: plan
+        env:
+          SELECTION: ${{ github.event.schedule || inputs.area }}
+        run: |
+          case "$SELECTION" in
+            '13 9 * * 1') area=ws; total=18 ;;
+            '13 9 * * 3') area=tls; total=12 ;;
+            '13 9 * * 6') area=http; total=84 ;;
+            ws) area=ws; total=279; smoke=0 ;;
+            tls) area=tls; total=177; smoke=4 ;;
+            http) area=http; total=1291; smoke=0 ;;
+            *) echo 'Unknown protocol mutation selection' >&2; exit 1 ;;
+          esac
+          slices=$(jq -cen --argjson n "$total" --argjson smoke "${smoke:-null}" \
+            'if $smoke == null then [range($n)] elif 0 <= $smoke and $smoke < $n then [$smoke] else error("Invalid smoke shard") end')
+          printf 'area=%s\ntotal=%s\nslices=%s\n' "$area" "$total" "$slices" >> "$GITHUB_OUTPUT"
+  mutations:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        slice: ${{ fromJSON(needs.plan.outputs.slices) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      AREA: ${{ needs.plan.outputs.area }}
+      SLICE: ${{ matrix.slice }}
+      TOTAL: ${{ needs.plan.outputs.total }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - id: tool
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: cargo-mutants-${{ env.MUTANTS_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install cargo-mutants --version "$MUTANTS_VERSION" --locked
+      - timeout-minutes: 210
+        run: bash scripts/protocol-mutants.sh "$AREA" "$SLICE/$TOTAL"
+      - if: always()
+        run: python3 scripts/mutation-gaps.py mutants.out
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutations-${{ env.AREA }}-${{ env.SLICE }}-of-${{ env.TOTAL }}
+          path: mutants.out
+          if-no-files-found: ignore
+          retention-days: 30

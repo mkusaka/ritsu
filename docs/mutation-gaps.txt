@@ -1,4 +1,6 @@
 # Mutations that no test notices, with a verdict and a reason. Checked by scripts/mutation-gaps.py, see its head for the form.
+# Weekly protocol smoke shards, cargo-mutants 27.1.0 at 647cd1af.
+accepted  crates/ritsu-ws/src/connection.rs  replace <impl fmt::Debug for WebSocket<S>>::fmt -> fmt::Result with Ok(Default::default())  f.debug_struct("WebSocket")  Empty debug output loses optional diagnostic fields but preserves redaction and has no effect on the wire or connection state; the formatting shape is not a contract.
 # Full Linux swap campaign after the scanner repair.
 same  crates/ritsu-core-proto/src/probe.rs  swap with the statement before in turn  crate::task::discard(catch_unwind(AssertUnwindSafe(|| idle.wake_by_ref())));  The neighboring use imports names for the entire block; moving it does not change the callback or panic handling.
 same  crates/ritsu-core-proto/src/readiness.rs  swap with the statement after in end_watch  readers.wake(&mut wake);  Crosses only a Verus directive, which the Rust build omits.

@@ -273,22 +273,30 @@ class Reports(unittest.TestCase):
         runs = [run("Deep checks", "success", "1"), run("Deep checks", "cancelled", "2")]
         self.assertEqual([r["created_at"] for r in select["failed_daily"](runs)], ["2"])
 
-    def test_a_week_covers_every_mutation_of_each_area_once(self):
-        workflow = (select["ROOT"] / ".github/workflows/deep-checks.yml").read_text()
-        areas = {}
-        for area, slice_, slices in re.findall(r"- area: (\w+)\n(?: +slice: (\d+)\n +slices: (\d+)\n)?", workflow):
-            areas.setdefault(area, []).append((int(slice_ or 0), int(slices or 1)))
-        self.assertEqual(len(areas), 5)
-        for area, jobs in areas.items():
-            parts = sorted((day * slices + slice_, 7 * slices) for day in range(7) for slice_, slices in jobs)
-            self.assertEqual(parts, [(n, 7 * len(jobs)) for n in range(7 * len(jobs))], area)
+    def test_mutation_schedules_keep_protocol_jobs_out_of_the_nightly_matrix(self):
+        workflows = select["ROOT"] / ".github/workflows"
+        nightly = (workflows / "deep-checks.yml").read_text()
+        self.assertCountEqual(re.findall(r"- area: (\w+)\n", nightly), ["channel", "sync", "primitives", "time"])
+        self.assertIn('"$part/7"', nightly)
+        weekly = (workflows / "protocol-mutants.yml").read_text()
+        crons = re.findall(r"- cron: '([^']+)'", weekly)
+        planned = re.findall(r"'([^']+)'\) area=(\w+); total=\d+", weekly)
+        self.assertCountEqual([cron for cron, _ in planned], crons)
+        self.assertCountEqual([area for _, area in planned], ["ws", "tls", "http"])
+        self.assertEqual(len({cron.split()[-1] for cron in crons}), 3)
+        for cron in crons:
+            self.assertRegex(cron.split()[-1], r"^[0-6]$")
+        self.assertIn("\n  group: protocol-mutants\n", weekly)
+        self.assertIn("\n    needs: plan\n", weekly)
+        self.assertIn("\n      max-parallel: 6\n", weekly)
 
     def test_daily_workflows_exist(self):
-        names = {}
+        names = set()
         for path in (select["ROOT"] / ".github/workflows").glob("*.yml"):
             text = path.read_text()
-            names[re.search(r"(?m)^name: (.*)$", text)[1]] = "  schedule:" in text
-        self.assertEqual({n for n, daily in names.items() if daily}, set(select["DAILY"]))
+            if re.search(r"(?m)^    - cron: '[^']+ \* \* \*'", text):
+                names.add(re.search(r"(?m)^name: (.*)$", text)[1])
+        self.assertEqual(names, set(select["DAILY"]))
 
     def test_audit(self):
         read = lambda path: (select["ROOT"] / path).read_text(errors="replace")

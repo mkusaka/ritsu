@@ -7267,3 +7267,30 @@ assigns six rates to the bounded paid collector. `python3 perf/replacement_judge
 prices three new fixed loads separately; their 90 extra minutes assume
 shared builds. No dispatch. Next: obtain approval for the increment and
 wire fixed-load judging before the combined reservation.
+
+## 2027-01-03 — Put protocol mutations on a weekly rotation
+
+[Weekly protocol mutations](checking.md#weekly-protocol-mutations) reuse
+`3bce7727`'s round-robin split on top of `647cd1af`. A dry comparison of
+`bash scripts/protocol-mutants.sh AREA 0/1 --list` with every scheduled
+shard's list found exactly 1,115 WebSocket, 706 TLS and 5,162 HTTP edits,
+with each candidate assigned once and 58–62 edits per scheduled shard.
+The ledger already matched 26 of those HTTP candidates. Candidate counts
+are neither a mutation score nor proof of protocol behavior.
+
+The native macOS arm64 smoke used stable Rust 1.101.0, cargo-mutants 27.1.0,
+and a private `git archive` of the base. The selected clean Cargo suites
+ran before applying the mutants in place in that copy. WebSocket `0/279`
+passed 131 clean tests and found three caught edits and one diagnostic
+survivor; TLS `4/177` passed 112 clean tests and found two caught and two
+unviable edits. HTTP `0/1291` passed 597 clean tests with one ignored and
+found three caught and one unviable edit across both HTTP crates.
+`mutation-gaps.py` accepted all three complete outputs: eight caught, one
+known survivor and zero new survivors. The CI-selection suite, defect lints,
+actionlint and formatting checks passed locally. The Ohm workspace check
+passed; its Nextest build was stopped to free the shared local build lock.
+
+No hosted workflow was dispatched. The slot cap relies on Actions'
+workflow concurrency and matrix scheduling; the Linux memory scope was not
+exercised locally. Next: check the first scheduled Linux artifacts for new
+survivors and timeouts without masking unknown edits.

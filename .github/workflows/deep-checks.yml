@@ -13,12 +13,7 @@ on:
         description: Run all checks, seeds only, swaps only, or mutations for one area
         type: choice
         default: all
-        options: [all, seeds, channel, sync, primitives, time, http, swaps]
-      http_slice:
-        description: For HTTP mutations, run only this slice (0 to 3), or all four
-        type: choice
-        default: all
-        options: [all, '0', '1', '2', '3']
+        options: [all, seeds, channel, sync, primitives, time, swaps]
   schedule:
     - cron: '17 3 * * *'
 # A run by hand waits for nobody
@@ -91,9 +86,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install nightly --profile minimal --component rust-src
       - run: cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu --locked -p ritsu-check --test channel --test locks --test oneshot -- threads
-  # One seventh of the mutations of each area every night. The 2,400 of http need about 22 hours in
-  # a week, so four jobs share its part of the day. A mutation that no test notices fails the job
-  # unless docs/mutation-gaps.txt explains it, and so does one that did not run.
+  # One seventh of each runtime area every night. Protocols have their own weekly workflow.
+  # A survivor fails unless docs/mutation-gaps.txt explains it; an incomplete shard also fails.
   mutations:
     if: inputs.area != 'seeds'
     strategy:
@@ -112,37 +106,15 @@ jobs:
           - area: time
             sources: crates/ritsu/src/time
             tests: ritsu,ritsu-check
-          - area: http
-            slice: 0
-            slices: 4
-            sources: crates/ritsu-http-proto/src
-            tests: ritsu-http-proto,ritsu-http,ritsu-ws
-          - area: http
-            slice: 1
-            slices: 4
-            sources: crates/ritsu-http-proto/src
-            tests: ritsu-http-proto,ritsu-http,ritsu-ws
-          - area: http
-            slice: 2
-            slices: 4
-            sources: crates/ritsu-http-proto/src
-            tests: ritsu-http-proto,ritsu-http,ritsu-ws
-          - area: http
-            slice: 3
-            slices: 4
-            sources: crates/ritsu-http-proto/src
-            tests: ritsu-http-proto,ritsu-http,ritsu-ws
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 240
     env:
       # A schedule has no inputs. A step cannot leave a job, so each asks.
-      WANTED: ${{ ((inputs.area || 'all') == 'all' || inputs.area == matrix.area) && (matrix.area != 'http' || (inputs.http_slice || 'all') == 'all' || inputs.http_slice == format('{0}', matrix.slice)) }}
+      WANTED: ${{ (inputs.area || 'all') == 'all' || inputs.area == matrix.area }}
       VERSION: 27.1.0
       SOURCES: ${{ matrix.sources }}
       TESTS: ${{ matrix.tests }}
       PART: ${{ inputs.part }}
-      SLICE: ${{ matrix.slice || 0 }}
-      SLICES: ${{ matrix.slices || 1 }}
     steps:
       - if: env.WANTED == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,14 +133,14 @@ jobs:
       - if: env.WANTED == 'true'
         run: |
           part=${PART:-$(($(date +%s) / 86400 % 7))}
-          scripts/mutate.sh "$SOURCES" "$TESTS" "$((part * SLICES + SLICE))/$((7 * SLICES))"
+          scripts/mutate.sh "$SOURCES" "$TESTS" "$part/7"
       # Also after the limit of time, to say that there is no verdict.
       - if: always() && env.WANTED == 'true'
         run: python3 scripts/mutation-gaps.py mutants.out
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutations-${{ matrix.area }}${{ matrix.slice }}
+          name: mutations-${{ matrix.area }}
           path: mutants.out
           if-no-files-found: ignore
           retention-days: 30
