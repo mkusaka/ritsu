@@ -7,6 +7,7 @@ sample of the lookout is. The model has the clock rules of `Shared::work`, `Shar
 bound for these small numbers, and a cycle without help is a wait without an end.
 One unit is half a millisecond. See docs/core-park-proof.md#one-task-behind-a-blocked-turn.
 """
+from itertools import permutations
 import sys
 
 WATCH, SLOW, LATE = 2, 20, 1
@@ -72,6 +73,50 @@ def longest(every, turn_most, nap_most, rule="nap looks", lookout=True):
                for turn in range(every) for due in range(WATCH + 1) for sample in range(SLOW + LATE + 1))
 
 
+def parked_orders(search_after_resume=True):
+    """Enumerate offer/park interleavings for one selected helper under visible marks.
+
+    `offer` stands for an already confirmed request. A prior search claim already
+    has a token. The model does not choose a helper or make a kernel ring arrive.
+    """
+    help_steps = ("offer", "enter", "check", "park", "resume", "search")
+    own_order = help_steps[1:]
+    tried, unrung = 0, 0
+    for order in permutations(help_steps):
+        if tuple(step for step in order if step != "offer") != own_order:
+            continue
+        for prior_claim in (False, True):
+            phase, offered, token, checked, ring = "awake", False, False, False, False
+            for step in order:
+                if step == "offer":
+                    offered = True
+                    if phase in ("entering", "parked") and not token:
+                        token = True
+                        ring = phase == "parked"
+                elif step == "enter":
+                    phase = "entering"
+                    token = prior_claim
+                elif step == "check":
+                    checked = offered
+                elif step == "park":
+                    phase = "ready" if checked or token else "parked"
+                elif step == "resume":
+                    if phase == "parked" and not ring:
+                        break  # Resume requires a ring; try another interleaving.
+                    phase = "awake"
+                elif step == "search":
+                    assert phase == "awake"
+                    if offered and search_after_resume:
+                        phase = "served"
+            if offered and order.index("offer") < order.index("search"):
+                if phase != "served":
+                    return False
+                unrung += not ring
+            tried += 1
+    assert tried == 12 and unrung > 0
+    return True
+
+
 def main():
     print("| Turns to a clock read | Longest turn | Longest nap | Longest wait | Two looks |")
     print("| ---: | ---: | ---: | ---: | ---: |")
@@ -84,6 +129,8 @@ def main():
     assert longest(4, 1, 1, "nap moves the deadline") == NEVER
     assert longest(1, 1, 3, "nap moves the deadline") == NEVER
     print("Found: no end of the wait if a nap moves the deadline.")
+    assert parked_orders() and not parked_orders(search_after_resume=False)
+    print("Checked 12 selected-helper offer/park orders and rejected skipping search.")
 
 
 if __name__ == "__main__":

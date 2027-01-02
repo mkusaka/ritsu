@@ -5977,3 +5977,220 @@ screen on the replacement core before stabilizing the entry point.
 The unstable listener reports unfinished handlers by connection and stream, applies configured head limits to HTTP/2 and has a [compiled TLS example](serve-both.md). Tests through the public entry cover the grace cut, a vanished peer, a panicking handler and a handler that blocks its poll, on both versions. Seven flood and field-budget fixtures run on a test transport and five peer replays on loopback, each beside a healthy loopback neighbour that must answer 32 of 32 requests with p99 at most 500 ms. These are tests on one shared host, not proofs or timings. A replay first sent its SETTINGS acknowledgement before reading the server's SETTINGS and was refused as it should be; it now waits for them. An empty-DATA burst sized for the model's single instant did not trip the allowance in real time and is sent twice. The trailer refusal first sat inside the delivery arm that a proof reads, and merging the window rule left duplicate decision rows; both were corrected. The first handler book kept its entry in the future of each connection and failed the Linux count limits by about 290 bytes a connection. The entry now lives beside that future and the HTTP/1.1 registration inside the boxed handler; locally (macOS, `perf/baseline`, `counts http`) that is 48 to 57 bytes above main. A copy of the peer address in that handler future then cost 16 bytes a request, over the limit; it is read from the exchange now. The first full run also refused an unnamed table type in a test under Clippy, which the local affected check does not run over tests.
 
 Observed on an Apple M1 Max, macOS arm64, stable 1.101.0, debug build: p99 of the healthy neighbour between 0.4 and 44 ms. Commands: `cargo test --locked -p ritsu-compat --features hyper --test requests` (17 passed) and `--test h2_driver public_entry -- --nocapture`. Not replayed against the public entry: the queued-control flood, the tiny-frame stream and the control-queue case. Open: the [adoption gate](http2-design.md#is-it-worth-maintaining).
+
+## 2027-01-01 — Link the first three candidate premises
+
+The [ranked inventory](observation-assumptions.md#priority-for-linking) now
+points to three executable projections: the unwatched candidate's queue and
+lookout choices, stock CAS predecessor/refund and parked-seat selection, and
+timer store selection through waiter routing and the alarm recheck. Run
+`python3 scripts/premise-links.py`: Verus checks 60, 32 and 33 items. Its 26
+controls include a false empty observation, a foreign seat, stale CAS input,
+and the historical global-hint suppression of an earlier store deadline. The
+packed word suite also refuses the carry into the stopped bit.
+
+No production text or dependency input changed from `d54ad17b`. On stable
+Rust 1.101.0, compare that revision and the proof branch in the same source
+and Cargo target paths, with `cargo +stable rustc --locked --release --target
+"$target" -p ritsu-core-proto --lib --features "$features" -- --emit=asm
+-Ccodegen-units=1`. All four emitted assembly files compare byte-for-byte
+with `cmp`. Counting lines beginning with a tab and instruction mnemonic:
+
+| Target | `replacement-candidate` | With `counters` |
+| --- | ---: | ---: |
+| `aarch64-apple-darwin` | 71,033 → 71,033 | 73,942 → 73,942 |
+| `x86_64-unknown-linux-gnu` | 78,885 → 78,885 | 81,596 → 81,596 |
+
+The Linux result is cross-emitted assembly, not a native run or a timing.
+The proof adapters still rely on the actual lock and atomic semantics, lawful
+role and allocation association, observation freshness, and native service.
+No `watched` theorem gives the adaptive candidate a live helper. Next:
+connect TLS record and turn observations, without treating foreign results,
+implicit destruction, or a wake request as verified delivery.
+
+## 2027-01-01 — Confirmed work without a thief
+
+The universal bound in eligible looks fails. In the worker-owned arm, a
+pinned helper can return from each turn and immediately take its next pinned
+poll. Both workers remain awake, so the lookout repeatedly confirms and
+offers the lone movable task behind the blocked turn but cannot call a
+sleeper. Busy and post-nap patrol are both disabled in that arm. The clock
+advances and the locks are available; neither fact makes the helper search.
+In the shared arm, the sleep gate stays mixed until the rung helper resumes
+and leaves it. Weak fairness allows any finite delay there and therefore any
+finite number of further confirmations before a steal attempt.
+
+Reproduce the owned case with `cargo +stable test --locked -p
+ritsu-core-proto --features replacement-candidate,counters --test counters
+owned_lookout_repeatedly_offers_a_lone_task_without_a_thief -- --exact`.
+The test waits for 16 confirmed finds and helper progress, not for a fixed
+sleep. It then ends the pinned work; the helper takes the child before the
+owner is released. This is a native counterexample to treating a confirmed
+look as service, not a Verus proof. The fixed-turn observation lemma and
+bounded search keep their narrower claims. No scheduler design changed.
+The next question is which candidate service rule guarantees that an offer
+reaches a steal attempt, and what bounds that service in eligible looks.
+
+## 2027-01-01 — A shared busy patrol can stop before the blocked owner
+
+Only the shared queue is a replacement candidate. The owned test above
+records why worker-owned queues cannot qualify before their help path is
+repaired. In the shared layout the scheduler's delay before running a rung
+thread belongs in `S`; a count of lookout confirmations cannot bound it.
+
+The shared busy path does not give each continuously turning helper a
+bound to reaching a particular blocked peer. With workers ordered 0, 1,
+2, worker 1's scan begins at worker 2. Whenever that turn changed, the
+busy scan stops there without reading worker 0. The shared lookout does
+not offer the child in this all-awake state. This refutes the per-helper
+coverage claim, not the two-look lemma for a helper that actually reaches
+worker 0, and does not establish starvation when another helper can serve it.
+
+Run `cargo +stable test --locked -p ritsu-core-proto --features
+replacement-candidate,counters --test counters
+shared_busy_patrol_can_skip_the_blocked_owner -- --exact`. The native test
+uses three real worker threads and the running lookout. It steps worker 2
+one turn at a time between 16 due patrols by worker 1 and checks one peer
+read per patrol, with the child still queued. Holding worker 2's turn
+fixed then lets worker 1 reach the owner and steal while that owner remains
+blocked. This is a controlled schedule, not a timing bound or a temporal
+proof. The open question is a collective service bound that accounts for
+which helper can reach a particular owner.
+
+## 2027-01-01 — Parked help waits for the lookout's callback
+
+The three-worker test does not falsify collective busy help: worker 2
+is the nearer predecessor, and the test deliberately keeps it from taking
+its own due looks. For `d` fixed visible intermediate rows, a responsible
+helper needs at most `d + 2` due looks: each intervening row can cut a scan
+short once, and two visits to the awake owner suffice. A count of cyclic
+distance cannot rank arbitrary handoffs, because a nearer helper can block
+again. A stable zero is an ordinary row, not evidence that a peer was already
+observed. Retirement follows stopping and does not patrol; the scheduler does
+not clear every retired worker's turn counter to zero.
+
+The parked case lacks a wall-time bound under returning helper turns and
+wake-to-resume scheduling bounds alone. In the shared candidate, an
+all-awake sample can deliver a timer by invoking a foreign waker on the
+lookout. The new test holds that callback runnable, parks the only helper,
+and queues a lone child on the other worker without ending its turn. It
+observes at least 200 ms with no new lookout sample, helper call or steal,
+and execution inside the callback. With `c = 32` and `T = S = 1 ms`, the
+old expression gives 68 ms if `S` means only resume latency; no helper turn
+or owed resume occurs in the measured window. The small search instead
+charges the whole nap to `S`. Once the callback returns, the lookout calls
+the helper and steals are possible again. This does not refute a bound that
+also budgets the lookout's time in callbacks, nor the conditional count of
+looks once they occur.
+
+Reproduce with `cargo +stable test --locked -p ritsu-core-proto --features
+replacement-candidate,counters --test counters
+a_shared_lookout_callback_delays_help_to_a_parked_worker -- --exact --nocapture`.
+The test releases the callback and checks that the helper takes the child
+while its owner is still inside the same turn. No scheduler code changed.
+To prove a collective time bound, first bound or remove foreign callbacks
+on the lookout's help path, then compose that bound with patrol and wake
+service.
+
+## 2027-01-01 — Shared patrol proofs and the lookout batch budget
+
+- `python3 scripts/premise-links.py patrol patrol-due watch` checks the
+  production cyclic order, busy scan, clock branch and post-nap call site.
+  A failed due look changes exactly one previously unprimed row before or
+  at the owner. There are at most `d + 1` such changes, so the next due look
+  attempts under fixed visible turns. An early break never primes the owner.
+  Over at most `m + 1` such intervals the failed-look budget is
+  `(m + 1)(d + 1)`. The caller supplies the cuts, including backwards
+  handoffs; no bound on the number of handoffs is assumed or inferred.
+  The controls reject scanning from worker zero, giving up on a matching
+  turn, using one sample as confirmation, the old nap rule, disabling busy
+  patrol, and ignoring the budget reset. No production text was replaced.
+- The shared, persistently mixed gate confirms a visible stable owner in
+  one or two observed samples. The ordinary repark edge follows a search.
+  `scripts/models/help_bound.py` additionally exhausts 12 offer/park orders
+  for a selected helper and rejects skipping search. It does not prove
+  selection, service of a specific offer, or physical delivery through a
+  pre-existing search claim. The busy-suffix `verus-tla` proof consumes the
+  projected rank under weak fairness of due looks; it is not collective
+  eventuality when every prospective helper parks or responsibility churns.
+- Bounding one foreign callback by `W` does not bound a lookout iteration.
+  `Waiting::fire` drains every due timer and `task::deliver` invokes the
+  detached wakers serially before the next lookout sample. There is no
+  callback-count limit from `T`, runnable resumption `S`, `W`, `d` or `m`.
+  The native test registers 128 equal-deadline timers, parks the only helper
+  and publishes one child during the first callback. The child remains under
+  its owner's queue lock at the last callback; the worker takes it after
+  the batch. One run took 134 ms from publication through the batch, with
+  the longest individual callback about 3.7 ms. No helper turn or owed
+  resume occurs while the child waits. The first callback's setup wait is
+  included in that observed longest callback. The earlier blocking-waker
+  test stays as a separate boundary case. An elapsed guarantee needs the
+  aggregate batch budget (and quantitative lock/step service), not a
+  larger interpretation of `W`.
+
+Reproduce the native case with `cargo +stable test --locked -p ritsu-core-proto
+--features replacement-candidate,counters --lib
+runtime::lookout::tests::a_due_timer_batch_delays_shared_help_beyond_one_callback_budget
+-- --exact --nocapture`. These timings are from a controlled schedule, not a
+performance benchmark. The [public callback rule](runtime.md#a-waker-must-not-block)
+links the locked Tokio 1.55.0 driver call chain for comparison.
+
+## 2027-01-01 — Lookout batch and claim closure
+
+**There is no fixed callback limit `B`.** The shared normal-return `Rest`,
+`Stop` and mixed `Wait` branches of `Shared::keep_watch` do not dispatch
+callback batches; `Collect` calls `Driver::rescue` once. The experimental
+owned branch of `Wait`/`Collect` can collect several drivers into one
+vector. In either layout a kernel event buffer only bounds event records
+(default 128, configurable), not the callbacks they produce:
+
+| Work | Production cut | Callback count |
+| --- | --- | --- |
+| Timers | `Driver::collect` → `Timers::take_due` → `Waiting::fire` | One per due timer, draining all stores. The 128-timer test needs only one owner turn; the store credit and a worker count are not timer limits. |
+| Sockets | `Driver::collect` → `Readiness::report` → `edge` → `Table::take_all` → `Woken::append` | One per waiter on every reported side. The `Few` table has one slot per side, but `Many` moves the whole row; even one event can contribute many wakers. |
+| Both | `Driver::rescue` → `task::deliver` | Every detached socket and timer waker; the counts add. Normal delivery is sequential and does not return to the lookout between callbacks. |
+
+The smallest unbuilt cap is to retain the detached FIFO tail and run at
+most `B` callbacks after each help decision, checking for help again
+before the next slice. Transfer the tail to shutdown ownership rather
+than dropping it or invoking it inline at lookout stop. The cost is a
+pending queue retaining `O(Q)` wakers, one dequeue and isolated waker
+call per item, and about `ceil(Q/B)` decision rounds for a backlog of `Q`
+with no arrivals. This moves notification latency to the tail. An
+illustrative `B=32` gives at most 32 ordinary wake calls per slice (not a
+nanosecond estimate), or 32 ms of callbacks for `W=1 ms`. This does not
+bound detachment, allocation, locking or OS service; a full deadline also
+needs a bound on those costs, possibly by slicing the producers too.
+The candidate has not been changed or benchmarked for this proposal.
+
+**A selected park notification is not a victim-specific search claim.**
+`python3 scripts/premise-links.py help-claim` links the confirmed queue to
+`Shared::offer`, checks that `Shared::call` forwards a `Wake`, and checks
+that `Shared::wake` rings only the returned seat. The token premise is
+[iRC11 `core_token::coalesced`](../crates/verus-memory/irc11/core_token.rs):
+that proof gives the order and visibility for a single seat. No actual
+bell delivery follows from it. `Duty::found` clears the selected search
+mark without changing the offer bit, including before polling unrelated
+local work and on entry to `retire`. A panic from the unrelated poll is
+caught after that clear; an unexpected worker unwind aborts the process.
+Retirement follows runtime stopping and does not service the victim.
+The offer remains published until the locked queue is empty, but no
+one-to-one search obligation is transferred. A later mixed sample can
+retry the call; a distinct live helper can also steal.
+
+`a_called_helper_can_run_local_work_without_searching_the_offer` runs real
+workers: the first claimed seat runs pinned work, the spare stays parked,
+and the victim still holds the child. Driving the next confirmation
+lets the spare take it. `call_loom` also finds two concurrent calls for
+the same offered queue choosing two distinct parked seats; one token is
+not rung twice. `offer_shuttle` exhausts the two-thread confirmation and the three-thread
+independent-notice cuts using production arming, Duty, marks and token
+code. It rejects the control that discards the selected `Wake`. Loom's
+weaker cross-word `SeqCst` modeling admits a double miss in the publish/enter
+cut; the positive search uses Shuttle. The two-thread case explores 1,980
+schedules. The full three-thread cut explored 1,565,678 schedules; it is
+opt-in (`--test offer_shuttle confirmation_notice_and_park_all_race --
+--ignored --exact --nocapture`) so ordinary checks use the smaller race
+between notices after the park. These are finite cuts, not a search of
+all scheduler histories or proof of victim-specific handoff. Both earlier
+callback tests stay.

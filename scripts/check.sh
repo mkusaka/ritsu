@@ -360,7 +360,7 @@ case "${1:-all}" in
       roots+=("$model")
     done
     # Source checks need no build. The runner names the production lines that changed when one fails.
-    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,queue-proof,room-proof,token-proof,readiness-proof,tls-links,children-proof,rights-proof,place-proof,closing-proof,scopes-proof,http-client-proof,http-server-proof,http-links,ws-links,gapclose-control}.py); fi
+    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,queue-proof,room-proof,token-proof,readiness-proof,premise-links,tls-links,children-proof,rights-proof,place-proof,closing-proof,scopes-proof,http-client-proof,http-server-proof,http-links,ws-links,gapclose-control}.py); fi
     python3 scripts/run-proofs.py "${roots[@]}"
     ;;
   all)

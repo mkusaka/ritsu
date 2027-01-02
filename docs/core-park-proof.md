@@ -219,6 +219,43 @@ turn and a movable hint, progress of the sleeper and the steal under its
 queue lock, and return of foreign callbacks are still premises. Neither a
 running callback nor an OS thread is proved to finish within 20 ms.
 
+### Linking candidate observations
+
+`python3 scripts/premise-links.py watch` checks bodies sliced from the actual
+candidate source (60 verified items in this cut). The
+builder and `lookout_watches` expressions prove that owned queues and the
+shared adaptive default both set `Duty.watched` to false. The old theorem
+about keeping a limited watcher is vacuous there; the non-vacuous obligations
+below concern the separate lookout and worker patrols.
+
+- `Locked::has_offer` can withdraw only after the physical `Queue::movable`
+  count is zero and requests withdrawal for that guard's worker. The actual
+  `pile`, `Pile::grown` and `Pile::behind` distinguish a newly queued singleton
+  from a singleton behind a turn. `Shared::has_work` cannot return false
+  without a zero pinned sample and an empty physical queue, including its
+  pinned entries, under the matching lock. This does not establish that a
+  relaxed hint is current or that no task enters after the cut.
+- The shared mixed branch uses the same worker number for both turn samples
+  and the sleeper bit. A movable, awake worker requests help only if its
+  sampled turn is unchanged. The owned branch can also request help with no
+  sleepers: it skips a parked owner, uses the first or changed sample only
+  for retry, and on confirmation requests help for movable work and rescue
+  for a used event queue. The proof runs the actual `State::look` for that
+  eligible confirmed step. A help bit does not find a sleeper, transfer a
+  task, or guarantee service. In particular, the shared path needs an eligible
+  worker patrol when the lookout never sees a sleeper, and the owned path can
+  have no available helper at all.
+
+The projection checks each held queue or per-peer iteration. Source checks
+complement, rather than replace, it: the same worker supplies the lock and
+row; the actual snapshot walks workers in row order, and the loop swaps
+those arrays. The model records rescue as a direct request and omits scratch
+allocation and driver internals. There is no proof of snapshot freshness,
+actual enter/leave pairing, waking, or theft. The prior nap control remains
+in `scripts/duty-proof.py`; the new controls also refuse a wrong queue, a
+premature withdrawal, false watch coverage, parked-owner rescue, and a
+first sample treated as confirmation.
+
 ### Who helps a task behind a blocked turn
 
 One movable task that waits alone behind a turn is [not offered](../crates/ritsu-core-proto/src/marks.rs), so only a
@@ -667,6 +704,31 @@ release library, compile single-call Rust wrappers taking `&Room, usize`
 with `rustc +stable -O --emit asm`, and count through the first return,
 including `Room::stock` and `Part::take` from `otool -tvV` on the rlib.
 Valid part, first CAS succeeds, no spill or refill; not a whole-spawn count.
+
+### Linking the stock predecessor and seat
+
+`python3 scripts/premise-links.py stock` checks the actual `Part::change`
+loop against arbitrary finite sequences of modifications between its load and
+its strong CAS calls. After each failure the next operand is that failure's
+observed predecessor, not the old expectation. A returned debit corresponds
+to an actual success; a clear returns the units in the successful predecessor.
+The projection desugars the loop and its final `break` without changing
+which values left the call. It does not establish AcqRel visibility from this
+transcript or make the experimental weak wrapper report the right operand.
+
+The same cut checks `give_back_at` with the guarded cache operation: either
+one unit enters the selected part, or the fallback clears that part and
+serves exactly the cleared units plus one. A sibling part never changes in
+this model. This assumes the caller returned one live unit and the native
+lock and atomic references designate the modeled stock; this is not a proof
+of ownership through task destruction or of a whole-stock snapshot. `Marks::find`
+now links the actual ring worker to `Seat::at` and that seat's bed sample.
+The read is not a receipt for delivery, nor proof that the wait stays parked.
+
+Controls refuse a failed CAS counted as a debit, retry on the expected
+operand, a mismatched part or bed, and losing the uncached unit. The packed
+word control also refuses allowing the one-unit carry into the stop bit,
+reproducing the missing guard of decision 0395 at the boundary.
 
 ### Why the stock proof is still open
 

@@ -71,10 +71,19 @@ reach the shutdown call. See [supervision](futures.md#supervision).
 
 ### A waker must not block
 
-A blocking waker delays later notifications. For timed and background
-shutdown, a helper or exiting worker can run admission wakers. If thread
-creation fails, the caller can run them and exceed its deadline. Plain
-shutdown and drop can also run them on the caller.
+If you supply a custom `Waker`, make its wake methods and destructor return
+quickly. Do not wait for another task or perform blocking I/O there; signal
+work that can run separately. A slow callback delays later notifications on
+that thread. The shared replacement candidate's lookout invokes detached
+I/O and timer wakers inline, so a slow callback there also delays its next
+sample and any call to a parked helper. Tokio 1.55.0, the locked version,
+also calls readiness wakers inline: its [I/O driver](https://docs.rs/tokio/1.55.0/src/tokio/runtime/io/driver.rs.html#245-264)
+dispatches to [`ScheduledIo::wake`](https://docs.rs/tokio/1.55.0/src/tokio/runtime/io/scheduled_io.rs.html#251-301),
+which calls [`WakeList::wake_all`](https://docs.rs/tokio/1.55.0/src/tokio/util/wake_list.rs.html#65-72).
+
+For timed and background shutdown, a helper or exiting worker can run
+admission wakers. If thread creation fails, the caller can run them and
+exceed its deadline. Plain shutdown and drop can also run them on the caller.
 
 ## Shared blocking pool
 

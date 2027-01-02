@@ -161,6 +161,7 @@ def main():
     # before the verifier reaches the exported postcondition.
     field_failure = (*post, "requires not satisfied", "assertion failed")
     refuse("crates", core + "src/room/stock_word.rs", core + "proofs/stock_credit.rs", [
+        ("permit the stock carry into the stop bit (0395)", "credit > UNITS - low {", "credit > UNITS - low + 1 {"),
         ("borrow from the return stamp on debit", "Some(word - 1)", "Some(word.wrapping_sub(2))"),
         ("drop the return stamp on clear", "let new = (word & !0xffff_ffffu64) | mark;", "let new = mark;"),
         ("clear the stamp on restart", "const RESTART: u64 = !STOPPED;", "const RESTART: u64 = UNITS;"),

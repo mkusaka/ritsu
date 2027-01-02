@@ -10,6 +10,8 @@ use shuttle::thread::JoinHandle;
 mod sys {
     pub(crate) use shuttle::sync;
 }
+#[path = "../src/runtime/arming.rs"]
+mod arming;
 #[path = "../src/duty.rs"]
 mod duty;
 // The model has no registered measurement threads.
@@ -102,6 +104,142 @@ fn immediate_delivery_calls_see_a_sleeper() {
 #[should_panic(expected = "nobody has seen the other")]
 fn a_delivery_without_its_call_leaves_a_sleeper() {
     shuttle::check_dfs(|| delivery(false), None);
+}
+
+struct Offered<'a> {
+    duty: &'a Arc<Duty>,
+    callers: Vec<JoinHandle<Option<RingAt>>>,
+    notices_after_park: bool,
+}
+
+impl Offered<'_> {
+    fn rings(&mut self) -> usize {
+        self.callers
+            .drain(..)
+            .filter_map(|c| c.join().unwrap())
+            .map(|ring| {
+                assert_eq!(ring.worker, 0);
+                1
+            })
+            .sum()
+    }
+}
+
+impl Sleeper for Offered<'_> {
+    fn ends(&mut self) -> bool {
+        false
+    }
+    fn has_work(&mut self, _: &mut Me) -> bool {
+        false
+    }
+    fn waits_at(&mut self, _: &mut Me, peer: usize) -> bool {
+        peer == 1
+    }
+    fn wait(&mut self, _: &mut Me, _: bool, _: bool) {
+        if self.notices_after_park {
+            self.callers.push(confirm(self.duty.clone(), false));
+            let other = self.duty.clone();
+            self.callers
+                .push(shuttle::thread::spawn(move || other.notify(0)));
+        }
+        let rings = self.rings();
+        assert!(
+            rings > 0 && !self.duty.is_parked(0),
+            "the pending claim was forgotten"
+        );
+        assert_eq!(rings, 1);
+    }
+    fn has_events(&mut self) -> bool {
+        false
+    }
+    fn keep(&mut self, _: bool) {}
+    fn kept(&mut self) -> Option<bool> {
+        None
+    }
+    fn deliver(&mut self, _: &mut Me, _: bool) {}
+    fn patrol(&mut self, _: &mut Me) {}
+    fn ring(&mut self, _: RingAt) {}
+    fn note(&mut self, _: Note) {}
+}
+
+fn confirm(producer: Arc<Duty>, forget: bool) -> JoinHandle<Option<RingAt>> {
+    shuttle::thread::spawn(move || {
+        // The owner's turn and offer are fixed at this previously mixed cut.
+        let mut gate = arming::State::new();
+        gate.enter();
+        assert_eq!(gate.look(&[0, 1], &[0, 1]), arming::Action::Wait);
+        assert_eq!(arming::waiting_work(1, 1, true), arming::Work::Help);
+        let mut need = producer.offer(Pile::behind(1, 1));
+        let claim = producer.call(&mut need);
+        if forget {
+            None
+        } else {
+            claim.and_then(|wake| producer.wake(wake))
+        }
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Notice {
+    None,
+    AfterPark,
+    Racing,
+}
+
+fn confirmed_offer(notice: Notice, forget: bool) {
+    let count = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = count.clone();
+    shuttle::check_dfs(
+        move || {
+            counted.fetch_add(1, Relaxed);
+            let (duty, mut places) = Duty::new(2, false);
+            let duty = Arc::new(duty);
+            let mut callers = match notice {
+                Notice::AfterPark => vec![],
+                _ => vec![confirm(duty.clone(), forget)],
+            };
+            if matches!(notice, Notice::Racing) {
+                let other = duty.clone();
+                callers.push(shuttle::thread::spawn(move || other.notify(0)));
+            }
+            let mut helper = Offered {
+                duty: &duty,
+                callers,
+                notices_after_park: matches!(notice, Notice::AfterPark),
+            };
+            let me = &mut places[0];
+            duty.sleep(me, &mut helper);
+            assert!(helper.rings() <= 1);
+            // The local-work arm can clear the search mark without inspecting the
+            // victim. The offer belongs to its queue, not to this claim.
+            duty.found(me);
+            assert_eq!(duty.offers(me), 1 << 1);
+        },
+        None,
+    );
+    println!("{} complete offer/park schedules", count.load(Relaxed));
+}
+
+#[test]
+fn a_confirmed_offer_reaches_the_sleep_check_or_token() {
+    confirmed_offer(Notice::None, false);
+}
+
+#[test]
+fn a_confirmed_offer_and_an_independent_notice_share_the_token() {
+    confirmed_offer(Notice::AfterPark, false);
+}
+
+#[test]
+#[ignore = "full three-thread cut; about 1.5 million schedules"]
+fn confirmation_notice_and_park_all_race() {
+    confirmed_offer(Notice::Racing, false);
+}
+
+#[test]
+#[should_panic(expected = "the pending claim was forgotten")]
+fn forgetting_the_confirmed_claim_can_leave_the_helper_parked() {
+    confirmed_offer(Notice::None, true);
 }
 
 #[test]

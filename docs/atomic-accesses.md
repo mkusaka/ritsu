@@ -297,6 +297,7 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/runtime/lookout.rs | keep_watch | `parked_owners.load(Relaxed)` | Relaxed | 1 | Loom follow-up | Snapshot under the lookout state mutex; a parked owner can service its own queue. |
 | ritsu-core-proto/runtime/lookout.rs | keep_watch | `movable.load(Relaxed)` | Relaxed | 1 | Loom follow-up | Only a scheduling hint; a thief still rechecks work under the owner queue lock. |
 | ritsu-core-proto/runtime/lookout.rs | keep_watch | `worker.movable.load(Relaxed)` | Relaxed | 1 | herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime/lookout.rs | a_called_helper_can_run_local_work_without_searching_the_offer | `turns.load(Relaxed)` | Relaxed | 1 | Loom follow-up | Native fixture only: samples fixed turns after parking or blocking each worker; the channels arrange the order. |
 | ritsu-core-proto/runtime/model_tests.rs | system_model_handoff | `replacement.0.load(SeqCst)` | SeqCst | 1 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/runtime/retirement.rs | concurrent_home_selection_returns_a_home_of_the_same_runtime | `turn.store(usize::MAX - 1, SeqCst)` | SeqCst | 1 | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/runtime/retirement.rs | held | `slot.store(place, SeqCst)` | SeqCst | 1 | GenMC test U32 +handoff | Test update visible after transfer; no concurrent overwrite. |

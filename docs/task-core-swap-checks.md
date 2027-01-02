@@ -85,10 +85,14 @@ queue (`proto-candidate`); `true` selects per-worker queues
 looks after a confirmed find). On Linux with more workers than
 available CPUs, a busy worker [enters the kernel after a missed event role](one-cpu-tail.md#cause-and-a-system-call-that-repairs-it).
 Owned queues have no such repair. The unchanged public `ritsu` and Tokio remain the
-controls. Shared is the layout under investigation. The measured revision
-[did not qualify](#candidate-2-dispatch-record). Owned is a separate alternative for
-8 or more workers, not the low-worker default. Small owned jobs are
-correctness checks and calibration, not a recommendation to use it there.
+controls. **Only the shared layout is a replacement candidate.** The measured revision
+[did not qualify](#candidate-2-dispatch-record). The owned
+layout is experimental and cannot be selected until its help path is repaired:
+with all workers awake, it has no busy patrol and the lookout's confirmed offer
+cannot wake anyone. The [owned-queue regression](../crates/ritsu-core-proto/tests/counters.rs)
+observes 16 confirmations without a steal, then the helper steals when it
+can search. Owned runs are correctness checks, calibration and comparisons,
+not replacement evidence.
 The [prior joined screen](screen-reading.md) missed x64 busy p99, mixed CPU
 and series help. The [queue-only replay](own-busy.md) shows the series miss
 also affects shared adaptive. Both layouts now use [funded earlier confirmation](lookout-confirmation.md#integrated-candidate-comparison);
@@ -114,8 +118,9 @@ For the overload census it applies the [rules of the harness](#connection-census
 to the raw rows of all six cycles, needs the rejection of both planted leaks, and prints
 the free allocator pages of each arm without judging them.
 It exits 0 only if one layout passes every row, 1 if the shared layout has a miss,
-and 2 otherwise. A pass here is not public replacement approval. Keep raw
-artifacts and runner logs.
+and 2 otherwise. Read the shared verdict explicitly: an owned pass cannot
+qualify the replacement. A shared pass here is not public replacement approval.
+Keep raw artifacts and runner logs.
 
 The [attempt 1 dispatch and host ranges](https://github.com/mkusaka/ritsu/blob/efaa370b/docs/task-core-swap-checks.md#candidate-2-dispatch-record)
 and [immediate-wake count details](https://github.com/mkusaka/ritsu/blob/efaa370b/docs/task-core-swap-checks.md#counts-and-immediate-wake-pilot-after-attempt-1)
@@ -497,7 +502,7 @@ each arm ([script](../perf/replacement_power.py), 1,000 to 3,000 screens, one bu
 The number stays at ten hosts. They are enough for the p99 of single arrivals not to fail an equal arm. A true loss between the limit and the value in the
 table is often missed. For `single-5000-64` 30 hosts would find 14.5% and 60 hosts 13%; for `single-5000` 40 hosts would find 10%.
 That cell was 4.8 times present on one of the three recorded x64 hosts, in all five rounds and before the
-change of decision 0437. A median over hosts hides such a host, so read the range that the judge prints.
+change of decision 0511. A median over hosts hides such a host, so read the range that the judge prints.
 
 Three hosts sample the CPU model as well as noise: `burst-5000` of the candidate against present was 0.87, 0.98 and
 1.01 on three x64 CPUs. If the better control of each host is the reference, 30 paced protocol cells of an unchanged

@@ -13,7 +13,7 @@ cannot recall an already detached waker; the receiving task must recheck time.
 | --- | --- | --- | --- |
 | Each live due key is delivered once unless cancelled | `take_due`, `cancel`, driver wake batch | Proved from a store cut through guard release to one direct request per position on normal drain; Loom races fire, renew and reset | A peer can strand a timeout or amplify work |
 | Stale cancellation or renewal cannot affect a replacement | `add`, `renew`, `cancel`, `Sleep::drop` | Proved for issued keys before serial exhaustion; Loom also moves stores | One request can suppress another's wake |
-| The alarm covers the earliest live deadline through additions, moves, resets and removals | `publish`, `first`, `Alarm::update`, `deadline::hasten` | SC induction from each load to a target or outstanding request; Loom and native tests force a split scan. Actual driver linkage and physical expiry remain open | An earlier timeout can sleep through a later wait |
+| The alarm covers the earliest live deadline through additions, moves, resets and removals | `publish`, `first`, `Alarm::update`, `deadline::hasten` | SC induction from each load to a target or outstanding request; the projected driver links the role and recheck to the actual decisions. Loom and native tests force a split scan. Physical expiry remains open | An earlier timeout can sleep through a later wait |
 | Fire in deadline order, then serial order within a store | `take_due` | Proved for the complete locked drain, not between stores | Earlier work can starve behind newer work |
 | Count occupied stores, retain no cancelled registrations | `add`, `publish`, `cancel`, `take_due` | Proved for store tokens and logical entries; Loom checks count visibility | Repeated cancellation can exhaust memory or prevent sleep |
 | A deadline beyond the clock range neither panics nor fires early | `time::later`, `after_begin`, `take_due` | Proved for checked nanosecond arithmetic and the finite fallback; tested at normal and near-limit origins | A huge timeout can panic a worker or expire prematurely |
@@ -121,6 +121,34 @@ cover the then-live keys or leave newer requests. A token ends the quiet
 wait; another park needs another scan. The request map is a proof device,
 not a runtime queue. The [adapter assumptions](tcb.md#timer-coverage) are
 needed to interpret its entries as outstanding work, not completed calls.
+
+### Linking the native call sites
+
+`python3 scripts/premise-links.py timers` projects the actual store selector,
+publication constructor, `take_due` iteration, minimum scan, role decode,
+registration tail and alarm update. The add uses the chosen worker store or
+the outside store, returns its index, and supplies that same store's slot to
+the checked `Waiting::add` cut. For each finite due sample the drain checks
+the corresponding locked store and the same publication slot; its receipt
+records a visit, not a delivered waker or an emptied store.
+
+The driver takes the *returned store-minimum* flag, reads the actual role
+word and, for a foreign waiter, either rescans its own timer array in the
+alarm update or requests that waiter's token. The process/owned path with
+no bells requests a queue notification for an outside first insertion.
+The alarm update's source order checks that the scan is inside the lock;
+Verus checks the target against that scan using the real `arm::update`.
+The kqueue refusal is checked separately. Decision 0337's old global-hint
+suppression is a negative control: another store's earlier hint cannot
+justify skipping this store's waiter check. Other controls bind each touched
+slot, role, fresh scan, and fallback token to their actual selections.
+
+The projection gives each guard its own modeled store identity and treats
+normal mutex acquisition as an exclusive borrow. It relies on the separate
+locked insertion/detach proofs for the operation results. The proof does not
+show that the native load sees the latest wall-clock state, that an old
+waiter still holds the role, or that a physical timer fires or token arrives.
+The first result remains a reason to recheck, not a receipt for service.
 
 ### Serial reply counts
 

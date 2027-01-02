@@ -83,9 +83,11 @@ logic or generated code. Inspect safety comments on every change.
   are not verified by the no-unwind locked steps.
 - [Scheduler marks and room stock](core-park-proof.md) assume native SeqCst
   word and strong CAS semantics, with no weak-memory theorem for stock
-  publication. The adapter supplies the matching role owner, the foreign
-  parker's mutex and condvar, real scan observations, and unique returned
-  units. A finite prefix work bound is not a wait bound. The
+  publication. The [stock projection](core-park-proof.md#linking-the-stock-predecessor-and-seat)
+  checks retries on actual supplied predecessors and part-preserving refunds.
+  The adapter still supplies the matching role owner, the foreign parker's
+  mutex and condvar, real scan observations, and unique returned units.
+  A finite prefix work bound is not a wait bound. The
   [packed-word proofs](packed-words.md) check field separation, not native
   publication, full-generation reuse or a simultaneous view of multiple slots.
   The stock scan additionally needs fewer than 2^32 returns to one part between
@@ -816,8 +818,10 @@ the store lock, a fresh scan after acquisition and no alarm replacement
 outside the scan lock. The runtime must supply the right worker identity,
 finish each first result by rechecking under that lock or setting the token,
 and retain the role through the wait. A completed wake or new scan ends the
-corresponding proof window. There is no joint invariant for these adapters.
-`registration_during_scan` exercises the lock and token paths; `timers_loom`
+corresponding proof window. The [projected timer call sites](core-timers-proof.md#linking-the-native-call-sites)
+now link the selected publication slot, due recheck, sampled role and
+registration tail's recheck/token decision. There is still no joint native
+invariant for the mutex, SC loads and physical wait. `registration_during_scan` exercises the lock and token paths; `timers_loom`
 covers publication and removal, `call_loom` the park race. The kernel must
 honor requests; a cached future target describes an outstanding alarm, not
 an observed expiry. The private local queue has only owner adds; foreign
@@ -832,7 +836,10 @@ under a finite registration credit budget and checks withdrawal after a
 locked zero observation. The native driver must respect that bound and
 provide the matching queue guard. See the [repair evidence](proof-assumptions.md#repaired-and-removed).
 
-The [gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
+The [candidate observation links](core-park-proof.md#linking-candidate-observations)
+check the unwatched builder path, same-worker empty/pile decisions and each
+lookout decision given its actual sampled inputs. They do not turn a hint into
+ownership or a request into service. The [gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
 requires one enter/leave pair per worker sleep, including failed park and
 retirement; the same mutex through wake request, collection and stop;
 atomic condition-variable registration on unlock; and a wake request that
@@ -857,7 +864,14 @@ worker behind, must stop collection before closing the driver. `shutdown`
 and `a_blocked_lookout_keeps_neither_earlier_tasks_nor_shutdown`
 exercise exit and detached callback lifetime. A timely wake additionally
 requires scheduling, returning callbacks and available resources; none of
-those are verifier contracts.
+those are verifier contracts. The maximum time `W` of one user waker or
+waker destructor is not the cost of a lookout iteration. The timer store
+can detach every due timer, and one socket event can detach every waiter
+on a reported side. The lookout invokes the batch serially before its next
+sample. A wall-time guarantee needs a bound on the whole batch and on
+native operation service. The [claim cut](core-skipped-wakes.md#open-the-muted-call-for-spare-work)
+checks routing of a selected wake with the iRC11 seat premise, not a unique
+helper or a durable obligation to search a particular queue.
 
 ### Recent ownership and service boundaries
 

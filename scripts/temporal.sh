@@ -60,6 +60,15 @@ echo 'Rejected a task queue that serves the newest wake first.'
 
 registration="$root/temporal/registration.rs"
 tla_args=(--extern "verus_temporal_logic=$tmp/libverus_temporal_logic.rlib" --import "verus_temporal_logic=$tmp/tla.vir")
+"$verus" "${tla_args[@]}" "$root/temporal/patrol_service.rs"
+sed 's/t < s || s == 0 && t == 0/t <= s/' "$root/temporal/patrol_service.rs" >"$tmp/stuttering_patrol.rs"
+if "$verus" "${tla_args[@]}" "$tmp/stuttering_patrol.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'wf1(model, iteration(), due(), p, bound(lower))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected counting a stuttering patrol as fair progress.'
 "$verus" "${tla_args[@]}" "$root/temporal/poll_progress.rs"
 # Even forbidding just two consecutive interruptions must break suspend.
 sed -e 's|path = "\.\./|path = "'"$PWD/$root/"'|g' -e '/&&& checked(w,sample,report)/a\
