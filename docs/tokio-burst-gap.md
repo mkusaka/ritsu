@@ -190,6 +190,17 @@ Tokio on burst, no other regressions, no lost help and held p99 ≤3 ms;
 keep the original replacement rules and report noise or misses. No timer
 or lookout policy edit, weaker ordering, new runtime unsafe or freeze.
 
+[Portable pilot](../perf/tokio_sum.py): ten rotated 10 s echo rounds,
+including separate restarts of present and after for single-tail noise.
+Use `single-5000-64` and `burst-5000-64`, serial closed HTTP/1.1 (64 B
+up/down × 4,000, same Tokio client), one 200-block held run per placement
+(two, one and half CPU; include the 40-block negative control). Report
+ratios of host medians and hosts over the limit. Retain the [existing
+rules](task-core-swap-checks.md#rule-of-the-free-runners), including load,
+plant and throttling validity. The smaller host and held sample counts
+can find a problem, not certify a replacement. Report changes vs the
+unmodified shared core separately from comparisons with present and Tokio.
+
 ## Before measuring
 
 At `8e048a96` the question is **why the shared candidate costs more than
