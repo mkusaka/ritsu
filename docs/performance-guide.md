@@ -41,7 +41,9 @@ default; a pilot on it is not a result on released Ritsu.
    adoption limit. Record what changed, what did not and what remains unknown.
    Distinguish measured results on the implementation, controlled replicas,
    tests and proofs. A count can bound work without bounding time.
-   Follow the [contributor process](../CONTRIBUTING.md#how-we-make-design-decisions).
+   Follow the [contributor process](../CONTRIBUTING.md#how-we-make-design-decisions)
+   and name the [guard](finding-guards.md) that can detect a recurrence, or
+   say why none fits.
 
 ## Pick a tool for the question
 
