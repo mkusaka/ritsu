@@ -191,6 +191,7 @@ The instructions of four operations have limits as well, see [their page](zero-c
   at once each millisecond. Noticed on 2026-12-28, after the runs. Requests that arrive one by one can give other results.
 - Loopback TCP. Most of the CPU per reply is spent in the kernel, which hides
   differences between runtimes.
-- In a closed loop, latency follows from throughput. Read p99 at the fixed rates.
+- For closed-loop client limits and fixed-rate latency, see the
+  [performance guide](performance-guide.md#patterns-worth-checking-first).
 - p99.9 is noisy in most cells.
 - There is no HTTP comparison, because only Ritsu's HTTP crate is measured.
