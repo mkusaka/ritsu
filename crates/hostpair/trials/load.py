@@ -96,7 +96,7 @@ async def probe(tool, plant, client, server, out):
     (out / f'{label}.txt').write_bytes(data)
     (out / f'{label}-arrivals.json').write_text(json.dumps([round(t - start, 6) for t in arrivals]))
     gap = max((b - a for a, b in zip(arrivals, arrivals[1:])), default=0)
-    print(f'{label} exit={proc.returncode} replies_seen_by_server={len(arrivals)} '
+    print(f'{label} exit={proc.returncode} requests_seen_by_server={len(arrivals)} '
           f'longest_arrival_gap_ms={gap*1000:.1f} busiest_thread={busy:.3f} wall_s={duration:.2f}', flush=True)
 
 

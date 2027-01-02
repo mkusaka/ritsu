@@ -105,7 +105,7 @@ fn planted_power() {
                 let mut rows = samples(PLAN, case, plant, 71 + n * 997);
                 if method == 1 {
                     // Ablation only: a single control has no independent duplicate to check.
-                    for arms in rows.chunks_exact_mut(3) {
+                    for arms in rows.as_chunks_mut::<3>().0 {
                         arms[1].value = arms[0].value;
                     }
                 }
@@ -176,13 +176,13 @@ fn accounting_and_invalid_records() {
 #[test]
 fn higher_is_better_and_exact_budget_passes() {
     let mut rows = samples(PLAN, "equal", 1.0, 15);
-    for arms in rows.chunks_exact_mut(3) {
+    for arms in rows.as_chunks_mut::<3>().0 {
         arms[0].value = Ok(100.0);
         arms[1].value = Ok(100.0);
         arms[2].value = Ok(102.0);
     }
     assert_eq!(judge(PLAN, rows.iter().copied()).verdict, Verdict::Pass);
-    for arms in rows.chunks_exact_mut(3) {
+    for arms in rows.as_chunks_mut::<3>().0 {
         arms[2].value = Ok(87.0);
     }
     assert_eq!(

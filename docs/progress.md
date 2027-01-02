@@ -5586,5 +5586,9 @@ comparisons because the necessary unchanged repeat was not collected. Tests
 and archival replay trust the supplied build and host provenance, and are
 not claims about new runner timing or proofs. The first affected check refused
 an unlisted `forbid(unsafe_code)` declaration (exit 1); list the declarations
-without changing the source check. Next: check the native reference probes
-and collect true repeated controls before considering migration.
+without changing the source check. The first full run then refused three
+constant `chunks_exact_mut` calls in the calibration test (Clippy exit 101);
+the test now uses fixed-size chunks without changing the fixtures or bar.
+The [same run's reference jobs](paired-screen.md#reference-tool-probes) passed
+and expose the gaps in multi-host evidence and late-client detection. Next:
+collect true repeated controls before considering migration or building B.

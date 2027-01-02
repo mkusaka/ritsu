@@ -524,6 +524,7 @@ row itself only when new evidence confirms or refines it.
 | 0490 | 2027-01-02 | Trial an independent three-arm verdict judge without moving a harness | open | With ten planned hosts the three-arm rule found 199 of 200 planted 3% losses and all 200 planted 15% losses without passing saturated or unstable cohorts, but the wide-noise control was undecided. | [Planted calibration](paired-screen.md#a-tuning-on-planted-samples) |
 | 0491 | 2027-01-02 | Use the Attempt 1 `@h32` arm as a same-configuration repeat | rejected | `@h32` changes hauling, the light-load runs have no repeat, and none of the 44 comparisons can establish a new strict verdict without inventing a control. | [Archive replay](paired-screen.md#attempt-1-no-retroactive-verdict) |
 | 0492 | 2027-01-02 | Build a paced generator after validating the paired judge | open | Hold generator implementation until genuine same-configuration repetitions qualify A; the 200 requests/s reference probe tests planned-time latency, late launches and a busiest-thread cap of 85%. | [Adoption bar](paired-screen.md) |
+| 0493 | 2027-01-02 | Use a reference benchmark or HTTP load tool as the complete gate | rejected | Criterion, Tango and Gungraun detected both ordinary plants but did not veto bimodal evidence, while the 150 ms client suspension gave about 1.6 ms oha p99 or a 103 ms wrk2 p99 without either refusing the result. | [Native reference probes](paired-screen.md#reference-tool-probes) |
 
 ## Core experiment decisions by branch
 

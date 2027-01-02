@@ -87,6 +87,55 @@ sampled separately from tool latency. These are single-host reference probes,
 not multi-host power estimates. Counted-instruction loss and elapsed-time
 loss are intentionally not treated as the same observation.
 
+### A: native microbenchmark controls
+
+[Raw outputs](https://github.com/mkusaka/ritsu/actions/runs/53275028048),
+Linux x86-64, AMD EPYC 9454P, stable 1.101.0. Each plant increased loop
+iterations in an otherwise identical binary. Bimodal means 32 operations at
+85% work followed by 32 at 115%; a hasty average can hide that state change.
+Times below include command overhead but not the initial dependency build.
+
+| Tool | Equal, +3%, +15% | Bimodal state | Exit and time |
+| --- | --- | --- | --- |
+| Criterion 0.8.2 | +0.14%, +3.07%, +15.03%; both losses reported | −0.01%, no change; does not refuse a fluctuating host | 0 even with regressions, 5.82 s for comparison |
+| Tango 0.9.0 | +0.53%, +2.67%, +13.29%; both losses significant with native interleaving | −0.11%, not significant, not a host-quality verdict | 1 for the mixed suite with regressions, 4.36 s |
+| Divan 0.1.21 | 537.9 / 552.9 / 617.9 ns medians; useful measurements, not verdicts | 451.6 ns fastest, 591.8 ns median and 543.5 ns mean; does not classify the host | 0, 1.85 s for all six plants |
+| Gungraun 0.20.2 | 7,011 / 7,221 / 8,061 instructions; both losses fail the 2% limit | Separate forced states give −14.98% and +14.98%; it reports each state, not their disagreement | 0 equal/fast, 3 for each loss/slow, about 0.34 s per comparison |
+
+These are useful instruments, not failed microbenchmark tools. None of the
+native comparisons was given permission to treat a missing host as a pass;
+none has the tested input contract for planned hosts, invalid rounds and two
+same-binary controls. Use them as measurement references; use a separate
+judge only when that evidence is collected.
+
+### B: native loopback controls
+
+[Raw outputs and arrival traces](https://github.com/mkusaka/ritsu/actions/runs/53275028048),
+second Linux x86-64 EPYC 9454P runner, on separate CPU affinities. The 200/s
+plants were a 100 ms shared server stall and, separately, a 150 ms suspension
+of only the client. wrk2 ran 16 s, placing the plants after its calibration;
+oha and k6 ran about 6 s. Each utility also tried 50,000/s on one client CPU.
+For a known client-side CPU plant, Lua and JavaScript did 10 ms of work before
+dispatch. oha has no equivalent script hook. All utility invocations exited
+0; the CPU and gap readings are independent observations, not tool verdicts.
+
+| Tool | p99 at 200/s: quiet → server stall | 150 ms late client | Client bottleneck and refusal |
+| --- | --- | --- | --- |
+| oha 1.17.0 with `--latency-correction` | 0.99 → 46.68 ms; 1,200 arrivals in both | 155 ms gap at server, still 1,200 arrivals, p99 only 1.57 ms and maximum 5.07 ms | 49,984/s and 77.0% busiest thread at high demand, not a proved CPU ceiling; 15 deadline aborts were reported even though summary success rate was 1. No native CPU/lag refusal. |
+| wrk2 at `44a94c17` | 2.17 → 41.98 ms; 3,201 completed in both | 155 ms gap, p99 103.29 ms; corrected latency includes the outage but does not identify the client | Client burn: 99.8% busiest thread, 1,581 completed at 98.7/s, p99 9.84 s; still exit 0. High demand without burn reached 49,881/s at 66.8% busiest thread, so do not label that run CPU-bound. |
+| k6 2.4.0, constant arrival rate | 1.62 → 41.58 ms; five dropped iterations in the stall run | 151 ms gap, 16 drops, HTTP p99 1.81 ms; request timing does not time an iteration that never started | At high demand: 95.2% busiest thread, 74,550 replies and 225,451 drops. The 10 ms client work plant gave 657 replies and 544 drops at 75.7% busiest thread. Drops can be a threshold, but alone cannot distinguish server backlog from a slow load generator. |
+
+All three exposed the real server stall. Only wrk2's corrected p99 exposed
+the planted late-client interval at p99, and it treated the interval as part
+of latency rather than generator invalidity. oha's scheduled-time correction
+helped on the stalled server, but the late-client run demonstrates that its
+reported correction did not preserve the pre-suspension schedule in this
+configuration. The server counts and gaps are a cross-check, not per-request
+launch timestamps; oha and wrk2 did not independently verify response bodies
+in this probe. No tool met B without additional instrumentation and refusal
+logic. This establishes the gap, not readiness for a new generator. B remains
+unimplemented until A is validated with unchanged repeated controls.
+
 The crate's working name is `hostpair`; `roundverdict` and `trialverdict` are
 alternatives. The crates.io API returned 404 for all three on 2027-01-02.
 That verifies only that no listed crate occupied the names then; nothing is
