@@ -62,8 +62,9 @@ an h2-only offer alone does not do that.
 
 Decided: a client that offers both gets `h2` only when the server lists it in
 `alpn_protocols`, ahead of `http/1.1` there. rustls takes the server's order, so
-no code chooses. The alternative is a library that overrides that order and
-picks `h2` whenever the server lists it at all.
+no code chooses. The alternative was HTTP/1.1 first for clients that offer both,
+which keeps them off the experimental driver; a server still gets that by listing
+`http/1.1` first.
 
 For each offer a 500 ms server setup deadline covers silence, a continuing
 one-byte trickle, missing client Finished, and a suspended server flight.

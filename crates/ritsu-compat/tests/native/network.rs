@@ -486,7 +486,10 @@ fn public_entry_ends_floods_from_real_sockets_beside_a_healthy_peer() {
                 let bytes: Vec<_> = wire.input.iter().copied().collect();
                 // The server may close before the last byte is out.
                 let _ = peer.write_all(&bytes).await;
-                if queue {
+                wire
+            };
+            let (mut wire, mut p99) = join(flood, probe_neighbour(&mut healthy)).await;
+            if queue {
                     // The 32 probes are over by then; the reply to the peer stays.
                     until("reply under way", || {
                         let stats = monitor.stats();
@@ -519,10 +522,10 @@ fn public_entry_ends_floods_from_real_sockets_beside_a_healthy_peer() {
                         }
                         let bytes: Vec<_> = wire.input.iter().copied().collect();
                         let _ = peer.write_all(&bytes).await;
+                        // The neighbour while the replies of the peer wait.
+                        p99 = p99.max(probe_neighbour(&mut healthy).await);
                     }
-                }
-            };
-            let (_, p99) = join(flood, probe_neighbour(&mut healthy)).await;
+            }
             eprintln!("{case} real socket: 32/32, p99={p99:?}");
             assert!(matches!(events.recv().await, Some(Event::Failed {
                 stage: Stage::Protocol, error: HttpError::Http2(Error::EnhanceYourCalm), ..

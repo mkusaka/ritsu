@@ -217,8 +217,8 @@ and closed only its write side sends the same FIN as one that closed the socket,
 and the first is owed its replies, which Ritsu sends today
 (`a_half_closed_client_gets_the_replies_its_handlers_owe`). Dropping the handler
 would break it. Only cancelling a token, as Go does, breaks nothing, but it is a
-new API, and the runtime reports no hang-up without a read, which the exchange
-owns. A reset is unambiguous, but an orderly close sends none before the server
+new API, and the runtime, which records a hang-up to shape the next read, offers
+no way to wait for one without a read, which the exchange owns. A reset is unambiguous, but an orderly close sends none before the server
 writes. A handler that waits for an event should bound the wait, or write
 something while waiting: a write to a closed peer soon fails.
 
