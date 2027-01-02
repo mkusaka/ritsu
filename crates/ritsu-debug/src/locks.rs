@@ -1,5 +1,5 @@
 //! Optional lock observations. These never decide who may acquire a resource.
-use super::{current_task, lane, micros, Hint, Hints, Location, Recorder, RECORDER};
+use super::{current_task, lane, micros, Hint, Hints, Location, Recorder, CURRENT, RECORDER};
 use crate::timeline::Site;
 use serde::Serialize;
 use std::{
@@ -121,6 +121,16 @@ fn enabled() -> Option<(&'static Recorder, &'static Mutex<Application>)> {
     Some((rec, rec.locks.as_ref()?))
 }
 
+fn update_holds(task: u64, change: impl FnOnce(usize) -> usize) {
+    let _ = CURRENT.try_with(|slot| {
+        let mut current = slot.get();
+        if current.task == task {
+            current.holds = change(current.holds);
+            slot.set(current);
+        }
+    });
+}
+
 impl Attempt {
     pub fn new(site: Location) -> Self {
         Self { site, waited: None }
@@ -171,7 +181,12 @@ impl Attempt {
     }
 
     pub fn acquired(&mut self, resource: &Resource) -> Hold {
-        let task = current_task();
+        let (task, holds) = CURRENT
+            .try_with(|slot| {
+                let current = slot.get();
+                (current.task, current.holds)
+            })
+            .unwrap_or_default();
         if task == 0 {
             return Hold::default();
         }
@@ -207,7 +222,9 @@ impl Attempt {
         }
         let id = *resource.id.get_or_init(|| app.next());
         let token = app.next();
-        app.order(task, id, site);
+        if holds != 0 {
+            app.order(task, id, site);
+        }
         app.holds.insert(
             (id, token),
             ActiveHold {
@@ -218,6 +235,8 @@ impl Attempt {
             },
         );
         app.by_task.insert((task, id, token));
+        drop(app);
+        update_holds(task, |holds| holds.saturating_add(1));
         Hold(id, token)
     }
 }
@@ -241,6 +260,8 @@ impl Hold {
             row.completed_holds = row.completed_holds.saturating_add(1);
             row.hold
                 .add(micros(now.saturating_duration_since(hold.since)));
+            drop(app);
+            update_holds(hold.task, |holds| holds.saturating_sub(1));
         }
     }
 }
@@ -285,8 +306,8 @@ impl Application {
     }
 }
 
-pub(super) fn suspended(rec: &Recorder, task: u64, hints: Hints) {
-    let Some(app) = &rec.locks else { return };
+pub(super) fn suspended(rec: &Recorder, task: u64, hints: &Hints) -> usize {
+    let Some(app) = &rec.locks else { return 0 };
     let at = hints
         .waits
         .iter()
@@ -300,7 +321,9 @@ pub(super) fn suspended(rec: &Recorder, task: u64, hints: Hints) {
         rows,
         ..
     } = &mut *app;
+    let mut count = 0;
     for &(_, id, token) in by_task.range((task, 0, 0)..=(task, u64::MAX, u64::MAX)) {
+        count += 1;
         let hold = holds.get_mut(&(id, token)).unwrap();
         let row = rows.get_mut(&hold.site).unwrap();
         if !hold.crossed_await {
@@ -309,6 +332,7 @@ pub(super) fn suspended(rec: &Recorder, task: u64, hints: Hints) {
         }
         row.first_await = row.first_await.or(at);
     }
+    count
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
