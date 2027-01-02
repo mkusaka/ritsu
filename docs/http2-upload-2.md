@@ -129,3 +129,32 @@ the control spread. None of the candidates changes the checked production
 tree at the tip. The four commits remain available for counting; only a
 passing change can be applied and measured again after excluding misses.
 Paired CPU and p99 belong to the later pilot, after the base verdict.
+
+### Arc pilot results
+
+[Run 53301811041, job 165069127343](https://github.com/mkusaka/ritsu/actions/runs/53301811041/job/165069127343)
+completed on hosted x86-64 (EPYC 7763, Rust 1.101.0). Each range is the
+minimum and maximum across three paired deltas of 64 minus 32 verified
+uploads, against the preceding arm. Positive is more work. The two labels
+for the unchanged baseline quantify noise, not a product change.
+
+| Trial | Arc increments | RMWs | Instructions | Allocations | Requested bytes | Decision |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Base duplicate | −263 to +456 | −597 to +46 | −52,269 to +14,037 | −4 to 0 | −552 to +424 | Control |
+| Nonblocking join (`cf006515`) | −77 to +165 | −448 to +881 | −244,146 to +43,841 | −6 to −1 | −616 to −32 | Drop: RMW regression and no stable saving |
+| Cancellation reuse (`8d658c2f`) | −311 to +51 | −947 to −193 | −54,189 to +148,352 | 0 to +2 | 0 to +488 | Drop: instruction regression despite fewer RMWs |
+| Inline handler (`e9e35958`) | −262 to +272 | −1,227 to +218 | +111,870 to +221,192 | −33 to −30 | −3,872 to −3,341 | Drop: allocation win trades for more instructions and stack |
+| Retained mailbox wait (`ca2b760f`) | −134 to +32 | −650 to +317 | −297,862 to +32,984 | 0 to +4 | −424 to +128 | Drop: inconsistent, with instruction and allocation increases |
+
+Only the inline cut was profiled for layout and live heap, against its
+immediate parent. The actual spawned future grew from 464 B to 6,896 B
+on both transports; the old 6,560 B inner handler future moved into it.
+The largest captured handler spawn-path frame grew from 1,320 B
+(`JoinSet::spawn`) to 14,104 B (`Spawner::spawn_observed`), and its guarded
+poll frame grew from 24 B to 536 B. These are static frames, not peak stack
+usage. Requested quiet-held heap minus idle fell by 120 B per stream
+at 1, 16 and 100 streams per connection on both transports; usable live
+heap fell by 104–121 B per stream. This is a live-memory improvement, not
+an RSS or latency result. It does not offset the consistent instruction
+regression. No trial is active at the branch tip; no CPU/p99 pilot or
+new full Checks were dispatched.

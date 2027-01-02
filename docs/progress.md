@@ -5906,3 +5906,10 @@ tests with the inline trial; the retained mailbox wait passed the wake and
 drain test. These tests do not establish an allocation, CPU or stack win.
 The hosted probe uses one parent/child screen per change and the existing
 parked-stream fixture for the inline cut, separate from throughput and p99.
+
+The [hosted results](http2-upload-2.md#arc-pilot-results) reject all four
+trials. The inline arm saved 30–33 allocations per window and 120 requested
+live bytes per parked stream, but added instructions in every pair and grew
+the spawn-path frame to 14,104 B. The other arms did not reliably save work
+without regressions relative to the duplicate. The measured revisions and
+original guard remain available; the branch tip keeps the isolated base.
