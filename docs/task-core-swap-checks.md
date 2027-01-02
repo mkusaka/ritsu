@@ -24,7 +24,7 @@ Before the switch use `ritsu` (present), `tokio` and the prototype configuration
 
 | # | Area and evidence already available | Smallest remaining check and how to run it | Criterion and effect |
 | --- | --- | --- | --- |
-| 1 | Protocols. [Second rehearsal](task-core-stage2.md#what-the-trial-showed) compiled and ran HTTP, TLS, WebSocket and compat; [`h1cost`](../perf/h1cost.py) has HTTP/1, TLS and WS cost cells; [HTTP/2 pilot](http2-measure.md) and [connmem](connection-memory.md) are not matched moving-core service measurements. | **Harness ready; matched results still open.** Run `python3 perf/protocells.py --candidate "$SHA"` on Actions with the [protocol recipe](#protocol-cells). It checks HTTP/1.1, HTTPS, WS, WSS and Hyper HTTP/2 through compat (cleartext and TLS); the private native driver is a separate report-only comparison. In both closed and paced modes, run 64 bytes each way, 16 KiB each way, 1 MiB upload and 1 MiB download on persistent connections, plus one 64-byte exchange per new connection. Run `python3 perf/h2.py --smoke --native` for the existing H2 path and `cargo +stable test --locked -p ritsu-http -p ritsu-tls -p ritsu-ws` for protocol regressions on Actions. | **Block** on any lost, wrong, truncated or unaccounted reply, or CPU, p99, goodput or connection rate outside present +10% for shipped protocols. The unshipped native H2 cells are **report-only**, without waiving the separate HTTP/2 release gate. |
+| 1 | Protocols. [Second rehearsal](task-core-stage2.md#what-the-trial-showed) compiled and ran HTTP, TLS, WebSocket and compat; [`h1cost`](../perf/h1cost.py) has HTTP/1, TLS and WS cost cells; [HTTP/2 pilot](http2-measure.md) and [connmem](connection-memory.md) are not matched moving-core service measurements. | **Wire harness ready; split candidate timings still open.** For correctness run `python3 perf/protocells.py --candidate "$SHA"` on Actions with the [protocol recipe](#protocol-cells). It checks HTTP/1.1, HTTPS, WS, WSS and Hyper HTTP/2 through compat (cleartext and TLS); the private native driver is a separate report-only comparison. In both closed and paced modes, run 64 bytes each way, 16 KiB each way, 1 MiB upload and 1 MiB download on persistent connections, plus one 64-byte exchange per new connection. Run `python3 perf/h2.py --smoke --native` for the existing H2 path and `cargo +stable test --locked -p ritsu-http -p ritsu-tls -p ritsu-ws` for protocol regressions on Actions. | **Block** on any lost, wrong, truncated or unaccounted reply across the full matrix. For timing use the [split protocol decision](#split-protocol-decision): CPU and p99 at fixed load, goodput and connection rates at capacity, unchanged present +10%. Missing calibration or candidate evidence blocks. The unshipped native H2 cells are **report-only**, without waiving the separate HTTP/2 release gate. |
 | 2 | Tail. [Baseline](baseline.md#uneven-load-64-connections-and-5000-requestss-unless-stated) measures busy and blocked polls and one-worker accept; [`dissect`](../perf/baseline.py) and [multicore](multicore.md) already record p99.9 and max. | **Gap: paired candidate rounds and first burst after idle.** Run `python3 perf/baseline.py any --only 'tail-.*' --runtimes "$ARMS" --window 10000` on Actions at 20,000/s (≥100,000 successful samples), with a rare long poll, one computing task, one blocking poll and all connections accepted on worker 0. The paced client's histogram gives max to within 1%; `dissect` can diagnose a miss with shorter windows and exact sampled maxima. In `one` mode fixed Ritsu pins the accept loop and children there (adverse control). The other arms each use one accept task, not a guaranteed single accepting worker after migration; record this distinction rather than claim affinity was proved. `swap` adds 100 bursts of eight already-connected clients after 100 ms of silence, recording first and last reply of each burst. | **Block** if sustained p99.9 or burst-last p99 exceeds present +10%, or any issued request is lost or expires. The paced client checks reply identity and bounds its drain; compare offered goodput separately, since it can stop scheduling more work at the window boundary. **Report** max for every arm and burst-first p99; a single observed maximum is not a bound. For the burst, require p99 send span below 1 ms so it represents one burst. |
 | 3 | CPU shortage. [Multicore](multicore.md#what-a-second-worker-costs) has two workers on one logical CPU and separate-core controls, not CFS bandwidth limits. | **Gap: container quota and help.** Dispatch `gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=["quota"]' -f runtimes="$ARMS,ritsu@again" -f window=10000` (the repeat of the present core is required for a verdict): two workers restricted to one CPU, then the same CPU placement with a cgroup-v2 server quota of 0.5 CPU (50 ms/100 ms), client on another physical core outside the cgroup. A third cell, `quota-two-cpus`, runs four workers on both server CPUs with the same load and no bandwidth quota. Its limit, set before any run: p99 at most 1.10× present on both architectures, with the host and round rules of the one-CPU cell. Its p99.9, CPU and goodput are only reported. Require a nonzero throttled-period delta in the quota arm. Collect `cpu.stat` deltas plus CPU/reply, p99/p99.9 and goodput, paced at 20k/s with a computing poll; record voluntary switches and whether throttling actually occurred. Separately queue a short runnable behind a 50 ms block beside sustained CPU work and record ready-to-first-poll p99/max on both placements: the cells `help-one-cpu` and `help-half-cpu`, with [their own limits](#depth-reviews-and-small-loads). | **Block** on lost progress, or p99, CPU or goodput outside present +10% in either confirmed cell. **Report** throttled time, wake/run counts and helper delay (distinguish a helper without CPU from a runnable left waiting while a CPU is available); the original ~1 ms promise in its applicable conditions still holds. |
 | 4 | Cross-worker primitives. [Baseline](baseline.md#tasks-and-channels) and [multicore](multicore.md#what-more-workers-gain) have spawn/join, ping-pong and 8-to-8 channels. [Audit rehearsal](audit-rehearsal.md#resource-bounds-and-shutdown) has file/job, timer, waiter and cancellation cases. | Run `python3 perf/baseline.py micro --only 'spawn-.*|ping-pong-.*|channel-.*' --runtimes "$ARMS"` and `cargo +stable test --locked -p ritsu-core-proto --test threads --test process` on Actions. **Gap: matched contention/lifecycle cost** for mutex and semaphore (eight contenders, capacity one; include cancellation), 10,000 coexisting timers, abort+join of 10,000 already pending tasks, bounded batches of 64 file jobs and eight concurrently reaped short child processes. Extend `perf/baseline/src/bin/bench.rs` for unmatched timing cells, reusing the existing primitive and process tests as workload checks. Verify cross-thread polling/wakes separately, not by pinning candidate jobs. | **Block** on lost values/permits/tasks, early timers, lost file results or unreaped children. **Report** ns/op, throughput and p99; flag a repeatable >10% cost against present. |
@@ -614,7 +614,7 @@ each arm ([script](../perf/replacement_power.py), 1,000 to 3,000 screens, one bu
 The number stays at ten hosts. They are enough for the p99 of single arrivals not to fail an equal arm. A true loss between the limit and the value in the
 table is often missed. For `single-5000-64` 30 hosts would find 14.5% and 60 hosts 13%; for `single-5000` 40 hosts would find 10%.
 That cell was 4.8 times present on one of the three recorded x64 hosts, in all five rounds and before the
-change of decision 0676. A median over hosts hides such a host, so read the range that the judge prints.
+change of decision 0687. A median over hosts hides such a host, so read the range that the judge prints.
 
 Three hosts sample the CPU model as well as noise: `burst-5000` of the candidate against present was 0.87, 0.98 and
 1.01 on three x64 CPUs. If the better control of each host is the reference, 30 paced protocol cells of an unchanged
@@ -1095,18 +1095,22 @@ three arms are present, a new process of the same executable, and Tokio.
 Eight free jobs cover three hosts per architecture at the original worker
 widths, plus one extra paced host per architecture. A smaller closed client
 placement is a scout, not a pass for the wider placement. The
-[8/12-worker ARM64 gate](multicore.md#owner-options-for-the-arm64-812-worker-gate)
+[8/12-worker ARM64 gate](multicore.md#paid-replacement-qualification)
 is separate and remains open.
 
 #### Stage 2 checklist: the calibrated protocol slice
 
-- [ ] After Stage 1 and Deep pass on the reviewed exact candidate, review the
+**Superseded by [0677](#split-protocol-decision).** The following budget and
+command describe Round 1 only. Its two-worker paced placement cannot vote
+for either one-worker measurement. Do not dispatch this as the split gate.
+
+- After Stage 1 and Deep pass on the reviewed exact candidate, review the
   focused controls replay. It must reproduce the usable ARM64 paced
   `ws-tls/download` placement. Keep the other 38 cells open; do not schedule
   them on the same free topology. The first calibration could not establish
   90% unconditional detection on the 15-host plan, so check that risk before
   paying for a full candidate screen.
-- [ ] Budget **15 free ARM64 measurement jobs + 1 free report job**, zero x64
+- Budget **15 free ARM64 measurement jobs + 1 free report job**, zero x64
   jobs for these 39 cells, ten two-second rounds per host. At three jobs in
   parallel, five waves at a budgeted 4–6 minutes per job are **20–30 minutes
   plus queue and report**. The controls-only ARM job measured 2m51s of runner
@@ -1116,7 +1120,7 @@ is separate and remains open.
   eligible measurement budget is **205 jobs**. At the six-slot cap, a
   provisional mean of 14–24 job-minutes gives **8–14 hours plus queue and
   report time** for those measurements, not an observed end-to-end bound.
-- [ ] Dispatch only on the checked predecessor ref with this harness and a
+- Dispatch only on the checked predecessor ref with this harness and a
   published exact `SHA`. Keep the two server cores, separate I/O and pacer
   cores, 175 µs lead, 16 lanes, compiler and atomic receipts. Retain at least
   eight common valid rounds on at least 14 of the 15 hosts. Use the candidate
@@ -1129,8 +1133,94 @@ gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=[]' \
   -f 'hosts=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]' -f protocol_candidate="$SHA"
 ```
 
+#### Split protocol decision
+
+| Decision | Status | Conditions |
+| --- | --- | --- |
+| [0677](decisions.md#decisions), 2027-01-04 | Accepted by the integrator, conditional | Only a calibrated placement votes. All 16 timings (four workloads × two loads × two architectures) remain required. The other combinations have assigned follow-up below. No 10% limit changes. |
+
+- [ ] Match the passing controls profile, compiler, topology and window for
+  **each** required timing. [Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04)
+  cleared only ARM64 WSS download capacity. Four x64 rates need larger
+  machines; move every unresolved repair cell there too and calibrate first.
+- [ ] After Stage 1 and Deep, qualify the exact public replacement against
+  its predecessor and Tokio. Port the split profiles to the candidate judge
+  before dispatch. Neither a control-only run nor an old verdict counts.
+- [ ] Retain full wire checks and count gates before the swap. Track all
+  displaced timings by the assignments below; none is recorded as passed.
+
+| Old | New (conditionally accepted) | Reason and cost in coverage |
+| --- | --- | --- |
+| 6 shipped stacks × 5 payloads × 2 loads × 2 architectures; 39 calibration gaps | Per architecture time `h2/64`, `h1/upload`, `ws-tls/download`, `h1-tls/fresh`, each at fixed load and for capacity. Keep the full wire correctness matrix, independent native H2 gate and all existing count limits. | Four distinct paths: persistent small, receive, send and new connection. No timing veto for the other combinations, including 16 KiB thresholds, H2 bulk/credit and TLS, plain WS, cleartext accept or TLS upload. Counts cannot restore those vetoes. |
+| CPU, p99 and rates all block in both loads | At the same offered load judge server CPU/checked reply and deadline-to-checked-reply p99 only; both ≤1.10× present. At saturation judge checked replies/s and both byte rates, plus accepts and replied connections/s when fresh, each ≥0.90× present. Report the other columns. | A metronome sets moderate goodput. A closed loop changes the offered load when service slows. Lose busy-load CPU and tail vetoes; do not infer capacity from CPU/reply. |
+| 1 x64 / 2 ARM64 workers, 16 lanes; two physical paced client cores | One worker on a separate physical core, four paced lanes. x64 I/O and pacer on siblings of **one other** core (sum CPU ≤90%); ARM64 on separate cores (each ≤90%). Same 175 µs lead, p99 launch lag ≤100 µs; achieved rate within 1% of plan. | Check delivery directly. Does not cover ARM64 worker handoff or 16-lane paced queueing. SMT time is not exclusive capacity. |
+| Closed: four x64 / eight ARM64 client cores, short fixed counts | One server core, 16 lanes split over three physical client cores on free ARM64 or four on a larger host. Require ≥1 s, server CPU ≥95% of a core and busiest client ≤90% in each arm. No x64 free capacity vote. | Demand a busy server and spare clients together. Measures sustained checked closed throughput at this concurrency, not a maximum open-loop rate or SLO. |
+| 15 hosted jobs per calibrated candidate slice, ≥14 usable; original wider placements unavailable | Calibration: four free hosts per architecture, all required. Candidate: retain 14/15 free; on a separately approved larger venue require all three independent hosts, ten rotations with a fourth arm (present repeat) and ≥8 common rounds on each. Never pool placements. | Share the [approved paid reservations](multicore.md#paid-replacement-qualification) with 8/12 checks after the free gates; three hosts offer less fleet coverage. |
+| Per-valid-host present bounds; Tokio reported; earlier controls judge checks the fleet median for duplicates and plants | Keep the per-host candidate bounds and matched Tokio report. Also require the duplicate within 0.90–1.10 and each single-metric plant rejected **on each calibration host**. | One noisy host must not disappear in a fleet median. |
+
+Keep the compiler/atomic receipts, exact counts and bytes, zero errors,
+reference IQR ≤10% and missing-evidence stop. A bad reply blocks; a client
+stall, unsaturated server in the capacity test or escaped plant cannot
+establish a server regression or a pass. An inconclusive required metric
+keeps the switch open. Decision 0678 permits only the bounded paid plan below,
+after the free screens; it does not pass an unresolved calibration or change a limit.
+
+#### Paid qualification after the free stages
+
+1. Finish correctness (including all Deep parts), Stage 1 and all free
+   Stage 2 measurements on the **exact public candidate**. Inspect the
+   free judges, calibration and audit evidence: a green Actions run can
+   still have an unfit cell. No pilot, predecessor-only run, skipped
+   required job or controls-only calibration can certify a candidate.
+2. Record the reviewed passing inventory in `.github/qualification-free.json`
+   on the published workflow ref. Use the shape `{"candidate": "FULL_SHA",
+   "present": "FULL_PREDECESSOR_SHA", "passing_runs": {"correctness": [IDS],
+   "stage1": [IDS], "stage2": [IDS]}}`, with distinct integer IDs and all
+   required runs, including all Deep parts. The review certifies completeness
+   and the measurement verdicts; it is not a dispatch input or a substitute
+   for those judgments. The free plan job separately checks the current
+   Actions run/job conclusions, workflow, exact candidate head SHA and
+   GitHub-hosted placement; unrelated skipped jobs do not count as receipts.
+3. Use `python3 perf/replacement_judge.py paid-plan` to print the six jobs,
+   minutes and price. Only the explicit `paid-qualifying` mode with
+   `work=qualify`, `machines=both`, the exact reviewed SHA/present and the
+   matching `free_runs` JSON can allocate them. The workflow ref must carry
+   the exact predecessor product sources and the approved harness. The
+   fixed caps are six jobs and 255 machine-minutes, about $2.10–$5.63 at
+   the reference rates; both caps include setup. No automatic or workflow rerun.
+4. Each ARM64 reservation runs the 8/12-worker spread and set and the four
+   capacity cells. Each x64 reservation runs only the four capacity cells.
+   Calibrate each capacity cell on that host before reading candidate rates;
+   use one server and four disjoint client cores, checked replies, the
+   unchanged CPU and rate limits, and a fourth arm that reruns the present
+   binary. Keep all three hosts per architecture and use the same compiler
+   and atomic receipts. A refused or partial reservation leaves the gate open.
+   Download the six `qualification-*` artifacts and use
+   `python3 perf/multicore/qualified_run.py report --out ARTIFACTS` for the
+   spread and capacity checks; review the paired set and all adoption gates
+   separately. These are not extra pilot votes.
+
+#### Timing follow-up by owner
+
+Each item below is **measured after the swap** by the role shown, on x64
+and ARM64 against the frozen predecessor and Tokio. The first six rows
+cover 26 combinations × two loads × two architectures = 104 displaced
+timing cells. Run both closed and paced, retaining all original metrics.
+`64` and `16k` are symmetric; upload and download use 1 MiB. The last row
+keeps the formerly blocking secondary metrics on the four representatives.
+
+| Stack | Payload or lifetime | Owner | Timing |
+| --- | --- | --- | --- |
+| `h1` | 64, 16k, download, fresh | HTTP/1 maintainer | measured after the swap |
+| `h1-tls` | 64, 16k, upload, download | HTTPS adapter maintainer | measured after the swap |
+| `h2` | 16k, upload, download, fresh | Hyper compatibility maintainer | measured after the swap |
+| `h2-tls` | 64, 16k, upload, download, fresh | Hyper compatibility maintainer | measured after the swap |
+| `ws` | 64, 16k, upload, download, fresh | WebSocket maintainer | measured after the swap |
+| `ws-tls` | 64, 16k, upload, fresh | WebSocket maintainer | measured after the swap |
+| `h2/64`, `h1/upload`, `ws-tls/download`, `h1-tls/fresh` | Original 16-lane paced rates and closed CPU/p99, including the two-worker ARM64 placement | Protocol benchmark maintainer | measured after the swap |
+
 The general protocol workflow below is useful for plumbing and diagnosis.
-It is not a substitute for the calibrated placement on the 39-cell backlog.
+It is not a substitute for the calibrated split placements.
 From the reviewed **present/predecessor** tree that contains the harness, set `REF`
 to its published ref and `SHA` to a reviewed, published replacement commit that
 is reachable in the workflow checkout. The second and third rehearsals can

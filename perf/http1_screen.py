@@ -17,8 +17,9 @@ import sys
 import time
 
 ARMS = ('present', 'candidate', 'present2', 'candidate2')  # two builds of each commit
-SHAPES = ('get1', 'get10', 'get30', 'post1k', 'reply1k')
+SHAPES = ('get1', 'get10', 'get30', 'post1k', 'reply1k', 'text1')
 CASES = tuple(f'{shape}-{mode}' for shape in SHAPES for mode in ('window', 'paced')) + ('get1-serial', 'get1-train')
+TEXT_TYPE = b'content-type: text/plain; charset=utf-8\r\n'
 H2_CASES = tuple(f'{shape}-{mode}' for shape in ('get1', 'get30', 'post16k', 'reply1k', 'burst100')
                  for mode in ('window', 'paced'))
 DEPTH = {'paced': 1, 'window': 16, 'serial': 1, 'train': 32}
@@ -82,18 +83,26 @@ def fixture(shape):
         return b'POST /in HTTP/1.1\r\n' + host + b'Content-Length: 1024\r\n\r\n' + b'u' * 1024, b''
     if shape == 'reply1k':
         return b'GET /out HTTP/1.1\r\n' + host + b'\r\n', b'd' * 1024
+    if shape == 'text1':
+        return b'GET /text HTTP/1.1\r\n' + host + b'\r\n', b'Hello from Ritsu\n'
     fields = b''.join(f'X-{i:02d}: abcdefghijklmnop\r\n'.encode() for i in range(1, int(shape[3:])))
     return b'GET / HTTP/1.1\r\n' + host + fields + b'\r\n', b''
 
 
-def read_reply(reader, body, length_line):
+def read_reply(reader, body, length_line, content_type=None):
     if reader.readline(4097) != b'HTTP/1.1 200 OK\r\n':
         raise ValueError('wrong status or truncated response')
-    # The fixture emits only Date and Content-Length, in either order and case.
-    a, b, end = (reader.readline(4097).lower() for _ in range(3))
-    date = b if a == length_line else a if b == length_line else b''
+    if content_type is None:
+        a, b, end = (reader.readline(4097).lower() for _ in range(3))
+        date = b if a == length_line else a if b == length_line else b''
+    else:
+        fields = [reader.readline(4097).lower() for _ in range(3)]
+        if length_line not in fields or content_type not in fields:
+            raise ValueError(f'wrong response fields: {fields!r}')
+        date = next(field for field in fields if field not in (length_line, content_type))
+        end = reader.readline(4097)
     if len(date) != 37 or not date.startswith(b'date: ') or not date.endswith(b' gmt\r\n') or end != b'\r\n':
-        raise ValueError(f'wrong response fields: {a!r}, {b!r}, {end!r}')
+        raise ValueError(f'wrong Date or header end: {date!r}, {end!r}')
     if body and reader.read(len(body)) != body:
         raise ValueError('wrong response body')
 
@@ -102,6 +111,7 @@ def peer(port, case, smoke):
     shape, mode = case.split('-')
     request, body = fixture(shape)
     length_line = f'content-length: {len(body)}\r\n'.encode()
+    content_type = TEXT_TYPE if shape == 'text1' else None
     paced = mode == 'paced'
     depth = DEPTH[mode]
     with socket.create_connection(('127.0.0.1', port), timeout=10) as sock, sock.makefile('rb') as reader:
@@ -110,7 +120,7 @@ def peer(port, case, smoke):
         for _ in range(2):
             sock.sendall(batch)
             for _ in range(depth):
-                read_reply(reader, body, length_line)
+                read_reply(reader, body, length_line, content_type)
         print('ready', flush=True)
         if smoke:
             return
@@ -129,7 +139,7 @@ def peer(port, case, smoke):
             launches.append(time.monotonic_ns() - max(due, now))
             sock.sendall(batch)
             for _ in range(depth):
-                read_reply(reader, body, length_line)
+                read_reply(reader, body, length_line, content_type)
                 latencies.append(time.monotonic_ns() - due)
         wait_until(end)
         print(len(latencies), time.monotonic_ns(), time.process_time_ns() - cpu,

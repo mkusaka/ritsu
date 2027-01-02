@@ -27,6 +27,7 @@ impl Headers {
         let Some(prefix) = prefix(size, name.len(), value.len()) else {
             return Err(InvalidHeader::Value);
         };
+        self.materialize();
         self.text.reserve(size);
         self.text.extend_from_slice(&prefix);
         self.text.extend_from_slice(name);
@@ -52,7 +53,7 @@ impl Headers {
     /// As [iter](Self::iter), without looking at the names.
     #[cfg_attr(verus_only, verus_spec(out => requires self.wf(), ensures out.0@ == self.raw_bytes(), valid(out.0@)))]
     pub(crate) fn raw(&self) -> Entries<'_> {
-        Entries(&self.text[..self.end])
+        Entries(self.bytes())
     }
 }
 
@@ -95,7 +96,9 @@ impl Incoming {
     }
     pub(crate) closed spec fn count(&self) -> usize { self.fields }
     pub(crate) open spec fn empty(&self) -> bool { self.wf(false) && self.content().len()==0 && self.count()==0 }
-    pub(crate) closed spec fn packed(&self) -> bool { self.headers.wf() }
+    pub(crate) closed spec fn packed(&self) -> bool {
+        self.headers.end <= self.headers.text.len() && self.headers.wf()
+    }
     pub(crate) closed spec fn end(&self) -> usize { self.headers.end }
     pub(crate) open spec fn wf(&self, started: bool) -> bool {
         &&& self.packed() && self.base() <= self.content().len()
@@ -198,7 +201,7 @@ impl Incoming {
         }
     }
 
-    #[cfg_attr(verus_only, verus_spec(out => ensures out.wf() == self.packed(), out.raw_bytes() == self.records()))]
+    #[cfg_attr(verus_only, verus_spec(out => ensures self.packed() ==> out.wf(), out.raw_bytes() == self.records()))]
     pub(crate) fn headers(&self) -> &Headers {
         &self.headers
     }

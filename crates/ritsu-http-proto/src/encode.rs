@@ -19,7 +19,7 @@ fn write_head(
     connection: Option<&'static str>,
 ) -> Result<(), InvalidHeader> {
     #[cfg(feature = "std")]
-    let date = (dated && !headers.contains("date")).then_some(write_date);
+    let date = (dated && (headers.is_empty() || !headers.contains("date"))).then_some(write_date);
     #[cfg(not(feature = "std"))]
     let date = {
         debug_assert!(!dated);

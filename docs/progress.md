@@ -7760,7 +7760,7 @@ per-spawn allowance or silently discard it.
 
 ## 2027-01-03 — Hand off service before a second callback can block
 
-[Decision 0752 and reproduction](audit-candidate-3.md#repair-and-checks): six native
+[Decision 0763 and reproduction](audit-candidate-3.md#repair-and-checks): six native
 failures on the old runtime, six passes on both repaired cores combined. Public library
 and alarm tests passed (200 + 4), candidate library and lookout tests passed (122 + 17).
 Shuttle caught the planted rule; Loom checks the gated race. `scripts/duty-proof.py`
@@ -8129,7 +8129,7 @@ Next: full Checks on the combined train after morning lands.
 
 ## 2027-01-04 — One protocol placement clears the free calibration
 
-The [39-cell readout](trials/protocol-control-headroom.md#check) replays
+The [39-cell readout](trials/protocol-control-headroom.md#round-1-2027-01-04) replays
 all eight artifacts from run 53340383167. Only ARM64 paced WSS/1 MiB download
 passes: 37 common rounds across four hosts, 12.5% peak client occupancy and
 all planted losses rejected. The 38 remaining cells lack the required
@@ -8144,6 +8144,19 @@ keeps the original limits. [Run 53343721506](https://github.com/mkusaka/ritsu/ac
 was dispatched once with four free ARM64 jobs and no candidate. Next: check
 whether it preserves the isolated pacer path without repeating the unfit
 placements.
+
+## 2027-01-04 — Separate protocol cost and tail from sustained rate
+
+[Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04) fixes
+four representative loads before the free controls-only dispatch. The
+[old/new table](task-core-swap-checks.md#split-protocol-decision)
+is a proposal, not a change to the gate. `python3 perf/test_protocol_controls.py`
+checks duplicate, loss and invalid-input replays. Two Rust fixture tests and
+48 smoke replies passed; the local 150 ms pause was detected but even the
+unpaused peer missed the launch cut. These are tests, not performance or
+proof results. The hosted test trusts guest CPU topology, scheduler clocks
+and receipt identity. Next: can all four hosts per architecture deliver the
+fixed load, and which ARM64 cells actually saturate the server first?
 
 ## 2027-01-04 — Keep the HTTP listener below its open-allocation ceiling
 
@@ -8168,6 +8181,60 @@ without raising a fixed-window limit. Both hosted counts suites and
 fixed-window checks passed in [run 53346056699](https://github.com/mkusaka/ritsu/actions/runs/53346056699).
 The four legacy instruction ceilings remain x86-64-only; ARM64 reports those
 counts separately. Next: qualify the combined train with full Checks.
+
+## 2027-01-04 — Qualify fixed HTTP/1.1 response fields
+
+The [hosted readout](trials/h1-content-type.md#round-4-2027-01-04) uses the
+original judge: 42 passes, no misses or undecided cells. Windowed text used
+0.981× CPU/reply on both architectures. Both hosted warmed heap fixtures
+observed four allocations and 1,354 requested bytes; the matched local idle
+census was unchanged. ARM64 Callgrind shows fewer text instructions in both
+depths. These measurements qualify the screened revision, not the combined
+train. The targeted framing proof checks the packed view and the source
+projection; it does not establish an execution cost. Next: qualify the
+combined train while retaining its existing listener-byte and idle ceilings.
+
+## 2027-01-04 — Only ARM64 WSS download capacity clears the split calibration
+
+[Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04) replays
+all eight artifacts from run 53345693753 with `perf/protocol_controls.py`.
+All 64 eligible plants were rejected, but 11 of 12 measured cells lacked
+four usable hosts. The resampling model trusts four hosts per architecture,
+not future fleet stability. [Decision 0677](task-core-swap-checks.md#split-protocol-decision)
+requires calibration for every vote and assigns the omitted combinations.
+Next: one longer-window controls repair, then larger hosts for remaining
+cells subject to approval. No candidate, paid run or switch authorized.
+
+## 2027-01-04 — Bound the approved paid replacement reservation
+
+[Decision 0678](multicore.md#paid-replacement-qualification) fixes three
+ARM64 and three x64 reservations, at most 255 machine-minutes. Only the
+free plan job can authorize them. Local receipt fixtures rejected missing
+IDs, another candidate SHA, a red run or job, non-free placement and an
+oversized request without publishing a paid matrix. The gate trusts the
+checked-in review for coverage and uses GitHub for run identity and status;
+green status alone cannot establish a measurement verdict.
+
+The dry plan priced the six jobs at about $2.10, capped at $5.63 at the
+reference rates. No paid run, candidate measurement or full Checks was
+dispatched. Next: finish and review the free stages on one exact candidate
+before publishing any passing inventory.
+
+## 2027-01-05 — Assemble the first train after noon
+
+From noon `647cd1af`, integrate the adopted [fixed HTTP/1.1 fields](trials/h1-content-type.md)
+at `b26e773d` and the qualification harness and paid gate at `f83248b1`.
+The [repair calibration](https://github.com/mkusaka/ritsu/actions/runs/53349564188)
+has no verdict in this train; it does not authorize paid qualification by itself.
+
+Import [ARM64 burst rounds four and five](tokio-burst-gap.md#round-five-fewer-visits-still-over-budget)
+and [delayed rescue](trials/delayed-rescue.md) from `31f5c17a` as documentation
+only. The paired N2 screen rejected both visit cuts at the existing CPU limit;
+Shuttle checks support the recheck boundaries but do not measure CPU or
+prove OS service. Delayed rescue remains an archive-based prediction, not
+a built or timed arm. The collectors and patches stay at the pinned branch
+revision. Next: qualify the merged train and review calibration separately.
+
 
 
 ## 2027-01-04 — Keep the second-lookout regression on the adaptive path

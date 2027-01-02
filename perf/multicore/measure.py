@@ -38,6 +38,7 @@ if os.getenv("RITSU_MULTICORE_CANDIDATE") == "true":
     layout = os.getenv("PROTO_CANDIDATE_LAYOUT", "shared")
     CORE = next(arm for arm, name in baseline.CANDIDATES.items() if name == layout)
 RUNTIMES = ("ritsu", CORE, "tokio", "go")
+PUBLIC = ("ritsu", "tokio", "candidate", "candidate, again")
 # Only Ritsu can put every connection on one worker. For the others that load is the plain one.
 ONE = "ritsu, all on worker 0"
 # The new core a second time in the same round. It shows what a difference between two runtimes means.
@@ -431,7 +432,7 @@ def sample(cell, runtime, options, trace=None, counters=False, *, server_command
     payload, window = cell.get("payload", PAYLOAD), cell.get("window", WINDOW)
     children = []
     try:
-        command = server_command or baseline.program("server", name, counters)
+        command = server_command or workload_program(options, "server", name, counters)
         server = defaults.Child(server_cpus, *settings, *command, workers, payload, mode)
         children.append(server)
         address, _ = server.expect("listening")
@@ -491,11 +492,19 @@ def sample(cell, runtime, options, trace=None, counters=False, *, server_command
     return row
 
 
+def workload_program(options, kind, runtime, counters=False):
+    if runtime in PUBLIC[2:]:
+        if counters or options.replacement is None:
+            raise ValueError('public workloads need a prebuilt replacement and no prototype counters')
+        return [options.replacement / kind, 'ritsu']
+    return baseline.program(kind, runtime, counters)
+
+
 def small_sample(test, workers, runtime, options):
     """Nanoseconds of one operation, CPUs in use and sleeps."""
     where = [] if runtime == "go" else ["inside"]
     before = ticks()
-    values = baseline.pinned(options.place(workers)[0], *baseline.program("bench", program_of(runtime)), *where, test, workers, MICRO_WINDOW)
+    values = baseline.pinned(options.place(workers)[0], *workload_program(options, "bench", program_of(runtime)), *where, test, workers, MICRO_WINDOW)
     steal = share_stolen(before, ticks())["all"][1]
     return dict(zip(("ns", "busy_workers", "sleeps_per_second"), values)) | {"steal": steal, "counts": float(steal <= MOST_STEAL)}
 
@@ -578,6 +587,7 @@ class Set:
     def __init__(self, options):
         self.machine = cores() if LINUX else []
         self.shared = options.shared
+        self.replacement = getattr(options, 'replacement', None)
 
     def place(self, workers):
         if not LINUX:
@@ -632,9 +642,17 @@ def run(arguments):
         raise SystemExit(f"Not measured, because {' and '.join(reasons)}.")
     info = describe() | {"commit": arguments.commit, "scripts": os.environ.get("GITHUB_SHA", "the same"), "workers": workers, "shared": arguments.shared,
                          "placement": {w: dict(zip(("server", "client"), options.place(w))) for w in workers}}
-    (arguments.out / "plan.md").write_text(plan_text())
+    public = options.replacement is not None
+    if public:
+        if list(workers) != list(arguments.workers) or not arguments.quick or arguments.early:
+            raise ValueError('public set requires all requested worker counts, ordinary samples and no prototype counters')
+        info['arms'] = PUBLIC
+    (arguments.out / "plan.md").write_text(
+        'Public predecessor, Tokio and the exact public candidate including its same-binary repeat. Ordinary set samples only.\n'
+        if public else plan_text())
     (arguments.out / "machine.json").write_text(json.dumps(info, indent=1))
-    build(not arguments.quick)
+    if not public:
+        build(not arguments.quick)
     rates = {} if arguments.early else trial(workers, options)
     info["rates"] = {f"{w} {share}": rate for (w, share), rate in rates.items()}
     (arguments.out / "machine.json").write_text(json.dumps(info, indent=1))
@@ -645,7 +663,7 @@ def run(arguments):
     measured = {(item["name"], item["workers"]) for kind, item in todo if kind == "socket"}
     if arguments.only:
         todo = [(kind, item) for kind, item in todo if re.search(arguments.only, item["name"] if kind == "socket" else item[0])]
-    failures, longest = 0, 0.0
+    failures, longest, complete = 0, 0.0, 0
     deadline = started + arguments.minutes * 60
     with open(arguments.out / "samples.csv", "w", newline="") as file:
         writer = csv.writer(file, lineterminator="\n")
@@ -662,7 +680,7 @@ def run(arguments):
                 break
             for kind, item in todo:
                 name, w = (item["name"], item["workers"]) if kind == "socket" else (item[0], item[2])
-                runtimes = [*(EARLY["runtimes"] if arguments.early else RUNTIMES)]
+                runtimes = list(PUBLIC if public else EARLY["runtimes"] if arguments.early else RUNTIMES)
                 if kind == "socket" and item["mode"].startswith("spike") and "go" in runtimes:
                     runtimes.remove("go")
                 if kind == "socket" and w > 1 and name in ("closed, 1,000", "20,000/s, 1,000"):
@@ -676,6 +694,7 @@ def run(arguments):
                         print(f"FAILED {name}, {w} workers, {runtime}, round {number}: {error}", flush=True)
                     else:
                         store(name, w, runtime, number, row)
+            complete += 1
             longest = max(longest, time.monotonic() - begin)
             print(f"Round {number + 1}: {longest:.0f} s, {(time.monotonic() - started) / 60:.1f} min in all", flush=True)
         if not arguments.quick:
@@ -702,11 +721,12 @@ def run(arguments):
                     except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as error:
                         failures += 1
                         print(f"No counters for spawn, {w} workers: {error}", flush=True)
-    info |= {"minutes": round((time.monotonic() - started) / 60, 1), "failures": failures}
+    info |= {"minutes": round((time.monotonic() - started) / 60, 1), "failures": failures, "complete_rounds": complete}
     if LINUX:
         info["steal_of_the_run"] = describe()["steal_since_boot"]
     (arguments.out / "machine.json").write_text(json.dumps(info, indent=1))
-    (arguments.out / "report.md").write_text(report_text([arguments.out]))
+    if not public:
+        (arguments.out / "report.md").write_text(report_text([arguments.out]))
     return int(failures > 0)
 
 

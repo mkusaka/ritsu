@@ -7,6 +7,7 @@ use std::{io, net::TcpListener};
 
 const UPLOAD: [u8; 1024] = [b'u'; 1024];
 const DOWNLOAD: [u8; 1024] = [b'd'; 1024];
+const TEXT: &str = "Hello from Ritsu\n";
 
 async fn answer(mut exchange: Exchange<ritsu::io::TcpStream>) -> Result<(), Error> {
     let response = match exchange.request().target.as_str() {
@@ -26,6 +27,7 @@ async fn answer(mut exchange: Exchange<ritsu::io::TcpStream>) -> Result<(), Erro
             Response::new(Status::OK)
         }
         "/out" => Response::new(Status::OK).body(DOWNLOAD.to_vec()),
+        "/text" => Response::text(Status::OK, TEXT),
         target => panic!("unexpected target {target}"),
     };
     exchange.respond(response).await
@@ -56,9 +58,17 @@ async fn reference(socket: std::net::TcpStream) {
                     Bytes::new()
                 }
                 "/out" => Bytes::from_static(&DOWNLOAD),
+                "/text" => Bytes::from_static(TEXT.as_bytes()),
                 target => panic!("unexpected target {target}"),
             };
-            Ok::<_, hyper::Error>(hyper::Response::new(Full::new(reply)))
+            let mut reply = hyper::Response::new(Full::new(reply));
+            if request.uri().path() == "/text" {
+                reply.headers_mut().insert(
+                    hyper::header::CONTENT_TYPE,
+                    hyper::header::HeaderValue::from_static("text/plain; charset=utf-8"),
+                );
+            }
+            Ok::<_, hyper::Error>(reply)
         },
     );
     hyper::server::conn::http1::Builder::new()

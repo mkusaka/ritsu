@@ -512,6 +512,33 @@ def protocol_metrics(cell):
     return metrics
 
 
+def paid_capacity_metrics(cell):
+    return [metric for metric, rule in protocol_metrics(cell).items() if rule == FEWER]
+
+
+def paid_capacity_vote(cell, rounds):
+    """One paid host: vote only after all four arms share the valid control rounds."""
+    from protocells import CONTROL_ARMS, on_target
+    from protocol_controls import screen
+
+    metrics = paid_capacity_metrics(cell)
+    common = {rnd: block for rnd, block in rounds.items() if all(
+        a in block and checked_protocol(block[a]) and on_target('capacity', cell, block[a])
+        and all(num(block[a].get(m)) for m in metrics) for a in (*CONTROL_ARMS, 'candidate'))}
+    equal, plants, _, _ = screen({1: common}, cell, 1, 'capacity')
+    if equal != PASS or set(plants) != set(metrics) or any(v != MISS for v in plants.values()):
+        return OPEN, len(common), {}
+    ratios = {}
+    for metric in metrics:
+        middle = {a: median(float(block[a][metric]) for block in common.values()) for a in ('candidate', 'present', 'tokio')}
+        for control in ('present', 'tokio'):
+            ratios[f'{metric}/{control}'] = middle['candidate'] / middle[control]
+    status = PASS if all(ratios[f'{m}/present'] >= .9 for m in metrics) else MISS
+    return status, len(common), ratios
+
+
+
+
 def load_ok(row, *, spinning=False, tail=False, quota=False, paced=True):
     if not row.get('isolated') or not has(row, 'replies', 'max_us') or not num(row['replies']):
         return False
@@ -746,6 +773,10 @@ def judge(e):
 
 
 def main():
+    import sys
+    if sys.argv[1:2] == ['paid-plan']:
+        from multicore.qualification import main as plan
+        return plan(['plan', *sys.argv[2:]])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--revision', required=True)
     parser.add_argument('--single-hosts', action='append', nargs=3, default=[], metavar=('ARCH', 'CELL', 'LAST_SLOT'),

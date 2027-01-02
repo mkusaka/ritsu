@@ -55,7 +55,11 @@ impl Clone for Headers {
     fn clone(&self) -> Self {
         // A mutable clone must never expose an HTTP/2 request's private URI suffix.
         Self {
-            text: self.text[..self.end].to_vec(),
+            text: if self.end <= self.text.len() {
+                self.text[..self.end].to_vec()
+            } else {
+                Default::default()
+            },
             end: self.end,
             sensitive: self.sensitive.clone(),
         }
@@ -89,6 +93,22 @@ impl Headers {
     /// Create an empty list.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Start with `Content-Type: text/plain; charset=utf-8`.
+    pub fn plain_text() -> Self {
+        Self {
+            end: selection::TEXT,
+            ..Self::new()
+        }
+    }
+
+    /// Start with `Content-Type: application/json`.
+    pub fn json() -> Self {
+        Self {
+            end: selection::JSON,
+            ..Self::new()
+        }
     }
 
     // The HPACK writer uses the same prefix. Validate before publishing the
@@ -202,7 +222,7 @@ impl Headers {
 
     /// Replace every field of this name with one value.
     pub fn set(&mut self, name: &str, value: impl AsRef<[u8]>) -> Result<(), InvalidHeader> {
-        let last = self.end;
+        let last = self.bytes().len();
         self.append(name, value)?;
         self.keep(crate::compact::bytes(|at, other: &[u8]| {
             at == last || !other.eq_ignore_ascii_case(name.as_bytes())
@@ -256,9 +276,11 @@ impl Headers {
     /// True if a comma-separated list field contains this token. Case is
     /// ignored, so do not use this for values such as entity tags.
     pub fn has_token(&self, name: &str, token: &str) -> bool {
-        self.get_all(name)
-            .flat_map(|value| value.split(|&b| b == b','))
-            .any(|item| trim(item).eq_ignore_ascii_case(token.as_bytes()))
+        self.get_all(name).any(|value| {
+            value
+                .split(|&b| b == b',')
+                .any(|item| trim(item).eq_ignore_ascii_case(token.as_bytes()))
+        })
     }
 
     /// True if a list of entity tags, such as If-None-Match, contains this
@@ -319,6 +341,37 @@ mod tests {
         incoming.finish();
         assert!(incoming.is_empty());
         assert!(incoming.line().is_empty());
+    }
+
+    #[test]
+    fn fixed_content_types_act_like_the_same_owned_fields() {
+        use super::Headers;
+        for (mut fixed, value) in [
+            (Headers::plain_text(), "text/plain; charset=utf-8"),
+            (Headers::json(), "application/json"),
+        ] {
+            let mut owned = Headers::from_pairs([("Content-Type", value)]).unwrap();
+            assert_eq!(fixed, owned);
+            assert_eq!(fixed.get_only("CONTENT-TYPE"), Some(value));
+            assert_eq!(fixed.clone(), owned);
+            assert!(fixed.append("other", "bad\r\nvalue").is_err());
+            assert!(fixed.text.is_empty());
+            for headers in [&mut fixed, &mut owned] {
+                headers.append("X-Other", "kept").unwrap();
+                headers.set("content-type", "new").unwrap();
+            }
+            assert_eq!(fixed, owned);
+            assert_eq!(
+                fixed.iter().collect::<std::vec::Vec<_>>(),
+                [
+                    ("X-Other", b"kept".as_slice()),
+                    ("content-type", b"new".as_slice()),
+                ]
+            );
+        }
+        let mut fixed = Headers::json();
+        fixed.remove("content-type");
+        assert!(fixed.is_empty());
     }
 
     #[test]
