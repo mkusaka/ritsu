@@ -42,9 +42,10 @@ before selecting anything for the joint hash. Neither branch is a pass.
 
 ## Next landing
 
-`integrate/2027-01-03-morning` contains the night train (`92242e46`):
-core-only protocol builds, memory assertions and fixed-clock instruction
-counts. The combined candidate adds scoped Clippy and wake guards in
+`integrate/2027-01-03-morning` contains the night train through `725e0d34`:
+core-only protocol builds, memory assertions and [qualified fixed-clock cost
+limits](zero-cost-checks.md#fixed-clock-requalification). The combined
+candidate adds scoped Clippy and wake guards in
 `scopebudget`, live-stream h2spec checks, stopped-clock HTTP expiry tests,
 HTTP/2 measurement tools, report-only copy and Arc counts, the ARM64
 executed-helper receipt repair, and the contributor playbook. The path-cost

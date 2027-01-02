@@ -21,7 +21,12 @@ verdict. The five macro docs are runnable examples.
 
 No product crate has a normal dependency on the crate. The standalone
 performance workspace uses it for its diagnostic executable only, and archived
-profiles can still stage the cheap process counter as a leaf file.
+profiles can still stage the cheap process counter as a leaf file. The
+[proof-gap inventory](proof-gaps.txt) lists eight now-visible measurement
+paths: scoped allocator bookkeeping, process totals and native stack sampling.
+Executable controls cover these paths, not a proof of the collectors. The
+process meter and scoped allocator intentionally account for reallocations
+differently; the two stack scans use different assembly instruction sets.
 
 ## Reproduce
 

@@ -92,6 +92,7 @@ and benchmark package. Levels (`allow`, `warn`, `deny`) and verdicts (`pass`,
 | Alignment and libc heap state | Report separately only the matched libc allocation (`malloc`, `calloc`, `realloc`, `free`, `_int_*`, tcache and chunk helpers), copy/fill/compare, and loader address lookup self instructions. `split_instructions` names the exact symbols; the receipt retains the names and counts. Keep Rust calling instructions, allocation events, requested bytes and syscalls in the gate. |
 | Randomness and randomized hashing | TLS handshake and key setup run outside the window; record length and suite are fixed. No RNG, `RandomState`, `HashMap` or hash-table traversal was observed in the old counted profiles. The scripted HTTP fields and timer keys use fixed input and ordered storage; do not exempt new hash-table work by name alone. |
 | Thread scheduling, kernel responses and ARM64 atomic retries | The ready scripts have one owner and no live peer. Keep file-read instruction, RMW and syscall totals report-only by name; its helper can race to wake the caller. ARM64 keeps both CPU counts report-only unless they repeat; native syscall counts for exact paths are still checked. |
+| File-read input path length | Match the qualified runner's checkout-path length for local comparisons. The workload allocates the input path once per read: a 77-byte longer path requests 1,232 extra bytes in a 16-read window, without changing allocation calls. Keep the byte limit; match the input before treating a difference as product growth. |
 
 ### What to do when a check fails
 

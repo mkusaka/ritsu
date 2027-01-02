@@ -6344,3 +6344,26 @@ three affected packages passed. All diagnostic patches still apply without
 changing tracked product sources, including the TLS counterfactual updated
 for the typed lint attribute. Linked-copy byte and Arc increment columns
 remain report-only. Next: inspect the two hosted results at this exact head.
+
+## 2027-01-03 — Repair quick checks and carry the qualified ledger
+
+Combined run [53296799779](https://github.com/mkusaka/ritsu/actions/runs/53296799779)
+failed two quick checks. Moving the test meters under `scopebudget/src`
+made eight existing executable-only paths visible to proof coverage and
+surfaced two pairs in the similarity audit. The inventory now records those
+paths and the two exact pairs have reasons to stay separate. No checker
+threshold or proof claim changed.
+
+Ran `python3 scripts/ci-run.py --full selection coverage decisions shear
+similar deny` locally. Five suites passed on the first run; the installed
+Cargo Shear development build reported false positives. The CI-pinned
+1.14.1 passed the separate shear replay without source or allow-list changes.
+
+Night head `725e0d34` brings 141 x86-64 and 95 ARM64 limits backed by 32
+silent held-outs per architecture. The merge retains its ledger and
+per-function profiles byte-for-byte. A Linux ARM64 VM check matched 94 of
+95 rows directly; its longer file path added 1,232 requested bytes to the
+16-read window. At the hosted checkout-path length, the same counted binary
+matched 64 allocations, 2,608 requested bytes and zero reallocations in
+both fixed-clock phases. No ceiling was re-recorded. Full Checks still must
+verify the exact integrated head on hosted Linux; macOS readiness is separate.
