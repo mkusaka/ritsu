@@ -535,7 +535,8 @@ class Coverage(unittest.TestCase):
         self.assertIn('git rev-parse --verify --end-of-options "$CANDIDATE^{commit}"', job)
         self.assertIn('results/preflight.log', job)
         self.assertIn('if: always()', job)
-        self.assertIn('path: host-${{ matrix.host }}/results', job)
+        self.assertIn("&& 'protocols' || inputs.protocol_work }}-${{ matrix.host }}-w${{ matrix.width }}", job)
+        self.assertIn('path: results', job)
 
     def test_checks_counts_uses_short_runner_except_in_audit_hosted_and_forks(self):
         workflows = select["ROOT"] / ".github/workflows"
