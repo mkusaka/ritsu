@@ -6579,7 +6579,7 @@ run still rejects the debug crate in its lockfile and passed with all six
 user crates; 23 packaged examples passed. All six quick suites and the
 observer, FIFO, duty, wake and channel controls passed locally.
 
-The TLS waker experiment remains [rejected](performance-guide.md#tls-borrowed-waker-rejection);
+The TLS waker experiment remains [rejected](trials/README.md#rejected);
 its patch is linked but not part of the train. No full Checks are dispatched
 for this candidate yet.
 

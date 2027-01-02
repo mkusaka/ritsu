@@ -5,7 +5,8 @@
 Every row of docs/decisions.md needs the next number, a date, a topic, a known
 status, a reason and a link. A replaced decision names its successor. Every
 detail page is linked by the row with its number. Links to files and headings have to resolve.
-Relative links in tracked Markdown pages are checked too. Links to the web are not opened.
+Relative links in tracked Markdown pages and trial board page coverage are checked too.
+Links to the web are not opened.
 
     python3 scripts/decisions.py --number origin/main
 
@@ -23,6 +24,7 @@ import sys
 
 INDEX = Path("docs/decisions.md")
 PAGES = Path("docs/decisions")
+BOARD = Path("docs/trials/README.md")
 TEMPLATE = "template.md"
 MAX_LINES = 45
 STATUS = re.compile(r"adopted|rejected|open|replaced by (\d{4})")
@@ -66,8 +68,30 @@ def check_pages(root):
     pages = subprocess.check_output(["git", "ls-files", "-z", "--", "*.md"], cwd=root, text=True)
     for name in filter(None, pages.split("\0")):
         page = Path(name)
-        if page != INDEX and page.parent != PAGES and (root / page).is_file():
+        if page not in (INDEX, BOARD) and page.parent != PAGES and (root / page).is_file():
             yield from check_links(root / page, (root / page).read_text())
+
+
+def check_trials(root):
+    board = root / BOARD
+    if not board.parent.is_dir():
+        return
+    if not board.is_file():
+        yield f"{BOARD}: trial board missing"
+        return
+    text = board.read_text()
+    yield from check_links(board, text)
+    linked = set()
+    for row in re.findall(r"^\| `[^`]+` \|.*$", text, re.M):
+        cells = row.strip("|").split("|")
+        if len(cells) != 8:
+            yield f"{BOARD}: {cells[0].strip()} needs 8 cells"
+            continue
+        linked.update((board.parent / link.partition("#")[0]).resolve()
+                      for link in LINK.findall(cells[6]) if not link.startswith("https://"))
+    for page in sorted(board.parent.glob("*.md")):
+        if page.name not in (board.name, "TEMPLATE.md") and page.resolve() not in linked:
+            yield f"{BOARD}: no trial row for {page.name}"
 
 
 def check(root):
@@ -75,6 +99,7 @@ def check(root):
     index = root / INDEX
     text = index.read_text()
     yield from check_links(index, text)
+    yield from check_trials(root)
 
     rows, successors, linked = [], {}, set()
     for line in text.splitlines():
