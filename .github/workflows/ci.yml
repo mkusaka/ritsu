@@ -138,7 +138,8 @@ jobs:
             .tools/deductive/creusot/v0.16.0
             .tools/deductive/creusot/creusot-0.16.0/target/debug/cargo-creusot
             .tools/deductive/creusot/creusot-0.16.0/target/debug/creusot-rustc
-          key: creusot-noble-${{ runner.arch }}-${{ hashFiles('scripts/checkers/install.sh', 'scripts/bootstrap.sh') }}
+          # OPAM binaries embed the install prefix, which differs between hosts.
+          key: creusot-noble-${{ runner.environment }}-${{ runner.arch }}-${{ hashFiles('scripts/checkers/install.sh', 'scripts/bootstrap.sh') }}
       - name: Install pinned prover and compiler
         env:
           CREUSOT_RESTORE: ${{ steps.creusot.outputs.cache-hit }}

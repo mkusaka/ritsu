@@ -5568,3 +5568,9 @@ resolution and a support policy are still open. The release-link test checks
 rewriting, retagging and check-only refusal on a fixture, not live tag URLs.
 The first selector test run failed on the old counts-runner assertion (1);
 the assertion now covers both audit and explicit GitHub-hosted dispatch.
+The locked affected check passed (31/31 verifier roots and commands, 30 reader
+snippets, 23 example targets and the six-crate dry run; exit 0). The first
+[hosted full run](https://github.com/mkusaka/ritsu/actions/runs/53258809827)
+restored a Creusot build from a runner with a different install prefix. Why3
+could not find its own data (exit 2). Separate hosted and self-hosted cache
+keys; keep the proof and its time limits unchanged.
