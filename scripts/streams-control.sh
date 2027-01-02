@@ -12,7 +12,7 @@ cp crates/ritsu-http-proto/proofs/h2_streams.rs "$tmp/streams/proofs/"
 ln -s "$PWD/crates/verus-async" "$tmp/verus-async"
 for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust \
     exhausted threshold scope force defer remote capacity terminal cleanup second_end \
-    lookup unread queued commit writable suffix preserve slots stop forgotten reopen dispatch late body_end cancel_key settings payment probe index peer wire underflow; do
+    lookup unread queued commit writable suffix preserve slots stop forgotten reopen dispatch late body_end cancel_key settings payment probe index peer wire underflow victim youngest stalled lone waiter credit; do
     file=limits
     diagnostic='postcondition not satisfied'
     case "$rule" in
@@ -62,6 +62,12 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         index) file=machine; old='self.live[i].id, key.connection'; new='self.live[i + 1].id, key.connection'; diagnostic='precondition not satisfied'; expected='self.live[i + 1]' ;;
         peer) file=input; old='self.peer_cut = rules::lower(self.peer_cut, last)'; new='self.peer_cut = LAST'; diagnostic='precondition not satisfied'; expected='b.peer_cut <= a.peer_cut' ;;
         wire) file=input; old='self.receive, wire, keep'; new='self.receive, keep, keep'; expected='payload(*old(self)' ;;
+        victim) file=machine; old='return Some(i);'; new='return None;'; expected='!#[trigger] unread(*self, i, now, stall)' ;;
+        youngest) file=machine; old='let i = self.order[at] as usize;'; new='let i = self.order[self.order.len() - 1 - at] as usize;'; diagnostic='invariant not satisfied'; expected='!unread(*self, #[trigger] self.order@[k]' ;;
+        stalled) file=machine; old='&& now - self.live[i].read >= stall'; new='&& now - self.live[i].read <= stall'; diagnostic='precondition not satisfied'; expected='first_in_order(*self' ;;
+        lone) file=machine; old='if j != i && !self.live[j].ends.remote'; new='if !self.live[j].ends.remote'; expected='r == holds_back(*self' ;;
+        waiter) file=machine; old='if !self.live[i].ends.remote && self.live[i].receive.free != 0 {'; new='if !self.live[i].ends.remote {'; diagnostic='invariant not satisfied'; expected='restarted(*old(self)' ;;
+        credit) file=machine; old='self.receive.held != MIB || self.live[i]'; new='self.live[i]'; diagnostic='invariant not satisfied before loop'; expected='self.receive.held == MIB' ;;
         underflow) file=machine; old='self.controls -= 1'; new='self.controls -= 2'; diagnostic='possible arithmetic underflow/overflow'; expected='self.controls -= 2' ;;
     esac
     cp crates/ritsu-http-proto/src/h2/streams/{limits,rules,machine,input}.rs "$tmp/streams/src/h2/streams/"

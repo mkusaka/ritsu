@@ -103,7 +103,7 @@ spec fn entry(s: Stream, high: u32, now: u64) -> bool {
     &&& s.receive.held <= s.received
     &&& s.queued <= 65536
     &&& -2147483647 <= s.send <= 2147483647
-    &&& s.opened <= now && timed(s.upload, now) && timed(s.download, now)
+    &&& s.opened <= now && s.read <= now && timed(s.upload, now) && timed(s.download, now)
 }
 
 spec fn table(v: Seq<Stream>, high: u32, now: u64) -> bool {
@@ -273,6 +273,66 @@ pub closed spec fn cancelled(a: Streams, b: Streams, id: u32) -> bool {
         &&& b.receive.pending == a.receive.pending + a.live@[i].receive.held
         &&& b.live.len() + 1 == a.live.len()
         &&& forall|j:int| 0 <= j < b.live.len() ==> b.live@[j] == a.live@[if j == i { a.live.len()-1 } else { j }]
+    }
+}
+
+// A stream that the peer could send on if the connection had credit.
+spec fn waits(s: Stream) -> bool { !s.ends.remote && s.receive.free != 0 }
+
+// The connection window is all unread bytes, some of them here, and another waits.
+spec fn holds_back(s: Streams, i: int) -> bool {
+    &&& s.receive.held == MIB && s.live@[i].receive.held != 0
+    &&& exists|j: int| 0 <= j < s.live.len() && j != i && waits(#[trigger] s.live@[j])
+}
+
+spec fn unread(s: Streams, i: int, now: u64, stall: u64) -> bool {
+    holds_back(s, i) && now - s.live@[i].read >= stall
+}
+
+spec fn oldest_unread(s: Streams, i: int, now: u64, stall: u64) -> bool {
+    &&& unread(s, i, now, stall)
+    &&& forall|j: int| 0 <= j < s.live.len() && #[trigger] unread(s, j, now, stall)
+        ==> s.live@[i].id <= s.live@[j].id
+}
+
+// A successful tick with such a holder cancels the oldest one, before any stall rule.
+pub closed spec fn cancels_unread(a: Streams, now: u64, stall: u64, r: Result<Action,Error>) -> bool {
+    forall|i: int| 0 <= i < a.live.len() && r.is_ok() && #[trigger] oldest_unread(a, i, now, stall)
+        ==> r == Ok::<Action,Error>(Action::Reset(a.live@[i].id, Error::Cancel))
+}
+
+// Only the upload pace of the waiting streams changes.
+spec fn restarted(a: Streams, b: Streams) -> bool {
+    &&& b == (Streams { live: b.live, ..a }) && b.live.len() == a.live.len()
+    &&& forall|j: int| 0 <= j < a.live.len() ==> #[trigger] b.live@[j]
+        == Stream { upload: b.live@[j].upload, ..a.live@[j] }
+    &&& forall|j: int| 0 <= j < a.live.len() && !waits(a.live@[j])
+        ==> #[trigger] b.live@[j] == a.live@[j]
+}
+
+proof fn first_in_order(s: Streams, at: int, now: u64, stall: u64)
+    requires indexed(s.live@, s.order@), 0 <= at < s.order.len(),
+        unread(s, s.order@[at] as int, now, stall),
+        forall|k: int| 0 <= k < at ==> !unread(s, #[trigger] s.order@[k] as int, now, stall),
+    ensures oldest_unread(s, s.order@[at] as int, now, stall),
+{
+    assert forall|j: int| 0 <= j < s.live.len() && #[trigger] unread(s, j, now, stall)
+        implies s.live@[s.order@[at] as int].id <= s.live@[j].id by {
+        assert(covered_slot(s.order@, j));
+        let m = choose|m: int| 0 <= m < s.order.len() && s.order@[m] == j;
+        assert(m >= at);
+    }
+}
+
+proof fn none_in_order(s: Streams, now: u64, stall: u64)
+    requires indexed(s.live@, s.order@),
+        forall|k: int| 0 <= k < s.order.len() ==> !unread(s, #[trigger] s.order@[k] as int, now, stall),
+    ensures forall|i: int| 0 <= i < s.live.len() ==> !#[trigger] unread(s, i, now, stall),
+{
+    assert forall|i: int| 0 <= i < s.live.len() implies !#[trigger] unread(s, i, now, stall) by {
+        assert(covered_slot(s.order@, i));
+        let m = choose|m: int| 0 <= m < s.order.len() && s.order@[m] == i;
+        assert(!unread(s, s.order@[m] as int, now, stall));
     }
 }
 

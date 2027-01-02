@@ -75,6 +75,8 @@ struct Stream {
     declared: Option<u64>,
     queued: u32,
     opened: u64,
+    // When the handler last took bytes, or when the stream began to hold some.
+    read: u64,
     upload: Progress,
     download: Progress,
 }
@@ -118,6 +120,13 @@ impl Streams {
             }
             if stream.queued != 0 {
                 due = stream.download.deadline(outgoing, due);
+            }
+        }
+        if self.receive.held == MIB {
+            for i in 0..self.live.len() {
+                if self.holds_back(i) {
+                    due = due.min(self.live[i].read.saturating_add(incoming.stall));
+                }
             }
         }
         due
@@ -328,11 +337,92 @@ impl Streams {
         self.tick_with(now, PACE, PACE)
     }
 
+    /// Whether stream `i` keeps unread bytes of a used-up connection window
+    /// while another stream could send.
+    // ponytail: quadratic over at most 100 streams, and only with no credit left.
+    #[cfg_attr(verus_only, verus_spec(r => requires i < self.live.len(),
+        ensures r == holds_back(*self, i as int),
+    ))]
+    fn holds_back(&self, i: usize) -> bool {
+        if self.receive.held != MIB || self.live[i].receive.held == 0 {
+            return false;
+        }
+        let mut j = 0;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant j <= self.live.len(), i < self.live.len(),
+                self.receive.held == MIB, self.live@[i as int].receive.held != 0,
+                forall|k: int| 0 <= k < j && k != i ==> !waits(#[trigger] self.live@[k]),
+            decreases self.live.len() - j,
+        ))]
+        while j < self.live.len() {
+            if j != i && !self.live[j].ends.remote && self.live[j].receive.free != 0 {
+                return true;
+            }
+            j += 1;
+        }
+        false
+    }
+
+    /// The oldest stream that holds others back and has not been read for `stall`.
+    #[cfg_attr(verus_only, verus_spec(r => requires valid(*self), self.now == now,
+        ensures r.is_some() ==> r.unwrap() < self.live.len()
+                && oldest_unread(*self, r.unwrap() as int, now, stall),
+            r.is_none() ==> forall|i: int| 0 <= i < self.live.len() ==>
+                !#[trigger] unread(*self, i, now, stall),
+    ))]
+    fn unread_holder(&self, now: u64, stall: u64) -> Option<usize> {
+        if self.receive.held != MIB {
+            return None;
+        }
+        let mut at = 0;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant at <= self.order.len(), valid(*self), self.now == now,
+                forall|k: int| 0 <= k < at ==>
+                    !unread(*self, #[trigger] self.order@[k] as int, now, stall),
+            decreases self.order.len() - at,
+        ))]
+        while at < self.order.len() {
+            let i = self.order[at] as usize;
+            if self.holds_back(i) && now - self.live[i].read >= stall {
+                #[cfg(verus_only)]
+                proof! { first_in_order(*self, at as int, now, stall); }
+                return Some(i);
+            }
+            at += 1;
+        }
+        #[cfg(verus_only)]
+        proof! { none_in_order(*self, now, stall); }
+        None
+    }
+
+    /// A stream that waits for the connection has not stalled. Restart its pace.
+    #[cfg_attr(verus_only, verus_spec(requires valid(*old(self)),
+        ensures valid(*final(self)), restarted(*old(self), *final(self)),
+    ))]
+    fn restart_waiting(&mut self) {
+        let mut i = 0;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant i <= self.live.len(), valid(*self), restarted(*old(self), *self),
+            decreases self.live.len() - i,
+        ))]
+        while i < self.live.len() {
+            if !self.live[i].ends.remote && self.live[i].receive.free != 0 {
+                #[cfg(verus_only)]
+                proof_decl! { let ghost before = *self; }
+                self.live[i].upload = Progress::begin(self.now);
+                #[cfg(verus_only)]
+                proof! { changed(before, *self, i as int); }
+            }
+            i += 1;
+        }
+    }
+
     /// Advance before input or output and on timer expiry. Repeat at the same
     /// instant until None to drain simultaneous stream cancellations.
     /// The limits are for request bodies, and for responses and the transport.
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)), clock(*old(self)) <= now,
         ensures passive(*old(self), *final(self), r),
+            cancels_unread(*old(self), now, incoming.stall, r),
     ))]
     pub fn tick_with(
         &mut self,
@@ -353,10 +443,34 @@ impl Streams {
         {
             return Err(Error::EnhanceYourCalm);
         }
+        // Before the stall rules: this refund is what a sibling waits for.
+        if let Some(i) = self.unread_holder(now, incoming.stall) {
+            #[cfg(verus_only)]
+            proof! {
+                assert forall|j: int| 0 <= j < old(self).live.len()
+                    && #[trigger] oldest_unread(*old(self), j, now, incoming.stall)
+                    implies old(self).live@[j].id == self.live@[i as int].id by {
+                    assert(unread(*self, j, now, incoming.stall));
+                    assert(unread(*old(self), i as int, now, incoming.stall));
+                }
+            }
+            let action = self.reject(self.live[i].id, Error::Cancel)?;
+            self.restart_waiting();
+            return Ok(action);
+        }
+        #[cfg(verus_only)]
+        proof! {
+            assert forall|k: int| 0 <= k < old(self).live.len()
+                implies !#[trigger] unread(*old(self), k, now, incoming.stall) by {
+                assert(!unread(*self, k, now, incoming.stall));
+            }
+        }
         let mut i = 0;
         #[cfg_attr(verus_only, verus_spec(
             invariant i <= self.live.len(), valid(*self), self.now == now,
                 *self == (Streams { now, ..*old(self) }),
+                forall|k: int| 0 <= k < old(self).live.len() ==>
+                    !#[trigger] unread(*old(self), k, now, incoming.stall),
             decreases self.live.len() - i,
         ))]
         while i < self.live.len() {
@@ -499,6 +613,9 @@ impl Streams {
         let s = &mut self.live[i];
         let n = rules::release_count(s.received, s.receive.held, through);
         rules::release(&mut s.receive, n);
+        if n != 0 {
+            s.read = self.now;
+        }
         rules::release(&mut self.receive, n);
         #[cfg(verus_only)]
         proof! { changed(*old(self), *self, i as int); }

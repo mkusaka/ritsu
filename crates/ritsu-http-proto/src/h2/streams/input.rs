@@ -549,6 +549,7 @@ impl Streams {
             declared,
             queued: 0,
             opened: self.now,
+            read: self.now,
             upload: Progress::begin(self.now),
             download: Progress::begin(0),
         });
@@ -650,6 +651,10 @@ impl Streams {
         assert!(rules::charge(&mut s.receive, wire, size));
         s.received += size;
         s.upload.record(self.now, size);
+        // The first unread bytes start the clock of the handler.
+        if s.receive.held == size {
+            s.read = self.now;
+        }
         #[cfg(verus_only)]
         proof! {
             changed(before, *self, i as int);
@@ -657,6 +662,10 @@ impl Streams {
             assert(total(self.live@,false) == self.queued);
             assert(valid(*self));
             assert(kept(before, *self, 0));
+        }
+        // The last credit of the connection went: its waiting streams start afresh.
+        if size != 0 && self.receive.held == MIB {
+            self.restart_waiting();
         }
         if end {
             self.close(i, false, true);

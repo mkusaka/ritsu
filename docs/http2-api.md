@@ -89,10 +89,39 @@ Unlike HTTP/1.1, `body_timeout` and `min_body_rate` count real time, not just
 time in a read: a handler that leaves a full window unread for 30 s loses its
 stream by default. Relax both for such handlers. An already decoded END_STREAM
 ends upload pacing: buffered DATA and trailers remain readable after the former
-stall deadline, subject to the separate stream age limit. The rate check starts after
+stall deadline, subject to the separate stream age limit and to the rule for a used-up window below. The rate check starts after
 its grace but averages from the start of demand; grace is not added to time
 earned by transferring bytes as it is in HTTP/1.1. The driver truncates stall
 and rate grace durations to whole milliseconds with a minimum of one tick.
+
+**A used-up connection window.** The connection has 1 MiB of receive credit. When
+all of it is unread upload bytes and another stream could send, the oldest
+stream whose handler has taken nothing for `body_timeout` is reset with CANCEL.
+A handler that reads late keeps its body while credit is left, and one that reads
+at least once per `body_timeout` is not chosen. See [the
+rule](http2-window-sharing.md#what-ends-a-stall).
+
+### Held streams can fill the server's budget
+
+A known limit. `ServeConfig::protocol_budget` (512 MiB by default) holds the
+protocol storage of all connections, HTTP/1.1 ones too, and
+`max_connections` is 1024 by default. A handler that neither reads nor answers
+keeps its stream for up to 300 s. So about **143** connections of 100 such
+requests without a body, or **111** with 1 MiB of unread bodies each, fill the
+default budget (3.7 and 4.8 MB a connection, small heads; the first counted, the
+second calculated). Large request heads cost more, up to the cap of 16 MiB a
+connection, so **32** connections are the fewest that can fill it. Then new
+connections and streams are refused, uploads that need a page are reset and
+responses that need memory fail, until the streams are read, answered, closed or
+300 s old. A hostile client can repeat it.
+
+For an operator:
+
+- Only `protocol_budget` of at least `max_connections` × 16 MiB (16 GiB at 1024)
+  rules this out. With less, lower `max_connections` to `protocol_budget` / 16
+  MiB, or accept the risk and size for small heads: 4.8 MB a connection.
+- Limit connections per client in front of the server.
+- Give handlers their own deadline, and read or answer the body.
 
 ## Bulk results
 
