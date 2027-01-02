@@ -9,6 +9,9 @@ on:
       audit:
         type: boolean
         required: true
+      hosted:
+        type: boolean
+        default: false
 permissions:
   contents: read
   # Look up earlier results
@@ -22,7 +25,7 @@ jobs:
   # Again, because the run before this one may have passed some of them in the meantime.
   decide:
     # Short, and the suites wait for it. See docs/ci.md.
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.hosted && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       jobs: ${{ steps.decide.outputs.jobs }}
@@ -45,7 +48,7 @@ jobs:
     if: needs.decide.outputs.jobs != '' && needs.decide.outputs.jobs != '[]'
     name: ${{ matrix.suites }}
     # Keep the audit on GitHub's kernel; counts uses strace and Valgrind only.
-    runs-on: ${{ inputs.audit && 'ubuntu-24.04' || matrix.suites == 'counts' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.needs == 'compiled-memory' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.suites == 'uring' && vars.SHORT_RUNNER || vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.hosted || inputs.audit) && 'ubuntu-24.04' || matrix.suites == 'counts' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.needs == 'compiled-memory' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.suites == 'uring' && vars.SHORT_RUNNER || vars.LONG_RUNNER || 'ubuntu-24.04' }}
     # About three times the longest hosted run, with a cold build of the tool.
     timeout-minutes: ${{ matrix.suites == 'atomic-cuts' && 10 || matrix.suites == 'genmc' && 15 || matrix.suites == 'weak-loom' && 10 || matrix.suites == 'kani' && 30 || 120 }}
     strategy:

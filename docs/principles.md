@@ -368,5 +368,8 @@ Not everything here should be built. An idea fits if the answer to each question
 
 For measurement lessons about locality, wake latency and worker help, see the
 [performance guide](performance-guide.md#patterns-worth-checking-first).
+A [compiler-version comparison](rust-version.md) needs two controls: the same
+source on both compilers, and the old and new source on the same compiler.
+Only the latter can justify requiring a new source-level feature.
 
 A scheduled look before a deadline can save a signal, not the obligation. [A 1 ms look](task-core-idle.md#one-active-clock-trial) just before expiry must retain the request or commit another wait: the next ordinary look can already be 999 µs late.

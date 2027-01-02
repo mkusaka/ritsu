@@ -526,11 +526,17 @@ class Coverage(unittest.TestCase):
         self.assertIn('if: always()', job)
         self.assertIn('path: results', job)
 
-    def test_checks_counts_uses_short_runner_except_in_audit(self):
+    def test_checks_counts_uses_short_runner_except_in_audit_or_hosted_mode(self):
         workflows = select["ROOT"] / ".github/workflows"
+        checks = (workflows / "ci.yml").read_text()
         suites = (workflows / "suites.yml").read_text()
-        self.assertIn("runs-on: ${{ inputs.audit && 'ubuntu-24.04' || matrix.suites == 'counts' "
-                      "&& (vars.SHORT_RUNNER || 'ubuntu-24.04') ||", suites)
+        self.assertIn("hosted: ${{ github.event_name == 'workflow_dispatch' && inputs.hosted }}", checks)
+        self.assertIn("runs-on: ${{ (inputs.hosted || inputs.audit) && 'ubuntu-24.04' "
+                      "|| matrix.suites == 'counts' && (vars.SHORT_RUNNER || 'ubuntu-24.04') ||", suites)
+        for workflow in [checks, suites]:
+            for line in workflow.splitlines():
+                if "runs-on:" in line and "_RUNNER" in line:
+                    self.assertIn("inputs.hosted", line)
         prototype = (workflows / "prototype.yml").read_text()
         self.assertRegex(prototype, r"(?m)^  counts:\n    if: inputs.checks\n    runs-on: ubuntu-24.04$")
         self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring", "kani"})

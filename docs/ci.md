@@ -10,6 +10,7 @@ suites a commit can affect and groups them by setup and duration.
 | `quick` | Selection tests, proof coverage, the decision log and local Markdown links, unused dependencies, copied functions, and advisories if a manifest changed |
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
 | `windows` | Clippy and tests on Windows, plus a build check for all `ritsu-compat` features |
+| `msrv` | [Rust 1.95.0](rust-version.md) library builds with the lockfile, no defaults and all features, on Linux x86-64/ARM64, macOS and Windows |
 | `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
 | `Mini-Redis (native)` / `Mini-Redis (compat)` | Independent Linux checks of the [standalone port](../examples/mini-redis/README.md), outside the suite queue and pass cache |
 | `One server (curl)` | Runs the [unstable server trial](one-server.md) with an HTTP/2-capable curl, then the demo service tests on that build |
@@ -17,7 +18,9 @@ suites a commit can affect and groups them by setup and duration.
 A page in docs normally selects only `quick` among the suites. Mini-Redis and
 One server run independently; suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
-calls.
+calls. Minimum Rust checks use the same source selection as the API job and
+also run on all manual and scheduled Checks. A manual Checks dispatch with `hosted=true` uses GitHub runners in place of the
+repository's `SHORT_RUNNER` and `LONG_RUNNER` settings.
 
 Pull request workflows from outside contributors wait for approval on every
 run. Before approving, review changes under `.github/workflows/` first,

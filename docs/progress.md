@@ -5560,3 +5560,17 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Rust 1.95 floor
+
+Run [53270926783](https://github.com/mkusaka/ritsu/actions/runs/53270926783)
+kept the source and lockfile fixed for the 1.95.0–1.101.0 comparison, then
+compared two independent source changes on 1.101.0. Both Linux jobs completed.
+The [report](rust-version.md#results) gives paired instruction counts, separate
+allocation counts, stripped sizes and the identical-binary control. These are
+user-space counts on the implementation and its harness, not latency or proofs.
+Neither source change qualified; the remaining HTTP/1 question needs a more
+repeatable counts workload before timing. The pinned proof inputs contain no
+new runtime API. On macOS ARM64, Rust 1.95.0 checked `ritsu` and `ritsu-compat`
+with all features and passed the single HTTP authority/target test; these do
+not test every target or fresh dependency resolution.
