@@ -5858,3 +5858,13 @@ ARM64 burst CPU still missed both controls without regular looks. Native
 timings are observations, not scheduling or kernel proofs. Next: separate
 the remaining event and sharing costs before proposing another design.
 No candidate frozen and no limit changed.
+
+## 2027-01-02 — Price the shared ARM64 burst gap to Tokio
+
+[Five free hosts](tokio-burst-gap.md#paired-results), `a7284b60` on
+`8e048a96`, 25 complete paired rounds. The candidate used 6.78% more CPU.
+Regular looks cost 2.16 points. A separate candidate-only LSE build saved
+2.68 points but still missed 1.03 on all hosts. Neither delaying the ring
+nor padding readiness consistently saved CPU. The counts and timings are
+observations, not a proof of delivery or a joint attribution. Next: would
+the LSE advantage survive equal targeting of Tokio?

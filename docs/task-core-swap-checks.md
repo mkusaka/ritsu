@@ -1180,6 +1180,12 @@ bell is a proposal, not a result. The echo cells did not arm local timers
 (zero `timerfd_settime` calls across 24 traces); the public
 [alarm-count regression](#public-switch-counts-and-coverage) is separate.
 
+The [shared ARM64 comparison](tokio-burst-gap.md#paired-results) on
+`8e048a96` found 1.068× Tokio on `burst-5000-64`. Removing regular looks
+left 1.051×; targeting only the candidate crate for inline LSE with help
+intact left 1.044×. These separate diagnostics neither combine nor rejudge
+attempt 1. No repair qualified for a pilot.
+
 For x86-64 singles, five of ten host medians missed (all four sampled Xeon
 6975P-C hosts and one EPYC 9V45); p50 was within 2% on those five. The count
 hosts had almost no moves or extra switches and did not include that Xeon.

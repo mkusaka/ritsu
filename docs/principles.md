@@ -227,6 +227,12 @@ power for host-local losses before changing a future screen; never rescore a rec
 
 **Check who stops voting.** The [single-arrival replay](task-core-swap-checks.md#what-the-archived-controls-can-and-cannot-detect) can detect a uniform loss and still pass a loss confined to hosts whose duplicates disagree. Repeatability of selected hosts is not coverage of a CPU stratum; retain those observations and confirm the stratum separately.
 
+**Check the instructions behind an atomic ordering.** An LSE-capable host
+can still run outlined helpers. In the [ARM64 burst comparison](tokio-burst-gap.md#what-moved-and-what-did-not),
+changing target features in one crate saved 323 user instructions per reply
+without weakening any ordering. That prices a build option, not a difference
+between algorithms: compare both runtimes with the same targeting first.
+
 For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
 
 A scheduled look before a deadline can save a signal, not the obligation. [A 1 ms look](task-core-idle.md#one-active-clock-trial) just before expiry must retain the request or commit another wait: the next ordinary look can already be 999 µs late.

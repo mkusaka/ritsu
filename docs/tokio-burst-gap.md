@@ -1,5 +1,150 @@
 # ARM64 burst CPU with two work-sharing runtimes
 
+**The shared candidate cost 6.78% more CPU per reply than Tokio. Most of the
+extra cycles were in user space.** Turning off periodic help removed the
+switch excess but left 5.14% extra CPU. Compiling just the candidate crate
+for inline ARM Large System Extensions (LSE) saved more than expected.
+Even that build cost 1.044× Tokio and missed 1.03 on **every** host. Keep
+the portable build, immediate rings and the 3 ms help requirement. No
+repair, freeze or paid run.
+
+## Paired results
+
+[Free run 53246932689](https://github.com/mkusaka/ritsu/actions/runs/53246932689)
+checked out `a7284b60` on all five hosts. The experiment built `8e048a96`
+with Rust 1.101.0, Linux 7.0.0-1020-azure, perf 7.0.14. Server CPUs 0–1,
+client 2–3, one thread per core. All 350 timing and 150 diagnostic rows
+had 50,000 replies, close sends ≥79.9% and launch p99 ≤49.5 µs. Keep the
+five `tokio-gap-ubuntu-24.04-arm-*` artifacts including environment,
+binary hashes, `samples.jsonl`, traces and PMU receipts.
+
+CPU µs per checked reply. Within each host take the median of the five
+rounds separately for each repeat, then average the two. `clock`/`off`
+are **one binary**, with the clock override unset/set to off. All other
+trials change one thing from `stock`. Bottom row: median absolute difference
+between duplicate medians, not an error bar.
+
+| Host | Tokio | Stock | Clock | Off | Late ring | Aligned | Inline LSE |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 V3 | 6.524 | 6.967 | 6.949 | 6.860 | 6.954 | 6.760 | 6.740 |
+| 2 N2 | 10.734 | 11.865 | 11.888 | 11.656 | 11.449 | 11.654 | 11.353 |
+| 3 N2 | 11.843 | 12.835 | 12.883 | 12.589 | 12.704 | 12.685 | 12.585 |
+| 4 V3 | 6.623 | 7.053 | 7.091 | 6.952 | 7.080 | 6.873 | 6.876 |
+| 5 N2 | 11.878 | 12.495 | 12.592 | 12.268 | 12.847 | 12.548 | 12.404 |
+| Duplicate spread | 0.067 | 0.081 | 0.043 | 0.033 | 0.295 | 0.078 | 0.016 |
+
+Take differences, ratios and shares **on each host first**. Stock minus
+Tokio was +0.618 µs (+0.430 to +1.131), or +6.78% (+5.20 to +10.53%).
+Stock reply p99 was 2.55 µs lower (2.05–4.20 lower). This is not held p99.
+
+| Isolated saving | CPU µs/reply (range) | Points of Tokio CPU | Share of stock gap credited | Decision |
+| --- | ---: | ---: | ---: | --- |
+| Regular looks (`clock − off`) | 0.232 (0.090 to 0.323) | 2.16 | 29.6% | Real cost of observing and helping blocked workers, not removable within the promise |
+| Delay ring (`stock − late`) | 0.012 (−0.352 to 0.416) | 0.19 | none | Direction reverses; fails mechanism check |
+| Align readiness (`stock − aligned`) | 0.180 (−0.053 to 0.211) | 1.97 | none | Fewer refills, but not a consistent CPU saving |
+| Inline LSE (`stock − lse`) | 0.226 (0.091 to 0.512) | 2.68 | 41.3% in isolation | Real one-sided build saving, not an explanation of the whole scheduler difference |
+
+For each row divide the saving by Tokio for points, by stock minus Tokio
+for share. Medians of ratios need not equal ratios of medians. **Do not
+add the two shares.** Lookout work uses atomics too. No joint or symmetric
+LSE experiment was run. The clock contrast estimates the policy price
+(28.3% of its own native-build gap); its native build differs from stock by
++0.038 µs (−0.017 to +0.096). The no-look residual is +0.391 µs or 5.14%
+over Tokio. With help intact the best resolved intervention leaves **58.7%
+of the stock gap** unremoved, +0.526 µs or 4.43% over Tokio. The fraction
+explained jointly and the specific lines responsible remain unknown.
+
+## What the counters locate
+
+All split PMU captures reported 100% scheduled. Per reply, medians of
+two-run host averages; deltas are separately paired. The median user share
+of stock's **1,325 extra cycles** (1,155–2,624) is **66.7%** (51.8–97.0%).
+User CPI was 1.97 vs 1.67; kernel CPI 1.068 vs 1.065. This is not just more
+instructions. With regular looks off, user cycles still exceeded Tokio by
+920 (740–1,135), despite 131 fewer user instructions; kernel delta −19
+(−57 to +859). These PMU runs include startup and are not the timing runs.
+
+| Per reply | Tokio | Stock | Paired stock − Tokio |
+| --- | ---: | ---: | ---: |
+| User / kernel cycles | 5,079 / 27,848 | 6,044 / 28,329 | +1,219 / +465 |
+| User / kernel instructions | 3,209 / 26,142 | 3,195 / 26,277 | −42 / +237 |
+| User / kernel µs from 100 Hz ticks | 1.8 / 8.1 | 1.9 / 9.9 | +0.3 / +0.3 |
+| Context switches, untraced window | 0.4084 | 0.4290 | +0.0204 |
+| Syscalls, traced process | 4.189 | 4.359 | +0.227 |
+| `recvfrom` / `sendto` | 2.003 / 1.001 | 2.003 / 1.001 | <0.001 / <0.001 |
+| `epoll_pwait` / `futex` under strace | 0.415 / 0.758 | 0.699 / 0.644 | +0.284 / +0.028 |
+| Epoll returns / empty returns without strace | 0.438 / 0.01165 | 0.426 / 0.00008 | −0.008 / −0.0116 |
+| Raw events per epoll return | 2.312 | 2.358 | +0.046 |
+| Echo polls / polls without an answer | 1.0011 / 0.0012 | 1.0012 / 0.0013 | ≈0 / ≈0 |
+| Ordinary search passes / empty | 1.005 / 0.610 | 1.025 / 0.636 | +0.014 / +0.046 |
+| Tasks stolen | 0.364 | 0.323 | −0.023 |
+| Worker rings **per burst** | 1.050 | 1.031 | −0.019 |
+
+One tick is 0.2 µs/reply. User tick deltas range from −0.8 to +1.0 µs;
+paired schedstat minus summed tick deltas range from −0.308 to +0.230 µs.
+Prefer split cycles for mode. `strace` changes batching: the extra 0.284
+epoll calls do **not** reproduce in the separate scheduler captures. Do not
+charge them to the timing window. Even the paired futex sign varies (−0.162
+to +0.045); subtracting aggregate columns would give the wrong median sign.
+Both have about one private ring per burst (0.2035 vs 0.2073 per reply,
+stock vs Tokio), with eventfd rings 0.0027 vs 0.0017. The kernel making
+the first waiter runnable is outside those ring counts. Tokio additionally
+denied 0.0126 searches/reply. Poll counters straddle a burst boundary:
+49,995 productive polls per snapshot pair vs 50,000 client replies, not
+evidence that five wakes were lost. Counted builds are not neutral observers.
+
+### What moved and what did not
+
+- **Clock.** Switches fell 0.0203/reply, leaving −0.0001 vs Tokio. The
+  saving was 1.95% of native CPU, but just 243 paired PMU cycles (45–444),
+  below the cycle prediction. The gate and event wait still run. The
+  [held counterexample](help-cost.md#results) rules out turning off looks.
+- **Early ring refuted as the main cost.** The control deferred 1.033 rings
+  per burst; it did not remove them. Steals changed by +0.003/reply, failed
+  queue try-locks by **+0.0009** from 0.019, user cycles by **+158** rather
+  than −250 or better. CPU saved 0.18%, below duplicate spread. This tests
+  the ring, not batching publication or hiding a task in a private slot.
+- **Readiness.** Stock had 4.80 more L1D refills than Tokio (−1.54 to
+  +13.69). Alignment removed 8.35 (4.54–12.81) and 282 user cycles at the
+  median, yet host 5 lost CPU. Both V3s returned L2D counts (1.94 and 4.65
+  fewer); N2 reported zero throughout, treated as unavailable. No sampled
+  inter-core transfers. Do not spend padding on every socket on this evidence.
+- **Atomic code generation.** All hosts advertised `atomics`. Stock and
+  Tokio both contain outlined helpers. In the candidate-only `+lse` binary,
+  disassembly matches for `casal` went 3→34, `ldsetal` 2→60, `ldclral` 2→43,
+  `ldaddal` 2→23 and `swpal` 2→35. These are static, not execution counts.
+  User instructions fell 323 (272–335) and user cycles 451 (199–527) per
+  reply. CPU fell 2.52%, beating the 0–1% prediction. This changes lowering
+  across one crate, not the SC contract. It does **not** show that Tokio
+  avoids the same dispatch cost or that weaker orderings would help. A
+  generic ARM64 binary cannot assume LSE. Even this asymmetric optimization
+  was 1.033–1.063× Tokio. No portable repair met the burst prerequisite,
+  so no held, HTTP, sleep or second-architecture repair pilot followed.
+
+### Price still open
+
+For scale, to account for the
+remaining **no-look user** excess alone would require the following prices.
+These are break-even calculations, **not** measured costs. Divide each
+host's no-look user-cycle gap by that host's stock counter rate (or rate
+difference), then take the median. Stock is a proxy for event and work
+rates, not a count of the no-look run. Do not add these alternatives.
+
+| Unisolated difference | Extra cycles needed per occurrence | What the candidate retains |
+| --- | ---: | --- |
+| More empty searches | 19,673 per additional miss | Discover work before committing to sleep |
+| Victim lock, haul, destination pop vs ring and direct run | 2,338 per stolen task, or 48,403 per failed queue try-lock alone | Visible movable work, remote pushes and checked ownership transfer |
+| Driver role, gate, generation lookup and batch handling | 2,159 per epoll return | Reject stale events and relinquish role before arbitrary callbacks |
+| Peer notification and return to sleep | 4,413 per requested worker ring | Sticky early wake and immediate access to spare work |
+| FIFO vs LIFO, separate task rights/refs, readiness and buffer traffic | 919 per echo poll if charged to one of these alone | No private slot across callbacks, ordinary Arc lifetime, multiple waiters |
+| Different global queue interval, cooperative budget, setup allocation/free | No per-reply global injection, budget exhaustion or task churn expected here; no isolated charge measured | Round-robin external work, bounded cooperative turns and connection reuse |
+
+There were no material extra data calls, empty epolls, worker rings or steals
+to multiply by a common unit cost. The kernel excess could be cost per operation,
+not a call count. A useful next comparison would target both runtimes equally
+for LSE and separate the driver and task paths with symbolized samples.
+Neither samples nor these timings establish wake safety or a time bound.
+
 ## Before measuring
 
 At `8e048a96` the question is **why the shared candidate costs more than
@@ -31,11 +176,11 @@ of a transfer.
 | Notify task | Wake consumes Arc; SC OR QUEUED, only first idle wake enqueues. Current worker locks movable FIFO, writes relaxed length hints on unlock. At length two, publish spare and call immediately. | AcqRel CAS on state including refs. Worker puts non-yield wake in private LIFO slot, displaced task goes to FIFO. While parker is out, delay peer notification until batch end, then check for >1. Eager driver handoff off. | +300–700 if the thief arrives while the owner is still writing the queue. Immediate help even if the next callback blocks; no private slot across callbacks. |
 | Search and recruit | SC offered bitmap, SC searching and asleep masks. Do not call if a searcher is observed; mark target before claiming lowest sleeper. Independent empty workers can scan offers; no half-pool cap. | SC packed idle counters including `fetch_add(0)` before notifying. Wake most recent sleeper when none searching. Admit steal scans below half the pool (one here; test and increment separate); random first victim. Last searcher leaving can notify. | ±100 at two workers. Bitmap avoids scanning empty queues; count denied scans separately. |
 | Unpark | Per-worker SC token CAS/swap, route using seat. Private mutex/condvar (Linux futex wait/wake); event waiter gets `write` to eventfd. Early token need not ring. | SC parker CAS/swap, same condvar handshake or Mio eventfd `write` for the driver. Driver itself returns on readiness, not a second unpark. | ±150 if both actually wake one peer per burst. A notification, syscall and scheduled thread are different counts. |
-| Steal and poll | Oldest ceil(remaining/2), cap 32; victim mutex, reusable vector, destination mutex, pop again. Withdraw last offer under lock. No global injection queue; outside tasks distributed round-robin. | FIFO ring of 256, half spills on overflow. Acquire head/tail, Release publish, AcqRel/Acquire head CAS. Take ceil(visible/2), at most 128, run one directly. Slot not stealable. Global first initially every 61 ticks, then 200 µs / smoothed poll cost clamped to 2–127; also on local miss. | +100–400 for lock and publication traffic despite similar totals stolen. Locked queue also accepts remote pushes. Global interval ~0 with persistent tasks. |
+| Steal and poll | Oldest ceil(remaining/2), cap 32; victim mutex, reusable vector, destination mutex, pop again. Withdraw last offer under lock. No global injection queue; outside tasks distributed round-robin. | FIFO ring of 256, half spills on overflow. Acquire head/tail, Release publish, AcqRel/Acquire head CAS. Take ceil(visible/2), at most 128, run one directly. Slot not stealable. Check global first initially every 61 ticks, then 200 µs / smoothed poll cost clamped to 2–127; also on local miss. | +100–400 for lock and publication traffic despite similar totals stolen. Locked queue also accepts remote pushes. Global interval ~0 with persistent tasks. |
 | Task storage | Arc counts plus Rust-layout header (home Arc, slot u32, pinned/seated bits, optional limit), separate u32 rights, stage and join waker. Fat runnable. Box future/output above 2 KiB. | 128-byte aligned C-layout cell on ARM64: state/ref word, injection link, vtable, owner ID and scheduling metadata; scheduler, ID, stage, then cold links/join waker. Thin notification. Large release future boxed above 16 KiB. | +50–300 if ref and poll words move separately. Independent accounting and no custom Arc. Both allocate task and frame at connection setup, not per reply. |
 | Run | SC load and weak CAS for Begin, Arc clone for context waker, SC AND clears RUNNING on Pending. Fresh cooperative budget 64. | Acquire state load and AcqRel/Acquire transitions, borrowed raw waker. Up to three consecutive LIFO follow-ons share budget 128. | +50–200 for references, ~0 for budget on this echo. Neither interrupts a blocking poll. |
 | Socket loop | Read full frame, set byte zero, write, try read again; WouldBlock clears same edge, install cloned waker with readiness recheck. | Same application loop and TCP_NODELAY, clear matching readiness tick on WouldBlock, register and recheck. | ~0 call delta if both do two receives and one send. Different placement can still change kernel cost. |
-| Back to sleep | Offer work behind a poll, search and re-arm. Separate adaptive lookout, worker patrol including overdue post-nap checks. | No equivalent regular blocked-poll rescue. | +400–1,000 for observation and induced work. Off cannot keep 3 ms held help. |
+| Back to sleep | Offer remaining work before polling, search and re-arm. Separate adaptive lookout (1/10 ms and short 750/150 µs checks), worker patrol including overdue post-nap checks. | No equivalent regular blocked-poll rescue. | +400–1,000 for observation and induced work. Off cannot keep 3 ms held help. |
 | Lifetime and written lines | Both workers can write queue mutex/data, hints, offered line, sleep/search marks, seat token, private bell, gate and per-connection readiness, Arc counts, stage and frame. Workers, seats, bells and offer storage separately 128-aligned. | Both can write ring head/data, idle counts and sleeper lock, parker, readiness and task state; cell and `ScheduledIo` aligned to 128. | No steady task allocation/free predicted. Last Arc (relaxed increments, Release decrement and final Acquire) or Tokio ref drop (AcqRel) can free on a different worker; the fixture exits without timing shutdown. |
 
 [Tokio source](https://github.com/tokio-rs/tokio/tree/5fb19a83dcd29e63fbd1c185c3a478607b67bd67/tokio/src/runtime):
