@@ -7135,7 +7135,7 @@ Next: full Checks on the combined train after morning lands.
 
 ## 2027-01-04 — One protocol placement clears the free calibration
 
-The [39-cell readout](trials/protocol-control-headroom.md#check) replays
+The [39-cell readout](trials/protocol-control-headroom.md#round-1-2027-01-04) replays
 all eight artifacts from run 53340383167. Only ARM64 paced WSS/1 MiB download
 passes: 37 common rounds across four hosts, 12.5% peak client occupancy and
 all planted losses rejected. The 38 remaining cells lack the required
@@ -7150,6 +7150,19 @@ keeps the original limits. [Run 53343721506](https://github.com/mkusaka/ritsu/ac
 was dispatched once with four free ARM64 jobs and no candidate. Next: check
 whether it preserves the isolated pacer path without repeating the unfit
 placements.
+
+## 2027-01-04 — Separate protocol cost and tail from sustained rate
+
+[Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04) fixes
+four representative loads before the free controls-only dispatch. The
+[old/new table](task-core-swap-checks.md#split-protocol-decision)
+is a proposal, not a change to the gate. `python3 perf/test_protocol_controls.py`
+checks duplicate, loss and invalid-input replays. Two Rust fixture tests and
+48 smoke replies passed; the local 150 ms pause was detected but even the
+unpaused peer missed the launch cut. These are tests, not performance or
+proof results. The hosted test trusts guest CPU topology, scheduler clocks
+and receipt identity. Next: can all four hosts per architecture deliver the
+fixed load, and which ARM64 cells actually saturate the server first?
 
 ## 2027-01-04 — Keep the HTTP listener below its open-allocation ceiling
 
@@ -7186,3 +7199,29 @@ depths. These measurements qualify the screened revision, not the combined
 train. The targeted framing proof checks the packed view and the source
 projection; it does not establish an execution cost. Next: qualify the
 combined train while retaining its existing listener-byte and idle ceilings.
+
+## 2027-01-04 — Only ARM64 WSS download capacity clears the split calibration
+
+[Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04) replays
+all eight artifacts from run 53345693753 with `perf/protocol_controls.py`.
+All 64 eligible plants were rejected, but 11 of 12 measured cells lacked
+four usable hosts. The resampling model trusts four hosts per architecture,
+not future fleet stability. [Decision 0677](task-core-swap-checks.md#split-protocol-decision)
+requires calibration for every vote and assigns the omitted combinations.
+Next: one longer-window controls repair, then larger hosts for remaining
+cells subject to approval. No candidate, paid run or switch authorized.
+
+## 2027-01-04 — Bound the approved paid replacement reservation
+
+[Decision 0678](multicore.md#paid-replacement-qualification) fixes three
+ARM64 and three x64 reservations, at most 255 machine-minutes. Only the
+free plan job can authorize them. Local receipt fixtures rejected missing
+IDs, another candidate SHA, a red run or job, non-free placement and an
+oversized request without publishing a paid matrix. The gate trusts the
+checked-in review for coverage and uses GitHub for run identity and status;
+green status alone cannot establish a measurement verdict.
+
+The dry plan priced the six jobs at about $2.10, capped at $5.63 at the
+reference rates. No paid run, candidate measurement or full Checks was
+dispatched. Next: finish and review the free stages on one exact candidate
+before publishing any passing inventory.

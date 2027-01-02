@@ -62,17 +62,17 @@ def ratios(table, place, ours, theirs, metric):
             if a["counts"][n] and b["counts"][n] and b[metric][n]]
 
 
-def compare(table, place, ours, theirs, metric):
+def compare(table, place, ours, theirs, metric, duplicate=(AGAIN, TODAY)):
     """The ratio in one job, or nothing if the core differs from itself or too few rounds count."""
-    pairs, itself = ratios(table, place, ours, theirs, metric), ratios(table, place, AGAIN, TODAY, metric)
+    pairs, itself = ratios(table, place, ours, theirs, metric), ratios(table, place, *duplicate, metric)
     if min(len(pairs), len(itself)) < measure.FEWEST or abs(statistics.median(itself) - 1) * 100 > EQUAL:
         return None
     return statistics.median(pairs)
 
 
-def answer(jobs, wanted):
+def answer(jobs, wanted, duplicate=(AGAIN, TODAY)):
     """Whether every job keeps every limit. Each has place, arm, base, metric, and the lowest and highest ratio."""
-    found = [(compare(table, *what), low, high) for table in jobs for *what, low, high in wanted]
+    found = [(compare(table, *what, duplicate=duplicate), low, high) for table in jobs for *what, low, high in wanted]
     if any(ratio is not None and not low <= ratio <= high for ratio, low, high in found):
         return "no"
     return "no verdict" if not found or any(ratio is None for ratio, _, _ in found) else "yes"
@@ -95,7 +95,7 @@ def chosen(jobs, workers, metric):
     return (max if metric in measure.HIGHER else min)(found, key=found.get), found
 
 
-def keeps(jobs, arm, reference):
+def keeps(jobs, arm, reference, duplicate=(AGAIN, TODAY)):
     """Whether p99 and replies/s are as good as those of the reference, a function of workers and metric."""
     wanted = []
     for w in WORKERS:
@@ -103,16 +103,16 @@ def keeps(jobs, arm, reference):
             if not (base := reference(w, metric)):
                 return "no verdict"
             wanted.append(((BUSY, w), arm, base, metric, low, high))
-    return answer(jobs, wanted)
+    return answer(jobs, wanted, duplicate)
 
 
-def condition(jobs, arm):
-    return keeps(jobs, arm, lambda workers, metric: chosen(jobs, workers, metric)[0])
+def condition(jobs, arm, duplicate=(AGAIN, TODAY)):
+    return keeps(jobs, arm, lambda workers, metric: chosen(jobs, workers, metric)[0], duplicate)
 
 
-def one_start(jobs, arm):
+def one_start(jobs, arm, duplicate=(AGAIN, TODAY)):
     """All connections started on one worker. For Tokio and the new core that is the usual cell."""
-    return keeps(jobs, arm, lambda workers, metric: "tokio")
+    return keeps(jobs, arm, lambda workers, metric: "tokio", duplicate)
 
 
 def replaces(jobs, arm):
@@ -124,10 +124,10 @@ def setup(name, workers):
     return {"conns": 1000, "load": "closed", "mode": CELLS[name], "noisy": 1, "workers": workers}
 
 
-def order(number):
+def order(number, runtimes=ARMS):
     """Cell, arm and workers of every sample of a round."""
-    cells = {BUSY: [*ARMS, ONE], BLOCKED: [*ARMS]}
-    if BEFORE_LISTS:
+    cells = {BUSY: [*runtimes, ONE], BLOCKED: [*runtimes]}
+    if BEFORE_LISTS and runtimes == ARMS:
         cells[SPAWN] = [TODAY, AGAIN, f"{CORE}+{BEFORE_LISTS}", "tokio"]
     for name, arms in cells.items():
         turn = number % len(arms)
@@ -141,19 +141,22 @@ def run(options):
     places = measure.Set(options)
     if not options.shared and (reasons := measure.doubts(places.machine)):
         raise SystemExit(f"Not measured, because {' and '.join(reasons)}.")
-    info = measure.describe() | {"commit": options.commit, "arm": CORE, "toolchain": baseline.RUST,
-                                 "arch": os.uname().machine, "arms": [*ARMS, ONE], "shared": options.shared,
+    public = places.replacement is not None
+    runtimes = measure.PUBLIC if public else ARMS
+    info = measure.describe() | {"commit": options.commit, "arm": "candidate" if public else CORE, "toolchain": baseline.RUST,
+                                 "arch": os.uname().machine, "arms": [*runtimes, ONE], "shared": options.shared,
                                  "pilot": os.getenv('ARM_MODE') == 'pilot',
                                  "placement": {w: dict(zip(("server", "client"), places.place(w))) for w in WORKERS}}
     (options.out / "machine.json").write_text(json.dumps(info, indent=1))
-    measure.build(False)
-    baseline.build_prototypes([CORE], counters=True)
-    if BEFORE_LISTS:
-        baseline.build_prototypes([f"{CORE}+{BEFORE_LISTS}"])
+    if not public:
+        measure.build(False)
+        baseline.build_prototypes([CORE], counters=True)
+        if BEFORE_LISTS:
+            baseline.build_prototypes([f"{CORE}+{BEFORE_LISTS}"])
     from replacement_atomic import record
-    binaries = {f'server/{arm}': baseline.program('server', 'ritsu' if arm == ONE else measure.program_of(arm))[-2]
-                for arm in (*ARMS, ONE)}
-    if BEFORE_LISTS:
+    binaries = {f'server/{arm}': measure.workload_program(places, 'server', 'ritsu' if arm == ONE else measure.program_of(arm))[-2]
+                for arm in (*runtimes, ONE)}
+    if BEFORE_LISTS and not public:
         binaries.update({f'bench/{arm}': baseline.program('bench', measure.program_of(arm))[-2]
                          for name, arm, _ in order(0) if name == SPAWN})
     record(options.out, baseline.RUST, binaries)
@@ -172,7 +175,7 @@ def run(options):
             if number and begin + longest > started + MINUTES * 60:
                 print(f"The time is up after {number} complete rounds", flush=True)
                 break
-            for name, arm, workers in order(number):
+            for name, arm, workers in order(number, runtimes):
                 try:
                     if name == SPAWN:
                         row = measure.small_sample(f"spawn-each-{workers}", workers, arm, places)
@@ -185,7 +188,7 @@ def run(options):
                 store(name, workers, arm, number, row)
             longest = max(longest, time.monotonic() - begin)
             print(f"Round {number + 1}: {longest:.0f} s, {(time.monotonic() - started) / 60:.1f} min in all", flush=True)
-        for name in CELLS:
+        for name in (() if public else CELLS):
             for workers in WORKERS:
                 for arm in (TODAY, SHORTEST, SURPLUS):
                     try:
@@ -197,7 +200,8 @@ def run(options):
                     store(name, workers, arm, "counters", {what: value / replies for what, value in counted.items()})
     info |= {"failures": failures, "minutes": round((time.monotonic() - started) / 60, 1), "steal_of_the_run": measure.describe().get("steal_since_boot", 0)}
     (options.out / "machine.json").write_text(json.dumps(info, indent=1))
-    (options.out / "report.md").write_text(report_text([options.out]))
+    if not public:
+        (options.out / "report.md").write_text(report_text([options.out]))
     return int(failures > 0)
 
 

@@ -152,9 +152,15 @@ windows** (H1 reuse uses a 32-minus-16 slope).
   (53164316585, 53176872384) recovered valid control pairs with fewer
   connections and separate client cores, not a qualification of the candidate.
 - Inspect physical placement and model invalid rounds as well as timing spread.
-  The [protocol control calibration](trials/protocol-control-headroom.md#check)
+  The [protocol control calibration](trials/protocol-control-headroom.md#round-1-2027-01-04)
   cleared only one of 39 placements. Resampling only valid rounds would
-  overstate the power of the planned comparison.
+  overstate the power of the planned comparison. [Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04)
+  separates fixed-load cost and p99 from capacity. Meeting a schedule
+  does not locate the throughput ceiling. Require a busy server as well
+  as spare client CPU in a closed rate comparison. Even with that separation,
+  reference spread ruled out otherwise complete ten-round hosts. Apply
+  [0677](task-core-swap-checks.md#split-protocol-decision) per placement,
+  not to a fleet median that can hide those hosts.
 
 ## Keep this page true
 
