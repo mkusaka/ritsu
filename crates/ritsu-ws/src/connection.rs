@@ -2,7 +2,8 @@ use crate::{
     frame::Role,
     handshake::{hidden, ClientRequest, RequestReader, ServerOptions},
     session::{
-        attempt, receive, waits, Chunk, Config, Inbound, Input, Link, Outbound, Sent, Stop, Waited,
+        attempt, attempt_deferred, receive, waits, Chunk, Config, Inbound, Input, Link, Outbound,
+        Stop, Waited,
     },
     split::{self, Receiver, Sender},
     CloseFrame, Error, Message, Payload,
@@ -274,16 +275,19 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
         let start = self.link.out.flushes;
         while self.link.load_owed(start)? {
             ritsu::coop::checkpoint().await;
-            // Look once before building the timed wait, if no other wait needs service.
-            if self.link.turn.is_none()
-                && !self.link.out.is_closing()
-                && !self.inbound.unfinished()
-                && poll_fn(|cx| Poll::Ready(self.link.poll_output(cx))).await?
+            if self.link.turn.is_none() && !self.link.out.is_closing() && !self.inbound.unfinished()
             {
-                if self.link.chunk.is_done() && !self.link.out.pending() {
-                    break;
+                if !self.link.chunk.flush_pending() {
+                    let step = self.link.first_write().await;
+                    self.finish_output_turn(step, SLICE).await?;
+                    continue;
                 }
-                continue;
+                if poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await? {
+                    if !self.link.out.pending() {
+                        break;
+                    }
+                    continue;
+                }
             }
             let now = time::now();
             let deadline = self.link.out.output_deadline();
@@ -305,21 +309,7 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
                 Turn::Output { end, pause } => {
                     let end = deadline.map_or(end, |deadline| deadline.min(end));
                     let step = attempt(Some(end), || self.link.step()).await;
-                    if let Some(result) = step {
-                        result?;
-                        self.link.turn = None;
-                    } else {
-                        let now = time::now();
-                        let pause = (pause * 2).min(MAX_SLICE);
-                        self.link.turn = Some(if self.read_ahead(now).await {
-                            Turn::Input { end: now + SLICE }
-                        } else {
-                            Turn::Output {
-                                end: now + pause,
-                                pause,
-                            }
-                        });
-                    }
+                    self.finish_output_turn(step, pause).await?;
                 }
                 Turn::Input { end } => {
                     // The deadline has passed, so this is a single attempt.
@@ -336,6 +326,29 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
             }
         }
         self.link.turn = None;
+        Ok(())
+    }
+
+    async fn finish_output_turn(
+        &mut self,
+        step: Option<Result<(), Error>>,
+        pause: Duration,
+    ) -> Result<(), Error> {
+        if let Some(result) = step {
+            result?;
+            self.link.turn = None;
+        } else {
+            let now = time::now();
+            let pause = (pause * 2).min(MAX_SLICE);
+            self.link.turn = Some(if self.read_ahead(now).await {
+                Turn::Input { end: now + SLICE }
+            } else {
+                Turn::Output {
+                    end: now + pause,
+                    pause,
+                }
+            });
+        }
         Ok(())
     }
 
@@ -473,23 +486,31 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
             })
     }
 
-    /// Try ready output without arming a stall timer. An existing timed write
-    /// still gets its deadline and final retry in `step`.
-    fn poll_output(&mut self, cx: &mut Context<'_>) -> Result<bool, Error> {
-        if !self.chunk.flush_pending() {
-            if self.chunk.deadline.is_some() {
-                return Ok(false);
-            }
-            let result = pin!(unconstrained(self.stream.write(self.chunk.remaining()))).poll(cx);
-            if let Poll::Ready(result) = result {
-                if !matches!(&result, Err(error) if error.kind() == io::ErrorKind::Interrupted) {
-                    self.out
-                        .sent(&mut self.chunk, Some(result.map(Sent::Bytes)))?;
-                    return Ok(true);
-                }
-            }
-            return Ok(false);
-        }
+    async fn first_write(&mut self) -> Option<Result<(), Error>> {
+        let Self {
+            chunk,
+            stream,
+            out,
+            turn,
+            ..
+        } = self;
+        attempt_deferred(
+            || {
+                let end = time::now() + SLICE;
+                *turn = Some(Turn::Output { end, pause: SLICE });
+                Some(end)
+            },
+            || {
+                chunk.send(stream, out.send_timeout, |chunk, result| {
+                    out.sent(chunk, result)
+                })
+            },
+        )
+        .await
+    }
+
+    fn poll_flush(&mut self, cx: &mut Context<'_>) -> Result<bool, Error> {
+        debug_assert!(self.chunk.remaining().is_empty());
         let done = match pin!(unconstrained(self.stream.flush())).poll(cx) {
             Poll::Ready(Err(error)) if error.kind() != io::ErrorKind::Interrupted => {
                 self.out.sent(&mut self.chunk, Some(Err(error)))?;

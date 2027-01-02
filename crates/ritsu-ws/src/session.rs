@@ -9,7 +9,7 @@ use crate::{
 use ritsu::{
     coop::{self, unconstrained},
     io::{append_some, AsyncRead, AsyncWrite},
-    time::{self, timeout_at},
+    time::{self, timeout_at, Timer},
 };
 use std::{
     collections::VecDeque,
@@ -70,6 +70,40 @@ pub(crate) async fn attempt<F: Future>(
     match timeout_at(end, future.as_mut()).await {
         Ok(output) => Some(output),
         Err(_) => again(|| future).await,
+    }
+}
+
+/// Start a fresh deadline on the first pending poll, without replacing or
+/// repolling the operation while arming the timer.
+pub(crate) async fn attempt_deferred<F: Future>(
+    deadline: impl FnOnce() -> Option<Instant>,
+    make: impl FnOnce() -> F,
+) -> Option<F::Output> {
+    let mut future = pin!(make());
+    let result = {
+        let mut deadline = Some(deadline);
+        let mut timer = None;
+        poll_fn(|cx| {
+            if let Poll::Ready(output) = future.as_mut().poll(cx) {
+                return Poll::Ready(Some(output));
+            }
+            if let Some(deadline) = deadline.take() {
+                timer = deadline().map(Timer::at);
+            }
+            if timer
+                .as_mut()
+                .is_some_and(|timer| pin!(timer).poll(cx).is_ready())
+            {
+                Poll::Ready(None)
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
+    };
+    match result {
+        Some(output) => Some(output),
+        None => again(|| future).await,
     }
 }
 
@@ -231,9 +265,9 @@ impl Chunk {
     // wherever this crate limits their time. The first poll then really tries,
     // so an expired deadline is not mistaken for a silent peer. The loops
     // around them have checkpoints.
-    async fn step<W: AsyncWrite>(&self, writer: &mut W) -> io::Result<Sent> {
+    async fn step<W: AsyncWrite>(rest: &[u8], writer: &mut W) -> io::Result<Sent> {
         loop {
-            let result = match self.remaining() {
+            let result = match rest {
                 [] => unconstrained(writer.flush()).await.map(|()| Sent::Flushed),
                 rest => unconstrained(writer.write(rest)).await.map(Sent::Bytes),
             };
@@ -253,15 +287,14 @@ impl Chunk {
         limit: Option<Duration>,
         finish: impl FnOnce(&mut Self, Option<io::Result<Sent>>) -> T + Send,
     ) -> T {
+        let rest = &self.bytes[self.sent..];
         let result = if let Some(limit) = limit {
-            waits::arm(&mut self.deadline, limit, time::now);
             loop {
-                // Each connection keeps room for this. Two steps one after the other share
-                // their memory, which `attempt` cannot do.
-                let mut result = timeout_at(self.deadline, self.step(writer)).await.ok();
-                if result.is_none() {
-                    result = again(|| self.step(writer)).await;
-                }
+                let result = attempt_deferred(
+                    || waits::arm(&mut self.deadline, limit, time::now),
+                    || Self::step(rest, writer),
+                )
+                .await;
                 // A caller that was away until now gives the peer one more chance.
                 if !waits::retry_write(
                     &mut self.deadline,
@@ -274,7 +307,7 @@ impl Chunk {
                 }
             }
         } else {
-            Some(self.step(writer).await)
+            Some(Self::step(rest, writer).await)
         };
         finish(self, result)
     }

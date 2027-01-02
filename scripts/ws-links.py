@@ -27,8 +27,8 @@ CLIENT = ("self.role == Role::Client", "matches!(self.role, Role::Client)")
 
 def outbound():
     keys = "|k: ErrorKind| -> (e: IoError) ensures e == k { k }"
-    step = session("fn step<W: AsyncWrite>(&self, writer: &mut W) -> io::Result<Sent>")
-    step = group(step, "match self.remaining() {")
+    step = session("fn step<W: AsyncWrite>(rest: &[u8], writer: &mut W) -> io::Result<Sent>")
+    step = group(step, "match rest {")
     step = replace(step, '[] => unconstrained(writer.flush()).await.map(|()| Sent::Flushed),',
                    '[] => writer.flush(),')
     step = replace(step, 'rest => unconstrained(writer.write(rest)).await.map(Sent::Bytes),',
@@ -139,7 +139,7 @@ def pins():
          "out.sent(chunk, result) })",
          ("move |chunk, result| { out.sent(chunk, result) }", "|_, result| result"),
          "a step of the undivided socket records its completion inside the wait"),
-        (session_rs, "Some(self.step(writer).await) }; finish(self, result)",
+        (session_rs, "Some(Self::step(rest, writer).await) }; finish(self, result)",
          ("finish(self, result)", "ritsu::coop::checkpoint().await; finish(self, result)"),
          "a send hands over its completion without another suspension"),
         (connection_rs, "let result = self .chunk .send(&mut self.stream, limit, |_, result| result) .await; "
@@ -163,12 +163,18 @@ def pins():
         (split_rs, "while self.with(|out| out.load_owed(&mut port.chunk, start))? {",
          ("load_owed(&mut port.chunk, start)", "load(&mut port.chunk)"), "the split flush is bounded"),
         # The one poll of a flush: only over a written chunk, and its error is recorded.
-        (connection_rs, "if !self.chunk.flush_pending() { if self.chunk.deadline.is_some() { return Ok(false); }",
-         ("self.chunk.deadline.is_some()", "false"), "the ready write does not bypass a live stall timer"),
-        (connection_rs, "&& poll_fn(|cx| Poll::Ready(self.link.poll_output(cx))).await? { "
-         "if self.link.chunk.is_done() && !self.link.out.pending() { break; } continue; }",
-         ("self.link.chunk.is_done() && !self.link.out.pending()", "true"),
-         "a successful probe may finish only with no unflushed bytes or queued frames"),
+        (connection_rs, "if !self.link.chunk.flush_pending() { let step = self.link.first_write().await;",
+         ("!self.link.chunk.flush_pending()", "false"), "a fresh write keeps its operation through the wait"),
+        (connection_rs, "if poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await? { "
+         "if !self.link.out.pending() { break; } continue; }",
+         ("!self.link.out.pending()", "true"), "a successful flush probe can end only with no queued frames"),
+        (connection_rs, "|| { chunk.send(stream, out.send_timeout, |chunk, result| { out.sent(chunk, result) }) },",
+         ("out.sent(chunk, result)", "Ok(())"), "the fresh write commits before retiring the timer"),
+        (session_rs, "if let Poll::Ready(output) = future.as_mut().poll(cx) { return Poll::Ready(Some(output)); } "
+         "if let Some(deadline) = deadline.take() { timer = deadline().map(Timer::at); }",
+         ("future.as_mut().poll(cx)", "Poll::Pending"), "the same operation is polled before arming its timer"),
+        (session_rs, "let rest = &self.bytes[self.sent..];",
+         ("self.sent..", ".."), "a write captures only the uncommitted suffix"),
         (connection_rs, "self.out.sent(&mut self.chunk, Some(Err(error)))?; false } "
          "poll => matches!(poll, Poll::Ready(Ok(()))), }; Ok(self.out.first_flush(&mut self.chunk, done))",
          ("Poll::Ready(Ok(()))", "Poll::Ready(_)"), "only a successful flush is done"),
@@ -186,7 +192,7 @@ def pins():
         (flat((ROOT / "crates/ritsu/src/coop.rs").read_text()), "let mut first = true; poll_fn(|cx| {",
          ("true", "false"), "a yield starts unpolled"),
         (session_rs, "const TURN: usize = 16 * 1024;", ("16 * 1024", "usize::MAX"), "the bound of a turn"),
-        (session_rs, "let result = match self.remaining() { [] => unconstrained(writer.flush()).await.map(|()| "
+        (session_rs, "let result = match rest { [] => unconstrained(writer.flush()).await.map(|()| "
          "Sent::Flushed), rest => unconstrained(writer.write(rest)).await.map(Sent::Bytes), };",
          ("writer.write(rest)", "writer.write(&self.bytes)"),
          "a write offers the unsent suffix and a flush is reported only when none is left"),
