@@ -16,6 +16,10 @@ on:
         description: Trace suites and compare the files that they open with their inputs
         type: boolean
         default: false
+      hosted:
+        description: Use GitHub-hosted runners instead of the configured runners
+        type: boolean
+        default: false
 # A push starts at once. Only its suites take turns, see below.
 concurrency:
   group: checks-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -54,6 +58,21 @@ jobs:
       - run: cargo +stable clippy --locked --manifest-path examples/mini-redis/Cargo.toml --all-targets --features "$MINI_REDIS_FEATURES" -- -D warnings
       - run: cargo +stable test --locked --manifest-path examples/mini-redis/Cargo.toml --features "$MINI_REDIS_FEATURES"
 
+  rust-1-95:
+    name: Rust 1.95 (locked libraries)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - run: >-
+          cargo +1.95.0 check --locked --lib
+          -p ritsu -p ritsu-http-proto -p ritsu-http -p ritsu-tls -p ritsu-ws -p ritsu-compat
+          --features ritsu/macros,ritsu/process,ritsu/uring,ritsu-tls/http,ritsu-tls/webpki-roots,ritsu-ws/http,ritsu-compat/hyper,ritsu-compat/tokio-io,ritsu-compat/futures-io
+
   one-server:
     name: One server (curl)
     runs-on: ubuntu-24.04
@@ -72,7 +91,7 @@ jobs:
 
   # Both the quick checks and the suite queue can start as soon as we know what to run.
   first:
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ !inputs.hosted && vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       wanted: ${{ steps.decide.outputs.wanted }}
@@ -96,7 +115,7 @@ jobs:
   deductive:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full)
     # The source build of Creusot was timed on the long runner only.
-    runs-on: ${{ matrix.prover == 'creusot' && vars.LONG_RUNNER || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.hosted && 'ubuntu-24.04' || matrix.prover == 'creusot' && vars.LONG_RUNNER || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -140,7 +159,7 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ !inputs.hosted && vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     env:
       RUSTUP_TOOLCHAIN: 1.101.0
@@ -168,7 +187,7 @@ jobs:
   quick:
     needs: first
     name: ${{ needs.first.outputs.label }}
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ !inputs.hosted && vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     env:
       SIMILARITY: 8fa7879ac88e80f2c98c00e331f8ad19aa1a33bc
@@ -232,3 +251,4 @@ jobs:
     with:
       full: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.full }}
       audit: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.audit }}
+      hosted: ${{ github.event_name == 'workflow_dispatch' && inputs.hosted }}

@@ -5551,3 +5551,20 @@ hyper --test requests -- --test-threads=1` passed all 18 tests on macOS arm64.
 This exercises the public facade and trusts the scheduler and loopback; it is
 not a proof or a timing comparison. The moving-core [diagnostics](task-core-swap-checks.md)
 land as documentation, not a core replacement.
+
+## 2027-01-02 — Separate release decisions from rehearsal work
+
+Checked the release ledger against `706f4478`, its Checks and macOS runs,
+and the January 2 scheduled deep, fuzzing and TLS duplex results. The
+[release checklist](one-zero.md) distinguishes those passes from the open
+replacement, stabilization and soak gates. The earlier WebSocket fragment
+miss is not erased by the repaired candidate's pass.
+
+The stable suite now checks the six extracted libraries from a standalone
+consumer with no private test packages. This checks normalized manifests,
+not registry permissions or installation without patches. The Rust 1.95
+Linux check uses the repository lock and has a five-minute CI budget; fresh
+resolution and a support policy are still open. The release-link test checks
+rewriting, retagging and check-only refusal on a fixture, not live tag URLs.
+The first selector test run failed on the old counts-runner assertion (1);
+the assertion now covers both audit and explicit GitHub-hosted dispatch.
