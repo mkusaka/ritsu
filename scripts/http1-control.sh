@@ -95,8 +95,18 @@ if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module checked --verify-
 fi
 echo 'Rejected a chunk size scan crossing an extension delimiter.'
 
-# The bulk copy must stop at both ends of a line and at the limit.
 cp crates/ritsu-http-proto/src/framing.rs "$tmp/http/src/"
+python3 scripts/mutate.py crates/ritsu-http/src/server_input.rs "$tmp/ritsu-http/src/server_input.rs" \
+    'BodyEvent::NeedInput => None' 'BodyEvent::NeedInput => Some(0)'
+if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module server_input --verify-function take >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+cp crates/ritsu-http/src/server_input.rs "$tmp/ritsu-http/src/"
+echo 'Rejected taking the refill cut for a completed body.'
+
+# The bulk copy must stop at both ends of a line and at the limit.
 plain_control() {
     local change=$1 expected=$2
     sed "$change" crates/ritsu-http-proto/src/plain.rs >"$tmp/http/src/plain.rs"

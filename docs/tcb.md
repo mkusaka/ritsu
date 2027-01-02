@@ -137,10 +137,12 @@ registration, delivery, fair repoll and non-panicking callbacks are trusted.
 `a_waiting_receiver_takes_over_a_cancelled_send`, `random_cancellation_with_both_forms`
 and `a_blocked_sender_learns_how_the_connection_ended` exercise these adapters.
 [Session links](websocket-proof.md#session-links) check the session's own
-bookkeeping and the turn bound. That both pumps and the undivided send record a
-completion before they can suspend, the checkpoints before each decode step, the
-order in `Lease::drop`, listening before the recheck, the roles, the decoder's
-limits and the clearing of the read buffer are pinned as text only.
+bookkeeping and the turn bound. The [output cut](websocket-proof.md#suspension-boundaries)
+projects the offer and commit, with a modeled transport poll and an actual
+short-write/flush replay on both forms. The timing of commits in both pumps
+and the undivided send, the checkpoints before each decode step, the order in
+`Lease::drop`, listening before the recheck, the roles, the decoder's limits
+and the clearing of the read buffer are still pinned as text only.
 
 For [split waits](websocket-proof.md#suspension-boundaries), `Signals::changed`
 counts one request to `changed.notify_all`, not a receipt. `watch` assumes
@@ -190,7 +192,7 @@ priority and timer delivery are not verified. `each_wait_has_its_own_timeout`,
 `slow_but_steady_bodies_hit_the_total_and_rate_limits` test that boundary.
 
 The [keep-alive link](http-server-proof.md#production-adapter-links) checks how
-`prepare`, `conclude`, `drain` and `read_piece` use these decisions, over
+`prepare`, `conclude`, `drain`, `finish` and `read_piece` use these decisions, over
 models of the decoder, the stream and the response writes.
 
 The adapter must call `first` only at connection start, advance permits
@@ -291,7 +293,14 @@ The [delivery proof](http-client-proof.md#permit-delivery) uses the existing nor
 
 `registration_races_last_release`, `idle_return_races_origin_cancellation`, `failed_connect_races_total_cancellation` and `cancelling_between_awaits_unblocks_both_lines` run the production acquisition, semaphore and lease cleanup with Loom locks and counters. They use ordinary Arc, small keys in real hash maps, one idle origin, no clock and a test driver instead of the response or connector. They do not verify key equality, reference observations, arbitrary evictions or the generated coroutine. `the_pool_reuses_only_finished_connections_of_the_same_origin` exercises response cleanup.
 
-`Arc::strong_count`, callback delivery, cancellation at both awaits and destructor execution remain trusted. `cancellation_passes_on_both_stages_of_admission`, `requests_over_the_limit_wait_in_order`, `cancelled_and_timed_out_connects_return_both_places` and `the_last_client_releases_idle_streams` exercise grant transfer and cleanup. An origin account stays alive while any borrower, idle stream or detached place owns it.
+The [two-line cut](http-client-proof.md#cancellation-cuts) proves what the
+release and total-ticket withdrawal steps do together, not that generated
+cleanup calls them. `Arc::strong_count`, callback delivery, wiring at both
+awaits and destructor execution remain trusted. `client_cuts` checks the
+real fresh and reused request futures with both limits at one, and checks
+that the incomplete decoder's connection is destroyed on response drop.
+The framing theorem still assumes that Pending input has no unreported
+consumption. `cancellation_passes_on_both_stages_of_admission`, `requests_over_the_limit_wait_in_order`, `cancelled_and_timed_out_connects_return_both_places` and `the_last_client_releases_idle_streams` exercise grant transfer and cleanup. An origin account stays alive while any borrower, idle stream or detached place owns it.
 
 The [capacity proof](http-client-proof.md#open-capacity) uses `Counter` at a serialized observation: read the count, charge one on success and refund one owned place on release. The idle mutex orders all increments, including those of provisional origin places; per-location coherence of relaxed atomics must include earlier locked increments. Only decrements can intervene, so the sampled count is an upper bound at the increment. Each counter starts at zero. Map lookup must supply the same account and victim selection must remove one entry exactly when available. `two_openers_share_the_last_free_place`, `returned_after_checkout_transfers_both_places` and `detached_streams_still_occupy_both_places` exercise the adapter with Loom. They do not verify mutex scope or generated drops for all schedules.
 
