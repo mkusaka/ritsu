@@ -170,7 +170,8 @@ def sample(variant, scene, server, cpus):
 
 
 def measure(options):
-    build()
+    if not options.prebuilt:
+        build()
     group = options.command
     variants = options.variants if options.variants != VARIANTS or group != "distance" else DISTANT
     cpus = defaults.cpu_sets()
@@ -261,6 +262,8 @@ def main():
     for name in ("counts", *SCENES):
         command = commands.add_parser(name)
         command.set_defaults(run=counts if name == "counts" else measure)
+        if name != "counts":
+            command.add_argument("--prebuilt", action="store_true", help="Use the existing release server and client")
         command.add_argument("--variants", type=names, default=VARIANTS)
         command.add_argument("--host", type=int, default=0)
         command.add_argument("--rounds", type=int, default=5)
