@@ -5445,7 +5445,7 @@ The [API review](api-review.md) shows before/after callers and the source breaks
 Counts are edited calls, assignments, patterns or annotations, not diff lines
 added by formatting: 9 file writes (including examples in docs), 50 HTTP
 phase sites (16 production, 33 assertions or test setups, 1 README), 8 client
-field assignments, and 4 explicit join-key annotations. Three source-check
+field assignments, and 7 explicit join-key annotations. Three source-check
 anchors for HTTP and the prototype checker's internal key import also changed.
 Mini-Redis has no affected sites: its writes are TCP writes, it uses neither HTTP
 configuration nor HTTP errors, and it does not use `JoinSet`.
@@ -5465,4 +5465,8 @@ key conversion, including a control that drops the joined output; the targeted
 arena replay verified 136 items and rejected the wrapper and JoinSet controls
 (exit 0). The model still uses the raw arena key; this does not add a proof
 of the scheduler or establish timing or full cross-platform compatibility.
+The first full Checks caught three remaining arena-key annotations in
+`join_set_properties` (build exit 101 on Windows, stable, Ohm and ring).
+The follow-up changes only those types and the import; the property test
+passes locally (0) with its original history generator and assertions.
 Next: review the four changes separately before freezing signatures.
