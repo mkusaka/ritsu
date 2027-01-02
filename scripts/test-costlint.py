@@ -92,13 +92,6 @@ def main():
     if not targets:
         arch = {'arm64': 'aarch64'}.get(platform.machine(), platform.machine())
         targets = [f'{arch}-apple-darwin' if sys.platform == 'darwin' else f'{arch}-unknown-linux-musl']
-    result = cli('source', CASES)
-    assert result.returncode == 0
-    expected = {f'{n}: REVIEW {kind}:' for n, line in enumerate(CASES.read_text().splitlines(), 1)
-                for kind in ('heap', 'dyn', 'unsafe') if f'// {kind} yes' in line}
-    actual = {line.removeprefix(f'{CASES}:').rsplit(': ', 1)[0] + ':'
-              for line in result.stdout.splitlines()}
-    assert actual == expected, result.stdout
     with TemporaryDirectory() as work:
         directory = Path(work)
         policy = directory / 'cost.policy'

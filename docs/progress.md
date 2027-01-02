@@ -5658,3 +5658,27 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Test lint rules against historical defects
+
+The [defect lint screen](defect-lints.md) counts 50 historical obligations,
+compares archived parent/fix sources without running broken network paths,
+and retains two conventions with a five-fault compile-only corpus. The
+stable compiler comparisons found none of the target sites. The source gate
+passed locally and ran in 0.45–0.56 s on macOS ARM64; Linux and macOS x86-64
+are separate full Checks jobs. The model shelf regression failed at its lock
+assertion before repair (101), then passed (0). The historical alarm predicate
+and idle-probe controls failed their Loom and Shuttle assertions (101) and
+the fixed controls passed (0). Those are bounded models, not native delivery
+or memory proofs. The first affected run stopped at the shelf proof-gap
+inventory (1): the new `prepare()` callback name collided with a shared
+step. The inventory now tracks `poll_take` as the same unproved transition.
+The next affected run passed the source gate but stopped for missing
+Verus (1); the repository bootstrap provisioned Verus and Kani in the
+checkout (0). When the static-cost branch became available, the defect
+check switched to the same pinned Tree-sitter frontend. It kept the archive
+signals, added a sixth planted fault for a shadowed guard, refused an
+unparsed Rust candidate, and ran in 0.60 s locally. The scanner still does
+not infer a scheduler role or a transport receipt.
+Next: check the exact branch in full Checks and find a type-level boundary
+for callbacks and in-flight I/O rather than expanding the lexical rules.

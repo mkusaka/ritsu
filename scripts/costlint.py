@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""On-demand static cost screen for linked release artifacts and Rust source hints."""
+"""On-demand static cost screen for linked release artifacts."""
 import argparse
 from bisect import bisect_right
 from collections import defaultdict, deque
@@ -349,101 +349,13 @@ class Artifact:
                 yield 'PASS', rule, '' if value is None else str(value)
 
 
-def nodes(root):
-    todo = [root] if root is not None else []
-    while todo:
-        node = todo.pop()
-        yield node
-        todo.extend(reversed(node.named_children))
-
-
-def source_hints(data, parser):
-    root = parser.parse(data).root_node
-    for node in nodes(root):
-        if node.type == 'unsafe_block':
-            for call in nodes(node):
-                if call.type != 'call_expression':
-                    continue
-                function = call.child_by_field_name('function')
-                args = call.child_by_field_name('arguments')
-                field = function.child_by_field_name('field') if function is not None else None
-                if field is None or args is None:
-                    continue
-                if field.text in (b'get_unchecked', b'get_unchecked_mut') and len(args.named_children) == 1:
-                    yield call.start_point.row + 1, 'unsafe', 'try a checked lookup; compare the bounds check in release code'
-                if field.text == b'unwrap_unchecked' and not args.named_children:
-                    yield call.start_point.row + 1, 'unsafe', 'try a checked unwrap; compare the branch in release code'
-        if node.type != 'let_declaration' or node.parent.type != 'block':
-            continue
-        name, value, ty = (node.child_by_field_name(k) for k in ('pattern', 'value', 'type'))
-        if name is None or name.type != 'identifier' or value is None:
-            continue
-        function = value.child_by_field_name('function')
-        macro = value.child_by_field_name('macro')
-        allocation = function is not None and function.text in (
-            b'Box::new', b'std::boxed::Box::new', b'alloc::boxed::Box::new',
-            b'Arc::new', b'std::sync::Arc::new', b'alloc::sync::Arc::new',
-        )
-        vector = macro is not None and macro.text == b'vec'
-        erased = ty is not None and (ty.type == 'function_type' or (
-            ty.type in ('generic_type', 'reference_type') and any(child.type == 'dynamic_type' for child in nodes(ty))
-        ))
-        if not (allocation or vector or erased):
-            continue
-        used = [n for sibling in node.parent.named_children if sibling.start_byte >= node.end_byte
-                for n in nodes(sibling) if n.text == name.text and n.type == 'identifier']
-        if not used:
-            continue
-        line = node.start_point.row + 1
-        if erased:
-            if all(n.parent.type in ('call_expression', 'field_expression') for n in used):
-                yield line, 'dyn', 'one local initializer; try the concrete type, then check for surviving indirect calls and code-size growth'
-            continue
-        args = value.child_by_field_name('arguments')
-        if (allocation and args is not None
-                and [n.type for n in args.named_children] == ['integer_literal']
-                and all(n.parent.type == 'unary_expression' and n.parent.text.startswith(b'*')
-                        and n.parent.parent.type != 'reference_expression' for n in used)):
-            yield line, 'heap', f'{function.text.decode()} of a scalar used only by dereference; try the scalar directly'
-        if vector:
-            tokens = value.named_children[-1]
-            literals = tokens.named_children
-            if not literals or not all(n.type == 'integer_literal' for n in literals):
-                continue
-            try:
-                count = int(literals[-1].text) if b';' in tokens.text else len(literals)
-                if 1 <= count <= 8 and all(n.parent.type == 'index_expression'
-                        and n.parent.named_children[0] == n
-                        and n.parent.named_children[-1].type == 'integer_literal'
-                        and int(n.parent.named_children[-1].text) < count for n in used):
-                    yield line, 'heap', f'{count} literal elements with only literal in-range indexing; try an array'
-            except ValueError:
-                continue
-
-
-def source(paths):
-    from tree_sitter import Language, Parser
-    import tree_sitter_rust
-
-    parser = Parser(Language(tree_sitter_rust.language()))
-    for path in paths:
-        for file in sorted(path.rglob('*.rs')) if path.is_dir() else [path]:
-            for line, kind, action in source_hints(file.read_bytes(), parser):
-                print(f'{file}:{line}: REVIEW {kind}: {action}')
-    return 0
-
-
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest='command', required=True)
     binary = sub.add_parser('artifact', help='screen a linked ELF or thin Mach-O release executable')
     binary.add_argument('artifact')
     binary.add_argument('policy', type=argparse.FileType())
-    hints = sub.add_parser('source', help='report narrow, syntax-only hints (not a gate)')
-    hints.add_argument('paths', type=Path, nargs='+')
     args = cli.parse_args()
-    if args.command == 'source':
-        return source(args.paths)
     try:
         cases = [policy(line) for raw in args.policy if (line := raw.strip()) and not line.startswith('#')]
         if not cases:

@@ -45,9 +45,9 @@ formats and code generators, not native execution on four machines.
 | [assert_no_alloc 1.1.2](https://crates.io/crates/assert_no_alloc/1.1.2) | Clean debug control exited 0, a `black_box(Box::new(3))` in the protected closure aborted (134); the normal release configuration exited 0 on the same fault because the guard is disabled by default. | Good executed-path check with an allocator and explicit configuration, not absence on unevaluated paths or the unchanged release artifact. Keep Ritsu's existing count harness. |
 | [Kani 0.69.0](checkers.md#kani-coverage-and-limits), CBMC 6.11.0 | `bash scripts/check.sh kani --harness replace_one_waker_slot` exited 0 in 4.33 s; 0/266 failures, six unreachable; the pointer-offset control was refused for an out-of-object access. | Keep bounded evidence for the unsafe implementation and its exact harness; it does not discover safe substitutes or establish codegen costs. |
 
-No upstream tool code was copied. The probe uses Capstone for instruction
-operands, pyelftools for DWARF/ELF, LIEF for Mach-O and Tree-sitter's Rust grammar
-for source nodes. `llvm-nm` supplies demangled symbols. These are development
+No upstream tool code was copied. The artifact probe uses Capstone for instruction
+operands, pyelftools for DWARF/ELF and LIEF for Mach-O. `llvm-nm` supplies
+demangled symbols. Only the [defect lints](defect-lints.md) keep the Tree-sitter frontend. These are development
 inputs only. The [burst collector](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/perf/atomic_sites.py)
 answers a different question: it instruments the Rust library and counts
 *executed* operations, including unsuccessful CAS and Linux mutex fast paths.
@@ -116,11 +116,11 @@ counts on a controlled workload and keep the existing proof assumptions.
 
 ## Source and dynamic dispatch
 
-The source pass has no name, type, cfg, escape or whole-program inference.
-It accepts only simple scalar Box/Arc local dereferences, literal `vec!` arrays
+The discontinued source trial had no name, type, cfg, escape or whole-crate inference.
+It accepted only simple scalar Box/Arc local dereferences, literal `vec!` arrays
 with bounded integer indexing, explicit local trait object or function pointer
 bindings with direct uses, and a short list of unsafe-to-checked operation
-pairs. It prints `REVIEW`, never `PASS`. Across `crates/` (including test sources)
+pairs. It printed `REVIEW`, never `PASS`. Across `crates/` (including test sources)
 it finished in 3.85 s and returned **no final hints** on this revision; the
 planted source cases still fired. Thus no production precision estimate meets
 the bar. In particular, none of the Box/Vec/Arc constructors in the moving-core
@@ -154,11 +154,11 @@ private callers using different `JoinError` types across runtime crates; a
 function-item specialization may be possible, but it is **unclear** without a
 linked witness and a size check. These are not needless-dispatch findings.
 
-Two independent `ritsu` stdio interventions (neither in the branch):
+Two independent `ritsu` stdio interventions (both dropped by the owner):
 
 | Candidate and source evidence | Linked observation and disposition |
 | --- | --- |
-| `Input::source`: production constructs `Input::new(receive)`; the other two constructors are capturing test callbacks. MIR calls erased `Fn::call`. Trial: a private `Source::Stdin` and test-only `Source::Test`; no generic propagation and no change to public signatures. | The `isolated` specialization for `fill` fell from three `blr` sites to one; the removed pair includes the real source call, not the later cleanup callback. Test executable text 789,936 → 789,552 bytes (−384). The target compiled and the 300,000-byte stdio echo test passed; observed slower time did not appear in the small paired screen. **Right for this artifact and screen**, not evidence of lower latency in production; no heap saving claimed. |
+| `Input::source`: production constructs `Input::new(receive)`; the other two constructors are capturing test callbacks. MIR calls erased `Fn::call`. Trial: a private `Source::Stdin` and test-only `Source::Test`; no generic propagation and no change to public signatures. | The `isolated` specialization for `fill` fell from three `blr` sites to one; the removed pair includes the real source call, not the later cleanup callback. Test executable text 789,936 → 789,552 bytes (−384). The target compiled and the 300,000-byte stdio echo test passed; observed slower time did not appear in the small paired screen. The codegen finding was real, but it was not worth a product change without a demonstrated runtime gain; no heap saving claimed. |
 | `stdio::write`: the only production coercions are the two captureless closures in `output!(Stdout, ...)` and `output!(Stderr, ...)`. Trial: replace `fn(&[u8])` with `impl FnOnce(&[u8]) + Send + 'static`. | The private generic spreads through `Pool::submit_wait` and its channel/future/drop glue; two distinct linked specializations. Text 789,936 → 796,336 bytes (+6,400) and the same echo test passed. **Wrong to call needless on these data**: the shared body avoids code duplication. No full clean-build compile-time or portable latency claim. |
 
 Three cached single-test builds took 22.39 / 10.61 / 8.90 s in that order
@@ -186,9 +186,9 @@ cancellation-specific test was run against the variants.
 **CI:** keep the existing count and source gates, not this prototype. **On
 demand:** use the artifact witness screen, normal compiler diagnostics,
 `cargo-show-asm`, and package-scoped Jonesy for the questions they answer.
-**Drop:** automated heap/unsafe/dyn replacement advice as a gate. The syntax
-cut and planted/harmless examples stay for follow-up, not as permission to
-automatically edit production code. The reusable-crates survey overlaps in
+**Drop:** the syntax-only heap/unsafe/dyn advice (zero usable hits) and both
+stdio changes. Leave the source cases as reference for a shared typed MIR frontend;
+do not add another source analyzer or make these rules until it can supply whole-crate facts. The reusable-crates survey overlaps in
 instruction counts (Gungraun 0.19.0), allocation meters (stats_alloc 0.1.10,
 allocation-counter 0.8.1 and dhat 0.3.3), and a lexical atomic inventory; none
 supply these emitted-artifact witnesses. Pairing/validation and pacing belong
@@ -207,10 +207,9 @@ Rust's stable target components provide the musl C runtime; using the host
 ```sh
 python3 -m venv .tools/costlint
 . .tools/costlint/bin/activate
-pip install capstone==5.0.7 pyelftools==0.32 lief==0.17.6 tree-sitter==0.25.2 tree-sitter-rust==0.24.2
+pip install capstone==5.0.7 pyelftools==0.32 lief==0.17.6
 rustup target add --toolchain stable aarch64-unknown-linux-musl x86_64-unknown-linux-musl x86_64-apple-darwin
 python scripts/test-costlint.py aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl
-python scripts/costlint.py source crates
 triple=aarch64-unknown-linux-musl # repeat on x86_64-unknown-linux-musl
 CARGO_PROFILE_RELEASE_DEBUG=2 cargo +stable rustc --release --locked -p ritsu-core-proto --test runtime \
   --target "$triple" -- -Clinker=rust-lld -Clinker-flavor=ld.lld
