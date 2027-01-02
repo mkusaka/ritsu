@@ -185,6 +185,56 @@ fn a_later_readiness_batch_does_not_relabel_earlier_timers() {
     driver.remove(key);
 }
 
+#[cfg(all(unix, not(miri), feature = "replacement-candidate"))]
+#[test]
+fn regular_rescue_marks_socket_callbacks_before_delivery() {
+    use crate::runtime::{nearest, Builder};
+    use std::{io::Write, os::unix::net::UnixStream, thread};
+
+    struct Observe(Arc<Driver>, mpsc::Sender<(bool, bool)>);
+    impl Wake for Observe {
+        fn wake(self: Arc<Self>) {
+            let on_lookout = thread::current()
+                .name()
+                .is_some_and(|name| name.ends_with("-lookout"));
+            self.1
+                .send((on_lookout, self.0.lookout_calling.load(SeqCst)))
+                .unwrap();
+        }
+    }
+    let (fd, mut peer) = UnixStream::pair().unwrap();
+    fd.set_nonblocking(true).unwrap();
+    let limit = Duration::from_secs(5);
+    let (armed, ready) = mpsc::channel();
+    let (release, hold) = mpsc::channel::<()>();
+    let (send, seen) = mpsc::channel();
+    let runtime = Builder::new(1)
+        .replacement_candidate(false)
+        .build()
+        .unwrap();
+    let worker = runtime.spawn(async move {
+        let (driver, _) = nearest().unwrap();
+        let source = Arc::new(Readiness::default());
+        let key = driver
+            .add(source.clone(), |queue, key| queue.add(&fd, key))
+            .unwrap();
+        assert!(source.wait(
+            Read,
+            &mut None,
+            Arc::new(Observe(driver.clone(), send)).into()
+        ));
+        armed.send(()).unwrap();
+        let _ = hold.recv_timeout(limit);
+        driver.remove_with(key, |queue| queue.delete(&fd));
+    });
+    ready.recv_timeout(limit).unwrap();
+    peer.write_all(b"x").unwrap();
+    let observation = seen.recv_timeout(limit);
+    drop(release);
+    runtime.block_on(worker).unwrap();
+    assert_eq!(observation, Ok((true, true)));
+}
+
 #[cfg(all(unix, not(miri)))]
 fn descriptor_handoff(wrong_queue: bool) {
     use crate::{
