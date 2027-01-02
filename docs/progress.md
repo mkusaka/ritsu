@@ -5679,3 +5679,14 @@ rows. This is a probe smoke test with libtest traffic, not a Ritsu operation
 count. The Rust library patch is confined to a disposable diagnostic build.
 Next: measure checked workloads on Linux and inspect candidates before
 claiming that a given pair is avoidable.
+
+## 2027-01-02 — Check large payload cells before counting them
+
+`cargo +stable test --locked --manifest-path perf/connmem/Cargo.toml
+--no-default-features --features cost-sites --bin cost-work
+body_work::body_probes_check_replies_on_both_cores -- --exact` passed (0)
+on macOS arm64. The fixed and moving core each checked the full 16,385-byte
+reply from fixed-length and chunked H1, TLS and WebSocket echo. These are
+loopback correctness checks, not release counts. The usual cost-map build
+still has its original features and operation set. See the
+[copy pilot](copy-lints.md#linked-copy-pilot) for the measurement scope.

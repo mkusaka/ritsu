@@ -24,6 +24,10 @@ use tokio_tungstenite::{
     WebSocketStream,
 };
 
+#[cfg(feature = "cost-sites")]
+#[path = "../body_work.rs"]
+mod body_work;
+
 const FAR: Duration = Duration::from_secs(3600);
 const PAYLOAD: [u8; 64] = [42; 64];
 type Proto = ritsu_core_proto::runtime::Runtime;
@@ -229,6 +233,8 @@ async fn native(
                 .await
                 .unwrap();
         }
+        #[cfg(feature = "cost-sites")]
+        "h1-body" | "h1-chunked" => body_work::http(socket).await,
         "ws" => {
             let mut ws = ritsu_ws::WebSocket::new(
                 socket,
@@ -265,9 +271,9 @@ async fn reference(socket: tokio::net::TcpStream, spawn: Spawn, op: &'static str
     }
 }
 
-fn setup(rt: &Runtime, op: &'static str) -> TcpStream {
+fn pair() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     peer.set_nodelay(true).unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
@@ -276,6 +282,11 @@ fn setup(rt: &Runtime, op: &'static str) -> TcpStream {
     let (socket, _) = listener.accept().unwrap();
     socket.set_nodelay(true).unwrap();
     socket.set_nonblocking(true).unwrap();
+    (peer, socket)
+}
+
+fn setup(rt: &Runtime, op: &'static str) -> TcpStream {
+    let (mut peer, socket) = pair();
     let spawn = rt.spawn();
     let service = spawn.clone();
     match rt {
@@ -541,6 +552,8 @@ fn main() {
             #[cfg(feature = "cost-counts")]
             counts::print(before);
         }
+        #[cfg(feature = "cost-sites")]
+        op @ ("h1-body" | "h1-chunked" | "tls" | "ws-body") => body_work::run(&rt, op, n),
         op => {
             let op = ["echo", "h1", "ws", "h2"]
                 .into_iter()

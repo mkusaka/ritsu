@@ -132,8 +132,12 @@ Run `python3 perf/test_copy_sites.py` and `python3 perf/copy-sites.py --n 200`
 with Linux binutils and a GNU-compatible linker, or dispatch the
 [function cost map](../.github/workflows/cost-map.yml) with `copies=true`.
 This reuses the checked spawn, wake, H1, Hyper H2 and WS operations for the
-fixed and moving cores. This first pilot has no TLS and does not exercise
-upload copies, the native H2 driver or large WebSocket messages.
+fixed and moving cores. The `cost-sites` build also checks reused H1 fixed
+and chunked uploads, TLS record echo and masked WebSocket echo with 16,385
+payload bytes per operation. The peer checks every reply. N/2N uses one
+warm-up operation in each process to subtract the setup, not to prove that
+startup was identical. H2 still exercises Hyper rather than the native
+async H2 driver.
 
 The diagnostic executable links `--wrap=memcpy` and `--wrap=memmove`, so it
 counts calls to those symbols resolved by the executable's linker, including

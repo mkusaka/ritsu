@@ -28,6 +28,7 @@ default = ["census"]
 census = ["dep:rcgen", "dep:ritsu-tls", "dep:tokio-rustls"]
 cost-map = ["dep:ritsu-compat", "ritsu-core-proto/lazy-role", "tokio/sync"]
 cost-counts = ["cost-map", "ritsu-core-proto/counters"]
+cost-sites = ["cost-map", "dep:rcgen", "dep:ritsu-tls"]
 
 [[bin]]
 name = "connmem"

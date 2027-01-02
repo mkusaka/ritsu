@@ -13,7 +13,7 @@ import tempfile
 
 MAP = runpy.run_path(str(Path(__file__).with_name("cost-map.py")))
 ROOT = MAP["ROOT"]
-OPS = ("spawn", "wake", "h1", "h2", "ws")
+OPS = ("spawn", "wake", "h1", "h1-body", "h1-chunked", "h2", "tls", "ws", "ws-body")
 CORES = ("ritsu", "proto-lazy")
 WRAPPER = re.compile(r"<__wrap_(memcpy|memmove)>")
 COPY = ("memcpy", "memmove")
@@ -113,7 +113,7 @@ def build(work, arcs):
         flags += ("-C", "link-arg=-Wl,--wrap=memcpy", "-C", "link-arg=-Wl,--wrap=memmove")
         binary = target / "release/cost-work"
     run("cargo", toolchain, "rustc", "--locked", "--release", "--manifest-path", MAP["MANIFEST"],
-        "--target-dir", target, "--no-default-features", "--features", "cost-map", "--bin", "cost-work",
+        "--target-dir", target, "--no-default-features", "--features", "cost-sites", "--bin", "cost-work",
         *cargo_flags, "--", *flags, env=env, stdout=2)
     return binary
 
