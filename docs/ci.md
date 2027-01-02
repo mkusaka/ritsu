@@ -565,22 +565,38 @@ each target, and macOS has no leak check.
 and chunk sizes of more than 16 digits with leading zeros. RFC 9110, section 2.5 and RFC 9112,
 section 7.1 allow both.
 
-## Before a branch lands
+## Before pushing and landing
 
-Several branches land one after another behind one lock. So the slow checks run
-before that, with [landing.py](../scripts/landing.py) in the checkout of the
-branch:
+The shared Mac became the bottleneck. Before pushing a working branch, check
+formatting, run `python3 scripts/decisions.py`, scan the staged index for
+secrets, and run targeted tests or the proof module changed. Do not wait for
+the local-check lock. `bash scripts/check.sh affected` remains an optional
+diagnostic; it is not required before a branch push or before landing.
+
+After pushing, dispatch full Checks on the branch with the normal runner
+policy. Only an exact candidate revision with green full Checks may land on
+main. If CI fails, read the failed job log and repair the cause before pushing
+again. A local result does not replace full Checks.
+
+```sh
+gh workflow run ci.yml --ref "$BRANCH" -f full=true
+```
+
+### Optional local landing diagnostics
+
+[landing.py](../scripts/landing.py) can diagnose what a change reaches, but
+its local runs and lock do not gate a push or landing:
 
 ```sh
 python3 scripts/landing.py                 # what the commits since origin/main can affect
 python3 scripts/landing.py --pending       # only name what has not passed
 ```
 
-- **What has to pass:** the tests, examples and doc examples of `stable`, for the
+- **What the script runs:** the tests, examples and doc examples of `stable`, for the
   changed packages first and then for those that build on them, and `models`.
   Each runs only if a file that it reads has changed. The files come from the
   same rules as in CI. The first failure ends the run.
-- **Controls that must pass even under load:** a change to a suite command,
+- **Controls that the script runs even under load:** a change to a suite command,
   a script it calls or an input named by that script requires the suite.
   Removing or moving any possible input also requires it, because scripts
   can build paths from variables. This applies to `liveness`, `runtime-controls`,
@@ -669,7 +685,7 @@ A new suite needs a part in `check.sh` and a row in `ci-select.py` with its
 group, its inputs and its usual minutes.
 [scripts/test-ci-select.py](../scripts/test-ci-select.py) holds a table of
 example changes and the suites that they must select. Add a line there with
-every new rule. It runs before each push and in `quick`. It also fails if
+every new rule. Run it locally when editing selection; CI runs it in `quick`. It also fails if
 a file with code for macOS does not start the macOS workflow.
 
 ### Why not an existing tool

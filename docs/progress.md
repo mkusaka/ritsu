@@ -5596,3 +5596,14 @@ scoped clock. Before the fix it returned the value and exited 101. Lookup now
 checks the deadline, leaving reclamation to the background task. The existing
 loopback assertion is unchanged. This is a test of the example, not a proof of
 purge progress or a change to Ritsu's scheduling rule.
+
+## 2027-01-02 — Move the landing gate off the shared Mac
+
+The shared local-check lock delayed working-branch pushes even after the
+scope of the local verification was reduced. The [new rule](ci.md#before-pushing-and-landing)
+keeps targeted checks before push and full Checks on the exact candidate
+revision before landing; it removes no CI suite or proof. The calibration's
+[paid and hosted repeats](ci.md#arm64-timing-pilots) showed that a diagnostic
+pilot is useful without treating its greater timing spread as a regression.
+[Full Checks at the runner and expiration fixes](https://github.com/mkusaka/ritsu/actions/runs/53275352406)
+passed on `4e0be794` before the documentation and landing-policy update.
