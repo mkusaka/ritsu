@@ -85,6 +85,7 @@ def plan(ref, sha, stage, *, top_up=None, restarts=None):
             paired(runner, '["any"]', STAGE1_HOSTS, only='burst-5000(-64)?')
             paired(runner, '["any"]', STAGE1_HOSTS, runtimes=SINGLE_ARMS, only=SINGLE_ONLY)
             paired(runner, '["any"]', STAGE1_HOSTS, runtimes=','.join(DEPTH_ARMS), workers=1, only='closed-(83|125)-64')
+        paired('github-arm64', '["any"]', 1, runtimes=SINGLE_ARMS, only=SINGLE_ONLY, arm_stable_confirmation='true')
         print('# If fewer than nine votes in either single cell, print a follow-up with --stage stage1 --top-up RUNNER NEXT_SLOT VOTES VOTES_64.')
     elif stage == 'stage2':
         print('# Only after stage 1 has passed on both architectures.')
@@ -115,9 +116,9 @@ def plan(ref, sha, stage, *, top_up=None, restarts=None):
         print('# Cost: after the free screens; require approval. Own queues take part here. Only if they win at 8 and 12')
         print('# workers do they get smokes and free screens of their own.')
         job('multicore', work='rehearse', candidate='true', candidate_layout='owned', commit=sha)
+        print('# ARM64 spread remains open: the workflow refuses qualifying many-core ARM64; see docs/multicore.md.')
         for layout in CANDIDATES.values():
-            job('multicore', work='spread', machines='arm64', candidate='true', candidate_layout=layout, commit=sha)
-            job('multicore', work='set', machines='both', candidate='true', candidate_layout=layout, commit=sha)
+            job('multicore', work='set', machines='x64', candidate='true', candidate_layout=layout, commit=sha)
     elif stage == 'endurance':
         print('# After earlier gates; restart from correctness if scheduler or driver source changes.')
         job('core-soak', arms=SOAK_ARMS, seconds=9000)

@@ -14,6 +14,7 @@ import baseline
 from defaults import Failure
 from protocells import CONTROL_ARMS, quantile
 from protocol_controls import screen as protocol_control_screen
+from replacement_atomic import ARM_RUST, NAME as ATOMIC_RECEIPT, X64_RUST
 from replacement_dispatch import ARMS as DISPATCH_ARMS, SINGLE_ARMS, STAGES, plan
 from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, confirmation_help, judge as judge_artifacts, main, paired, screened, single_votes, small_load_ok
 from replacement_power import DepthControls, Recorded, resample
@@ -22,6 +23,14 @@ from replacement_restarts import MIN_ROUNDS, RESTART_ROUNDS, WINDOW_MS, power as
 from swap_checks import help_waits
 
 SHA = 'a' * 64
+
+
+def atomic_fixture(out, arms, *, version=ARM_RUST, channel=ARM_RUST, revision=SHA, arch='aarch64'):
+    compiler = f'release: {version}\nhost: {arch}-unknown-linux-gnu\n'
+    (out / 'environment.txt').write_text(f'{revision}\n{compiler}')
+    if arch == 'aarch64':
+        (out / ATOMIC_RECEIPT).write_text(json.dumps(dict(revision=revision, channel=channel, rustc=compiler,
+            arms={arm: dict(sha256='b' * 64, mode='on') for arm in arms})))
 
 
 class Replacement(unittest.TestCase):
@@ -56,13 +65,17 @@ class Replacement(unittest.TestCase):
         self.assertTrue(all('rounds=10' in c and 'hosts=[1,2,3,4,5,6,7,8,9,10]' in c for c in depth))
         self.assertTrue(all('rounds=8' in c and c.index('groups=["any"]') > 0 for c in confirm))
         singles = [c for c in commands if 'runtimes=' + SINGLE_ARMS in c]
-        self.assertEqual(len(singles), 2)
+        self.assertEqual(len(singles), 3)
+        stable = [c for c in singles if 'arm_stable_confirmation=true' in c]
+        self.assertEqual(len(stable), 1)
+        self.assertTrue({'runner=github-arm64', 'hosts=[1]'}.issubset(stable[0]))
         free = [c for c in commands if c[3] == 'prototype.yml' and c not in depth + confirm + singles]
         quota = 'groups=["quota"]'
         self.assertTrue(all(f'runtimes={DISPATCH_ARMS}' + f',{baseline.REPEAT}' * (quota in c) in c for c in free))
         owned = [c for c in commands if 'owned' in ' '.join(c)]
         self.assertTrue(owned and all(c[3] == 'multicore.yml' and 'candidate_layout=owned' in c for c in owned))
-        self.assertEqual({w for c in owned for w in c if w.startswith('work=')}, {'work=rehearse', 'work=spread', 'work=set'})
+        self.assertEqual({w for c in owned for w in c if w.startswith('work=')}, {'work=rehearse', 'work=set'})
+        self.assertFalse(any('machines=arm64' in c or 'machines=both' in c for c in commands))
         stages = {}
         for stage in ('stage1', 'stage2'):
             with redirect_stdout(io.StringIO()) as text:
@@ -71,13 +84,13 @@ class Replacement(unittest.TestCase):
         def sizes(stage, field):
             found = [next(w for w in c if w.startswith('hosts=')) for c in stages[stage] if field in c and 'rounds=10' in c]
             return [len(json.loads(w.removeprefix('hosts='))) for w in found]
-        self.assertEqual([len(stages['stage1']), sizes('stage1', 'groups=["any"]')], [6, [10] * 6])
+        self.assertEqual([len(stages['stage1']), sizes('stage1', 'groups=["any"]')], [7, [10] * 6 + [1]])
         self.assertEqual(sizes('stage2', 'only=tail-busy'), [25] * 2)
         for field in ('only=burst-after-rest', 'groups=["quota"]', 'protocol_work=protocol'):
             self.assertEqual(sizes('stage2', field), [15] * 2)
         smoke = next(i for i, c in enumerate(commands) if 'protocol_work=smoke' in c)
         protocol = next(i for i, c in enumerate(commands) if 'protocol_work=protocol' in c)
-        paid = next(i for i, c in enumerate(commands) if 'work=spread' in c)
+        paid = next(i for i, c in enumerate(commands) if 'work=set' in c)
         self.assertLess(smoke, protocol)
         self.assertLess(protocol, paid)
         self.assertTrue(all('only=single-5000(-64)?' in c for c in singles))
@@ -287,8 +300,10 @@ class Replacement(unittest.TestCase):
             def artifact(arch, host, *, cpu=10, lag=8, isolated=True, p99=100, single='single-5000'):
                 out = root / f'{arch}-{host}'
                 out.mkdir(exist_ok=True)
-                (out / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: {arch}-unknown-linux-gnu\n')
-                meta = dict(group='any', host=str(host), workers='2', rounds='10', window='10000', runtimes=','.join(ARMS))
+                atomic_fixture(out, [f'server/{arm}' for arm in ARMS], arch=arch,
+                               version=ARM_RUST if arch == 'aarch64' else X64_RUST)
+                meta = dict(group='any', host=str(host), workers='2', rounds='10', window='10000',
+                            runtimes=','.join(ARMS), only='(burst|single)-5000(-64)?')
                 (out / 'baseline-build.json').write_text(json.dumps(meta))
                 (out / 'placement.json').write_text(json.dumps(dict(physical_disjoint=isolated)))
                 with (out / 'any.csv').open('w', newline='') as f:
@@ -432,11 +447,13 @@ class Replacement(unittest.TestCase):
             def artifact(arch, host, *, ours=1500, fixed=800, isolated=True, attributed=True, exact=True):
                 out = root / f'{arch}-{host}'
                 out.mkdir(exist_ok=True)
-                (out / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: {arch}-unknown-linux-gnu\n')
                 arms = ','.join(baseline.CONFIRMATION_ARMS)
                 if not exact:
                     arms = arms.replace(baseline.CONFIRMATION_BASE, 'b' * 64)
-                meta = dict(group='any', host=host, workers=2, rounds=8, window=10000, runtimes=arms)
+                atomic_fixture(out, [f'{kind}/{arm}' for kind in ('server', 'probe') for arm in arms.split(',')], arch=arch,
+                               version=ARM_RUST if arch == 'aarch64' else X64_RUST)
+                meta = dict(group='any', host=host, workers=2, rounds=8, window=10000,
+                            runtimes=arms, only=baseline.CONFIRMATION_CELLS)
                 (out / 'baseline-build.json').write_text(json.dumps(meta))
                 (out / 'placement.json').write_text(json.dumps(dict(physical_disjoint=isolated)))
                 with (out / 'any.csv').open('w', newline='') as f:
@@ -501,8 +518,9 @@ class Replacement(unittest.TestCase):
             for h in (1, 2, 3):
                 out = root / str(h)
                 out.mkdir()
-                (out / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: aarch64-unknown-linux-gnu\n')
-                meta = dict(group='any', host=h, workers=1, rounds=10, window=10000, runtimes=','.join(baseline.DEPTH_CONTROLS))
+                atomic_fixture(out, [f'server/{arm}' for arm in baseline.DEPTH_CONTROLS])
+                meta = dict(group='any', host=h, workers=1, rounds=10, window=10000, only='closed-(83|125)-64',
+                            runtimes=','.join(baseline.DEPTH_CONTROLS))
                 (out / 'baseline-build.json').write_text(json.dumps(meta))
                 placement = dict(server=[0], client=[2, 3], physical_disjoint=True)
                 (out / 'placement.json').write_text(json.dumps(placement))
@@ -526,7 +544,7 @@ class Replacement(unittest.TestCase):
     def test_partial_native_test_log_cannot_pass_delivery(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: aarch64-unknown-linux-gnu\n')
+            (root / 'environment.txt').write_text(f'{SHA}\nrelease: {ARM_RUST}\nhost: aarch64-unknown-linux-gnu\n')
             log = root / 'candidate-tests-shared.txt'
             partial = 'lookout-delivery 2 timer 900 1000\ntest result: ok.\n'
             log.write_text(partial)
@@ -534,6 +552,49 @@ class Replacement(unittest.TestCase):
             log.write_text(partial + 'replacement-candidate tests passed\n')
             self.assertEqual(Evidence([root], SHA).wakes['aarch64', '2', 'timer'], [(900, 1000)])
             self.assertFalse(Evidence([root], SHA, ARMS[3]).wakes)
+
+    def test_arm_atomic_receipts_gate_pinned_votes_and_keep_stable_separate(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            arms = SINGLE_ARMS.split(',')
+            names = [f'server/{arm}' for arm in arms]
+            meta = dict(group='any', host=1, workers=2, rounds=10, window=10000, runtimes=SINGLE_ARMS,
+                        only='single-5000(-64)?')
+            (out / 'baseline-build.json').write_text(json.dumps(meta))
+            (out / 'placement.json').write_text(json.dumps(dict(physical_disjoint=True)))
+            samples = out / 'any.csv'
+            with samples.open('w', newline='') as f:
+                w = csv.writer(f)
+                w.writerow(('scenario', 'runtime', 'round', 'metric', 'value'))
+                for scene, arm, rnd in itertools.product(baseline.SINGLE_CELLS, arms, range(10)):
+                    metrics = dict(replies=50000, per_second=5000, p99_us=100, max_us=900, client_lag_us=8, near=.02)
+                    w.writerows((scene, arm, rnd, name, value) for name, value in metrics.items())
+            atomic_fixture(out, names)
+            pinned = Evidence([out], SHA)
+            self.assertTrue(pinned.samples)
+            self.assertFalse(pinned.stable_confirmation)
+            receipt = out / ATOMIC_RECEIPT
+            good = receipt.read_text()
+            for changed in ('unknown', 'off', 'missing'):
+                data = json.loads(good)
+                if changed == 'missing':
+                    del data['arms'][names[-1]]
+                else:
+                    data['arms'][names[-1]]['mode'] = changed
+                receipt.write_text(json.dumps(data))
+                self.assertFalse(Evidence([out], SHA).samples, changed)
+            receipt.write_text('[]')
+            self.assertFalse(Evidence([out], SHA).samples)
+            receipt.unlink()
+            self.assertFalse(Evidence([out], SHA).samples)
+            atomic_fixture(out, names, version=X64_RUST)
+            self.assertFalse(Evidence([out], SHA).samples)
+            atomic_fixture(out, names, version=X64_RUST, channel='stable')
+            stable = Evidence([out], SHA)
+            self.assertTrue(stable.stable_confirmation)
+            self.assertFalse(stable.samples)
+            samples.write_text('\n'.join(samples.read_text().splitlines()[:-18]) + '\n')
+            self.assertFalse(Evidence([out], SHA).stable_confirmation)
 
     def test_small_cpu_loads_require_distinct_arrivals_and_measured_lag(self):
         sample = dict(isolated=True, replies=50000, max_us=200, client_lag_us=8, per_second=5000, near=.8)
@@ -577,8 +638,10 @@ class Replacement(unittest.TestCase):
                     for host in (1, 2, 3):
                         out = Path(folder) / f'{arch}-{host}'
                         out.mkdir()
+                        toolchain = ARM_RUST if arch == 'aarch64' else X64_RUST
+                        atomic_fixture(out, ('present', 'tokio', 'candidate'), arch=arch, version=toolchain, revision=revision)
                         meta = dict(candidate=revision, present=revision, mode='prototype', layout='shared', smoke=False,
-                                    arch=arch, toolchain='1.101.0', rounds=5, server_cpus='0,1', client_cpu='2',
+                                    arch=arch, toolchain=toolchain, rounds=5, server_cpus='0,1', client_cpu='2',
                                     cycles=cycles, host=str(host))
                         (out / 'census-build.json').write_text(json.dumps(meta))
                         (out / 'overload-leak-control.jsonl').write_text(''.join(

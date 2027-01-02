@@ -13,10 +13,11 @@ from statistics import median, quantiles
 from baseline import (
     CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_BASE, CONFIRMATION_FIXED,
     DEPTH_ARMS, DEPTH_ONE, HELP_BLOCKS, MICRO, REPEAT, SCREEN_ROUNDS, SINGLE_CELLS, SINGLE_MAX_HOSTS, SINGLE_VOTES,
-    STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
+    STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS, receipt_kinds,
 )
 from gatecensus import MEMORY_CYCLES, OVERLOAD_CYCLES, HeldGrowth, LiveGrowth, check_live, check_rss
-from protocells import CELLS, SHIPPED
+from protocells import ARMS as PROTOCOL_ARMS, CELLS, SHIPPED
+from replacement_atomic import ARM_RUST, NAME as ATOMIC_RECEIPT, X64_RUST, require as require_atomics
 from replacement_restarts import MIN_HOSTS, MIN_ROUNDS, RESTART_ROUNDS, WINDOW_MS, assess
 
 PASS, MISS, OPEN = 'pass', 'miss', 'no verdict'
@@ -184,6 +185,7 @@ class Evidence:
         self.single_slots = single_slots or {}
         self.restart_models = defaultdict(dict)
         self.unresolved_models = []
+        self.stable_confirmation = False
         self.census = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: defaultdict(list))))
         self.counts, self.wakes, self.soaks, self.arrival, self.review, self.notes = [], defaultdict(list), [], {}, {}, []
         files = set()
@@ -198,13 +200,66 @@ class Evidence:
             except (KeyError, ValueError, OSError, TypeError) as e:
                 self.notes.append(f'{p.parent.name}/{p.name}: invalid artifact ({e})')
 
+    def atomic_receipt(self, path):
+        data = json_file(path.with_name(ATOMIC_RECEIPT))
+        if not isinstance(data, dict):
+            raise ValueError('invalid ARM64 atomic receipt')
+        return data
+
     def environment(self, path):
         env = path.with_name('environment.txt')
         if not env.is_file():
             return None, None
         text = env.read_text()
         arch = next((a for a in ARCHES if re.search(rf'(?m)^host: {a}-unknown-linux-gnu$', text)), None)
-        return text.splitlines()[0] if 'release: 1.101.0' in text.splitlines() else None, arch
+        release = ARM_RUST if arch == 'aarch64' else X64_RUST
+        pinned = f'release: {release}' in text.splitlines() and (arch != 'aarch64' or self.atomic_receipt(path).get('channel') != 'stable')
+        return text.splitlines()[0] if pinned else None, arch
+
+    def atomics(self, path, arch, arms, channel=ARM_RUST):
+        if arch != 'aarch64':
+            return
+        data = self.atomic_receipt(path)
+        require_atomics(data, self.revision, channel, arms)
+        env = path.with_name('environment.txt')
+        if env.is_file() and not set(data['rustc'].splitlines()) <= set(env.read_text().splitlines()):
+            raise ValueError('environment and ARM64 atomic receipt disagree')
+        self.notes.append(f'{path.parent.name}/{path.name}: {channel} '
+                          f'{next(iter(data["arms"].values()))["mode"]}; '
+                          f'{next(line for line in data["rustc"].splitlines() if line.startswith("release: "))}')
+
+    def confirm_stable(self, path, meta, rows, arms):
+        expected = (*self.arms, REPEAT, f'{self.candidate}@again')
+        if (path.stem != 'any' or meta.get('group') != 'any' or set(arms) != set(expected)
+                or int(meta['workers']) != 2 or int(meta['rounds']) != SCREEN_ROUNDS or int(meta['window']) != 10000
+                or meta['only'] != 'single-5000(-64)?'
+                or json_file(path.with_name('placement.json')).get('physical_disjoint') is not True):
+            return
+        self.atomics(path, 'aarch64', [f'server/{arm}' for arm in arms], 'stable')
+        data = self.atomic_receipt(path)
+        env = path.with_name('environment.txt').read_text().splitlines()
+        if not env or env[0] != self.revision or not set(data['rustc'].splitlines()) <= set(env):
+            raise ValueError('stable environment and atomic receipt differ')
+        cells = defaultdict(lambda: {'isolated': True})
+        for row in rows:
+            data = cells[row['scenario'], row['runtime'], int(row['round'])]
+            metric = row['metric']
+            if metric in data:
+                data['duplicate'] = True
+            data[metric] = row['value']
+        medians = {}
+        for scene in SINGLE_CELLS:
+            paired = [[cells[scene, arm, rnd] for arm in arms] for rnd in range(SCREEN_ROUNDS)]
+            good = [r for r in paired if all(not cell.get('duplicate') and small_load_ok(cell, burst=False)
+                                            and has(cell, 'p99_us') and num(cell['p99_us']) > 0 for cell in r)]
+            if 5 * len(good) < 4 * SCREEN_ROUNDS:
+                return
+            medians.update({(scene, arm): median(num(cell['p99_us']) for cell in values)
+                            for arm, values in zip(arms, zip(*good, strict=True), strict=True)})
+        self.stable_confirmation = True
+        for scene in SINGLE_CELLS:
+            self.notes.append(f'current stable {scene} p99 (µs), not a pinned vote: ' + ', '.join(
+                f'{arm} {medians[scene, arm]:.4g}' for arm in arms))
 
     def provenance(self, path, revision, detail):
         self.notes.append(f'{path.parent.name}/{path.name}: {detail}; '
@@ -241,6 +296,9 @@ class Evidence:
             sha, arch = self.environment(path)
             meta = json_file(path.with_name('baseline-build.json'))
             rows = list(csv_rows(path))
+            if arch == 'aarch64' and self.atomic_receipt(path).get('channel') == 'stable':
+                self.confirm_stable(path, meta, rows, meta['runtimes'].split(','))
+                return
             if not self.provenance(path, sha, f'{len(rows)} baseline rows, {arch or "unknown arch"}') or not arch or not meta:
                 return
             group = path.stem
@@ -254,6 +312,8 @@ class Evidence:
                     or (not (depth or confirmation or single_repeats or restarts) and
                         not set(CONTROLS) < set(arms) <= {*ARMS, *([REPEAT] if group == 'quota' else [])})):
                 return  # Never use traced or smoke timing as uninstrumented evidence.
+            self.atomics(path, arch, [f'{kind}/{arm}' for kind in receipt_kinds(group, meta.get('only', '.*'))
+                                      for arm in arms if arm != 'go'])
             width, host = int(meta['workers']), int(meta['host'])
             if not restarts and group != 'micro' and int(meta['window']) != 10000:
                 return
@@ -287,6 +347,7 @@ class Evidence:
                     build = json_file(path.with_name('baseline-build.json'))
                     if (self.provenance(path, sha, f'{len(rows)} arrival-rate rows') and arch and
                             set(build.get('runtimes', '').split(',')) == set(self.arms)):
+                        self.atomics(path, arch, self.arms)
                         by_arm = {r['arm']: r for r in rows}
                         if set(by_arm) == {'new', 'present', 'tokio'} and len(rows) == 3:
                             self.arrival[arch] = arrival_screen(by_arm)
@@ -296,10 +357,12 @@ class Evidence:
                 return
             if (meta.get('mode') != 'prototype' or meta.get('layout') != self.layout
                     or meta.get('present') != self.revision or meta.get('smoke') or meta.get('calibration')
-                    or meta.get('arch') not in ARCHES or meta.get('toolchain') != '1.101.0' or int(meta['rounds']) < 5
+                    or meta.get('arch') not in ARCHES
+                    or meta.get('toolchain') != (ARM_RUST if meta.get('arch') == 'aarch64' else X64_RUST) or int(meta['rounds']) < 5
                     or not meta.get('server_cpus') or not meta.get('client_cpu')
                     or {meta['client_cpu'], meta.get('second_client_cpu')} & set(meta['server_cpus'].split(','))):
                 return
+            self.atomics(path, meta['arch'], PROTOCOL_ARMS)
             if not protocol:
                 if meta.get('cycles') != (OVERLOAD_CYCLES if path.stem == 'overload' else MEMORY_CYCLES):
                     raise ValueError('census has another number of cycles')
@@ -331,8 +394,14 @@ class Evidence:
                 return
             arch = {'aarch64': 'arm64', 'x86_64': 'x64'}.get(meta.get('arch'))
             if (not self.provenance(path, meta.get('commit'), f'{len(rows)} busy rows, {arch}') or not arch
-                    or meta.get('shared') is not False or meta.get('toolchain') != '1.101.0'):
+                    or meta.get('shared') is not False or meta.get('pilot') is True
+                    or meta.get('toolchain') != (ARM_RUST if arch == 'aarch64' else X64_RUST)):
                 return
+            if arch == 'aarch64':
+                arms = {f'{"bench" if row["cell"] == "spawn and join, every worker" else "server"}/{row["runtime"]}'
+                        for row in rows if row['round'].isdigit()}
+                self.atomics(path, arch, arms | {f'server/{arm}' for arm in meta['arms']} |
+                             {arm for arm in meta['atomic_arms'] if arm.startswith('bench/')})
             for row in rows:
                 if row['round'].isdigit():
                     data = self.series(('spread', arch, int(row['workers']), row['cell']), path.parent.name,
@@ -741,6 +810,7 @@ def judge(e):
                                                        e.get_review('confirmation-counts')))),
         ('Depth calibration before paid runs', depth),
         ('Stage 1 p99 of single arrivals', single_p99),
+        ('ARM64 current-stable confirmation (not a pinned vote)', PASS if e.stable_confirmation else OPEN),
     ]
     return conditions, screens
 

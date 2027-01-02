@@ -1,4 +1,7 @@
 //! Network protocol replacement cells. The client is always Tokio and Hyper/tungstenite.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[path = "../../../lse-probe.rs"]
+mod lse_probe;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full};
@@ -942,6 +945,11 @@ async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<
 }
 
 fn main() -> Result<()> {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    if std::env::args().nth(1).as_deref() == Some("--lse-receipt") {
+        lse_probe::run();
+        return Ok(());
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [mode, name, up, down, cert, workers] if mode == "server" => server(

@@ -148,7 +148,7 @@ def build_prototypes(runtimes, counters=False, trace=False):
             if confirmation:
                 run("git", "diff", "--exit-code", "HEAD", "--", source, cwd=ROOT.parent)
                 shutil.rmtree(home / "src")
-                archive = subprocess.run(["git", "archive", "HEAD", source], cwd=ROOT.parent,
+                archive = subprocess.run(["git", "archive", "HEAD", source, "perf/lse-probe.rs"], cwd=ROOT.parent,
                                          check=True, stdout=subprocess.PIPE).stdout
                 subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
         features = PROTOTYPES[variant] + (",proto-counters" if counters else "") + (",quota-trace" if trace else "")
@@ -812,11 +812,24 @@ def hold_rows(scene, text, count, cpu, counters):
     return row
 
 
+def receipt_kinds(group, only):
+    if group == 'micro':
+        return ('bench',)
+    if group in ('swap', 'quota') or (group == 'any' and any(re.fullmatch(only, scene)
+                                                           for scene in (*BLOCKED_HELP, *HOLD_CELLS))):
+        return ('server', 'probe')
+    return ('server',)
+
+
 def measure(options):
     group = options.group
     trace_quota = group == "quota-trace"
     build()
     build_prototypes(options.runtimes)
+    if group in ('any', 'micro', 'swap', 'quota'):
+        from replacement_atomic import record
+        record(options.out, RUST, {f'{kind}/{arm}': program(kind, arm)[-2]
+                                  for kind in receipt_kinds(group, options.only) for arm in options.runtimes if arm != 'go'})
     if trace_quota:
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "server", "--bin", "multicore_client",
             "--features", "quota-trace", "--target-dir", TRACE_BUILD, cwd=HOME)

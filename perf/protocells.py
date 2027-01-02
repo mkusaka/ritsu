@@ -64,7 +64,7 @@ def archive(where, rev, dest, *paths):
 
 def build(candidate, base, target, binaries, smoke, census=False, prototype=False, *, arms=ARMS):
     source = ROOT
-    if not prototype:
+    if not prototype and 'candidate' in arms:
         # Replace only the core's path packages, not the protocol or peer sources.
         source = binaries / 'source'
         source.mkdir()
@@ -72,6 +72,7 @@ def build(candidate, base, target, binaries, smoke, census=False, prototype=Fals
         for path in RUNTIME:
             shutil.rmtree(source / path)
         archive(*candidate, source, *RUNTIME)
+        shutil.copy2(ROOT / 'perf/lse-probe.rs', source / 'perf/lse-probe.rs')
         for relative in ('Cargo.toml', 'Cargo.lock', 'src'):
             current = ROOT / 'perf/receive' / relative
             other = source / 'perf/receive' / relative
@@ -247,10 +248,10 @@ def measure(args):
     paths = ('--', 'crates', 'perf/h2-server') if args.smoke else ()
     if git(ROOT, 'status', '--porcelain', '--untracked-files=no', *paths):
         raise ValueError('protocol and runtime source packages must be committed (timing also requires the harness committed)')
-    candidate = revision(args.candidate)
-    if (candidate[1] == base) != args.prototype:
+    candidate = None if args.controls else revision(args.candidate)
+    if candidate and (candidate[1] == base) != args.prototype:
         raise ValueError('--prototype uses this exact commit; the public replacement must be a different commit')
-    protocols = SHIPPED if args.prototype else PROTOCOLS
+    protocols = SHIPPED if args.prototype or args.controls else PROTOCOLS
     arms = CONTROL_ARMS if args.controls else ARMS
     cells = [key for key in itertools.product(protocols, CELLS, ('closed', 'paced'))
              if args.only.fullmatch('/'.join(key))]
@@ -261,7 +262,7 @@ def measure(args):
         raise ValueError('the closed cells need a second CPU for the client')
     target = args.target_dir.resolve()
     target.mkdir(parents=True, exist_ok=True)
-    metadata = dict(present=base, candidate=candidate[1], toolchain=os.environ.get('BASELINE_RUST', 'stable'),
+    metadata = dict(present=base, candidate=candidate[1] if candidate else None, toolchain=os.environ.get('BASELINE_RUST', 'stable'),
                     server_cpus=cpus[0], client_cpu=cpus[1], second_client_cpu=cpus[3], workers=cpus[2], host=args.host, seconds=args.seconds,
                     rounds=1 if args.smoke else args.rounds, smoke=args.smoke, arch=platform.machine(),
                     layout=candidate_layout(args.prototype), mode='prototype' if args.prototype else 'public',
@@ -269,6 +270,8 @@ def measure(args):
     print(json.dumps(metadata), flush=True)
     with tempfile.TemporaryDirectory(dir=target) as folder:
         built = build(candidate, base, target, Path(folder), args.smoke, prototype=args.prototype, arms=arms)
+        from replacement_atomic import record
+        record(args.out, metadata['toolchain'], built)
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / 'protocol-build.json').write_text(json.dumps(metadata, indent=2) + '\n')
         with (args.out / 'protocol-cells.csv').open('w', newline='') as out:
@@ -389,10 +392,10 @@ def main():
     if args.summarize:
         summarize(args.summarize)
         return
-    if not args.candidate or not 1 <= args.rounds <= 10 or (not args.smoke and not sys.platform.startswith('linux')):
-        parser.error('provide --candidate and 1–10 rounds; timing requires Linux')
-    if args.controls and not args.prototype:
-        parser.error('control calibration uses --prototype with the harness checkout revision')
+    if not (args.candidate or args.controls) or not 1 <= args.rounds <= 10 or (not args.smoke and not sys.platform.startswith('linux')):
+        parser.error('provide --candidate or --controls, and 1–10 rounds; timing requires Linux')
+    if args.controls and (args.candidate or args.prototype):
+        parser.error('control calibration does not take a candidate')
     if (args.headroom or args.one_worker or args.lanes != 16 or args.pacer_lead_us != 25) and not args.controls:
         parser.error('experimental client placement is controls-only')
     signal.signal(signal.SIGALRM, timeout)

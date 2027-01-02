@@ -12,6 +12,13 @@ Repeat once with both arms on the then-current official stable and report
 that run beside the pinned result, including its executed modes. The
 confirmation does not replace the pinned verdict or change any limit.
 Symmetric `+lse` remains diagnostic. See the [native matrix](rust-version.md#native-matrix-results).
+On ARM64 the comparison jobs save `replacement-atomics.json` with the
+checkout, `rustc -vV`, each measured executable's hash and the equal executed
+add/CAS/swap mode observed by GDB in those executables. This verifies the
+atomic lowering of the probes, not the cost or execution count of every
+atomic site in the timed path. The Stage 1 plan prints one extra matched
+single-arrival run on official current stable; the judge reports its p99
+separately and does not pool it with the pinned votes.
 
 Before the switch use `ritsu` (present), `tokio` and the prototype configuration on the candidate, with identical protocol code for the two Ritsu arms. After wiring the replacement into public `ritsu`, rebuild the controls from its actual predecessor and use `fixed, tokio, ritsu` (see [rollback](#rollback)). A prototype-only run can reject an idea; it cannot pass the public replacement. Non-performance rows instead compare the candidate to the fixed revision and the documented public contract; Tokio is not an oracle for Ritsu behavior.
 
@@ -553,7 +560,8 @@ hosts with unchanged reply checks and the repeat within the normal 10%
 bands. Measure calibrations on both architectures and inspect the previously
 late bulk cells before rerunning the candidate with the revised pacer. Use
 `protocol_work=protocol-controls` and `only='.*/paced'` in the workflow;
-`only` matches `protocol/cell/load`. Control-only outputs are not candidate
+leave `protocol_candidate` empty, `protocol_prototype=false`, and disable
+unrelated groups and checks. `only` matches `protocol/cell/load`. Control-only outputs are not candidate
 artifacts. A closed client with no spare physical CPU still gets no verdict;
 do not turn a sixteen-lane closed cell into a paced or lower-concurrency cell.
 
@@ -941,8 +949,15 @@ experimental history. In particular:
 
 ### Paid control plan for the remaining protocol cells
 
-Plan only, not a dispatch. Use 32-vCPU hosts with verified physical
-placement. Keep the 16 lanes, payloads, protocol identities, server widths
+Plan only, not a dispatch. This work needs no candidate: build present,
+repeat the same present binary in a fresh process, and build Tokio. Main at
+`60c7d039` cannot run this plan as-is: it has the paired protocol workload
+but not the candidate-free headroom/pickup harness (`c9bc2c76`, `cb987c5d`
+and follow-up plumbing). First port just that harness onto a ref based on
+main, verify `crates/` is unchanged, and run an untimed `--controls --smoke`
+replay. The current headroom code splits closed clients over only two CPUs;
+extend and verify the wider placement before any paid job. Use 32-vCPU
+hosts with verified physical placement. Keep the 16 lanes, payloads, protocol identities, server widths
 and existing 90% CPU / 100 µs launch checks. Rotate present, the same
 present binary and Tokio; require eight common rounds and the same +15%
 CPU/p99 or −15% rate plants before considering a candidate measurement.
@@ -964,6 +979,18 @@ pacer/noise confirmations, and reserve up to two paired-host retries
 same placement into a job; stop at the budget or an unsupported topology
 and report the missing cell, do not substitute a free-run pass or raise a
 limit. No paid run is authorized here.
+
+On each of three independent hosts per architecture, run one closed and one
+paced filter sequentially in the same reservation. Keep x64 at one server
+worker and ARM64 at two; allocate four/eight isolated clients for closed cells
+and a dedicated pacer plus I/O core for paced cells. Run the two paced/noise
+confirmation jobs on fresh hosts (one per architecture), not a new closed
+matrix. Use ten rotated rounds, two seconds per arm, then replay each filter
+with `perf/protocol_controls.py --revision SHA --arch ARCH --workers WIDTH
+--only FILTER ARTIFACTS`. Keep raw checked counts, placement, worst client
+CPU, split clock/pickup latency and the equal/plant verdict for every cell.
+The one-/two-worker results must not be merged. Only the passing placements
+can be reused, not their timings as replacement evidence.
 
 ## Attempt 2 execution checklist
 
@@ -1138,7 +1165,7 @@ for runner in ubuntu-24.04 ubuntu-24.04-arm; do
 done
 ```
 
-For an untimed debug replay use `python3 perf/gatecensus.py memory --candidate "$SHA" --smoke --out results/memory` and the same command with `overload` and `results/overload`. These exercise the same server/client barriers and case accounting, but with 0 and 8 held connections and without OS sampling. The Actions jobs run stable 1.101.0, use fresh processes per arm and round, and keep the same separate physical server and client CPU sets. The 8-worker memory case is deliberately oversubscribed on a free runner: it tests memory and cleanup, not 8-core throughput. Memory jobs split the worker counts to leave time for building. Estimate per host/worker count: 180 samples, roughly 16 minutes in settle/drain sleeps, with a budget of 22 minutes for startup/handshakes/replies and 14 minutes for setup/build. Overload: 45 samples, roughly 32 minutes in timeout/recovery/drain windows, plus about 1.5 minutes for the two leak controls and the same setup budget. Each job has a 55-minute ceiling; these are budgets, not observed runtimes. A sample with six drains takes about 42 seconds, so expect about 32 minutes for the 45 samples.
+For an untimed debug replay use `python3 perf/gatecensus.py memory --candidate "$SHA" --smoke --out results/memory` and the same command with `overload` and `results/overload`. These exercise the same server/client barriers and case accounting, but with 0 and 8 held connections and without OS sampling. The Actions jobs use the architecture-specific compiler pins, fresh processes per arm and round, and keep the same separate physical server and client CPU sets. The 8-worker memory case is deliberately oversubscribed on a free runner: it tests memory and cleanup, not 8-core throughput. Memory jobs split the worker counts to leave time for building. Estimate per host/worker count: 180 samples, roughly 16 minutes in settle/drain sleeps, with a budget of 22 minutes for startup/handshakes/replies and 14 minutes for setup/build. Overload: 45 samples, roughly 32 minutes in timeout/recovery/drain windows, plus about 1.5 minutes for the two leak controls and the same setup budget. Each job has a 55-minute ceiling; these are budgets, not observed runtimes. A sample with six drains takes about 42 seconds, so expect about 32 minutes for the 45 samples.
 
 - **Memory:** HTTP/1.1, HTTPS, WebSocket and cleartext HTTP/2 via compat. An eight-connection preflight exercises the protocol before the warmed empty sample. The idle cohort sends no application request before the first hold (TLS and WebSocket finish their handshakes; HTTP/2 waits for the peer's initial SETTINGS). Warmed peers each check a 64-byte exchange. Then close all peer sockets, reconcile task/socket counts and sample after two seconds; repeat in the same processes. The census-only allocator measures outstanding Rust-requested bytes, not allocator arena size or foreign allocations. RSS has no such exclusion. Raw rows record heap, RSS, descriptors, sockets and task counts. `host-summary.json` reports median slopes over the paired endpoints for 0→1,000 and 1,000→5,000, both cycles, against both controls. Keep the per-host medians and take the median across hosts separately for each width; check both endpoints and both drains, not only the slopes.
 - **Overload:** Offer 12, 20 or 100 simultaneous loopback connections against 10 admission slots (1.2×, 2× and 10× concurrent capacity; the existing `baseline.py overload` still covers paced arrival-rate multiples). Keep two admitted readers stopped after the heads of 8 MiB responses. The other eight admitted clients check a healthy reply while excess sockets get closed at admission. With no reads from either slow client, require two armed write-stall timers, 16 MiB of charged response bodies, and two deadline closes. Verify each partial body after the server closes, then require ten fresh checked replies in each of two one-second windows within 20 seconds, followed by a two-second quiet drain. Run six cycles in the same processes. In the server and the client, reject more than 8 KiB of additional live Rust-requested bytes at any quiet cycle end compared with cycle one. For server RSS, subtract the [free pages of the allocator](#allocator-pages-in-the-overload-check) and reject if both final drains exceed the first by more than 1 MiB; report the free pages separately. The client has no large buffers, so the same budget applies to its whole RSS. Keep comparing socket and descriptor counts. The separate `overload-leak-control.jsonl` must show two rejections: by the live-byte rule when the present server retains 16 KiB after the first full drain, and by the RSS rule when it retains one 8 MiB block outside the Rust allocator at the fourth. Do not include these samples in recovery results. The raw workload rows report both processes' live Rust heap and RSS separately. The common Hyper HTTP/1 fixture on Tokio and on both Ritsu cores through compat has the same 3-second stalled-write deadline, measured using each runtime's timer. The fixture looks at the deadline before it writes. Runs up to 52874219376 did it the other way round and show a recovery of 8 instead of 5 seconds on both Ritsu cores: a poll of a Ritsu stream always tries the socket, so at the deadline it wrote bytes for which the kernel had made room by itself, and the fixture restarted the 3 seconds. Tokio does not try before an event. Do not compare those recovery times. The native HTTP, TLS, WebSocket and HTTP/2 overload stacks do not have matched admission/write-deadline policy in this fixture and are excluded from this comparison; do not infer their overload behavior from it. The timer and charge counts refer to the fixture's write waits and retained response bodies, not all internal timers or kernel buffers. Compare refusal, reply, deadline and recovery counts with both controls; review the raw per-phase records even when the job is green.

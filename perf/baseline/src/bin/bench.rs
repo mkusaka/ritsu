@@ -7,7 +7,14 @@
 //! A run is repeated with more operations until it fills the window. The
 //! shorter runs before it are the warm-up. All runtimes execute the same source,
 //! from the macro below, with their own spawn, join, yield and channels.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[allow(
+    unsafe_code,
+    reason = "The receipt exports three debugger marker symbols."
+)]
+#[path = "../../../lse-probe.rs"]
+mod lse_probe;
 use std::{
     future::{pending, Future},
     hint::black_box,
@@ -538,6 +545,11 @@ fn resident_bytes() -> f64 {
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    if std::env::args().nth(1).as_deref() == Some("--lse-receipt") {
+        lse_probe::run();
+        return;
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     if let [runtime, "memory", kind] = args[..] {

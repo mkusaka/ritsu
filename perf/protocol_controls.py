@@ -3,8 +3,10 @@ import argparse
 from collections import Counter, defaultdict
 from itertools import product
 from pathlib import Path
+import re
 
 from protocells import CELLS, CONTROL_ARMS, SHIPPED
+from replacement_atomic import ARM_RUST, NAME as ATOMIC_RECEIPT, X64_RUST, require as require_atomics
 from replacement_judge import MISS, OPEN, PASS, checked_protocol, csv_rows, json_file, num, protocol_metrics, screened
 
 
@@ -32,6 +34,7 @@ def main():
     p.add_argument('--workers', type=int, choices=(1, 2), required=True)
     p.add_argument('--lanes', type=int, choices=(8, 16), default=16)
     p.add_argument('--hosts', type=int, default=3)
+    p.add_argument('--only', type=re.compile, default=re.compile('.*'), help='match protocol/cell/load')
     p.add_argument('roots', type=Path, nargs='+')
     args = p.parse_args()
     if args.hosts < 3:
@@ -39,11 +42,15 @@ def main():
     cells = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
     for path in sorted({f for root in args.roots for f in root.rglob('protocol-cells.csv')}):
         info = json_file(path.with_name('protocol-build.json'))
+        legacy = info.get('mode') == 'prototype' and info.get('candidate') == args.revision
+        toolchain = ARM_RUST if args.arch == 'aarch64' and not legacy else X64_RUST
         if not (info.get('calibration') and info.get('headroom') and not info.get('smoke') and
-                info['present'] == info['candidate'] == args.revision and info['arch'] == args.arch and
-                info['toolchain'] == '1.101.0' and info['rounds'] == 10 and info['seconds'] == 2 and
+                (legacy or info.get('candidate') is None) and info['present'] == args.revision and info['arch'] == args.arch and
+                info['toolchain'] == toolchain and info['rounds'] == 10 and info['seconds'] == 2 and
                 info['workers'] == args.workers and info['lanes'] == args.lanes):
             raise ValueError(f'different revision or calibration profile: {path}')
+        if toolchain == ARM_RUST:
+            require_atomics(json_file(path.with_name(ATOMIC_RECEIPT)), args.revision, ARM_RUST, CONTROL_ARMS)
         for row in csv_rows(path):
             key = row['protocol'], row['cell'], row['load']
             if row['arm'] not in CONTROL_ARMS or row['host'] != str(info['host']):
@@ -53,7 +60,10 @@ def main():
                 raise ValueError(f'duplicate calibration receipt: {path}')
             block[row['arm']] = row
     totals = Counter()
-    for key in product(SHIPPED, CELLS, ('closed', 'paced')):
+    wanted = [k for k in product(SHIPPED, CELLS, ('closed', 'paced')) if args.only.fullmatch('/'.join(k))]
+    if not wanted:
+        p.error('--only selected no shipped cells')
+    for key in wanted:
         if key not in cells:
             totals['missing'] += 1
             print('/'.join(key), 'missing')
@@ -65,12 +75,12 @@ def main():
                            {'cpu': (num(row['client_cpu']) or 0) > .9, 'late': (num(row['lag99_ns']) or 0) > 100000,
                             'reply': bool(row['failure'] or row['errors'] != '0')}[reason])
         missed = [m for m, status in plants.items() if status != MISS]
-        status = equal if equal != PASS else 'plant escaped' if missed else PASS
+        status = equal if equal != PASS else OPEN if not rounds or min(rounds) < 8 else 'plant escaped' if missed else PASS
         totals[status] += 1
         print('/'.join(key), status, 'common', rounds, 'invalid', dict(failures), 'unseen', ','.join(missed) or '-',
               'ratios', {m: round(v[0], 3) for m, v in ratios.items()})
     print(dict(totals))
-    return 0 if totals == {PASS: len(SHIPPED) * len(CELLS) * 2} else 2
+    return 0 if totals == {PASS: len(wanted)} else 2
 
 
 if __name__ == '__main__':
