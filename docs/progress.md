@@ -5707,3 +5707,24 @@ The pinned packages resolved as CPython 3.13 wheels for both macOS and both
 Linux architectures (0); this checked availability, not hosted execution.
 Next: retain the narrow audit and decide whether to make the
 transport/framing pair produce a typed receipt in a separate change.
+
+## 2027-01-02 — Finding guard replays
+
+The [inventory](finding-guards.md) maps the 50 historical obligations and
+performance mechanisms to their checks and records 48 raw lint screens.
+On stable 1.101.0, the scoped Clippy arithmetic rule reported both restored
+operations and no fixed-scope report. The wide 314-report trial and the
+first function-level WebSocket scope were too broad. The existing WebSocket
+maximum-buffer test still passes. The Tree-sitter empty-read pilot found the
+historical file cut but confirmed no action in five of 17 present reports;
+the pilot is not an enforcement rule.
+
+`cargo +stable test --locked -p ritsu --test native_sync
+without_waking_an_overtaken_peer` passed both fixed cuts (0) and rejected
+both restored forwarding cuts (101), after correcting an obsolete ticket
+lookup in the first replay (compile failure, 101). The harmless next-seat
+release still wakes its observer exactly once. Strict Clippy on that test and
+both linted libraries passed (0), as did the unsafe inventory (31 unchanged
+sites; 0). The wake counts trust the fixture, not native scheduling or actual
+syscalls. Next: measure a real worker or timer boundary only when its event
+can be separated from setup, normal handoff and unrelated scheduling.

@@ -140,6 +140,9 @@ candidate, not an implementation or an adoption promise.
 | Sensitive request fields in logs or Debug | Planned | `exp/finding-guards` |
 | Spin without a scheduler or backoff boundary | Planned | `exp/finding-guards` |
 | Heap work while a lock is held | Planned | `exp/finding-guards` |
+| Scoped arithmetic in Room stock and WebSocket retention | In trial | [Compiler replay](#scoped-arithmetic) |
+| Test-block observer wake budget | In trial | [Wake replay](#observer-wake-budget) |
+| Enforce a leading empty-read guard on every `AsyncRead` implementation | Refused | [Source pilot](#leading-empty-read-guard) |
 
 ## Historical inventory
 
@@ -243,3 +246,72 @@ First try narrowly scoped existing lints, then deterministic assertions with
 real historical controls, then new Tree-sitter rules only for what those
 cannot see. This quick screen refuses broad regex enforcement. It does not
 score the narrower candidates or the existing compiler lints.
+
+## Guard trials on this branch
+
+The admission bar is the one above. No new tool is necessary to check
+unchecked arithmetic where the inputs have no proven bound. For wake cost,
+select a single synchronous observer inside the existing deterministic
+fixture before trying a whole-worker meter. For empty reads, require the
+old `File::read` site to be found and its fix and harmless delegations to
+clear; do not gate a structural rule that cannot distinguish those.
+
+### Scoped arithmetic
+
+Clippy 0.1.101 (stable Rust 1.101.0) with
+`-- -W clippy::arithmetic_side_effects` on `ritsu-ws --lib` produced 314
+reports including dependency sources. The first five were budget decrement,
+remote credit decrement/increment, remote live decrement and a packed
+counter's offset. All five have surrounding guards or an invariant and
+none was confirmed actionable. Narrowing to `Outbound::load` still reported
+the existing pong-count headroom expression on the fixed code. Neither broad
+cut is used.
+
+| Scope at `warn` | Local reversion | Fixed and harmless control |
+| --- | --- | --- |
+| `ritsu-ws::session::Outbound::load::retention_threshold` | `da49ac4a` parent expression `2 * self.write_buffer`: 1 report | Saturating multiply: 0 reports; the distinct pong arithmetic is outside this statement |
+| `ritsu-core-proto::room::Room::used` | `471360bc` parent addition `state.free + kept`: 1 report | Saturating fold: 0 reports; ordinary arithmetic outside this method is unaffected |
+
+At `warn` each replay exited 0 and was judged by the diagnostic, not status.
+At `deny` the fixed libraries passed `cargo +stable clippy --locked -p PACKAGE
+--lib -- -D warnings` (0); `ritsu-ws --test connection
+maximum_write_buffer_can_load_a_chunk` passed (0). No present-tree reports
+within either chosen scope were available for estimating precision. The
+policy requires explicit checked/saturating/wrapping arithmetic in these two
+scopes, not elsewhere. Existing stock-race Loom evidence remains separate.
+
+### Observer wake budget
+
+`assert_wakes!` in the `native_sync` test target measures the change in one
+fixture observer's counter across a block that completes synchronously. A
+budget assertion is a `deny` policy: returning within the budget is a
+`pass`; a failing message names the scope and `over`. It does not measure
+wakes to uninstrumented observers, asynchronous deliveries, or thread
+activations. The integration-test source has no unsafe code in the macro
+and is not compiled into the library.
+
+On stable 1.101.0, target `cargo +stable test --locked -p ritsu --test
+native_sync without_waking_an_overtaken_peer`. Restore the three historical
+forwarding changes in the fair queue and its callers from `33933b13`'s
+parent while preserving the newer reservation bookkeeping.
+The first reversal did not compile (101): `waiting.first()` has since been
+replaced by recovery into an empty ticket. With that equivalent spelling,
+both old cuts reported one extra wake (101), and both fixed cuts passed (0).
+The paired next-seat control still requires its one legitimate wake and
+correct FIFO result. Strict Clippy on the test target passed (0). This is a
+count on a deterministic test history, not timing, native notification
+accounting or a new proof.
+
+### Leading empty-read guard
+
+A scratch Tree-sitter 0.25.2 / Rust grammar 0.24.2 pilot inspected the first
+statement of every syntactic `AsyncRead::read` implementation for `if
+parameter.is_empty() { return Ok(0); }`. It found the exact `File::read`
+missing the guard in `0f1e085b`'s parent and cleared it after the fix. It
+reported 17 current hits. Five evenly spaced samples had no confirmed true
+hit: the server and WebSocket cases were fixtures (one always returns
+zero), HTTPS and stdin delegate, and the futures-I/O adapter needs a separate
+contract check. This rule also misses inherent and vectored reads; datagrams
+must consume their packet even with an empty destination. Do not adopt the
+lint or automatically insert guards. The existing first-poll file test and
+stream/datagram controls test the actual behavior.
