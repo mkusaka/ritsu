@@ -25,6 +25,11 @@ async fn tls() -> (TlsStream<TcpStream>, TlsStream<TcpStream>) {
     let (client, (server, _)) = try_join(TcpStream::connect(address), listener.accept())
         .await
         .unwrap();
+    // A TLS server sends its session tickets before anything else. Without this,
+    // Linux holds the server's next small record until they are acknowledged,
+    // which the client may delay by 40 ms: most of the limits below.
+    client.set_nodelay(true).unwrap();
+    server.set_nodelay(true).unwrap();
     try_join(
         connector.connect(name("localhost"), client),
         acceptor.accept(server),
@@ -214,7 +219,7 @@ fn every_end_of_a_websocket_ends_tls_properly() {
                         Role::Client => (server, client),
                     };
                     let mut config = Config::default();
-                    config.idle_timeout = Some(Duration::from_secs(10));
+                    config.idle_timeout = Some(Duration::from_millis(50));
                     config.close_timeout = Duration::from_millis(50);
                     config.server_close_timeout = Duration::from_millis(20);
                     let start = std::time::Instant::now();
