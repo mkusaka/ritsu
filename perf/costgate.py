@@ -228,8 +228,7 @@ def compare(options):
     with tempfile.TemporaryDirectory(prefix="costgate-pair-") as directory:
         root = Path(directory) / "source"
         for ref in options.revisions:
-            revision = MAP["archived"](ref, root)
-            shutil.copyfile(ROOT / fixture, root / fixture)
+            revision = MAP["archived"](ref, root, extra=(fixture,))
             receipts.append(sample(options, root=root, compiler=compiler, revision=revision))
             # An older archived mtime must not make Cargo reuse the other revision's code.
             shutil.rmtree(root)

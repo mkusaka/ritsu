@@ -6435,3 +6435,27 @@ replays on both cores finished below five seconds per query. These are
 compiler-artifact tests, not bounds on dynamic calls or a production timing
 measurement. When IR and the measured binary disagree, use the linked
 artifact to locate backend and linker changes.
+
+## 2027-01-03 — Stage noon diagnostics without dispatching Checks
+
+Noon adds profile assertions (`088b4b47`), compiler artifact diagnosis
+(`636db4be`), and corrected ARM64 receipts (`da7b2e3c`) to the exact morning
+head. The virtual-machine CPU-clock interpretation remains advisory. The
+11 profile corpus tests and the IR corpus passed locally. The original IR
+lane had failures in quick and Linux memory diagnostics; the merge does not
+inherit a clean full run from that lane.
+
+The ARM64 comparison uses official Rust 1.100.0 and checks the executed mode
+in plain and allocation-counting binaries on both revisions. The 1.101.0
+limit files are byte-for-byte unchanged. Local receipt and costgate tests
+exercise fixed compiler selection and rejection of unequal or unknown modes;
+they do not run the ARM64 Linux binaries. The five native control cases are
+recorded in [the compiler report](rust-version.md#scope-supported-builds-and-the-ci-receipt).
+
+The local quick run exposed extra selector inputs from placing the standalone
+IR corpus under the workspace build. Run it with the profile corpus in quick
+instead. That keeps its checks unconditional without sending unrelated
+measurement and proof-script edits through the stable build. The affected
+selector cases passed on replay, without changing the expected suite sets.
+Full Checks was not dispatched for noon; the next step is the owner's dispatch
+of the final combined candidate.

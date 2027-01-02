@@ -81,8 +81,9 @@ class CostGate(unittest.TestCase):
     def test_arm_compare_pins_both_revisions_and_refuses_modes(self):
         opts = SimpleNamespace(revisions=("base", "head"), out=None)
 
-        def archive(ref, root):
-            (root / gate.MAP["MANIFEST"].parent / "src").mkdir(parents=True)
+        def archive(ref, root, *, extra):
+            self.assertEqual([path.name for path in extra], ["cost_gate.rs"])
+            root.mkdir()
             return ref
 
         for other in ("on", "off", "unknown"):
