@@ -7,6 +7,9 @@ on:
       n:
         description: N for the N/2N map samples
         default: '200'
+      lineage:
+        description: Commit IDs (or REV+FIX for a recorded WebSocket borrow-scope overlay) for x86-64 echo and notify attribution
+        type: string
       qualify:
         description: Qualify deterministic costs on four free runners per architecture
         type: boolean
@@ -54,6 +57,54 @@ env:
   CARGO_INCREMENTAL: '0'
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
+  lineage:
+    if: inputs.lineage != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Attribute the same two windows across integration commits
+        env:
+          REVISIONS: ${{ inputs.lineage }}
+        run: |
+          set -o pipefail
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends binutils strace valgrind
+          rustup toolchain install "$COST_TOOLCHAIN" --profile minimal
+          mkdir -p "$RUNNER_TEMP/lineage"
+          read -ra revisions <<< "$REVISIONS"
+          for spec in "${revisions[@]}"; do
+            if [[ ! $spec =~ ^[0-9a-f]{8,64}(\+[0-9a-f]{8,64})?$ ]]; then exit 2; fi
+            rev=${spec%%+*}
+            git checkout -q --detach "$rev"
+            sha=$(git rev-parse HEAD)
+            dest="$RUNNER_TEMP/lineage/$sha"
+            mkdir "$dest"
+            if [[ $spec != "$rev" ]]; then
+              # Two intermediate commits predate the borrow-scope repair.
+              git diff "$rev" "${spec#*+}" -- crates/ritsu-ws/src/session.rs > "$dest/overlay.patch"
+              git apply "$dest/overlay.patch"
+            fi
+            python3 perf/costgate.py sample --operation echo-script --operation notify --repeats 2 --out "$dest/sample.json"
+            objdump -dw --no-show-raw-insn --demangle=rust target/costgate/release/plain/cost-work |
+              awk '/^[[:xdigit:]]+ </ { keep = /with_budget|gate_window|TestClock.*enter|Owner.*run|Notified|VacantEntry|OccupiedEntry|poll_credit|grant_steps|wait_steps/ } keep' > "$dest/linked.asm"
+            ir_status=0
+            python3 scripts/ir-debug.py --costgate --view ir --json -- \
+              'crates/ritsu/src/coop.rs:68-78' 'crates/ritsu/src/primitives/signals.rs:84-105' \
+              'crates/ritsu/src/io/test_clock.rs:344-367' 'perf/connmem/src/cost_gate.rs:188-200' \
+              > "$dest/ir-facts.json" || ir_status=$?
+            # An outlined body can have no attributed source rows in one revision.
+            [[ $ir_status == 0 || $ir_status == 3 ]]
+            if [[ $spec != "$rev" ]]; then git restore -- crates/ritsu-ws/src/session.rs; fi
+          done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cost-lineage
+          path: ${{ runner.temp }}/lineage
   function-budgets:
     if: inputs.function_budgets
     strategy:
@@ -90,7 +141,7 @@ jobs:
           path: results/
           if-no-files-found: error
   costs:
-    if: '!inputs.function_budgets && !inputs.copies && !inputs.qualify && !inputs.arm_lse && !inputs.arm_lse_controls'
+    if: "inputs.lineage == '' && !inputs.function_budgets && !inputs.copies && !inputs.qualify && !inputs.arm_lse && !inputs.arm_lse_controls"
     strategy:
       fail-fast: false
       matrix:

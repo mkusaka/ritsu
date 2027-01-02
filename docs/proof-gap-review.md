@@ -129,7 +129,7 @@ checks above; a Kani normal-return harness is not an unwind check.
 | `direct  crates/ritsu-demo/src/store.rs drop` | Demo cleanup needs file-removal, error and unwinding behavior. |
 | `direct  crates/ritsu-demo/src/store.rs fresh_name` | A name-counter step would not prove filesystem identity or collision handling. |
 | `direct  crates/ritsu-demo/src/log.rs event` | Demo event bookkeeping is lower risk than delivery in the runtime or protocols. |
-| `direct  crates/ritsu-demo/src/log.rs run` | Demo log draining relies on the logger thread, I/O and callback behavior. |
+| `direct  crates/ritsu-demo/src/log.rs write_to` | `run` delegates to this loop. It relies on stdio and the bounded shutdown drain; the stopped-clock test checks a delayed write acknowledgment, not I/O liveness. |
 | `direct  crates/ritsu-demo/src/metrics.rs add` | The demo counter is not a resource-limit credit. |
 | `direct  crates/ritsu-demo/src/metrics.rs drop` | The demo measurement guard's lifetime is lower priority than a real permit's lifetime. |
 | `direct  crates/ritsu-demo/src/metrics.rs new` | Registering a metric is not task admission; atomic setup remains unproved. |

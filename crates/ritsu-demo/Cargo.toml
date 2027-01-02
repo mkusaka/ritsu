@@ -31,6 +31,7 @@ ritsu-ws = { path = "../ritsu-ws", features = ["http"], optional = true }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+ritsu = { path = "../ritsu", features = ["test-clock"] }
 
 [[bin]]
 name = "ritsu-demo"
