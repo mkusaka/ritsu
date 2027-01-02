@@ -2,6 +2,11 @@ name: Dissect latencies of the prototype
 on:
   workflow_dispatch:
     inputs:
+      arm_mode:
+        description: Hosted qualifying evidence or a limited ARM64 pilot
+        type: choice
+        options: [qualifying, pilot]
+        default: qualifying
       runtimes:
         description: Runtimes in one comparison
         default: ritsu,tokio,proto-lazy
@@ -9,7 +14,7 @@ on:
         description: Scenario regex, or burst100 (paced) or profile (server stacks) for h2-native
         default: closed-1000-64
       group:
-        description: dissect, threads, instructions, profile, prototype-scaling, h2-native (fixed arms, seven rounds, one worker) or h2-counts (instructions against the merge base with main)
+        description: dissect, threads, instructions, profile, prototype-scaling, h2-native (fixed arms, seven rounds, one worker) or h2-counts (instructions against the merge base with main), or arm-host (same-binary calibration)
         default: dissect
       runner:
         description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
@@ -32,7 +37,7 @@ env:
 jobs:
   # Instructions per request of the HTTP/2 micro checks, before and after a branch.
   h2-counts:
-    if: inputs.group == 'h2-counts'
+    if: inputs.group == 'h2-counts' && inputs.arm_mode != 'pilot'
     runs-on: ${{ vars.ARM_RUNNER || 'ubuntu-24.04-arm' }}
     timeout-minutes: 60
     steps:
@@ -66,22 +71,64 @@ jobs:
         with:
           name: h2-counts
           path: results
+  arm-host:
+    if: inputs.group == 'arm-host'
+    runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 perf/arm-host.py start results
+      - shell: bash
+        run: |
+          rustup toolchain install "$BASELINE_RUST" --profile minimal
+          sudo apt-get update -q
+          sudo apt-get install -qy bpftrace linux-tools-generic
+          {
+            uname -srmo
+            lscpu
+            cat /sys/devices/system/clocksource/clocksource0/current_clocksource
+            tool=$(find /usr/lib/linux-tools -type f -name perf | sort -V | tail -1)
+            if [[ -n "$tool" ]] && { sudo "$tool" stat -e cycles,instructions -- true; } > results/perf.txt 2>&1 &&
+              ! grep -Eq '<not (supported|counted)>' results/perf.txt; then
+              echo 'Hardware perf counters: available'
+            else
+              echo 'Hardware perf counters: unavailable'
+            fi
+            if { sudo timeout 15 bpftrace -e 'tracepoint:syscalls:sys_enter_getpid { @seen = count(); }' \
+              -c 'python3 -c "import os; os.getpid()"'; } > results/bpftrace.txt 2>&1 && grep -q '@seen:' results/bpftrace.txt; then
+              echo 'bpftrace syscall tracepoint: available'
+            else
+              echo 'bpftrace syscall tracepoint: unavailable'
+            fi
+          } | tee results/host.txt >> "$GITHUB_STEP_SUMMARY"
+      - shell: bash
+        run: python3 -B perf/arm-pilot.py | tee results/calibration.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: python3 perf/arm-host.py finish results
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm-pilot-calibration
+          path: results
   dissect:
-    if: inputs.group != 'h2-counts'
-    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && ((inputs.group == 'instructions' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || (inputs.group == 'instructions' && vars.SHORT_RUNNER) || 'ubuntu-24.04' }}
-    timeout-minutes: 120
+    if: inputs.group != 'h2-counts' && inputs.group != 'arm-host'
+    runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.group == 'instructions' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || (inputs.group == 'instructions' && vars.SHORT_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ inputs.arm_mode == 'pilot' && 60 || 120 }}
     strategy:
       fail-fast: false
       # The account has a limit of jobs, and Checks needs them too.
       max-parallel: 3
       matrix:
-        host: ${{ fromJSON(inputs.hosts) }}
+        host: ${{ fromJSON(inputs.arm_mode == 'pilot' && '[1, 2, 3]' || inputs.hosts) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # An arm can be an older commit.
           fetch-depth: 0
+      - run: python3 perf/arm-host.py start results
       - if: inputs.group != 'h2-native'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -95,6 +142,7 @@ jobs:
           set -eo pipefail
           sudo prlimit --pid $$ --nofile=65536:65536
           { git rev-parse HEAD; rustc +"$BASELINE_RUST" -Vv; lscpu; } > host.txt
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]] || echo 'Pilot only: no qualifying verdict.' | tee -a host.txt "$GITHUB_STEP_SUMMARY"
           args=(--native)
           if [[ "$ONLY" == burst100 ]]; then args+=(--burst100); fi
           if [[ "$ONLY" == profile ]]; then
@@ -110,6 +158,8 @@ jobs:
           python3 perf/h2.py "${args[@]}" > samples.csv 2> report.txt
           tee -a "$GITHUB_STEP_SUMMARY" < report.txt
       - if: always() && inputs.group == 'h2-native'
+        run: python3 perf/arm-host.py finish results
+      - if: always() && inputs.group == 'h2-native'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: h2-native-${{ matrix.host }}
@@ -117,6 +167,7 @@ jobs:
             host.txt
             samples.csv
             report.txt
+            results/runner.json
       - if: inputs.group == 'instructions'
         run: sudo apt-get update -q && sudo apt-get install -qy valgrind
       - if: inputs.group != 'h2-native' && inputs.group != 'instructions'
@@ -131,6 +182,9 @@ jobs:
         run: |
           set -o pipefail
           lscpu | grep -E 'Model name|Thread|L3' | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]] || echo 'Non-hosted diagnostic only: no qualifying verdict.' >> "$GITHUB_STEP_SUMMARY"
           sudo prlimit --pid $$ --nofile=65536:65536
           sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.ipv4.tcp_max_tw_buckets=2000
           python3 perf/baseline.py "$GROUP" --runtimes "$RUNTIMES" --only "$ONLY" --rounds "$ROUNDS" --workers "$WORKERS" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always() && inputs.group != 'h2-native'
+        run: python3 perf/arm-host.py finish results

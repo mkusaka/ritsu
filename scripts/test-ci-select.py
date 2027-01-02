@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -539,16 +540,22 @@ class Coverage(unittest.TestCase):
                 if name != 'workflow-lint':
                     self.assertIn('inputs.audit', line, name)
         prototype = (workflows / "prototype.yml").read_text()
-        self.assertRegex(prototype, r"(?m)^  counts:\n    # Includes timings[^\n]*\n    if: inputs.checks\n    runs-on: ubuntu-24.04$")
+        self.assertRegex(prototype, r"(?m)^  counts:\n    # Includes timings[^\n]*\n    if: inputs.checks && inputs.arm_mode != 'pilot'\n    runs-on: ubuntu-24.04$")
         self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring", "kani"})
 
     def test_paid_runners(self):
         """Only multicore.yml names the largest runners, only a person can start it, and it cannot run for long.
 
-        ARM timings use GitHub-hosted runners; only smoke and instruction counts may use ARM_RUNNER."""
+        Qualifying ARM timings use GitHub-hosted runners; only manual pilots use paid ARM timing."""
         root = select["ROOT"]
-        paid = [p.name for p in (root / ".github").rglob("*") if p.is_file() and "ubicloud" in p.read_text(errors="replace").lower()]
+        paid = [p.name for p in (root / ".github").rglob("*") if p.is_file() and "ubicloud-standard-30" in p.read_text(errors="replace").lower()]
         self.assertEqual(paid, ["multicore.yml"])
+        for name in ('baseline', 'dissect', 'http1-cost', 'http2-cost', 'multicore', 'prototype', 'websocket-cost'):
+            workflow = (root / f'.github/workflows/{name}.yml').read_text()
+            self.assertIn('options: [qualifying, pilot]\n        default: qualifying', workflow)
+            self.assertIn('perf/arm-host.py', workflow)
+            if name not in ('dissect', 'multicore'):
+                self.assertRegex(workflow, r'perf/arm-host\.py review[^\n]+--pilot')
         for name in ("prototype", "dissect"):
             workflow = (root / f".github/workflows/{name}.yml").read_text()
             extra_choice = ", github-arm64" if name == 'prototype' else ""
@@ -576,6 +583,21 @@ class Coverage(unittest.TestCase):
         limits = re.findall(r"(?m)^    timeout-minutes: (.*)$", code)
         self.assertEqual(len(limits), code.count("runs-on:"))
         self.assertTrue(all(limit.isdigit() and int(limit) <= 60 for limit in limits), limits)
+
+    def test_paid_sample_cannot_qualify(self):
+        review = runpy.run_path(str(select['ROOT'] / 'perf/arm-host.py'))['report']
+        with tempfile.TemporaryDirectory() as directory, mock.patch('sys.stdout', new=io.StringIO()):
+            folder = Path(directory)
+            (folder / 'samples.csv').touch()
+            with self.assertRaises(FileNotFoundError):
+                review(folder, ['samples.csv'], False)
+            record = folder / 'runner.json'
+            record.write_text(json.dumps(dict(arch='aarch64', environment='self-hosted', seconds=20)))
+            with self.assertRaisesRegex(SystemExit, 'cannot qualify'):
+                review(folder, ['samples.csv'], False)
+            review(folder, ['samples.csv'], True)
+            record.write_text(json.dumps(dict(arch='aarch64', environment='github-hosted', seconds=20)))
+            review(folder, ['samples.csv'], False)
 
 
 if __name__ == "__main__":

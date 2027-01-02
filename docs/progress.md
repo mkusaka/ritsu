@@ -5576,3 +5576,13 @@ passed the source and package checks but stopped at missing local Verus;
 passed all 23 selected checks. This changes CI scheduling and evidence, not a
 proof or a runtime performance claim. Next: compare real transfer time and
 runner waits with the old build time.
+
+## 2027-01-02 — Separate ARM64 pilots from qualification
+
+The owner allowed paid ARM64 hosts to look for effects without opening a
+qualification path. [Pilot rules](ci.md#arm64-timing-pilots) bound each
+manual run and require the actual runner environment beside the samples.
+The local guard test refuses missing and self-hosted provenance for a
+qualifying verdict. That is a workflow test, not a measurement. The short
+calibration repeats the same executable and reports its observed spread;
+no prior run is reclassified or used to relax a limit.

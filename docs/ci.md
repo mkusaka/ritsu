@@ -90,10 +90,9 @@ tracing job must not delay the start of stress and duplex tests.
   is Ubicloud Ubuntu 24.04 ARM64 (4 vCPUs) for builds, instruction counts and
   plumbing smoke, with `ubuntu-24.04-arm` as fallback. No new repository secrets
   or token permissions are needed.
-- Timed Linux comparisons use the GitHub-hosted runners on both architectures,
-  with the existing dedicated hardware exception for multicore measurements.
-  Earlier timings on Ubicloud ARM64 are a different environment; do not combine
-  them with GitHub-hosted timings. Report and judge jobs still wait for their
+- Qualifying Linux comparisons use the GitHub-hosted runners on both architectures.
+  Ubicloud ARM64 runs are exploratory; do not combine them with qualification
+  data. Report and judge jobs still wait for their
   own inputs, but no longer compete for a hosted slot when those inputs arrive.
 - In [prototype.yml](../.github/workflows/prototype.yml), five variants and
   Miri run separately on `LONG_RUNNER` beside the mixed `counts` job on GitHub's
@@ -119,6 +118,37 @@ tracing job must not delay the start of stress and duplex tests.
   runners of Ubicloud, for [measurements with many workers](multicore.md). It
   starts only by hand, one run at a time, with at most 60 minutes for a job and
   no secrets. A quick check fails if another workflow names these runners.
+
+## ARM64 timing pilots
+
+Workflows with Linux ARM64 timing accept `arm_mode=pilot`; the default is
+`qualifying` on GitHub-hosted runners. Stage 1, stage 2 and adoption cannot use
+pilot results. A judge requires the recorded Actions runner environment
+(`github-hosted`) beside every sample set it considers, independent of dispatch
+inputs. Pilot summaries report machine minutes and link to raw artifacts, not
+qualifying verdicts. x64-only, Windows and macOS workflows do not switch OS or
+architecture. Many-core ARM64 work requires a pilot because the ordinary hosted
+rehearsal has too few CPUs for the 8/12-worker placement.
+
+The ordinary ARM64 pilot uses `ubicloud-standard-4-arm-ubuntu-2404`. A
+2-vCPU machine cannot run the fixed screens' server CPU, spare CPU and two
+separate peer CPUs, or the baseline's two-plus-two placement. The
+[Ubicloud published standard pricing](https://www.ubicloud.com/use-cases/github-actions)
+comparison lists $0.0012/min for 2 vCPUs and $0.0025/min for 4 vCPUs
+(checked 2027-01-02; excluding credits). Three 60-minute timing hosts would
+cost at most $0.45 at the displayed 4-vCPU rate, before a build or judge.
+Every pilot dispatch has at most five jobs, each capped at 60 minutes or less.
+The screen build is ARM64-only in pilot mode. Prototype measures the first
+requested group or the selected protocol work, not both, and does not repeat
+its qualification checks. Existing larger many-core pilot rates are separate.
+
+Calibrate the pilot runner with `gh workflow run dissect.yml -f group=arm-host
+-f arm_mode=pilot` (pass both flags in one command). It records topology,
+clock source, actual hardware `perf` counters, syscall bpftrace and five paired
+same-binary repeats for burst and single echo. The [hosted ARM64 depth control](task-core-swap-checks.md#arm64-depth-calibration)
+used three hosts and ten valid pairs per cell for closed connections, not this
+short burst/single fixture. Neither that comparison nor one pilot host estimates
+between-host spread for this fixture. No timing threshold changes with the pilot.
 
 ## Hosted minutes moved in January 2027
 

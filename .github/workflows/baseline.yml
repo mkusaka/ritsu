@@ -2,6 +2,11 @@ name: Baseline against Tokio, smol and Go
 on:
   workflow_dispatch:
     inputs:
+      arm_mode:
+        description: Hosted qualifying evidence or a three-host ARM64 readiness pilot
+        type: choice
+        options: [qualifying, pilot]
+        default: qualifying
       readiness:
         description: Pair retained readiness against control (five fixed rounds, both architectures)
         type: boolean
@@ -26,29 +31,30 @@ jobs:
         with:
           persist-credentials: false
       - name: State the scenarios and rules before anything is measured
-        if: ${{ !inputs.readiness }}
+        if: ${{ !inputs.readiness && inputs.arm_mode != 'pilot' }}
         run: |
           set -o pipefail
           python3 perf/baseline.py plan | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: inputs.readiness
+      - if: inputs.readiness || inputs.arm_mode == 'pilot'
         run: |
           python3 perf/test_readiness.py
           awk '/^## Paired Linux/{show=1} /^## Mechanical/{show=0} show' docs/readiness-loop.md >> "$GITHUB_STEP_SUMMARY"
   measure:
     needs: plan
-    runs-on: ${{ matrix.group == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ inputs.readiness && 55 || 30 }}
+    runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || matrix.group == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (inputs.readiness || inputs.arm_mode == 'pilot') && 55 || 30 }}
     strategy:
       max-parallel: 3
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(inputs.readiness && '["x86_64","aarch64"]' || '["micro","echo","skew"]') }}
+        group: ${{ fromJSON(inputs.arm_mode == 'pilot' && '["aarch64"]' || inputs.readiness && '["x86_64","aarch64"]' || '["micro","echo","skew"]') }}
         # Three hosts for each group show how much a result depends on one.
         host: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: python3 perf/arm-host.py start results
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.24.3
@@ -82,6 +88,8 @@ jobs:
           else
             python3 perf/baseline.py "$GROUP" --host "$HOST" --rounds "$ROUNDS" --out results
           fi
+      - if: always()
+        run: python3 perf/arm-host.py finish results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -101,12 +109,18 @@ jobs:
         with:
           path: artifacts
           pattern: baseline-*
-      - if: inputs.readiness
-        run: python3 perf/paired_readiness.py report artifacts | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: inputs.arm_mode == 'pilot'
+        run: python3 perf/arm-host.py review artifacts '*.jsonl' --pilot | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
-      - if: ${{ !inputs.readiness }}
+      - if: inputs.arm_mode != 'pilot' && inputs.readiness
+        run: |
+          python3 perf/arm-host.py review artifacts '*.jsonl' | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 perf/paired_readiness.py report artifacts | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - if: inputs.arm_mode != 'pilot' && !inputs.readiness
         run: |
           set -o pipefail
+          python3 perf/arm-host.py review artifacts '*.csv' | tee -a "$GITHUB_STEP_SUMMARY"
           python3 perf/baseline.py report artifacts --csv baseline.csv | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && !inputs.readiness
