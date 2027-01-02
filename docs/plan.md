@@ -337,6 +337,9 @@ reference implementation.
 | C. Runtime. Executor, scheduler, task storage and perf | C1. Map queue insertion, pop, poll lease, result publication and retirement to the existing rights model. Separate first-spawn allocation costs from executor construction | C2. Compare task layouts using B1 identities. Trial B2 behind an opt-in switch only after the locked path meets the same safety obligations |
 | D. Native I/O. Drivers, simulation, net and fs | D1. Specify a common owned request and completion interface. Exercise the same cases through simulation, blocking file I/O and the Linux ring | D2. Share A1 notification and B1 lifetime rules. Test driver loss, short operations, saturation, cancellation, late completion and shutdown with outstanding requests |
 
+The [finding guard inventory](finding-guards.md) tracks shared checks; each
+track owns the evidence and the check for the finding it repairs.
+
 One integrator owns manifests, CI, shared proof imports, public exports and
 the [progress log](progress.md). Agree on event names, identity, ownership
 and cancellation outcomes before splitting files. Use disjoint commits and
