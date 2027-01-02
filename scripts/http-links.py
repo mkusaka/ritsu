@@ -563,7 +563,8 @@ def h2_wire():
     cut(flat((HTTP / "src" / source).read_text()), "const DATA_PREFIX: usize = 9 + 16 + 9;",
         ("9 + 16 + 9", "PAGE + 1"), "a read ahead is only two headers and a short DATA remainder")
     driver = flat((HTTP / "src/h2/driver.rs").read_text())
-    cut(driver, "let whole = self.wire.incoming.is_none() && self.wire.pos == self.wire.end && codec.finish().is_ok();",
+    cut(driver, "let whole = self.wire.incoming.is_none() && self.wire.header_prefix == 0 "
+        "&& self.wire.pos == self.wire.end && codec.finish().is_ok();",
         ("self.wire.incoming.is_none()", "true"), "a peer that leaves inside a frame has not left cleanly")
     cut(driver, "clean = e == Error::NoError || (e == Error::Cancel && self.settled());",
         ("&& self.settled()", ""), "a lost connection is clean only if nothing was owed")

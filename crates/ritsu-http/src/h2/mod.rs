@@ -92,6 +92,7 @@ struct Wire<S> {
     // Validated unpadded DATA spanning reads: stream, flags, length, filled.
     incoming: Option<(u32, u8, usize, usize)>,
     next_header: bool,
+    header_prefix: u8,
     pos: usize,
     end: usize,
     partial: Option<u64>,
@@ -122,6 +123,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
             buf: vec![0; PAGE],
             incoming: None,
             next_header: false,
+            header_prefix: 0,
             pos: 0,
             end: 0,
             partial: Some(0),
@@ -161,6 +163,29 @@ impl<S: PollRead + PollWrite> Wire<S> {
             // Only the peer can finish a frame, but nobody owes a request.
             let slow = self.partial.is_some_and(|t| now >= t + 10000);
             return Err(if slow { FULL } else { Error::NoError });
+        }
+        if self.header_prefix != 0 {
+            let filled = usize::from(self.header_prefix);
+            match poll_read_some(&mut self.io, &mut self.state, cx, &mut self.buf[filled..9]) {
+                Poll::Ready(Ok(0) | Err(_)) => return Err(Error::Cancel),
+                Poll::Ready(Ok(n)) => {
+                    self.heard = true;
+                    if filled + n == 9 {
+                        self.header_prefix = 0;
+                        self.pos = 0;
+                        self.end = 9;
+                    } else {
+                        self.header_prefix += n as u8;
+                        self.pos = filled + n;
+                        self.end = self.pos;
+                    }
+                }
+                Poll::Pending => {
+                    self.pos = 0;
+                    self.end = 0;
+                }
+            }
+            return Ok(0);
         }
         if self.pos == self.end {
             let dst = match self.incoming {
@@ -223,6 +248,13 @@ impl<S: PollRead + PollWrite> Wire<S> {
                 len,
                 payload: frame::Payload::Data(&self.buf[..len]),
             }));
+        }
+        // A prefetched header suffix must not send the next DATA through the codec scratch.
+        if self.pos != 0 && self.end - self.pos < 9 {
+            self.buf.copy_within(self.pos..self.end, 0);
+            self.header_prefix = (self.end - self.pos) as u8;
+            self.pos = self.end;
+            return Ok(None);
         }
         let input = &self.buf[self.pos..self.end];
         if let Some((stream, flags, len)) = self.codec.data_header(input) {

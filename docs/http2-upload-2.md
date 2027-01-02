@@ -220,6 +220,78 @@ and 160.4–160.5 for base. First attribute the extra 16,393 B duplex growth
 before retesting batching; do not treat cadence's CPU saving as evidence
 that it removed WINDOW_UPDATEs.
 
+## Next upload experiment after the new core lands
+
+Defer upload timing and new I/O changes until the new core lands: wake,
+readiness and scheduling costs must be measured on the runtime we would
+ship. The narrow batching repair is separate and must pass exact counts on
+both architectures before it can stay on this branch. It is not adoption.
+
+**Measured** cleartext medians per MiB from the ten archived hosts
+(`53326911689`, amortized setup). Opening grants are excluded from the last row.
+
+| Metric | Native | Batch | Hyper/Ritsu | Hyper/Tokio |
+| --- | ---: | ---: | ---: | ---: |
+| DATA frames | 96 | 81 | 81 | 81 |
+| Positive reads | 160.4 | 129.4 | 133.5 | 133.5 |
+| Bytes per positive read | 6,544 | 8,111 | 7,860 | 7,860 |
+| EAGAIN | 2 | 34 | 18 | 9 |
+| Socket writes | 34.5 | 17.5 | 18.3 | 18.3 |
+| Total socket calls | 197 | 181 | 170 | 161 |
+| Stream / connection updates | 31 / 2 | 16 / 16 | 16 / 2.75 | 16 / 2.75 |
+
+**Measured:** native spends +241/+319 µs/MiB clear and +152/+131 TLS versus
+Hyper/Ritsu and Hyper/Tokio (paired host deltas); batching leaves +110/+185
+clear. The extra 13.25 updates on batch are **connection**, not stream,
+grants: D14 returns both at a stall, sharing 16 grant writes. The replays
+count 65 paced wakes/signals, 66 handler polls and 205 mailbox locks;
+split-input delivery can wake 96 times, versus 17 on ready batching. An
+extra payload pass cost 2.6–3.9% in earlier tests. Older CPU profiles are
+not additive attribution. **Inferred:** roughly 128–192 versus 34 task
+switches, 256 budget and 128 Arc RMWs for 64 charged pages before signal
+swaps and locks, and roughly 243 Hyper acquisitions. Live wake/RMW counts
+and DATA parse cost remain **unverified**.
+
+**Measured allocation site:** duplex read-ahead takes 34 bytes: two 13-byte
+WINDOW_UPDATEs followed by eight header bytes. The old codec saves those
+eight, misses the direct DATA path, and `Input::collect` grows its `buf` at
+`self.buf.reserve_exact(h.len)` in `crates/ritsu-http-proto/src/h2/frame.rs:280`
+(15 B to 16,393 B for a 16 KiB payload). A local site probe found one such
+growth in the first of both two and four 16-turn windows on a single
+connection; later windows reuse it, and mixed never hits this site. The
+repair completes that header in the already allocated wire page, preserving
+Pending, the read deadline, and the connection's original allocation.
+
+**Unverified design:** `readv([remaining validated DATA, next 9-byte header])`
+on TCP using the existing vectored socket primitive, scalar fallback on TLS
+and other transports, and no wait to fill either slice. The batch traces
+have 64 tiny 34-byte reads/MiB and 47 large/34-byte/large sequences/MiB;
+the optimistic model is about 85 rather than 164 receive attempts/MiB, not
+a CPU prediction. Preserve 65,535 B / 1 MiB windows, D14, charged 16 KiB
+pages, 16 MiB connection cap, turn limits, cancellation and separate
+handlers. Extend the wire link for concatenated prefixes and short reads;
+keep refund proofs and the existing kernel-readiness assumption. Use the
+polling, split and borrowed transports and the H2 wire/driver/ledger paths;
+any new default-scalar trait method needs API review.
+
+**Falsifier:** after the new core lands, on one free x86 host check eight
+reconciled MiB with `perf/h2_attribution.py` against repaired batching.
+Reject above 100 receive attempts/MiB or 20 wakes, signals or grant writes,
+or for any exact growth; then require at least 6% untraced clear CPU savings
+before expanding. No structural floor or TLS gain is established.
+
+**Timing instrument (unverified):** nearest-rank p99 of 32 uploads is the
+maximum; the old duplicate passed only 3/12 cells. Use adjacent randomized
+AB/BA, independent A/A processes, at least 10,000 warmed completions per arm
+per window, seven pairs and up to 20 independent free hosts (10/ISA). Keep
+peer cuts, scheduled arrivals, planted slowdown, host sign intervals and
+the 3% adoption guard. Screen CPU/MiB and fixed-threshold exceedance rates;
+if duplicate power is still insufficient, p99 remains undecided. Do not
+pool requests for confidence intervals.
+
+Stop Arc microtrials, eager credit or new credit heuristics, table/RSS
+bundles, and further timing after an exact miss.
+
 ## Fixed criteria
 
 - Use stable 1.101.0; require exact replies and at least five of six valid

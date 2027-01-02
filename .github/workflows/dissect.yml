@@ -46,6 +46,7 @@ jobs:
     uses: ./.github/workflows/http2-upload-guard.yml
     with:
       hosts: ${{ inputs.hosts }}
+      exact: ${{ inputs.only == 'upload-exact' }}
   # Instructions per request of the HTTP/2 micro checks, before and after a branch.
   h2-counts:
     if: inputs.group == 'h2-counts' && inputs.arm_mode != 'pilot'

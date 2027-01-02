@@ -156,6 +156,47 @@ def count_summary(folder):
                     print(f'{arm}/{control} {name} {unit}: {change:+d} (tolerance {tolerance}) {result}')
 
 
+def exact(output):
+    import tempfile
+
+    revisions = {'base': 'feb5c88bca2ffbc36fabaf634682254615154de7c20f6d92ed607a7f5dfff7fb',
+                 'repair': pilot.git('rev-parse', 'HEAD').decode().strip()}
+    output.mkdir(parents=True, exist_ok=True)
+    opts = SimpleNamespace(operation=WINDOWS, repeats=3, validate=0, controls=False)
+    receipts = {}
+    for arm, revision in revisions.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / 'tree'
+            pilot.prepare(tree, arm, 'plain', revisions=revisions)
+            attach_cost_fixture(tree, arm)
+            receipts[arm] = costgate.sample(opts, root=tree, revision=revision,
+                                            operation_cores={w: ('ritsu',) for w in WINDOWS[1:]})
+            costgate.dump(output / f'{arm}-cost.json', receipts[arm])
+    base, repair = (receipts[a] for a in ('base', 'repair'))
+    for field in ('architecture', 'boot', 'compiler', 'window', 'atomic_mode'):
+        if base[field] != repair[field]:
+            raise ValueError(f'incomparable {field}')
+    table = costgate.current_table()
+    ok = True
+    for name in base['rounds'][0]:
+        op, core = name.split('/')
+        for unit in costgate.UNITS:
+            old, new = ([r[name][0][unit] for r in receipt['rounds']] for receipt in (base, repair))
+            value = min(old)
+            if unit == 'instructions' and op == 'h2-stream':
+                row = table[(base['architecture'], base['compiler'], op, core, unit)]
+                if row['level'] == 'allow':
+                    print(f'{name} {unit}: {old} -> {new} report-only')
+                    continue
+                value = int(row['value'])
+            cap = value * 102 // 100 if unit == 'instructions' else value
+            status = ('miss' if min(new) > cap else 'inconclusive' if max(new) > cap
+                      else 'warn' if max(new) > value else 'pass')
+            ok &= status in ('warn', 'pass')
+            print(f'{name} {unit}: {old} -> {new}, cap {cap}: {status}')
+    return int(not ok)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='command', required=True)
@@ -172,6 +213,8 @@ def main():
     count.add_argument('arm', choices=ARMS)
     count.add_argument('receipt', type=Path)
     sub.add_parser('self-test')
+    exact_run = sub.add_parser('exact')
+    exact_run.add_argument('output', type=Path)
     summary = sub.add_parser('summary')
     summary.add_argument('hosts', type=Path, nargs='+')
     cost_summary = sub.add_parser('count-summary')
@@ -189,6 +232,8 @@ def main():
         receipt = costgate.sample(opts, root=args.tree.resolve(), revision=ARMS[args.arm],
                                   operation_cores={w: ('ritsu',) for w in WINDOWS[1:]})
         costgate.dump(args.receipt, receipt)
+    elif args.command == 'exact':
+        return exact(args.output)
     elif args.command == 'summary':
         timed_summary(args.hosts)
     elif args.command == 'count-summary':

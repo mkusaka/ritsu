@@ -173,6 +173,11 @@ windows** (H1 reuse uses a 32-minus-16 slope).
 
 ## Isolated HTTP/2 upload repair
 
+- [0653](decisions.md#decisions): defer upload timing and vectored receive
+  until the new core lands. Then screen TCP `readv` for at most 100 receive
+  attempts/MiB, no exact-cost growth and at least 6% clear CPU savings;
+  [the extra WINDOW_UPDATEs are connection grants](http2-upload-2.md#next-upload-experiment-after-the-new-core-lands).
+
 - [0644](decisions.md#decisions): reject this batching arm. It saves upload
   CPU but adds one reallocation and 16,393 allocated bytes to duplex on all
   ten hosts. An underpowered p99 duplicate is not a tail miss; more hosts

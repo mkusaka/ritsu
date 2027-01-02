@@ -302,7 +302,10 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 || blocks != 0
                 || pages == 12
                 || bytes > 4 * PAGE
-                || !(notify || self.wire.incoming.is_some() || self.wire.next_header)
+                || !(notify
+                    || self.wire.incoming.is_some()
+                    || self.wire.next_header
+                    || self.wire.header_prefix != 0)
             {
                 break;
             }
@@ -875,6 +878,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
     fn settled(&mut self) -> bool {
         let codec = std::mem::replace(&mut self.wire.codec, Codec::new());
         let whole = self.wire.incoming.is_none()
+            && self.wire.header_prefix == 0
             && self.wire.pos == self.wire.end
             && codec.finish().is_ok();
         self.live.iter().all(|s| s.finished) && (whole || !self.wire.heard)

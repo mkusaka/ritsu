@@ -224,6 +224,35 @@ fn an_oversized_read_count_does_not_advance_the_wire_cursor() {
 }
 
 #[test]
+fn prefetched_updates_keep_the_split_data_header_out_of_codec_scratch() {
+    let mut wire = Wire::new(Socket::default());
+    wire.io.frame(4, 0, 0, &[]);
+    wire.read(&mut cx(), 0).unwrap();
+    wire.next(0).unwrap().unwrap();
+    wire.next_header = true;
+    for stream in [0, 1] {
+        wire.io.frame(8, 0, stream, &1u32.to_be_bytes());
+    }
+    wire.io.frame(0, 1, 1, &[42; PAGE]);
+    wire.read(&mut cx(), 0).unwrap();
+    for _ in 0..2 {
+        wire.next(0).unwrap().unwrap();
+    }
+    assert!(wire.next(0).unwrap().is_none());
+    assert_eq!(wire.header_prefix, 8);
+    let input = std::mem::take(&mut wire.io.input);
+    wire.read(&mut cx(), 0).unwrap();
+    assert_eq!(wire.header_prefix, 8);
+    wire.io.input = input;
+    wire.read(&mut cx(), 0).unwrap();
+    assert!(wire.next(0).unwrap().is_none());
+    assert_eq!(wire.incoming, Some((1, 1, PAGE, 0)));
+    wire.read(&mut cx(), 0).unwrap();
+    let f = wire.next(0).unwrap().unwrap();
+    assert_eq!(f.payload, frame::Payload::Data(&[42; PAGE]));
+}
+
+#[test]
 fn a_zero_write_ends_the_connection_without_retry() {
     let mut w = Wire::new(Socket {
         write_zero: true,
