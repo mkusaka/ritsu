@@ -136,8 +136,11 @@ fixed and moving cores. The `cost-sites` build also checks reused H1 fixed
 and chunked uploads, TLS record echo and masked WebSocket echo with 16,385
 payload bytes per operation. The peer checks every reply. N/2N uses one
 warm-up operation in each process to subtract the setup, not to prove that
-startup was identical. H2 still exercises Hyper rather than the native
-async H2 driver.
+startup was identical. `h2` exercises Hyper on both schedulers;
+`h2-native` checks a multi-frame body and response through `serve_requests`
+on the public runtime. The latter still needs a separate build of the
+moving public facade: a prototype socket alone does not move the driver
+and handler tasks off the public spawner.
 
 The diagnostic executable links `--wrap=memcpy` and `--wrap=memmove`, so it
 counts calls to those symbols resolved by the executable's linker, including

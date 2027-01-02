@@ -5700,3 +5700,12 @@ RMWs to external code; the real Linux capture remains unrun.
 The [push and landing rule](ci.md#before-pushing-and-landing) uses quick
 local checks and retains full Checks on the exact landing candidate. This
 branch brings in the policy from `d15117ca` without its runner changes.
+
+## 2027-01-02 — Check multi-frame native H2 in the copy workload
+
+The [payload smoke test](copy-lints.md#linked-copy-pilot) passed again (0)
+with eight native HTTP/2 streams on one connection, two DATA frames per
+request, checked full replies and replenished connection credit. This is
+native H2 on the fixed public core only. Hyper H2 remains the matched
+comparison between existing cores until the native driver also runs
+against the moving public spawner.

@@ -271,14 +271,19 @@ async fn reference(socket: tokio::net::TcpStream, spawn: Spawn, op: &'static str
     }
 }
 
-fn pair() -> (TcpStream, TcpStream) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+fn connect(address: std::net::SocketAddr) -> TcpStream {
+    let peer = TcpStream::connect(address).unwrap();
     peer.set_nodelay(true).unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     peer.set_write_timeout(Some(Duration::from_secs(10)))
         .unwrap();
+    peer
+}
+
+fn pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = connect(listener.local_addr().unwrap());
     let (socket, _) = listener.accept().unwrap();
     socket.set_nodelay(true).unwrap();
     socket.set_nonblocking(true).unwrap();
@@ -311,34 +316,43 @@ fn setup(rt: &Runtime, op: &'static str) -> TcpStream {
         }),
     }
     if op == "h2" {
-        peer.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
-            .unwrap();
-        loop {
-            let (kind, flags, _) = h2_frame(&mut peer);
-            if kind == 4 && flags == 0 {
-                peer.write_all(b"\0\0\0\x04\x01\0\0\0\0").unwrap();
-            } else if kind == 4 && flags == 1 {
-                break;
-            }
-        }
+        h2_start(&mut peer);
     }
     peer
 }
 
-fn h2_frame(peer: &mut TcpStream) -> (u8, u8, u32) {
+fn h2_start(peer: &mut TcpStream) {
+    peer.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
+        .unwrap();
+    let mut payload = [0; 16384];
+    let mut settings = false;
+    let mut ack = false;
+    while !(settings && ack) {
+        let (kind, flags, _, _) = h2_frame(peer, &mut payload);
+        if kind == 4 && flags == 0 {
+            peer.write_all(b"\0\0\0\x04\x01\0\0\0\0").unwrap();
+            settings = true;
+        } else if kind == 4 && flags == 1 {
+            ack = true;
+        }
+    }
+}
+
+fn h2_frame(peer: &mut TcpStream, payload: &mut [u8; 16384]) -> (u8, u8, u32, usize) {
     let mut head = [0; 9];
     peer.read_exact(&mut head).unwrap();
     let length = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
-    let mut payload = [0; 16384];
     peer.read_exact(&mut payload[..length]).unwrap();
     assert!(!matches!(head[3], 3 | 7), "unexpected reset or goaway");
     if head[3] == 1 {
+        assert!(length > 0);
         assert_eq!(payload[0], 0x88, "expected indexed :status 200");
     }
     (
         head[3],
         head[4],
         u32::from_be_bytes(head[5..].try_into().unwrap()),
+        length,
     )
 }
 
@@ -379,8 +393,9 @@ fn exchange(peer: &mut TcpStream, op: &str, i: usize) {
             request[5..9].copy_from_slice(&id.to_be_bytes());
             peer.write_all(&request).unwrap();
             let mut head = false;
+            let mut payload = [0; 16384];
             loop {
-                let (kind, flags, stream) = h2_frame(peer);
+                let (kind, flags, stream, _) = h2_frame(peer, &mut payload);
                 if stream == id {
                     head |= kind == 1;
                     if matches!(kind, 0 | 1) && flags & 1 != 0 {
@@ -553,7 +568,9 @@ fn main() {
             counts::print(before);
         }
         #[cfg(feature = "cost-sites")]
-        op @ ("h1-body" | "h1-chunked" | "tls" | "ws-body") => body_work::run(&rt, op, n),
+        op @ ("h1-body" | "h1-chunked" | "h2-native" | "tls" | "ws-body") => {
+            body_work::run(&rt, op, n)
+        }
         op => {
             let op = ["echo", "h1", "ws", "h2"]
                 .into_iter()

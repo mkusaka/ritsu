@@ -1,6 +1,11 @@
 //! Checked payload cells for the copy and Arc probes, with a blocking peer.
-use super::{pair, setup, AsyncRead, AsyncWrite, Read, Runtime, Status, Write};
-use ritsu_http::{Response, ServerConnection};
+use super::{
+    connect, h2_frame, h2_start, pair, setup, AsyncRead, AsyncWrite, Read, Runtime, Status, Write,
+};
+use ritsu_http::{
+    requests::{serve_requests, Protocol},
+    Response, ServerConnection,
+};
 use ritsu_tls::{rustls, Acceptor, Transport};
 use std::{io::BufRead, sync::Arc};
 use tokio_tungstenite::tungstenite::{protocol::Role, Message, WebSocket};
@@ -58,6 +63,73 @@ fn http_echo(rt: &Runtime, op: &'static str, n: usize) {
         assert!(reply.iter().all(|&b| b == 42));
         line.clear();
     }
+}
+
+fn h2_echo(rt: &Runtime, n: usize) {
+    let Runtime::Ritsu(rt) = rt else {
+        panic!("native H2 needs the public runtime spawner")
+    };
+    let listener = ritsu::io::TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = ritsu::sync::CancellationToken::new();
+    let server = rt
+        .spawn(serve_requests(
+            listener,
+            rt.spawner(),
+            Default::default(),
+            shutdown.clone(),
+            |socket| async { Ok((socket, Protocol::H2)) },
+            |mut request| async move {
+                let body = request.read_to_end(SIZE).await?;
+                assert_eq!(body.len(), SIZE);
+                assert!(body.iter().all(|&b| b == 42));
+                request.respond(Response::new(Status::OK).body(body)).await
+            },
+        ))
+        .unwrap();
+    let mut peer = connect(address);
+    h2_start(&mut peer);
+    let mut payload = [0; 16384];
+    let body = [42; 16384];
+    let mut request = Vec::new();
+    for i in 0..=n {
+        let id = u32::try_from(i * 2 + 1).unwrap();
+        let mut header = *b"\0\0\x0e\x01\x04\0\0\0\0\x83\x86\x84\x01\x09localhost";
+        header[5..9].copy_from_slice(&id.to_be_bytes());
+        request.clear();
+        request.extend_from_slice(&header);
+        for (end, piece) in [(0, body.as_slice()), (1, &[42][..])] {
+            request.extend_from_slice(&(piece.len() as u32).to_be_bytes()[1..]);
+            request.extend_from_slice(&[0, end]);
+            request.extend_from_slice(&id.to_be_bytes());
+            request.extend_from_slice(piece);
+        }
+        peer.write_all(&request).unwrap();
+        let mut got_head = false;
+        let mut bytes = 0;
+        loop {
+            let (kind, flags, stream, len) = h2_frame(&mut peer, &mut payload);
+            if stream == id {
+                got_head |= kind == 1;
+                if kind == 0 {
+                    assert!(got_head && flags & 8 == 0);
+                    assert!(payload[..len].iter().all(|&b| b == 42));
+                    bytes += len;
+                }
+                if matches!(kind, 0 | 1) && flags & 1 != 0 {
+                    assert!(got_head);
+                    assert_eq!(bytes, SIZE);
+                    break;
+                }
+            }
+        }
+        let mut update = *b"\0\0\x04\x08\0\0\0\0\0\0\0\0\0";
+        update[9..].copy_from_slice(&(SIZE as u32).to_be_bytes());
+        peer.write_all(&update).unwrap();
+    }
+    drop(peer);
+    shutdown.cancel();
+    rt.block_on(server).unwrap().unwrap();
 }
 
 async fn serve_tls(io: impl Transport, acceptor: Acceptor) {
@@ -123,6 +195,7 @@ pub(super) fn run(rt: &Runtime, op: &str, n: usize) {
     match op {
         "h1-body" => http_echo(rt, "h1-body", n),
         "h1-chunked" => http_echo(rt, "h1-chunked", n),
+        "h2-native" => h2_echo(rt, n),
         "tls" => tls_echo(rt, n),
         "ws-body" => ws_echo(rt, n),
         _ => unreachable!(),
@@ -135,6 +208,9 @@ fn body_probes_check_replies_on_both_cores() {
         let rt = Runtime::new(name);
         for op in ["h1-body", "h1-chunked", "tls", "ws-body"] {
             run(&rt, op, 2);
+        }
+        if name == "ritsu" {
+            run(&rt, "h2-native", 7);
         }
     }
 }

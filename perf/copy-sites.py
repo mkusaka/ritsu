@@ -13,7 +13,7 @@ import tempfile
 
 MAP = runpy.run_path(str(Path(__file__).with_name("cost-map.py")))
 ROOT = MAP["ROOT"]
-OPS = ("spawn", "wake", "h1", "h1-body", "h1-chunked", "h2", "tls", "ws", "ws-body")
+OPS = ("spawn", "wake", "h1", "h1-body", "h1-chunked", "h2", "h2-native", "tls", "ws", "ws-body")
 CORES = ("ritsu", "proto-lazy")
 WRAPPER = re.compile(r"<__wrap_(memcpy|memmove)>")
 COPY = ("memcpy", "memmove")
@@ -155,6 +155,8 @@ def main():
         parser.error("requires Linux x86-64 or ARM64 with a GNU-compatible linker and objdump")
     if min(opts.n, opts.rounds) < 1:
         parser.error("N and rounds must be positive")
+    if set(opts.operation or OPS) == {"h2-native"} and set(opts.core or CORES) == {"proto-lazy"}:
+        parser.error("native H2 needs the public runtime spawner")
     with tempfile.TemporaryDirectory(prefix="copy-sites-") as directory:
         work = Path(directory)
         mode = "plain" if opts.plain else "arcs" if opts.arcs else "copies"
@@ -174,6 +176,8 @@ def main():
         for repeat in range(opts.rounds):
             for core in opts.core or CORES:
                 for op in opts.operation or OPS:
+                    if op == "h2-native" and core == "proto-lazy":
+                        continue
                     # Alternate the order of process starts, retaining signed deltas.
                     sizes = (2 * opts.n, opts.n) if repeat % 2 else (opts.n, 2 * opts.n)
                     samples = {n: capture(binary, work / "events", core, op, n, code) for n in sizes}
