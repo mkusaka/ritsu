@@ -1090,6 +1090,7 @@ dependencies = [
  "ritsu-tls",
  "ritsu-ws",
  "rustix",
+ "scopebudget",
  "tokio",
  "tower-service",
 ]
