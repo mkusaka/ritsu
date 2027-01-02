@@ -5736,3 +5736,16 @@ native::network::public_entry_refuses_existing_budget_fixtures_beside_a_healthy_
 healthy loopback replies and real-time watchdog are unchanged. This is a
 fixture repair, not a change to supported production clocks or a proof of
 wall-clock timing.
+
+The follow-up CI exposed a separate scheduling dependency: the second
+[branch received `Protocol`](https://github.com/mkusaka/ritsu/actions/runs/53281282509/job/165004650584)
+before the budget refusal. The fixture supplied its buffered acknowledgment
+before any server SETTINGS had been accepted. A transport-only test refused
+that ordering (101) and passed after deferring the acknowledgment until the
+initial server output is complete and flushed (0); a partial output cut
+still withholds it. Both public listener replay tests passed (0). A
+[library-proofs job](https://github.com/mkusaka/ritsu/actions/runs/53281139853/job/165004199587)
+also caught the old textual seat-boundary check (1). The updated cuts pin
+both seat retirement and submission of the boxed connection; the targeted
+HTTP server link verified 51 items and rejected ten wrong edits (0). No
+protocol budget, wall-clock responsiveness limit or theorem was changed.
