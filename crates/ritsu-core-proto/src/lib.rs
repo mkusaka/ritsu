@@ -10,10 +10,10 @@
 #[cfg(not(ritsu_model))]
 macro_rules! runtime_lock {
     ($mutex:expr, $class:ident) => {{
-        #[cfg(all(feature = "runtime-debug", not(ritsu_model), not(verus_only)))]
+        #[cfg(feature = "runtime-debug")]
         let guard =
             crate::debug::locks::lock($mutex, crate::debug::locks::Class::$class, false, || {});
-        #[cfg(not(all(feature = "runtime-debug", not(ritsu_model), not(verus_only))))]
+        #[cfg(not(feature = "runtime-debug"))]
         let guard = $mutex.lock().unwrap();
         guard
     }};
