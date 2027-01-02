@@ -6477,3 +6477,22 @@ was not conclusively dyn. These are compiler-artifact tests and workflow
 observations, not timing claims about Ritsu or executable proofs. Next:
 check whether repeat agent use warrants a persistent artifact index; keep
 source attribution and linked/runtime evidence separate.
+
+## 2027-01-03 — Diagnose the Linux process census failure
+
+The [IR-debug memory job](https://github.com/mkusaka/ritsu/actions/runs/53296572300/job/165052651385)
+failed in Miri after the release fixture passed: `zeroed_grown_and_released`
+saw two allocations where it expected one. The process-wide meter included
+libtest's concurrent allocations; the test had one case, not one thread.
+The x86-64 Linux Miri target reproduced the same 2-versus-1 result on noon
+before the fix. Running the exact census assertions from a standalone test
+`main` removes the harness thread without changing allocator code or limits.
+The all-feature Miri suite on that target and the native optimized suite
+passed after the change.
+
+Noon also merges `0c44885c`: the symbol and source-range corpus passed on
+both of its tests, and the body-only lint remains recorded as rejected. The
+[explain lane's quick failure](https://github.com/mkusaka/ritsu/actions/runs/53300652949)
+was the selector pulling the stable build into two unrelated measurement
+edits, already addressed by running the IR corpus in quick. Noon may submit
+its hosted runs only after the morning candidate's full Checks are green.

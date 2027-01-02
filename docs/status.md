@@ -51,8 +51,9 @@ before selecting anything for the joint hash. Neither branch is a pass.
   [executed-helper receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt).
   Its ARM64 comparison uses official Rust 1.100.0 on both revisions without
   changing the 1.101.0 limits. The IR lane's own Checks had quick and Linux
-  memory-diagnostics failures; they do not qualify the merged head. Noon
-  is staged separately from the morning run.
+  memory-diagnostics failures. Noon keeps the corpus in quick and runs the
+  process census without libtest; the Linux-target Miri replay passed.
+  The morning run still decides when noon can be dispatched.
 - Runtime-debug, server and client changes, TLS/WebSocket
   fixes, and HTTP performance branches are not part of noon.
 

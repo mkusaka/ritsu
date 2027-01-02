@@ -7,9 +7,8 @@ use std::{
 #[global_allocator]
 static GLOBAL: Process = Process;
 
-// This test has its own process census; nothing else may execute in its window.
-#[test]
-fn zeroed_grown_and_released() {
+// Keep the allocation window on the only thread, outside libtest.
+fn main() {
     let layout = Layout::array::<u8>(64).unwrap();
     let grown = Layout::array::<u8>(128).unwrap();
     let before = Process::snapshot();

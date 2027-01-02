@@ -37,7 +37,9 @@ bash scripts/memory-release.sh
 ```
 
 Miri checks the allocator's pointer forwarding, cross-thread accounting,
-cleanup and fallback cases. It does not execute native assembly, pthread
+cleanup and fallback cases. The process census test runs without libtest so
+no harness thread can allocate between its exact snapshots. Miri does not
+execute native assembly, pthread
 stack inspection, the unwinder, or the linked copy hook. Native stack tests
 exercise cold and shallow branches separately. Production products do not
 link the instruments; the release fixture compares emitted instructions and
