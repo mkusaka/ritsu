@@ -528,6 +528,7 @@ row itself only when new evidence confirms or refines it.
 | 0494 | 2027-01-02 | Align every readiness record to 128 bytes | rejected | Despite 8.35 fewer L1D refills per burst reply, CPU savings ranged from −0.053 to +0.211 µs across five ARM64 hosts and did not justify the padding. | [Alignment control](tokio-burst-gap.md#what-moved-and-what-did-not) |
 | 0495 | 2027-01-02 | Require inline LSE for the ARM64 task core | rejected | Targeting only the candidate crate saved 323 user instructions and 2.52% CPU per reply but requires LSE and still cost 1.033–1.063× Tokio against 1.03. | [Code generation control](tokio-burst-gap.md#what-moved-and-what-did-not) |
 | 0496 | 2027-01-02 | Borrow the local scheduler through the current worker on wake | open | Saves 2 Arc operations per same-runtime schedule without borrowing across TLS access. Two one-worker runtimes reject the wrong identity check; a foreign wake still owns its home. | [Portable pilot](tokio-burst-gap.md#portable-changes-under-test) |
+| 0497 | 2027-01-02 | Use the first registration lookup in the source attempt | open | An established operation now asks the OnceLock once rather than twice. The cold path still tries before registration, and a fresh read still needs WouldBlock evidence. | [Portable pilot](tokio-burst-gap.md#portable-changes-under-test) |
 
 ## Core experiment decisions by branch
 

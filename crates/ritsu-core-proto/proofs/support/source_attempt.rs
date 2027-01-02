@@ -57,9 +57,9 @@ pub struct Flag(pub bool);
 impl Flag {
     pub fn load(&self, _: std::sync::atomic::Ordering) -> bool { self.0 }
 }
-pub struct Initial(pub bool);
+pub struct Initial(pub Option<Place>);
 impl Initial {
-    pub fn get(&self) -> Option<()> { if self.0 { Some(()) } else { None } }
+    pub fn get(&self) -> Option<&Place> { self.0.as_ref() }
 }
 pub struct Io<S> {
     pub source: S,

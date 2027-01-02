@@ -215,6 +215,12 @@ unmodified shared core separately from comparisons with present and Tokio.
    Arc; an escaping clone must independently outlive the poll. Owner question:
    accept a raw-waker dependency and its unsafe lifetime argument to save
    that other pair? Not assumed here.
+2. **Socket loop.** Keep the `&Place` from the first successful `OnceLock`
+   lookup. It lives for the whole shared borrow. Only the cold path needs
+   `place()` after WouldBlock; another poll could have registered meanwhile.
+   Preserve promotion, retry, ticket and fresh-read checks. This removes
+   a repeated lookup, **not** an RMW or a second slab lock. The scalar
+   adapter now returns a place reference, not a unit presence marker.
 
 ## Before measuring
 

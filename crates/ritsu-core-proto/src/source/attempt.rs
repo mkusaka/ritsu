@@ -38,7 +38,9 @@ impl<S: Watch> Io<S> {
         is_drained: impl Fn(&R) -> bool,
     ) -> Poll<io::Result<R>> {
         let (operation, run) = runner;
-        if self.place.get().is_none() {
+        let first = if let Some(first) = self.place.get() {
+            first
+        } else {
             // Often a request has arrived with its connection. Then this saves the registration
             // and an event. If not, the kernel reports the present state after the registration,
             // so nothing that comes in between is lost.
@@ -52,10 +54,10 @@ impl<S: Watch> Io<S> {
                     result => return Poll::Ready(result),
                 }
             }
-        }
-        let first = match self.place() {
-            Ok(first) => first,
-            Err(error) => return Poll::Ready(Err(error)),
+            match self.place() {
+                Ok(first) => first,
+                Err(error) => return Poll::Ready(Err(error)),
+            }
         };
         let mut moved: Option<Arc<Place>> = None;
         let mut look = matches!(side, Side::Read);
