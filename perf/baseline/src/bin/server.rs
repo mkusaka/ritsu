@@ -14,7 +14,14 @@
 //! spikeN: about one request in N computes for 1 to 5 ms, at irregular times.
 //!
 //! BASELINE_NOISY sets how many of these background tasks start, one by default.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[allow(
+    unsafe_code,
+    reason = "The receipt exports three debugger marker symbols."
+)]
+#[path = "../../../lse-probe.rs"]
+mod lse_probe;
 use std::{
     io::{BufRead, Write},
     net::SocketAddr,
@@ -349,6 +356,11 @@ mod on_proto {
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    if std::env::args().nth(1).as_deref() == Some("--lse-receipt") {
+        lse_probe::run();
+        return;
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [runtime, workers, payload, mode] = &args[..] else {
         panic!("usage: server RUNTIME WORKERS PAYLOAD plain|one|busy|block|spikeN");

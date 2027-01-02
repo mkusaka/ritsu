@@ -12,6 +12,13 @@ Repeat once with both arms on the then-current official stable and report
 that run beside the pinned result, including its executed modes. The
 confirmation does not replace the pinned verdict or change any limit.
 Symmetric `+lse` remains diagnostic. See the [native matrix](rust-version.md#native-matrix-results).
+The ARM64 comparison harness records `replacement-atomics.json`: checkout,
+compiler, measured binary hashes, and the GDB-observed add/CAS/swap path in
+each binary. This verifies the probe path, not the number of timed atomics.
+`arm_stable_confirmation=true` takes the separate current-stable baseline
+receipt. The full candidate judge and dispatch plan stay with the opt-in
+core, its queue layouts and the candidate-specific fixtures; the protocol
+control judge does not import those features.
 
 Before the switch use `ritsu` (present), `tokio` and the prototype configuration on the candidate, with identical protocol code for the two Ritsu arms. After wiring the replacement into public `ritsu`, rebuild the controls from its actual predecessor and use `fixed, tokio, ritsu` (see [rollback](#rollback)). A prototype-only run can reject an idea; it cannot pass the public replacement. Non-performance rows instead compare the candidate to the fixed revision and the documented public contract; Tokio is not an oracle for Ritsu behavior.
 
@@ -130,6 +137,17 @@ python3 perf/h2.py --smoke --native
 ```
 
 ### Protocol cells
+
+#### Controls-only protocol calibration
+
+The [headroom trial](trials/protocol-control-headroom.md) registers the 39
+outstanding cells and acceptance rule. It does not build a candidate: the
+three arms are present, a new process of the same executable, and Tokio.
+Eight free jobs cover three hosts per architecture at the original worker
+widths, plus one extra paced host per architecture. A smaller closed client
+placement is a scout, not a pass for the wider placement. The
+[8/12-worker ARM64 gate](multicore.md#owner-options-for-the-arm64-812-worker-gate)
+is separate and remains open.
 
 From the reviewed **present/predecessor** tree that contains the harness, set `REF`
 to its published ref and `SHA` to a reviewed, published replacement commit that

@@ -706,6 +706,13 @@ def measure(options):
     build()
     build_prototypes(options.runtimes)
     group = options.group
+    if group in ('any', 'micro', 'swap', 'quota'):
+        from replacement_atomic import record
+        needs_probe = group in ('swap', 'quota') or (group == 'any' and any(
+            re.fullmatch(options.only, scene) for scene in BLOCKED_HELP | HOLD_CELLS))
+        kinds = ('bench',) if group == 'micro' else ('server', 'probe') if needs_probe else ('server',)
+        record(options.out, RUST, {f'{kind}/{arm}': program(kind, arm)[-2]
+                                  for kind in kinds for arm in options.runtimes if arm.partition('@')[0] != 'go'})
     if group == "micro":
         cases = MICRO + [(f"memory-{kind}", "memory", kind, WORKERS, RUNTIMES) for kind in ("trivial", "timer")]
         take = micro_sample

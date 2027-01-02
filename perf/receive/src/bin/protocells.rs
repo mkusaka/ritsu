@@ -1,4 +1,7 @@
 //! Network protocol replacement cells. The client is always Tokio and Hyper/tungstenite.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[path = "../../../lse-probe.rs"]
+mod lse_probe;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full};
@@ -13,6 +16,7 @@ use ritsu_http::{
     Monitor, ServeConfig, ServerConnection,
 };
 use std::{
+    convert::Infallible,
     io::{self, IoSlice, Write},
     net::Ipv4Addr,
     pin::Pin,
@@ -25,6 +29,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead as TokioRead, AsyncWrite as TokioWrite, ReadBuf},
+    sync::oneshot,
     task::JoinHandle,
 };
 use tokio_rustls::{rustls, TlsAcceptor, TlsConnector};
@@ -475,9 +480,15 @@ impl<T: TokioRead + TokioWrite + Unpin + Send + 'static> Socket for T {}
 struct Settings {
     header: [u8; 9],
     read: usize,
-    seen: tokio::sync::oneshot::Sender<()>,
+    seen: oneshot::Sender<()>,
 }
-struct DrainH2(Box<dyn Socket>, bool, Option<Settings>);
+struct DrainH2 {
+    io: Box<dyn Socket>,
+    write_closed: bool,
+    settings: Option<Settings>,
+    // Dropped after the socket, including when Hyper finishes without polling shutdown.
+    _transport_open: oneshot::Sender<Infallible>,
+}
 impl TokioRead for DrainH2 {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -485,14 +496,14 @@ impl TokioRead for DrainH2 {
         dst: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let offset = dst.filled().len();
-        ready!(Pin::new(&mut self.0).poll_read(cx, dst))?;
-        if let Some(settings) = &mut self.2 {
+        ready!(Pin::new(&mut self.io).poll_read(cx, dst))?;
+        if let Some(settings) = &mut self.settings {
             let data = &dst.filled()[offset..];
             let n = data.len().min(9 - settings.read);
             settings.header[settings.read..settings.read + n].copy_from_slice(&data[..n]);
             settings.read += n;
             if settings.read == 9 {
-                let settings = self.2.take().unwrap();
+                let settings = self.settings.take().unwrap();
                 if settings.header[3..] != [4, 0, 0, 0, 0, 0] {
                     return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
                 }
@@ -508,32 +519,32 @@ impl TokioWrite for DrainH2 {
         cx: &mut Context<'_>,
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, src)
+        Pin::new(&mut self.io).poll_write(cx, src)
     }
     fn poll_write_vectored(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         src: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write_vectored(cx, src)
+        Pin::new(&mut self.io).poll_write_vectored(cx, src)
     }
     fn is_write_vectored(&self) -> bool {
-        self.0.is_write_vectored()
+        self.io.is_write_vectored()
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        Pin::new(&mut self.io).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if !self.1 {
-            ready!(Pin::new(&mut self.0).poll_shutdown(cx))?;
-            self.1 = true;
+        if !self.write_closed {
+            ready!(Pin::new(&mut self.io).poll_shutdown(cx))?;
+            self.write_closed = true;
         }
         // All bodies are checked before shutdown. Keep reading the peer's last
         // control frames so dropping the socket cannot reset an unread flight.
         let mut buf = [0; 4096];
         loop {
             let mut dst = ReadBuf::new(&mut buf);
-            ready!(Pin::new(&mut self.0).poll_read(cx, &mut dst))?;
+            ready!(Pin::new(&mut self.io).poll_read(cx, &mut dst))?;
             if dst.filled().is_empty() {
                 return Poll::Ready(Ok(()));
             }
@@ -550,6 +561,7 @@ enum Peer {
     Http2(
         hyper::client::conn::http2::SendRequest<Body>,
         JoinHandle<hyper::Result<()>>,
+        oneshot::Receiver<Infallible>,
     ),
     Ws(Box<WebSocketStream<Box<dyn Socket>>>),
 }
@@ -579,7 +591,7 @@ impl Peer {
             Ok(Self::Ws(Box::new(ws)))
         } else if cell.h2 {
             let (settings, observed) = if wait_h2 {
-                let (seen, observed) = tokio::sync::oneshot::channel();
+                let (seen, observed) = oneshot::channel();
                 (
                     Some(Settings {
                         header: [0; 9],
@@ -591,16 +603,22 @@ impl Peer {
             } else {
                 (None, None)
             };
+            let (transport_open, transport_closed) = oneshot::channel();
             let (tx, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
                 .initial_stream_window_size(MIB as u32)
                 .initial_connection_window_size((8 * MIB) as u32)
-                .handshake(TokioIo::new(DrainH2(io, false, settings)))
+                .handshake(TokioIo::new(DrainH2 {
+                    io,
+                    write_closed: false,
+                    settings,
+                    _transport_open: transport_open,
+                }))
                 .await?;
             let job = tokio::spawn(conn);
             if let Some(observed) = observed {
                 observed.await?;
             }
-            Ok(Self::Http2(tx, job))
+            Ok(Self::Http2(tx, job, transport_closed))
         } else {
             let (tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
             Ok(Self::Http1(tx, tokio::spawn(conn)))
@@ -636,7 +654,7 @@ impl Peer {
                 tx.ready().await?;
                 tx.send_request(req).await?
             }
-            Self::Http2(tx, _) => {
+            Self::Http2(tx, ..) => {
                 tx.ready().await?;
                 tx.send_request(req).await?
             }
@@ -653,9 +671,11 @@ impl Peer {
                 drop(tx);
                 job.await??;
             }
-            Self::Http2(tx, job) => {
+            Self::Http2(tx, job, transport_closed) => {
                 drop(tx);
                 job.await??;
+                // The request dispatcher can finish while Hyper still drives the socket.
+                let _ = transport_closed.await;
             }
             Self::Ws(mut ws) => {
                 WebSocketStream::close(&mut ws, None).await?;
@@ -684,6 +704,8 @@ struct Load {
     rate: u64,
     fresh: bool,
     smoke: bool,
+    raw: bool,
+    pacer_lead_us: u64,
 }
 fn connector(cell: Cell, certificate: &str) -> Result<Option<TlsConnector>> {
     Ok(if cell.tls {
@@ -712,22 +734,35 @@ async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<
         }
     }
     // Keep the sleeping pacer alive across both CPU snapshots so its CPU is counted.
-    let (control, pace) = std::sync::mpsc::channel();
-    let pacer = (load.rate > 0).then(|| {
-        std::thread::spawn(move || -> Result<()> {
-            let (start, queues): (Instant, Vec<tokio::sync::mpsc::Sender<Instant>>) =
-                pace.recv()?;
-            for i in 0..load.requests {
-                let due = start + Duration::from_nanos(i as u64 * 1_000_000_000 / load.rate);
-                std::thread::sleep(due.saturating_duration_since(Instant::now()));
-                queues[i % load.lanes].try_send(due)?;
-            }
-            let _ = pace.recv();
-            Ok(())
+    let (control, pace) =
+        std::sync::mpsc::channel::<(Instant, Vec<tokio::sync::mpsc::Sender<(Instant, Instant)>>)>();
+    let pacer = (load.rate > 0)
+        .then(|| {
+            std::thread::Builder::new()
+                .name("protocol-pacer".into())
+                .spawn(move || -> Result<()> {
+                    let (start, queues) = pace.recv()?;
+                    let spin = Duration::from_micros(load.pacer_lead_us);
+                    for i in 0..load.requests {
+                        let due =
+                            start + Duration::from_nanos(i as u64 * 1_000_000_000 / load.rate);
+                        std::thread::sleep(
+                            due.saturating_duration_since(Instant::now())
+                                .saturating_sub(spin),
+                        );
+                        while load.pacer_lead_us != 0 && Instant::now() < due {
+                            std::hint::spin_loop();
+                        }
+                        queues[i % load.lanes].try_send((due, Instant::now()))?;
+                    }
+                    let _ = pace.recv();
+                    Ok(())
+                })
         })
-    });
+        .transpose()?;
     barrier("ready")?;
-    let start = Instant::now();
+    // Do not charge scheduler setup to the first arrivals.
+    let start = Instant::now() + Duration::from_millis(if load.pacer_lead_us != 0 { 2 } else { 0 });
     let mut jobs = tokio::task::JoinSet::new();
     let mut queues = Vec::new();
     for (lane, mut peer) in peers.into_iter().enumerate() {
@@ -737,8 +772,9 @@ async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<
         jobs.spawn(async move {
             let mut samples = Vec::new();
             for id in (lane..load.requests).step_by(load.lanes) {
-                let due = if load.rate == 0 {
-                    Instant::now()
+                let (due, issued) = if load.rate == 0 {
+                    let now = Instant::now();
+                    (now, now)
                 } else {
                     queue.recv().await.ok_or("pacer ended early")?
                 };
@@ -751,11 +787,13 @@ async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<
                     .exchange(cell, id as u64, load.fresh)
                     .await?;
                 samples.push(if load.smoke {
-                    (0, 0)
+                    (0, 0, 0, 0)
                 } else {
                     (
                         due.elapsed().as_nanos(),
                         launch.saturating_duration_since(due).as_nanos(),
+                        issued.saturating_duration_since(due).as_nanos(),
+                        launch.saturating_duration_since(issued).as_nanos(),
                     )
                 });
                 if load.fresh {
@@ -792,7 +830,22 @@ async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<
         let p99 = *latency.select_nth_unstable((n * 99).div_ceil(100) - 1).1;
         let p999 = *latency.select_nth_unstable((n * 999).div_ceil(1000) - 1).1;
         let lag99 = lag.select_nth_unstable((n * 99).div_ceil(100) - 1).1;
-        line(format_args!("{n},{elapsed},{p99},{p999},{lag99}"));
+        let index = (n * 99).div_ceil(100) - 1;
+        let mut issue: Vec<_> = samples.iter().map(|s| s.2).collect();
+        let mut pickup: Vec<_> = samples.iter().map(|s| s.3).collect();
+        let issue99 = issue.select_nth_unstable(index).1;
+        let pickup99 = pickup.select_nth_unstable(index).1;
+        line(format_args!(
+            "{n},{elapsed},{p99},{p999},{lag99},{issue99},{pickup99}"
+        ));
+        if load.raw {
+            use std::io::Write;
+            let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+            for (latency, ..) in samples {
+                writeln!(out, "{latency}")?;
+            }
+            out.flush()?;
+        }
     } else {
         line(samples.len());
     }
@@ -800,6 +853,11 @@ async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<
 }
 
 fn main() -> Result<()> {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    if std::env::args().nth(1).as_deref() == Some("--lse-receipt") {
+        lse_probe::run();
+        return Ok(());
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [mode, name, up, down, cert, workers] if mode == "server" => server(
@@ -809,7 +867,7 @@ fn main() -> Result<()> {
             MAX_CONNECTIONS,
             false,
         ),
-        [mode, name, up, down, cert, port, lanes, requests, rate, fresh, smoke]
+        [mode, name, up, down, cert, port, lanes, requests, rate, fresh, smoke, raw, pacer_lead_us]
             if mode == "client" =>
         {
             let load = Load {
@@ -818,6 +876,8 @@ fn main() -> Result<()> {
                 rate: rate.parse()?,
                 fresh: fresh.parse()?,
                 smoke: smoke.parse()?,
+                raw: raw.parse()?,
+                pacer_lead_us: pacer_lead_us.parse()?,
             };
             assert!(load.lanes > 0 && load.requests >= load.lanes);
             tokio_runtime(1)?.block_on(client(
@@ -866,5 +926,35 @@ mod tests {
         data[63] ^= 1;
         assert!(bytes_id(&data, 64).is_err());
         assert!(bytes_id(&data[..63], 64).is_err());
+    }
+
+    #[test]
+    fn h2_close_waits_for_the_transport_after_dispatch_finishes() {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (io, _remote) = tokio::io::duplex(4096);
+                let (tx, _connection) =
+                    hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(io))
+                        .await
+                        .unwrap();
+                let (sent, finished) = oneshot::channel();
+                let dispatcher = tokio::spawn(async move {
+                    sent.send(()).unwrap();
+                    Ok(())
+                });
+                finished.await.unwrap();
+                assert!(dispatcher.is_finished());
+                let (transport_open, transport_closed) = oneshot::channel();
+                let mut close =
+                    std::pin::pin!(Peer::Http2(tx, dispatcher, transport_closed).close());
+                assert!(
+                    futures_util::poll!(&mut close).is_pending(),
+                    "dispatcher completion must not close the transport"
+                );
+                drop(transport_open);
+                close.await.unwrap();
+            });
     }
 }

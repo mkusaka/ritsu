@@ -141,13 +141,23 @@ def run(options):
     places = measure.Set(options)
     if not options.shared and (reasons := measure.doubts(places.machine)):
         raise SystemExit(f"Not measured, because {' and '.join(reasons)}.")
-    info = measure.describe() | {"commit": options.commit, "arms": [*ARMS, ONE], "shared": options.shared,
+    info = measure.describe() | {"commit": options.commit, "arm": CORE, "toolchain": baseline.RUST,
+                                 "arch": os.uname().machine, "arms": [*ARMS, ONE], "shared": options.shared,
+                                 "pilot": os.getenv('ARM_MODE') == 'pilot',
                                  "placement": {w: dict(zip(("server", "client"), places.place(w))) for w in WORKERS}}
     (options.out / "machine.json").write_text(json.dumps(info, indent=1))
     measure.build(False)
     baseline.build_prototypes([CORE], counters=True)
     if BEFORE_LISTS:
         baseline.build_prototypes([f"{CORE}+{BEFORE_LISTS}"])
+    from replacement_atomic import record
+    binaries = {f'server/{arm}': baseline.program('server', 'ritsu' if arm == ONE else measure.program_of(arm))[-2]
+                for arm in (*ARMS, ONE)}
+    if BEFORE_LISTS:
+        binaries.update({f'bench/{arm}': baseline.program('bench', measure.program_of(arm))[-2]
+                         for name, arm, _ in order(0) if name == SPAWN})
+    record(options.out, baseline.RUST, binaries)
+    info['atomic_arms'] = list(binaries)
     failures, longest = 0, 0.0
     with open(options.out / "samples.csv", "w", newline="") as file:
         writer = csv.writer(file, lineterminator="\n")
