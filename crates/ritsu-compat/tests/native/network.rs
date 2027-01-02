@@ -135,7 +135,8 @@ fn input(case: Case) -> Socket {
             wire.frame(1, 5, 1, GET);
         }
         Queued => {
-            let head = tests::acceptance::full_head();
+            // 100 of them fit the 1 MiB of open heads of one connection.
+            let head = tests::acceptance::head_of(10 * 1024);
             for i in 0..100 {
                 for (j, chunk) in head.chunks(PAGE).enumerate() {
                     let flags = if (j + 1) * PAGE >= head.len() { 4 } else { 0 };
@@ -181,7 +182,7 @@ fn public_entry_keeps_serving_a_neighbour_during_peer_replays() {
         config.connection.header_timeout = Duration::from_millis(500);
         config.connection.write_timeout = Duration::from_millis(500);
         if reduced_head_limit {
-            config.connection.limits.head_bytes = 16 << 10;
+            config.connection.limits.head_bytes = 8 << 10;
         }
         let monitor = config.monitor.clone();
         let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -635,7 +636,7 @@ async fn exercise(
                 assert!(d.budget.used.load(Relaxed) <= 16 * MIB);
                 assert!(d.budget.output.load(Relaxed) <= MIB);
                 if case == Queued && d.queued_data() == count * CHUNK {
-                    assert!(server.0.load(Relaxed) >= base + count * 65536);
+                    assert!(server.0.load(Relaxed) >= base + count * (32 * 1024 + 10 * 1024 - 256));
                     assert_eq!(d.budget.output.load(Relaxed), count * CHUNK);
                     break;
                 }

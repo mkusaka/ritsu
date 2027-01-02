@@ -109,33 +109,38 @@ protocol storage of all connections, HTTP/1.1 ones too, and
 keeps its stream for up to 300 s. So about **143** connections of 100 such
 requests without a body, or **111** with 1 MiB of unread bodies each, fill the
 default budget (3.7 and 4.8 MB a connection, small heads; the first counted, the
-second calculated). Large request heads cost more, up to the cap of 16 MiB a
-connection, so **32** connections are the fewest that can fill it; 100 heads at
-the 64 KiB decoded cap cost 10,277,452 bytes (counted), which is 52
-connections. Then new
-connections and streams are refused, uploads that need a page are reset and
-responses that need memory fail, until the streams are read, answered, closed or
-300 s old. A hostile client can repeat it.
+second calculated). Large request heads add at most 1 MiB to a connection, see
+below, so about **112** connections of large heads without bodies fill it
+(calculated). Then new connections and streams are refused, uploads that need a
+page are reset and responses that need memory fail, until the streams are read,
+answered, closed or 300 s old. A hostile client can repeat it.
 
 For an operator:
 
 - Only `protocol_budget` of at least `max_connections` × 16 MiB (16 GiB at 1024)
   rules this out. With less, lower `max_connections` to `protocol_budget` / 16
-  MiB, or accept the risk and size for small heads: 4.8 MB a connection.
+  MiB, or accept the risk and size for large heads: 4.8 MB a connection without
+  bodies.
 - Lower `ServerConfig::limits.head_bytes` to what your clients send. A refused
   head keeps only the fixed 32 KiB of its stream until its reply is flushed.
 - Limit connections per client in front of the server.
 - Give handlers their own deadline, and read or answer the body.
 
-**Proposed, not built: 1 MiB for the open heads of one connection.** Count what
-the open heads of a connection keep beyond the fixed 32 KiB a stream, and
-refuse a stream past 1 MiB. One connection of 100 requests then costs at most
-about 4.8 MB without bodies instead of 10.3 MB, so about 112 connections of
-large heads fill the budget instead of 52 (calculated). The 32 above would rise
-too, but other storage still counts against the 16 MiB and it was not
-recalculated. It is not the default because a client within today's limits would
-be refused: 17 concurrent heads at the 64 KiB cap already exceed 1 MiB. A client
-whose heads average at most 10 KiB on 100 streams would not notice.
+**Open heads of one connection: 1 MiB.** What the open request heads keep beyond
+the fixed 32 KiB a stream (names twice, values, and 36 bytes a field) may add up
+to 1 MiB. A stream whose head does not fit is reset with REFUSED_STREAM before
+any handler, which a client may retry; the connection and its other streams go
+on, before the SETTINGS ACK too. `Event::HeaderRejected` reports it with
+`Error::Http2(Refused)` and `Stats::header_limit_rejections` counts it. A head
+counts until the handler's endpoint is gone and the driver has let the stream go,
+which can be after the response is on the wire. One stream is never refused:
+the largest head that the codec accepts keeps less than 200 KiB.
+
+A client with 17 concurrent heads at the 64 KiB cap is now refused one; a client
+whose heads average at most 10 KiB on 100 streams does not notice. Each refusal
+is one of the 64 local resets a second that the protocol layer allows. A burst
+past that ends the connection with ENHANCE_YOUR_CALM, as for any other refusal:
+100 heads of 64 KiB sent at once do that.
 
 ## Bulk results
 
@@ -509,7 +514,9 @@ and the remainder for HPACK state, bounded stream tables and controls.
 These are conservative allowances, not separate allocations. A new stream
 needs another 256 KiB before admission, reduced to retained fields plus a
 32 KiB mailbox and trailer allowance. Failure means bounded HPACK processing
-and REFUSED_STREAM, with the existing pre-ACK GOAWAY rule. Advertised credit
+and REFUSED_STREAM, with the existing pre-ACK GOAWAY rule; a head past the
+[1 MiB of open heads](#held-streams-can-fill-the-servers-budget) is refused the
+same way without that GOAWAY. Advertised credit
 is unchanged. Every retained DATA page, even one byte in a new page, needs
 16 KiB **before** allocation. If that fails, reset the upload with CANCEL,
 close its mailbox (a read fails rather than returning EOF) and return unread

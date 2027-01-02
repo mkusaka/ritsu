@@ -426,7 +426,7 @@ is enabled. The [design review](security-design.md#http2-server) lists what else
 | --- | --- | --- |
 | D1 | Open and reset, or provoke a reset, while handlers ignore cancellation | The handler is cancelled, and its task permit returns only after it has ended. Never more than 128 tasks |
 | D2 | Requests and their resets arrive in one read | Buffered resets are handled before handlers start |
-| D3 | 100 streams with 64 KiB of decoded fields each, zero window | Fields count toward the 16 MiB of the connection and the 512 MiB of the server until released. New streams are refused at the limit |
+| D3 | 100 streams, zero window | Their fields and output count toward the 16 MiB of the connection and the 512 MiB of the server until released. New streams are refused at the limit |
 | D4 | PING, SETTINGS and resets while the client does not read | A control slot is reserved before each read. At most 128 wait, then the connection closes |
 | D5 | The socket accepts nothing or one byte at a time | Reads, `tick` and the deadlines go on. Progress is reported only for bytes written |
 | D6 | Reset of a stream with queued output | The output is dropped at once and its capacity returned |
@@ -438,6 +438,7 @@ is enabled. The [design review](security-design.md#http2-server) lists what else
 | D12 | A complete response before the end of the upload, 65 times in a second | RST_STREAM(NO_ERROR) does not count as an error of the peer |
 | D13 | 165 optimistic requests before the peer ACKs our first SETTINGS | On the first capacity refusal before ACK, call `stop` before the next frame and send GOAWAY with the returned cut. Finish the 100 admitted requests. Keep decoding later heads under the discard budget, not one reset per request |
 | D14 | A handler holds 65,535 upload bytes and the stream has no credit | Report consumption promptly, reserve output and flush both grants without waiting for more input. Bound handler waits separately. A stall while we withhold credit is local backpressure, not evidence of a slow peer. Keep ticking: at `body_timeout` (30 s) the machine cancels even this stream; do not extend the 5 min lifetime |
+| D15 | Request heads of many open streams, each within the head limits | The open heads of one connection keep at most 1 MiB beyond 32 KiB a stream. A stream past it gets REFUSED_STREAM, also before the SETTINGS ACK; the connection goes on, within the 64 local resets a second |
 
 ### Loopback acceptance
 
@@ -453,7 +454,7 @@ Reads still go through TCP or TLS.
 
 | Cases | Observed result |
 | --- | --- |
-| D3, D6: zero window | 100 heads of 64 KiB and 100 queued 8 KiB chunks fit the 16 MiB connection and 1 MiB output budgets. Reset returns one chunk immediately |
+| D3, D6: zero window | 100 heads of 10 KiB and 100 queued 8 KiB chunks fit the 16 MiB connection and 1 MiB output budgets. Reset returns one chunk immediately |
 | D4, D5: non-reader | With small socket buffers and credit for a 1 MiB response, pending output does not prevent processing PING, SETTINGS and invalid requests. Close at 128 waiting controls or 30 s without progress |
 | D7: fatal DATA followed by 45,000 bytes | One protocol-error GOAWAY, no answers to the suffix, clean output end. Drain until peer close or the configured limit, including with an open upload (0212) |
 | D8: partial preface, partial PING, unfinished field block, idle | Still open one tick before the deadline; error at 10 s, clean end at 60 s idle. For the preface, SETTINGS timeout wins the tie |
