@@ -319,7 +319,7 @@ x86_64,1.101.0,echo-script,proto-lazy,rmw,10,0,allow,n/a
 x86_64,1.101.0,echo-script,proto-lazy,syscalls,0,0,allow,n/a
 x86_64,1.101.0,echo-script,ritsu,allocations,0,0,deny,n/a
 x86_64,1.101.0,echo-script,ritsu,bytes,0,0,deny,n/a
-x86_64,1.101.0,echo-script,ritsu,instructions,3966,0,deny,n/a
+x86_64,1.101.0,echo-script,ritsu,instructions,4096,0,deny,n/a
 x86_64,1.101.0,echo-script,ritsu,reallocations,0,0,deny,n/a
 x86_64,1.101.0,echo-script,ritsu,rmw,8,0,deny,n/a
 x86_64,1.101.0,echo-script,ritsu,syscalls,0,0,deny,n/a
@@ -451,7 +451,7 @@ x86_64,1.101.0,notify,proto-lazy,rmw,266,0,allow,n/a
 x86_64,1.101.0,notify,proto-lazy,syscalls,0,0,allow,n/a
 x86_64,1.101.0,notify,ritsu,allocations,1,0,deny,n/a
 x86_64,1.101.0,notify,ritsu,bytes,368,0,deny,n/a
-x86_64,1.101.0,notify,ritsu,instructions,14643,0,deny,n/a
+x86_64,1.101.0,notify,ritsu,instructions,15001,0,deny,n/a
 x86_64,1.101.0,notify,ritsu,reallocations,0,0,deny,n/a
 x86_64,1.101.0,notify,ritsu,rmw,264,0,deny,n/a
 x86_64,1.101.0,notify,ritsu,syscalls,0,0,deny,n/a

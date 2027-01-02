@@ -14,26 +14,25 @@ Keep the API simple at every step. Simplicity is a constraint, not a trade.
 
 ## Take one question from idea to main
 
-1. Write down the question, baseline, workload and promises to keep. Before
-   measuring, fix the limits for adoption, what would refute your prediction,
-   what makes a run valid and when to say “cannot decide.” Include a workload
-   that could disprove the idea, not just one that favors it.
-2. Look for a tool or runtime that already solves it. Use it if it meets the
-   bar. If not, cite the version, say what carries over and build only what is missing.
-3. Try one small change. Plant a fault or replay the old defect and make sure
-   the check rejects it for the right reason. For a small fix, a failing test
-   before the repair and a targeted check afterward may be enough.
-4. Compare with the unchanged baseline. Run the same control binary under a
-   second label and process start to check how much the measurement moves on
-   its own. Pair rounds on each host before combining hosts.
-5. Adopt, drop or say “cannot decide.” A missed prediction is not necessarily
-   a missed adoption limit. Follow the [decision log rules](decisions.md#decision-log):
-   give numbers and evidence, including failures, and say what would change
-   the verdict. Keep raw evidence in its report and reusable lessons in
-   [principles](principles.md). See the [definition of done](plan.md#definition-of-done)
-   for tests, proofs, assumptions and milestone evidence.
-6. Send reviewable commits to the integrator. A branch can be done even if
-   the answer is to keep what we have.
+1. **Idea:** the proposer adds one row to the [trial board](trials/README.md)
+   at proposal time. Put public features in [feature candidates](feature-candidates.md).
+2. **Trial:** before building, the owner compares [rejected rows](trials/README.md#rejected),
+   says what differs, and checks for an existing tool or runtime. Start a
+   [trial page](trials/TEMPLATE.md) with the cheapest refuter, fixed limits,
+   baseline, validity rules and a breaking schedule. Each new attempt adds
+   a dated round on the same idea page: say what changed and never overwrite
+   an earlier round. Change one thing and plant a fault to verify the check can see it.
+3. **Result:** the runner records the exact builds, hosts and runs. Pair rounds
+   on each host, include independent same-binary duplicate starts, and keep
+   negative and undecided results on the trial page.
+4. **Decision:** the owner records the verdict in the [decision log](decisions.md#decision-log)
+   and moves the existing board row, updating its round count and latest stage
+   in the same commit. A rejected row keeps
+   its numbers and reopening condition. The integrator decides what lands.
+5. **Next idea:** the owner links the next board ID or says when to revisit.
+   Move lasting lessons into the [performance guide](performance-guide.md)
+   or [principles](principles.md); keep raw evidence on its trial page.
+   Follow the [definition of done](plan.md#definition-of-done) before landing.
 
 ## People and trains
 

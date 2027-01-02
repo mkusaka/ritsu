@@ -37,7 +37,7 @@ direct  crates/ritsu-debug/src/lib.rs spawn
 direct  crates/ritsu-debug/src/lib.rs worker
 direct  crates/ritsu-debug/src/locks.rs bump
 direct  crates/ritsu-demo/src/log.rs event
-direct  crates/ritsu-demo/src/log.rs run
+direct  crates/ritsu-demo/src/log.rs write_to
 direct  crates/ritsu-demo/src/metrics.rs add
 direct  crates/ritsu-demo/src/metrics.rs drop
 direct  crates/ritsu-demo/src/metrics.rs new
@@ -47,12 +47,16 @@ direct  crates/ritsu-demo/src/store.rs drop
 direct  crates/ritsu-demo/src/store.rs fresh_name
 direct  crates/ritsu-demo/src/store.rs publish
 direct  crates/ritsu-demo/src/store.rs upload
-direct  crates/ritsu-http/src/handlers.rs drop
+direct  crates/ritsu-http/src/handlers.rs announce
+direct  crates/ritsu-http/src/handlers.rs capture
 direct  crates/ritsu-http/src/handlers.rs drop
 direct  crates/ritsu-http/src/handlers.rs failed
 direct  crates/ritsu-http/src/handlers.rs insert
 direct  crates/ritsu-http/src/handlers.rs panicked
+direct  crates/ritsu-http/src/handlers.rs remaining
 direct  crates/ritsu-http/src/handlers.rs remove
+direct  crates/ritsu-http/src/handlers.rs seal
+direct  crates/ritsu-http/src/handlers.rs unfinished
 direct  crates/ritsu-http/src/monitor.rs connected
 direct  crates/ritsu-http/src/monitor.rs disconnected
 direct  crates/ritsu-http/src/monitor.rs drop

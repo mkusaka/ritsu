@@ -116,6 +116,7 @@ tracing job must not delay the start of stress and duplex tests.
   allocation accounting and Callgrind workloads do not change with the
   runner; confirm the syscall limits too, since kernel behavior and scheduling
   can change those counts.
+- The [cost-map workflow](../.github/workflows/cost-map.yml) accepts `lineage` (space-separated hexadecimal commits, or `REV+FIX` for a recorded WebSocket borrow-scope overlay) to archive echo/notify receipts, linked assembly, and IR source ranges on one pinned x86-64 runner without updating limits.
 - Measurements run beside each other with their existing matrix limits (three
   for most comparisons, six for the protocol screens). Their arms alternate on
   one host. Strict native endurance and recovery keep the GitHub-hosted kernel;

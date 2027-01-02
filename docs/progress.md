@@ -6579,7 +6579,7 @@ run still rejects the debug crate in its lockfile and passed with all six
 user crates; 23 packaged examples passed. All six quick suites and the
 observer, FIFO, duty, wake and channel controls passed locally.
 
-The TLS waker experiment remains [rejected](performance-guide.md#tls-borrowed-waker-rejection);
+The TLS waker experiment remains [rejected](trials/README.md#rejected);
 its patch is linked but not part of the train. No full Checks are dispatched
 for this candidate yet.
 
@@ -6985,7 +6985,118 @@ only the morning train.
 
 The [paired CPU verdict](runtime-debug.md#paced-linux-verdict-at-105) retains all 24 valid task-only cells from `53306137001` and all 46 valid lock-era cells from `53316250077`. Full recording missed all four workload/architecture groups in both screens. One-in-ten passed the first screen; in the repeat, ARM64 HTTP recorded a valid 1.0525× miss and one sampled ARM64 echo host had 9.48% duplicate drift. Full recording plus locks cost 1.1651–1.1777× on ARM64 HTTP. Use the sampled recorder with locks off for targeted diagnosis and keep recording off when the 1.05× ceiling is required.
 
-Release IR located the separate event clocks and serialized ring writes. A local macOS `prof-assert` HTTP capture showed mutex-wait samples under the shared application suspension check, but is neither a paired attribution nor a Linux CPU percentage. The one repair skips that lookup when a task's upper bound on observed holds is zero. The stopped-clock test carries a hold across workers, clears a stale hint after a foreign release and proves an empty poll completes while the tracker is locked. The planted and clean runtime controls and Clippy passed. `bash scripts/same-code.sh 6a8bfff7 proto` matched 268,731 normalized instruction lines and 6,685 symbols. These tests cover the observer path and feature-off build, not Linux timing. Next: read the single paired rerun without changing its workload or acceptance rule.
+Release IR located the separate event clocks and serialized ring writes. A local macOS `prof-assert` HTTP capture showed mutex-wait samples under the shared application suspension check, but is neither a paired attribution nor a Linux CPU percentage. The one repair skips that lookup when a task's upper bound on observed holds is zero. The stopped-clock test carries a hold across workers, clears a stale hint after a foreign release and proves an empty poll completes while the tracker is locked. The planted and clean runtime controls and Clippy passed. `bash scripts/same-code.sh 6a8bfff7 proto` matched 268,731 normalized instruction lines and 6,685 symbols. These tests cover the observer path and feature-off build, not Linux timing. The [paired rerun](https://github.com/mkusaka/ritsu/actions/runs/53324240996) at `e79f9275` had 48 valid comparisons but no profile met the 5% CPU rule on both architectures and both workloads. Sampled ARM64 HTTP passed one of three hosts with or without locks and peaked at 1.0655× without and 1.0880× with them. Keep one-in-ten with locks off for diagnosis only.
+
+## 2027-01-04 — The HTTP/1.1 peer row clears the CPU rule
+
+The [paired screen and line counts](one-server.md#the-peer-row-design-passes-the-paired-screen)
+qualify `b7ae7b98` against `bbcf284b`, closing decision 0612: all 16 timing
+checks pass, with CPU at most 1.006 and p99 at most 1.005. Replaying the 50 raw
+host artifacts through `perf/http1_screen.py judge --handler-book` gives the
+same verdict. The two separate Callgrind jobs reduced book-attributed self
+instructions from 216.469 to 32 on x86-64 and 200.469 to 28 on ARM64; the new
+builds acquire no book mutex on the request path. The x86-64 SC fence still
+executes one locked instruction. The Apple ARM64 driver layout and peer row
+save 24 requested bytes before allocator rounding, not measured Linux RSS.
+
+The linked Verus row proof checks ownership, publication and retirement with
+stale, wrong-row and missing-report controls; it trusts the atomic steps and
+Rust drop order. The local listener and handover tests cover selected
+schedules only. On macOS ARM64, release `perf/baseline` `counts http` on the
+merge against `c8ae8745` measured 64 fewer live bytes per idle connection but
+16 more requested bytes per reply for both head sizes, and approximately one
+more allocation per open (16.830 → 17.825). These are local observations, not
+fixed Linux limits. The next train must check the exact merge's Linux counts;
+the `serve` line receipts and the macOS comparison qualify no limit decrease.
+
+## 2027-01-03 — Backfill the performance and tooling trial index
+
+The [trial board](trials/README.md) and [earlier history](trials/history.md)
+now share one ID space. The reconciliation counts the numbered decisions
+separately from attempts; the dated rounds link legacy reports and pin
+branch-only receipts. `python3 scripts/decisions.py` checks both indexes, and
+`python3 scripts/test-decisions.py` covers a duplicate ID across them and a
+trial page linked only from history. These checks validate the index, not the
+underlying performance results.
+
+The HTTP/2 batching [exact screen](trials/h2-ready-batch.md) found no count
+growth on either architecture after the split frame header was completed in
+the wire page. That is a paired count observation on one host per architecture,
+not a timing or adoption verdict. Next: time the repaired batch on the new
+core before trying the combined payload/header read.
+
+## 2027-01-04 — A delayed demo log write is not a dropped line
+
+[The failed demo-4 job](https://github.com/mkusaka/ritsu/actions/runs/53330561596/job/165160219757)
+finished the 300-second phase and failed the idle check at 304.85 s:
+`demo_log_dropped_total` was one, not a request failure or a 5xx count.
+The [kept server log](https://github.com/mkusaka/ritsu/actions/runs/53330561596/artifacts/18479840307)
+has 2,132,944 intact lines. All 1,421,835 request IDs are present,
+and all 709,997 successful PUTs reconcile one-for-one with their hook
+records. There is no missing request to identify. Four successful PUTs
+(run `6b39314c`, requests `907076` and `907078`–`907080`) took about 5.42 s.
+This shows slow progress, not which logger wait expired. The aggregate counter does not identify an
+individual write or distinguish a queue rejection from a writer failure.
+The same mixed-load test ran and passed at main `60c7d039` in `53315372479`,
+and in `53326668768` (`d2bf440e`) and `53322120906`.
+
+The logger has had a five-second batch timeout since `ad1076bf`, with no
+change to the logger or stdio write path in this train. Its timeout drops
+the async waiter, not an already submitted blocking write, but counts it
+as lost even if stderr already has the bytes. The stopped-clock model
+commits a line, withholds acknowledgment past five seconds, and gets the
+same one-versus-zero assertion with the old code (exit 101). That is an
+older application defect consistent with the complete request and hook log;
+the artifact cannot independently prove which branch incremented the
+counter, and does not implicate the HTTP or WebSocket timeout changes.
+
+Wait for the actual write result while serving. Queue capacity and
+rejection accounting are unchanged. `server::run` still closes the log
+queue and bounds runtime drain by the original service deadline plus
+`STRAGGLERS`; a pending writer is cancelled at shutdown, and the runtime
+never joins shared blocking stdio jobs. The stopped-clock test and all 15
+service tests pass. Keep the mixed-load assertions and repeat the 300-second
+screen in the dedicated demo workflow, not as an explanation of the failure.
+The [300-second confirmation](https://github.com/mkusaka/ritsu/actions/runs/53334700472)
+passed before the merge.
+
+## 2027-01-04 — Accept the line-attributed code generation counts
+
+[Run 53334367010](https://github.com/mkusaka/ritsu/actions/runs/53334367010)
+counts 16 operations with the same x86-64 host and official Rust 1.101.0.
+The two nonbuilding intermediates carry only the recorded WebSocket
+borrow-scope repair; their artifact directories include the overlay patch.
+The last stage replays the fault on the diagnostic head.
+
+| Revision | Echo instructions | Notify instructions |
+| --- | ---: | ---: |
+| Main `60c7d039` | 3,966 | 14,643 |
+| Bounded replies `de3516b3` plus borrow-scope overlay | 3,941 | 15,007 |
+| Function budgets `0ee96761` plus borrow-scope overlay | 3,941 | 15,007 |
+| Runtime-debug `478ec010`, feature off | 3,941 | 15,007 |
+| Night `d2bf440e` | 3,949 | 14,903 |
+| Recorder update `2dea81b4`, feature off | 3,949 | 14,903 |
+| Morning repair `c8ae8745` and diagnostic head `d0ff1837` | 4,096 | 15,001 |
+
+The archived function maps and IR attribute echo's growth against main to
++147 in [cooperative polling](../crates/ritsu/src/coop.rs#L68-L78) and +27 in
+[the window wrapper](../perf/connmem/src/cost_gate.rs#L190-L193), offset by
+−44 in the clock and owner wrappers. Notify's growth is in the lowering of
+[`Notified::poll`](../crates/ritsu/src/primitives/signals.rs#L99-L102),
+[grant subscription](../crates/ritsu/src/primitives/grant_steps.rs#L21),
+[credit polling](../crates/ritsu/src/primitives/credit_steps.rs#L57),
+[wait extraction](../crates/ritsu/src/primitives/wait_steps.rs#L155), and their
+B-tree and executor bodies. Both runtime-debug merges left the counted
+feature-off windows unchanged. RMWs, allocations, bytes, and syscalls agree
+across the lineage; the changed instructions are code generation, not extra
+semantic work. H2's +142 (+0.2%) is still a warning.
+
+Used `record --update --reason` on the four-host-per-architecture receipts
+from [run 53333156979](https://github.com/mkusaka/ritsu/actions/runs/53333156979).
+All four controls and 32 held-outs per architecture checked. Retained only
+`echo-script` and `notify` instruction rows and the matching x86-64 function
+maps. No tolerance, fixture, other ledger row or denial rule changed. Next:
+replay the Linux counts on this train and dispatch one full Checks.
 
 ## 2027-01-04 — Calibrate protocol placements without the candidate
 
@@ -7003,6 +7114,24 @@ No full Checks or candidate measurement was dispatched. The replay trusts
 host topology and the executable receipts; a narrow placement cannot pass
 for a wide one. Next: review the completed artifacts once and leave any
 unfit or missing cell open.
+
+## 2027-01-04 — Close the handler-book allocation check on noon
+
+The [hosted comparison and source attribution](one-server.md#exact-allocation-follow-up-on-the-noon-train)
+found the listener cost in the book, not the morning train, on x86-64 and
+ARM64. Keep the independently owned driver row and the request's lifetime
+marker across the handler await. Specialize standalone H1 to use no marker;
+all six fixed-window checks passed three rounds per architecture at the
+unchanged limits, with 128 fewer requested bytes per 16 replies than morning.
+The listener still spends one more allocation per open and 16 requested
+bytes per reply while retaining 64 fewer idle bytes per connection.
+
+The listener tests cover selected schedules; the linked handler-book module
+checks state transitions and rejects the planted wrong rules. The allocation
+attribution uses release IR and the hosted counts, not an OS allocator or RSS
+proof. The earlier native CPU verdict stays attached to its measured commit.
+Next: full Checks on the combined train after morning lands.
+
 
 ## 2027-01-04 — One protocol placement clears the free calibration
 
@@ -7034,3 +7163,27 @@ unpaused peer missed the launch cut. These are tests, not performance or
 proof results. The hosted test trusts guest CPU topology, scheduler clocks
 and receipt identity. Next: can all four hosts per architecture deliver the
 fixed load, and which ARM64 cells actually saturate the server first?
+
+## 2027-01-04 — Keep the HTTP listener below its open-allocation ceiling
+
+The [paired listener census](trials/handler-peer-row.md#round-8-2027-01-04) on
+hosted x86-64 and ARM64 measured 10.325 allocations per open against the
+unchanged 10.5 limit, 3,106.960 requested bytes per open, and 8 fewer idle
+bytes. Direct submission shares the runtime's existing task box; the seat
+keeps one driver handle while the listener still owns its reference to the
+peer row. The served book line tables agree after excluding the controller's
+changing PID. The focused proof linked both owners to the same row and
+rejected the planted wrong transitions; it still trusts Rust drop order and
+atomic ordering, not timing.
+
+[Full Checks 53344237065](https://github.com/mkusaka/ritsu/actions/runs/53344237065)
+denied the open allocation count and two served reply-byte totals, reported
+an items-after-test-module lint, and denied x86-64 `notify` at 15,519
+instructions per window. Record only the two accepted reply-byte totals;
+leave the open and idle limits alone. Move the handler test module to the
+end of its file. Inlining the unchanged credit transition returned x86-64
+`notify` to 14,025 instructions with 264 RMWs, one allocation and 368 bytes,
+without raising a fixed-window limit. Both hosted counts suites and
+fixed-window checks passed in [run 53346056699](https://github.com/mkusaka/ritsu/actions/runs/53346056699).
+The four legacy instruction ceilings remain x86-64-only; ARM64 reports those
+counts separately. Next: qualify the combined train with full Checks.
