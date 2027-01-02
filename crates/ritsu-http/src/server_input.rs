@@ -16,7 +16,7 @@ use vstd::prelude::*;
                 let bytes = input@.subrange(*old(start) as int, *final(start) as int);
                 &&& old(body).consumed(*final(body), bytes, match piece { Some(n) => n as int, None => 0int })
                 &&& match piece {
-                    None => *final(start) == input.len(),
+                    None => *final(start) == input.len() && !final(body).done(),
                     Some(n) => n <= final(dst).len() && n <= bytes.len() &&
                         (n == 0 ==> final(body).done()) &&
                         final(dst)@.take(n as int) == bytes.skip(bytes.len()-n),
@@ -24,7 +24,7 @@ use vstd::prelude::*;
             },
         },
 ))]
-pub(super) fn take(
+pub(crate) fn take(
     body: &mut BodyDecoder,
     input: &[u8],
     start: &mut usize,

@@ -112,6 +112,19 @@ def checkout():
     ]:
         drop = replace(drop, old, new)
 
+    acquire = body("pool_open.rs", "fn acquire(&self, origin: &Origin) -> Lease")
+    cut(acquire, "Lease { _origin: slots.permits.acquire().await, slots, _total: self.slots.acquire().await, }",
+        ("_origin: slots.permits.acquire().await", "_origin: self.slots.acquire().await"),
+        "the second pending acquire holds one origin permit and no owned total permit")
+    cut(exchange, "let opened = loop { if let Some(opened) = pool.open(origin, &lease.slots) { break opened; }",
+        ("&lease.slots", "&other"), "no open charge is acquired without the lease")
+    cut(exchange, "let mut pooled = Pooled { connection: ClientConnection::new(stream, config.connection.clone()), opened, };",
+        ("opened,", "opened: other,"), "the connector's charge moves to its stream")
+    pool_types = flat((HTTP / "src/pool.rs").read_text())
+    cut(pool_types, "struct Pooled<S> { connection: ClientConnection<S>, opened: Opened, }",
+        ("connection: ClientConnection<S>, opened: Opened,", "opened: Opened, connection: ClientConnection<S>,"),
+        "a removed stream drops before its open charge")
+
     # One key feeds the lease, the queue, the place and the connector.
     for expected, wrong, label in [
         ("let origin = url.origin(); let mut headers", ("url.origin()", "sent.origin()"), "the key is the URL's"),
@@ -215,6 +228,19 @@ def exchange():
     read = replace(read, "self.read_body(dst).await", "self.read_body()")
     read_body = body(client, "fn read_body(&mut self, dst: &mut [u8]) -> Result<usize, Error>")
     message = read_body[read_body.index(".read_message("):read_body.index("if count == 0 {")]
+    cut(message, "if eof && !this.body.end_input() { return Err(Error::UnexpectedEof); } "
+        "this.io.take_body(&mut this.body, dst)", ("&mut this.body", "&mut scratch"),
+        "the body refill decision advances the response's retained decoder")
+    reader = body(client, "fn read_message<T>( &mut self, start: Option<Instant>, limit: Duration, timeout_phase: TimeoutPhase, "
+                  "mut parse: impl FnMut(&mut Self, bool) -> Result<Option<T>, Error>, ) -> Result<T, Error>")
+    cut(reader, "if let Some(value) = parse(self, false)? { return Ok(value); } "
+        "if self.upload.ended().is_some() && !self.io.is_unflushed() { break; } match self.receive(true).await?",
+        ("return Ok(value);", "drop(value);"), "a duplex wait follows only a request for more input")
+    cut(reader, "if let Some(value) = parse(self, eof)? { return Ok(value); } if eof { return Err(Error::UnexpectedEof); }",
+        ("if eof {", "if false {"), "a plain refill follows only an incomplete parse without EOF")
+    take = body("transport.rs", "fn take_body( &mut self, body: &mut BodyDecoder, dst: &mut [u8], ) -> Result<Option<usize>, Error>")
+    cut(take, "server_input::take(body, &self.input, &mut self.start, dst)", ("&mut self.start", "&mut 0"),
+        "the body uses the proved decoder and the retained byte cursor")
     read_body = replace(read_body, "self " + message, "self.read_message()?; ")
     for old, new in [('Error::InvalidState("the response body is not complete")', "Error"),
                      ("self.upload.check_end().await?", "self.check_end()?")]:
@@ -319,6 +345,16 @@ def server():
     ]:
         conclude = replace(conclude, old, new)
 
+    finish = body(source, "fn finish(&mut self, trailers: &Headers) -> Result<(), Error>")
+    for old, new in [
+        ("self.io.is_broken()", "self.broken"),
+        ('Error::InvalidState("an earlier write was interrupted")', "Error::Other"),
+        (".map_err(Error::InvalidState)", ".map_err(|_| Error::Other)"),
+        ("encode_last_chunk(&mut self.io.out, trailers)?; self.io.flush(wait::write(&self.config)).await?;",
+         "self.flush_terminal_chunk()?;"),
+    ]:
+        finish = replace(finish, old, new)
+
     piece = body(source, "fn read_piece(&mut self, dst: &mut [u8]) -> Result<usize, Error>")
     spent = piece[piece.index("let spent ="):piece.index("let result = if spent {")]
     spent = replace(spent, "self.waited >= self.config.body_total_timeout.min(rate)",
@@ -367,7 +403,8 @@ def server():
         "a dropped charge refunds the counters that it charged")
 
     verify("server", {"PREPARE": prepare, "DRAIN_SHORT": short, "DRAIN_LOOP": loop, "DRAIN_END": end,
-                      "CONCLUDE": conclude, "SPENT": spent, "RESULT": result, "FAILED": failed}, [
+                      "CONCLUDE": conclude, "FINISH": finish, "SPENT": spent, "RESULT": result, "FAILED": failed}, [
+        ("finish a cancelled write after debiting its full length", "if self.broken { return Err(Error::Other); }", ""),
         ("keep the body charge of the last request", "self.received = 0;", ""),
         ("keep the waiting time of the last request", "self.waited = 0;", ""),
         ("keep the last request's body", "self.body = Decoder::new(head);", ""),

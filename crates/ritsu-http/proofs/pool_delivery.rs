@@ -125,6 +125,53 @@ fn finish<C:Counter,T>(counter:&mut C, queue:&mut VecDeque<T>, removed:&mut Vec<
     handoff(q,&mut owned,free,next,cap,Ghost(live),Ghost(held),Ghost(history),log)
 }
 
+// Drop while waiting on the total line, with an owned origin permit. The
+// two transitions are independent: either line can change before its cut.
+fn cancel_total(origin: &mut BTreeMap<u128,Waker>, origin_free: &mut usize,
+    origin_next: u128, origin_cap: usize, Ghost(origin_live): Ghost<Set<u128>>,
+    Ghost(origin_held): Ghost<nat>, Ghost(origin_history): Ghost<Seq<u128>>,
+    total: &mut BTreeMap<u128,Waker>, total_free: &mut usize, total_next: u128,
+    total_cap: usize, Ghost(total_live): Ghost<Set<u128>>, Ghost(total_held): Ghost<nat>,
+    Ghost(total_history): Ghost<Seq<u128>>, ticket: &mut Option<u128>,
+    origin_log: &mut Tracked<Log>, total_log: &mut Tracked<Log>)
+    -> (wakes: Ghost<(Option<(u128,Waker)>, Option<(u128,Waker)>)>)
+    requires btree_map_wf(old(origin)), origin_held > 0,
+        balanced(old(origin)@,origin_live,origin_next,*old(origin_free),origin_held,origin_cap),
+        ordered_grants(old(origin)@,origin_live,origin_next,origin_history),
+        btree_map_wf(old(total)),
+        balanced(old(total)@,total_live,total_next,*old(total_free),total_held,total_cap),
+        ordered_grants(old(total)@,total_live,total_next,total_history),
+        old(ticket).is_some() ==> total_live.contains(old(ticket).unwrap()),
+    ensures btree_map_wf(final(origin)), btree_map_wf(final(total)), final(ticket).is_none(),
+        balanced(final(origin)@,origin_live,origin_next,*final(origin_free),(origin_held-1) as nat,origin_cap),
+        ordered_grants(final(origin)@,origin_live,origin_next,append(origin_history,wakes@.0)),
+        delivered(old(origin)@,*old(origin_free),final(origin)@,*final(origin_free),
+            origin_live,wakes@.0,old(origin_log)@.calls,final(origin_log)@.calls),
+        balanced(final(total)@,advance(total_live,*old(ticket),None),total_next,*final(total_free),total_held,total_cap),
+        ordered_grants(final(total)@,advance(total_live,*old(ticket),None),total_next,append(total_history,wakes@.1)),
+        match *old(ticket) {
+            None => wakes@.1.is_none() && final(total)@ == old(total)@ && *final(total_free) == *old(total_free)
+                && final(total_log)@.calls == old(total_log)@.calls,
+            Some(id) if old(total)@.contains_key(id) => wakes@.1.is_none()
+                && final(total)@ == old(total)@.remove(id) && *final(total_free) == *old(total_free)
+                && final(total_log)@.calls == old(total_log)@.calls,
+            Some(id) => delivered(old(total)@,*old(total_free),final(total)@,*final(total_free),
+                total_live.remove(id),wakes@.1,old(total_log)@.calls,final(total_log)@.calls),
+        },
+{
+    let ghost mut total_wake = None::<(u128,Waker)>;
+    if ticket.is_some() {
+        let (_, wake) = grants::relinquish(total,ticket,total_free,total_next,total_cap,
+            Ghost(total_live),Ghost(total_held),Ghost(total_history));
+        proof { total_wake = wake; }
+        grants::dispatch(wake,Ghost(old(total)@),total_log);
+    }
+    let mut owned = None;
+    let first = handoff(origin,&mut owned,origin_free,origin_next,origin_cap,
+        Ghost(origin_live),Ghost(origin_held),Ghost(origin_history),origin_log);
+    Ghost((first@,total_wake))
+}
+
 // Even at zero budget a selected waiter completes. An unregistered
 // arrival with budget can immediately take a stored credit.
 fn redeem(q:&mut BTreeMap<u128,Waker>, next:&mut u128, ticket:&mut Option<u128>,

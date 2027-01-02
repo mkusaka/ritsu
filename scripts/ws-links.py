@@ -27,7 +27,17 @@ CLIENT = ("self.role == Role::Client", "matches!(self.role, Role::Client)")
 
 def outbound():
     keys = "|k: ErrorKind| -> (e: IoError) ensures e == k { k }"
+    step = session("fn step<W: AsyncWrite>(&self, writer: &mut W) -> io::Result<Sent>")
+    step = group(step, "match self.remaining() {")
+    step = replace(step, '[] => unconstrained(writer.flush()).await.map(|()| Sent::Flushed),',
+                   '[] => writer.flush(),')
+    step = replace(step, 'rest => unconstrained(writer.write(rest)).await.map(Sent::Bytes),',
+                   'rest => writer.write(rest),')
+    commit = session("fn step(&mut self) -> impl Future<Output = Result<(), Error>> + Send + '_", path="connection.rs")
+    commit = group(commit, "move |chunk, result| {")
     parts = {
+        "POLL_IO": step,
+        "COMMIT": commit,
         "STOPPED": session("fn stopped(&self) -> bool", after="pub(crate) struct Outbound"),
         "HAS_ROOM": session("fn has_room(&self) -> Result<bool, Error>",
                             ('return Err(io::Error::other("WebSocket message count exhausted").into());',
@@ -72,6 +82,9 @@ def outbound():
                             ("Outcome::Io(error.kind())", "Outcome::Io(error)")),
     }
     verify("outbound", parts, [
+        ("flush instead of resuming the exact suffix", "rest => writer.write(rest),", "_ => writer.flush(),"),
+        ("replay a previously written prefix", "rest => writer.write(rest),", "_ => writer.write(&self.bytes),"),
+        ("drop a completed write before committing its count", "out.sent(chunk, result)", "Ok(())"),
         ("accept a message past a close", "self.has_room()?; self.queue_checked", "self.queue_checked"),
         ("reserve no masking key for a client", "outgoing::needed(bytes.len(), self.fragment_size)", "0"),
         ("draw masking keys on a server", "if matches!(self.role, Role::Client) { self.keys .reserve(",

@@ -52,6 +52,20 @@ fn last(body: &str) -> String {
 }
 
 #[test]
+fn json_bytes_keeps_status_and_encoded_body() {
+    let bytes = br#"{ "error": "timed out" }"#.to_vec();
+    let original = bytes.as_ptr();
+    let response = Response::json_bytes(Status::GATEWAY_TIMEOUT, bytes);
+    assert_eq!(response.status, Status::GATEWAY_TIMEOUT);
+    assert_eq!(
+        response.headers.get_only("content-type"),
+        Some("application/json")
+    );
+    assert_eq!(response.body, br#"{ "error": "timed out" }"#);
+    assert_eq!(response.body.as_ptr(), original);
+}
+
+#[test]
 fn pipelined_requests_answer_in_order_for_every_split() {
     let input = "GET /1 HTTP/1.1\r\nHost: a\r\n\r\n\
         POST /2 HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc\
@@ -659,7 +673,7 @@ fn cancelled_reads_resume_and_cancelled_writes_close() {
         assert!(exchange.write(b"x").await.is_err());
         Ok(())
     });
-    result.unwrap();
+    assert!(matches!(result, Err(Error::InvalidState(_))));
     assert_eq!(text, "");
 }
 
