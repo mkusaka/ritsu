@@ -107,6 +107,11 @@ name = "download"
 required-features = ["hyper"]
 
 [[test]]
+name = "new_core_idle"
+# For the dependency on ritsu, which the certificates of ritsu-tls need.
+required-features = ["hyper"]
+
+[[test]]
 name = "new_core"
 # For the dependency on ritsu, which the certificates of ritsu-tls need.
 required-features = ["hyper"]

@@ -269,6 +269,11 @@ had arrived since then was not seen, and the client could take it for the
 answer to its next request. A stream of your own that keeps such a record has
 to follow [`coop::look`](../crates/ritsu/src/coop.rs) as well.
 
+Before `coop::look`, the core prototype could also report a cached empty
+socket after a short read, both on one worker and with worker-owned queues.
+The `input_that_has_arrived_prevents_reuse` regression in `ritsu-compat`
+requires a fresh observation ([decision 0514](decisions.md#decisions)).
+
 No probe predicts what arrives after it. A server can send unasked bytes between
 the check and its answer, and the client cannot tell them from the answer.
 `bytes_sent_between_requests_never_answer_the_next_one` checks direct and
