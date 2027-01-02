@@ -6899,3 +6899,34 @@ the already validated head explicitly inside the same window instead of
 dropping the generic action-and-fields tuple. Its stream/response checks,
 workload, and ceiling stay in place. Next: validate that shape in full Checks
 on the final head; do not record new operation limits from partial receipts.
+
+## 2027-01-03 — Preserve pending-write order and requalify night counts
+
+[Checks 53322120906](https://github.com/mkusaka/ritsu/actions/runs/53322120906)
+found an x86-64 H2 miss of 142 instructions per 16 streams, a Stable failure
+for verifier-only executable lock switches, and an Ohm write-order failure.
+An untimed write probe discarded its pending future, so the timed fallback
+polled a replacement in the same turn and could complete before the timer
+ever owned its observer. The first pending poll now arms the timer for that
+same operation; the successful step still commits before retiring the outer
+timer. Lock recording is selected by ordinary features, not by the verifier.
+The observer test and its wire assertion were not changed.
+
+[Hosted counts 53323965502](https://github.com/mkusaka/ritsu/actions/runs/53323965502)
+at `af93be46` used four boots and 32 held-out launches per architecture. The
+planted controls triggered and the new counts repeated. The recorder job
+stopped because limit increases need an explicit reason. WebSocket stayed
+within budget at 38,830 instructions and 44 RMWs per 16 messages on x86-64.
+Keep the fixture, runtime behavior, and zero tolerances. Adopt only these
+three x86-64 instruction values per 16 operations:
+
+| Window | Old → new | Executed source and reason |
+| --- | ---: | --- |
+| `broadcast` | 9,622 → 9,654 | All +32 are in [`with_budget`](../crates/ritsu/src/coop.rs#L68) around the executor poll; the fan-out path did not grow. Keep the cooperative budget and wake order. |
+| `notify` | 14,643 → 14,903 | The same [`Notified::poll`](../crates/ritsu/src/primitives/signals.rs#L99) consumes the same grant; the map shifts instructions from subscribe/extract/credit bodies into B-tree `insert_entry`, `remove_kv`, iterator `next` and the poll wrappers. Keep the existing wait and grant order rather than changing it for compiler outlining. |
+| `h2-stream` | 71,984 → 72,128 | All +144 are in [`H2::stream`](../perf/connmem/src/cost_gate.rs#L166), nine per request; `Streams::receive`, codec calls and allocation counts match. Keep decoding, dropping the decoded head, and checking and committing the full response in the same window. |
+
+The function map localizes executed work to these source bodies; it does not
+prove why LLVM chose its particular instruction sequence. No fixture or
+production HTTP/2 source was changed in this repair. The other recorded and
+advisory rows are untouched.
