@@ -117,7 +117,7 @@ model. Prefer to move the decision into a plain function.
 ## Run it
 
 ```sh
-bash scripts/check.sh affected                # before every push
+bash scripts/check.sh affected                # optional changed-input suite
 python3 scripts/run-proofs.py path/to/root.rs # one root
 python3 scripts/run-proofs.py --all           # everything this machine can check
 ```

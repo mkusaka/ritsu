@@ -469,9 +469,15 @@ section 7.1 allow both.
 
 ## Before a branch lands
 
-Several branches land one after another behind one lock. So the slow checks run
-before that, with [landing.py](../scripts/landing.py) in the checkout of the
-branch:
+For working-branch pushes, run formatting, decisions, the staged secret scan
+and the targeted tests or proofs. The local `affected` check is optional.
+Integration into main still requires green full Checks. Its memory job tests
+the [recorded heap sites](memory-assertions.md#heap-sites-on-hot-paths) and
+optimized poll fixtures on Linux x86-64 and ARM64, and checks that the test
+macro does not change a normal release fixture's instructions or symbols.
+
+For optional local preflight before taking the integration lock, use
+[landing.py](../scripts/landing.py) in the checkout of the branch:
 
 ```sh
 python3 scripts/landing.py                 # what the commits since origin/main can affect

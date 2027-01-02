@@ -1,12 +1,8 @@
 //! Count requested heap storage across connections on the fuzz target's shared runtime.
 use ritsu_http_replay::scripted_peer::{exercise, runtime};
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
     future::Future,
-    sync::{
-        atomic::{AtomicUsize, Ordering::Relaxed},
-        mpsc, Arc,
-    },
+    sync::{mpsc, Arc},
     task::{Context, Wake, Waker},
     time::Duration,
 };
@@ -17,30 +13,12 @@ mod replay;
 #[path = "../../ritsu-check/src/rng.rs"]
 mod rng;
 
-struct Counting;
+#[allow(dead_code)]
+#[path = "../../ritsu-check/tests/memory_support/process.rs"]
+mod meter;
+use meter::Process;
 #[global_allocator]
-static ALLOC: Counting = Counting;
-static BYTES: AtomicUsize = AtomicUsize::new(0);
-static OBJECTS: AtomicUsize = AtomicUsize::new(0);
-static TOTAL: AtomicUsize = AtomicUsize::new(0);
-
-// SAFETY: forward pointers and layouts unchanged; the counters never allocate.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() {
-            BYTES.fetch_add(layout.size(), Relaxed);
-            OBJECTS.fetch_add(1, Relaxed);
-            TOTAL.fetch_add(layout.size(), Relaxed);
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) };
-        BYTES.fetch_sub(layout.size(), Relaxed);
-        OBJECTS.fetch_sub(1, Relaxed);
-    }
-}
+static ALLOC: Process = Process;
 
 fn live() -> (usize, usize) {
     // Join can return before the worker releases the last task. Sample on its next turn.
@@ -52,7 +30,8 @@ fn live() -> (usize, usize) {
     static READY: AtomicBool = AtomicBool::new(false);
     let sample = rt
         .spawn(async move {
-            let counts = (BYTES.load(Relaxed), OBJECTS.load(Relaxed));
+            let counts = Process::snapshot();
+            let counts = (counts.live, counts.blocks);
             READY.store(true, Release);
             counts
         })
@@ -65,12 +44,12 @@ fn live() -> (usize, usize) {
 
 fn check(name: &str, n: usize, run: impl Fn()) {
     run(); // Warm up runtime storage for this workload.
-    let start = TOTAL.load(Relaxed);
+    let start = Process::snapshot().bytes;
     let batch = |rounds| {
         for _ in 0..rounds {
             run();
         }
-        (live(), TOTAL.load(Relaxed) - start)
+        (live(), Process::snapshot().bytes - start)
     };
     // Even captured test output can grow a buffer between samples.
     let first = batch(1);

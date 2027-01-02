@@ -10,32 +10,17 @@ use ritsu_http as facade;
 #[cfg(not(feature = "unstable-h2"))]
 use ritsu_http_replay as facade;
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
     io::{Read, Write},
     net::TcpStream,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
     time::Duration,
 };
 
-struct Counting;
+#[allow(dead_code)]
+#[path = "../../ritsu-check/tests/memory_support/process.rs"]
+mod meter;
+use meter::Process;
 #[global_allocator]
-static ALLOC: Counting = Counting;
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-// SAFETY: forward the original pointer and layout unchanged, without allocating in the counter.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() {
-            LIVE.fetch_add(layout.size(), Relaxed);
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) };
-        LIVE.fetch_sub(layout.size(), Relaxed);
-    }
-}
+static ALLOC: Process = Process;
 
 fn exchange(socket: &mut TcpStream, protocol: Protocol) {
     let mut buf = [0; 16384];
@@ -97,7 +82,7 @@ fn live_bytes_per_keep_alive_connection_fit_the_admission_charge() {
             .ok()
             .unwrap();
         let mut clients = Vec::with_capacity(16);
-        let before = LIVE.load(Relaxed);
+        let before = Process::snapshot().live;
         for _ in 0..16 {
             let mut socket = TcpStream::connect(addr).unwrap();
             socket
@@ -108,7 +93,7 @@ fn live_bytes_per_keep_alive_connection_fit_the_admission_charge() {
         }
         assert_eq!(monitor.stats().connections, clients.len());
         assert_eq!(monitor.stats().total_requests, clients.len() as u64);
-        let bytes = (LIVE.load(Relaxed) - before).div_ceil(clients.len());
+        let bytes = (Process::snapshot().live - before).div_ceil(clients.len());
         eprintln!("{protocol:?}: {bytes} live bytes/connection, charge {charge}");
         assert!(bytes > 0 && bytes < charge);
         drop(clients);

@@ -399,36 +399,20 @@ fn burst(peers: &mut [TcpStream]) {
 }
 
 #[cfg(feature = "cost-counts")]
+#[allow(dead_code)]
+#[path = "../../../../crates/ritsu-check/tests/memory_support/process.rs"]
+mod meter;
+
+#[cfg(feature = "cost-counts")]
 mod counts {
-    use std::{
-        alloc::{GlobalAlloc, Layout, System},
-        collections::BTreeMap,
-        fs, io,
-        path::Path,
-        sync::atomic::{AtomicU64, Ordering::Relaxed},
-    };
+    use super::meter::{Counts, Process};
+    use std::{collections::BTreeMap, fs, io, path::Path};
+
     #[global_allocator]
-    static ALLOC: Counting = Counting;
-    struct Counting;
-    static ALLOCS: AtomicU64 = AtomicU64::new(0);
-    static REALLOCS: AtomicU64 = AtomicU64::new(0);
-    // SAFETY: all operations forward the original pointers and layouts to System.
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-            ALLOCS.fetch_add(1, Relaxed);
-            unsafe { System.alloc(l) }
-        }
-        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-            ALLOCS.fetch_add(1, Relaxed);
-            unsafe { System.alloc_zeroed(l) }
-        }
-        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-            unsafe { System.dealloc(p, l) }
-        }
-        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-            REALLOCS.fetch_add(1, Relaxed);
-            unsafe { System.realloc(p, l, n) }
-        }
+    static ALLOC: Process = Process;
+
+    pub fn heap() -> Counts {
+        Process::snapshot()
     }
 
     fn thread_snapshot(path: &Path) -> io::Result<Option<(String, u64)>> {
@@ -474,26 +458,25 @@ mod counts {
 
     pub struct Snapshot {
         events: BTreeMap<String, u64>,
-        allocations: [u64; 2],
-    }
-    fn allocations() -> [u64; 2] {
-        [ALLOCS.load(Relaxed), REALLOCS.load(Relaxed)]
+        heap: Counts,
     }
     pub fn snapshot() -> Snapshot {
         Snapshot {
             events: events(),
-            allocations: allocations(),
+            heap: heap(),
         }
     }
     pub fn print(before: Snapshot) {
-        let after = allocations();
+        let after = heap();
         let events = events();
-        for (k, v) in ["allocations", "reallocations"]
-            .into_iter()
-            .zip(after.into_iter().zip(before.allocations))
-        {
-            println!("count,{k},{}", v.0 - v.1);
-        }
+        println!(
+            "count,allocations,{}",
+            after.allocations - before.heap.allocations
+        );
+        println!(
+            "count,reallocations,{}",
+            after.reallocations - before.heap.reallocations
+        );
         for (k, after) in events {
             let delta = after.saturating_sub(*before.events.get(&k).unwrap_or(&0));
             println!("count,{k},{delta}");

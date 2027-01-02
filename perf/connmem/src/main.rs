@@ -1,6 +1,8 @@
 //! One protocol and runtime per process. No elapsed-time measurements.
 mod count;
 use count::owner;
+#[path = "../../../crates/ritsu-check/tests/memory_support/mod.rs"]
+mod memory;
 use futures_util::StreamExt;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ritsu::io::{AsyncRead, AsyncWrite, PollRead, PollWrite};
@@ -271,7 +273,7 @@ fn main() {
         let notify = signal.clone();
         let cfg = config.clone();
         owner("task");
-        count::start();
+        let census = memory::heap::Scope::process(0);
         macro_rules! connection {
             ($socket:ty, $make:ident $(, $split:expr)?) => {{
                 let setup = async move {
@@ -352,7 +354,7 @@ fn main() {
                     }
                     signal.sync();
                     print!("idle: ");
-                    count::snapshot();
+                    count::snapshot(&census);
                     request(&mut io, 1);
                 } else {
                     io.write_all(&[42]).unwrap();
@@ -367,14 +369,14 @@ fn main() {
         }
         signal.sync();
         print!("{core} {kind} {i}: ");
-        let before = count::snapshot();
+        let before = count::snapshot(&census);
         let mut warm = None;
         if let Some(mut io) = tls {
             let mut sent = 1;
             for pair in 0..16 {
                 if pair == 1 {
                     signal.sync();
-                    warm = Some(count::calls());
+                    warm = Some(count::calls(&census));
                 }
                 for payload in [&[42][..], &[42; 16384][..]] {
                     if kind == "https" {
@@ -395,10 +397,10 @@ fn main() {
             signal.sync();
             if kind == "https" {
                 print!("bulk: ");
-                count::snapshot();
+                count::snapshot(&census);
             }
         }
-        count::end(before, warm);
+        count::end(census, before, warm);
         peers.push(peer);
     }
     std::process::exit(0);

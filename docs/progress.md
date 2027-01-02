@@ -5668,3 +5668,34 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Measure Rust heap use in named test windows
+
+The [memory assertions trial](memory-assertions.md) adds a zero-allocation
+macro, separate budgets for requested/live/peak bytes, and a future-size
+check. The readiness and task-cost controls pass on stable macOS ARM64; a
+lazy test barrier was found and moved out of the measured window. These are
+executed paths, not proof of the absence of other allocations. The next cuts
+are optimized protocol poll stacks and the allocation-site inventory.
+
+## 2027-01-02 — Record warmed heap sites and native poll watermarks
+
+The [memory diagnostics](memory-assertions.md#heap-sites-on-hot-paths) found
+five HTTP/1.1 sites and five worker-spawn sites on macOS ARM64, including two
+lazy pthread mutexes. Optimized HTTP/1.1, HTTP/2 handler, TLS and WebSocket
+polls wrote no deeper than 37,056 bytes from the worker stack top in this
+fixture; debug TLS reached 158,688. These are observations, not stack bounds.
+Debug and release fixtures passed (0), as did six strict-provenance Miri heap
+controls (0). The first normalized spawn inventory missed the name of the
+signal mutex (101); its allocation stack identified the transition that
+initialized it. The original retained-size limits are unchanged. The next
+question is whether the recorded sites and controls transfer to both Linux
+runner architectures.
+
+The first [full Checks dispatch](https://github.com/mkusaka/ritsu/actions/runs/53281742867)
+failed selection (1): it treated the manual whole-program code comparison as
+a CI gate and omitted the macOS trigger for the painter. Keep the whole-program
+comparison manual. Test release erasure with a small binary using the actual
+macro, and include the two macOS inputs. The narrow binary comparison and
+its positive optimized-test control passed locally (0); the process counter's
+aligned allocate/grow/free control passed in stable and Miri (0 each).

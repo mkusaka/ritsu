@@ -50,6 +50,8 @@ on:
       - 'crates/ritsu-core-proto/tests/readiness.rs'
       - 'crates/ritsu-core-proto/tests/socket_builder.rs'
       - 'crates/ritsu-core-proto/tests/sockets.rs'
+      - 'crates/ritsu-tls/tests/common/memory_stack.rs'
+      - 'crates/ritsu-tls/tests/memory_cost.rs'
 # Finish the current run, then run the newest pending revision.
 concurrency:
   group: macos-${{ github.event_name }}-${{ github.ref }}

@@ -303,6 +303,13 @@ Principle 1 came from faults that no test had looked for. [celld](https://github
 
 It does not run its model in CI and updates it by hand. The proofs of Ritsu read the production text, which is the stronger form.
 
+**Name both the work and the resource.** The [memory assertion trials](memory-assertions.md)
+show why a thread's allocation delta does not own the blocks another thread
+may free. Track identity after attribution; do not subtract an unrelated free
+from a measured allocation. Check a cold branch both taken and skipped. A
+runtime stack watermark is evidence of bytes written, not a bound on paths
+that did not run or on space the compiler reserved without writing it.
+
 ## Where they fail
 
 | Principle | Counterexample |
