@@ -313,9 +313,7 @@ async fn summary(app: &App) -> Result<Response, Error> {
     })
     .await
     .map_err(Error::other)?;
-    Ok(Response::new(Status::OK)
-        .header("Content-Type", "application/json")?
-        .body(body))
+    Ok(Response::json_bytes(Status::OK, body))
 }
 
 async fn metrics(app: &App) -> String {

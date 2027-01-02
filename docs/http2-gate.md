@@ -153,12 +153,12 @@ with a runnable TLS ALPN example, multiplexed senders and a
 not choose deadlines, budgets, retries or origin policy for the caller.
 
 The owner selected **Hyper through `ritsu-compat` for the supported 1.0 HTTP/2
-client** ([decision 0491](decisions.md#decisions)). Document and test it on the replacement: TLS
+client** ([decision 0495](decisions.md#decisions)). Document and test it on the replacement: TLS
 verify and ALPN with H1 fallback, prior knowledge if advertised, bounded
 multiplexing/pooling, duplex and trailers, stream reset/cancel, bounded total
 request and shutdown, and retry only where the GOAWAY cut or method/body
 semantics make it safe. Verify origin isolation and do not pool across an
-unvalidated second origin. A native client is a feature candidate, not a 1.0
-condition. It would need its own state machine and limits for peer SETTINGS,
+unvalidated second origin. A native client is a
+[feature candidate](feature-candidates.md#larger-or-policy-dependent-additions), not a 1.0 condition. It would need its own state machine and limits for peer SETTINGS,
 PUSH_PROMISE refusal, reconnect, retry, cancellation and proof/conformance
 evidence. Do not infer any of that from the native server.
