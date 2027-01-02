@@ -33,7 +33,7 @@ impl Tree {
         },
     { unimplemented!() }
 }
-struct State { sealed: bool, active: Tree }
+struct State { sealed: bool, awaited: bool, active: Tree }
 struct Shared { state: State }
 
 // The identities that a handler of this connection and number holds.
