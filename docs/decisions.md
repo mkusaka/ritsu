@@ -541,6 +541,8 @@ row itself only when new evidence confirms or refines it.
 
 | 0507 | 2027-01-02 | Scope listener connections to the model-replay clock | adopted | The clock-identity assertion fails before propagation and the seven fixed-time fixtures pass after it without changing the protocol limits or the healthy peer's 32-reply and 500 ms checks. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
 
+| 0508 | 2027-01-02 | Release the fixture's SETTINGS acknowledgment only after complete server output | adopted | The planted partial-write check failed before sequencing and passed after it, so the budget replay no longer depends on whether the scheduler writes SETTINGS before reading the peer input. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.
