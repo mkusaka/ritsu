@@ -8,6 +8,16 @@
 //! allows wherever two implementations could disagree about a boundary.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::cast_sign_loss,
+        clippy::string_slice,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
 
 macro_rules! framing {
     ($($item:item)*) => { $($item)* };

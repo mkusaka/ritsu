@@ -117,6 +117,7 @@ framing! {
 
     // Stop at the first extension delimiter. An invalid digit or
     // overflow terminates the scan without visiting the remaining input.
+    #[expect(clippy::unwrap_used, reason = "chunk_prefix visits a digit only while value is Some")]
     pub(super) fn chunk_prefix(input: &[u8]) -> (Option<u64>, usize) {
         let mut value = Some(0u64);
         let mut i = 0usize;

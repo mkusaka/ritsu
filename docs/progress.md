@@ -5768,3 +5768,30 @@ The [second finding-guard Checks](https://github.com/mkusaka/ritsu/actions/runs/
 passed stable, including the listener replay, but the same stale source cut
 stopped library-proofs after 101/102 commands (1). The third dispatch includes
 the fixed source cut and the acknowledgment control.
+
+## 2027-01-02 — Typed peer guards and wake budgets
+
+The [typed screen](finding-guards.md#typed-screen) replaces the 48 raw
+probes. Clippy 0.1.101 collected deduplicated all-target reports; the full
+Send audit hit the demo's trait recursion limit (101), while all other crates
+and the demo without that one lint completed (0). Narrow production scopes
+now deny the reviewed operations, with no changes to executable peer-path
+expressions. Broad arithmetic, slicing and async policy were not promoted.
+The compile-only unchecked control emitted all eight intended diagnostics
+(1); the checked twin passed (0). Strict all-target/all-feature Clippy passed
+(0). The failed first strict run exposed the H2 test replay's `include!`;
+apply its attributes where the production module is declared instead.
+The framing projection first rejected the new attribute (1); it now accepts
+only that optional lint expectation, with the same matched body. The HTTP
+server, HTTP links and WebSocket codec roots passed (3/3, 0), and the final
+WebSocket rule/mask root verified 68 items (0). The targeted mask and Loom
+fixture tests passed (0). The lint-only production diff restores the exact
+prior source when its added attributes are stripped.
+
+The [wake budgets](finding-guards.md#observer-wake-budget) cover two channel
+cuts, cancellation redelivery in `Notify`, two virtual timer properties and
+H2 page delivery; all six tests passed (0). The helper is only available
+through the off-by-default internal feature. The unsafe inventory is still
+31 sites (0), and nine existing test blocks have local safety reasons.
+No Linux costgate numbers were measured locally. Next: use recorded counts
+or history tests for bounds that are not source lints.

@@ -1,4 +1,5 @@
 //! Count requested heap storage across connections on the fuzz target's shared runtime.
+#![deny(clippy::undocumented_unsafe_blocks)]
 use ritsu_http_replay::scripted_peer::{exercise, runtime};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -27,6 +28,7 @@ static TOTAL: AtomicUsize = AtomicUsize::new(0);
 // SAFETY: forward pointers and layouts unchanged; the counters never allocate.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller supplies a valid nonzero GlobalAlloc layout.
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             BYTES.fetch_add(layout.size(), Relaxed);
@@ -36,6 +38,7 @@ unsafe impl GlobalAlloc for Counting {
         ptr
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: this forwards the caller's live System allocation and original layout.
         unsafe { System.dealloc(ptr, layout) };
         BYTES.fetch_sub(layout.size(), Relaxed);
         OBJECTS.fetch_sub(1, Relaxed);

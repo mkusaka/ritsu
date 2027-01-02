@@ -48,16 +48,28 @@ impl Request {
     }
 
     /// Original URI scheme.
+    #[expect(
+        clippy::string_slice,
+        reason = "Request::new stores the length of the first complete UTF-8 component"
+    )]
     pub fn scheme(&self) -> &str {
         &self.headers.uri()[..self.scheme_end]
     }
 
     /// Authority, falling back to Host when the pseudo-field is absent.
+    #[expect(
+        clippy::string_slice,
+        reason = "Request::new stores the two ends of complete UTF-8 components"
+    )]
     pub fn authority(&self) -> &str {
         &self.headers.uri()[self.scheme_end..self.authority_end]
     }
 
     /// Undecoded path and query or OPTIONS asterisk.
+    #[expect(
+        clippy::string_slice,
+        reason = "Request::new stores the end of the first two complete UTF-8 components"
+    )]
     pub fn target(&self) -> &str {
         &self.headers.uri()[self.authority_end..]
     }

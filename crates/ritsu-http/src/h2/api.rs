@@ -1,5 +1,14 @@
 //! Unstable HTTP/1.1 and HTTP/2 server. Requires `unstable-h2`.
 //! The setup callback selects one protocol before any HTTP bytes are read.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::cast_sign_loss,
+        clippy::string_slice,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
 use crate::Phase;
 use crate::{
     h2::{
@@ -541,6 +550,10 @@ where
                             });
                         }),
                     });
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "accept_loop installs the connection's handlers before polling the setup future"
+                    )]
                     let handlers = handlers::current(|h| h.share())
                         .expect("the accept loop polls its connections");
                     let stop = closing.clone();

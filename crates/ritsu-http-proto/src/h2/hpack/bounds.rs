@@ -134,6 +134,10 @@ impl Arena {
     fn store(&mut self, name: &[u8], value: &[u8], sensitive: bool, front: bool) {
         let start = self.text.len();
         let len = 12 + name.len() + value.len();
+        #[expect(
+            clippy::unwrap_used,
+            reason = "Arena::store's verified limit fits the packed entry prefix"
+        )]
         let prefix = super::packed::prefix(len, name.len(), value.len()).unwrap();
         self.text.reserve(len);
         self.text.extend_from_slice(&prefix);
@@ -381,6 +385,10 @@ pub(super) fn evict(entries: &mut Arena, used: &mut usize, room: usize) {
         }
         #[cfg(verus_only)]
         proof_decl! { let ghost prior = *entries; }
+        #[expect(
+            clippy::unwrap_used,
+            reason = "the eviction invariant equates positive used bytes with nonempty spans"
+        )]
         let last = entries.spans.pop().unwrap();
         #[cfg(verus_only)]
         proof! {

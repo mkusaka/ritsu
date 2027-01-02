@@ -93,6 +93,10 @@ impl<'a> Items<'a> {
                 self.pending = Some(value);
             }
         }
+        #[expect(
+            clippy::unwrap_used,
+            reason = "the loop only exits normally with a pending value"
+        )]
         let s = self.pending.unwrap();
         let mut i = 0;
         #[cfg(verus_only)]
@@ -259,6 +263,10 @@ pub(super) fn declared(entries: Entries<'_>, legacy: bool) -> Result<Option<Fram
         decreases xs.len() - i,
     ))]
     while next.is_some() {
+        #[expect(
+            clippy::unwrap_used,
+            reason = "the loop condition verifies next is Some"
+        )]
         let token = next.unwrap();
         state = coding(state, token);
         if matches!(state, Coding::Invalid) {

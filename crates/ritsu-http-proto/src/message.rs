@@ -174,6 +174,10 @@ impl Status {
     /// # Panics
     /// Panics if the code is not from 100 to 599. In a constant, this is a
     /// compile error.
+    #[expect(
+        clippy::panic,
+        reason = "panicking convenience constructor; wire status parsing uses the fallible Status::new"
+    )]
     pub const fn from_static(code: u16) -> Self {
         match Self::new(code) {
             Some(status) => status,
@@ -314,6 +318,10 @@ pub fn split_absolute(target: &str) -> Option<(&str, &str)> {
 }
 
 /// The path of a target in any form, without its query and otherwise as sent.
+#[expect(
+    clippy::string_slice,
+    reason = "str::find returns a character boundary or the slice uses target.len()"
+)]
 pub fn target_path(target: &str) -> &str {
     let target = split_absolute(target).map_or(target, |(_, path)| path);
     let end = target.find('?').unwrap_or(target.len());
