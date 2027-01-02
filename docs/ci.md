@@ -534,7 +534,7 @@ notes what happened to each launcher call.
 
 | Workflow | What |
 | --- | --- |
-| Checks | Every suite, without earlier passes and stored answers. If one fails although its inputs had passed, the report says that selection would have skipped it. Then an input is missing in the script or the check is unstable. A full manual dispatch also runs the source defect checks on Linux and macOS, on x86-64 and ARM64. |
+| Checks | Every suite, without earlier passes and stored answers. If one fails although its inputs had passed, the report says that selection would have skipped it. Then an input is missing in the script or the check is unstable. A full manual dispatch also runs the source defect checks on Linux and macOS, on x86-64 and ARM64. These jobs and the quick job pin Python 3.13 for the source parser wheels. |
 | macOS readiness | The macOS suite |
 | [Fuzzing](../.github/workflows/fuzz.yml) | 20 minutes for each target. A push takes one. On Saturday also 45 minutes for each on a free runner |
 | [TLS duplex progress](../.github/workflows/duplex.yml) | 6 minutes for each case. A push takes one |

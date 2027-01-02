@@ -79,8 +79,10 @@ bound. `stack` needs LLVM `.stack_sizes` in all reachable bodies, adds an x86-64
 red-zone/return-slot allowance, and refuses cycles or opaque callees. It does
 not infer stack use from unwind tables; Linux normally omitted records, and
 this trial did not establish a Mach-O stack bound. Absence of a record is not
-zero. The tool exits 0 for a fully passing policy, 1 for a refusal without any
-unknowns, and 2 if any unknown is present.
+zero. The run-time heap and stack meter is a separate `exp/memory-assert`
+experiment: the two measurements cover executed paths and cannot prove a
+static bound on others. The tool exits 0 for a fully passing policy, 1 for a
+refusal without any unknowns, and 2 if any unknown is present.
 
 ### Ten real runtime functions
 
@@ -187,8 +189,10 @@ cancellation-specific test was run against the variants.
 demand:** use the artifact witness screen, normal compiler diagnostics,
 `cargo-show-asm`, and package-scoped Jonesy for the questions they answer.
 **Drop:** the syntax-only heap/unsafe/dyn advice (zero usable hits) and both
-stdio changes. Leave the source cases as reference for a shared typed MIR frontend;
-do not add another source analyzer or make these rules until it can supply whole-crate facts. The reusable-crates survey overlaps in
+stdio changes. The [shared MIR trial](defect-lints-recall.md#callback-analysis-compiler-witnesses-are-not-a-role-model)
+recovered 5/10 historical callback defects and found zero actionable reports
+out of 86 candidates on the current code. It was rejected, so there is no
+second frontend and these cost-hint families stay refused. The reusable-crates survey overlaps in
 instruction counts (Gungraun 0.19.0), allocation meters (stats_alloc 0.1.10,
 allocation-counter 0.8.1 and dhat 0.3.3), and a lexical atomic inventory; none
 supply these emitted-artifact witnesses. Pairing/validation and pacing belong
