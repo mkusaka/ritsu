@@ -7131,3 +7131,22 @@ checks state transitions and rejects the planted wrong rules. The allocation
 attribution uses release IR and the hosted counts, not an OS allocator or RSS
 proof. The earlier native CPU verdict stays attached to its measured commit.
 Next: full Checks on the combined train after morning lands.
+
+
+## 2027-01-04 — One protocol placement clears the free calibration
+
+The [39-cell readout](trials/protocol-control-headroom.md#check) replays
+all eight artifacts from run 53340383167. Only ARM64 paced WSS/1 MiB download
+passes: 37 common rounds across four hosts, 12.5% peak client occupancy and
+all planted losses rejected. The 38 remaining cells lack the required
+physical placement. The closed samples are saturation scouts; x64 paced
+was not measured. Present/Tokio ratios are calibration, not adoption evidence.
+
+A paired bootstrap with the recorded invalid rounds estimates that 36.22%
+of 15-host screens retain enough eligible hosts; it does not establish a
+90%-detected loss unconditionally. It trusts the four recorded hosts as a
+pool and does not price new binaries. The [Stage 2 checklist](task-core-swap-checks.md#stage-2-checklist-the-calibrated-protocol-slice)
+keeps the original limits. [Run 53343721506](https://github.com/mkusaka/ritsu/actions/runs/53343721506)
+was dispatched once with four free ARM64 jobs and no candidate. Next: check
+whether it preserves the isolated pacer path without repeating the unfit
+placements.

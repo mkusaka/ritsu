@@ -35,6 +35,7 @@ OPEN_CELLS = {
 }
 PLACEMENT = {'x86_64': (1, 4), 'aarch64': (2, 8)}  # Server workers, target closed client cores.
 PACER_LEAD_US = 175
+STAGE2_PACED = ('ws-tls', 'download', 'paced')  # The only reusable cell from 53340383167.
 RUNTIME = tuple('crates/' + name for name in ('ritsu', 'ritsu-macros', 'verus-async', 'verus-memory'))
 FIELDS = ('host protocol cell load round arm offered requests accepted replied_connections errors '
           'elapsed_ns cpu_ns_per_request p99_ns p999_ns lag99_ns pacer_lag99_ns pickup99_ns client_cpu '
@@ -151,15 +152,15 @@ def quantile(sorted_samples, percentile):
     return sorted_samples[(len(sorted_samples) * percentile + 999) // 1000 - 1]
 
 
-def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, controls=False):
+def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, headroom=False):
     up, down, offered = CELLS[cell]
     fresh = cell == 'fresh'
     lanes = 2 if smoke else 16
     requests = 4 if smoke else offered * seconds
     rate = (100 if smoke else offered) if load == 'paced' else 0
     server_cpu, client_cpus, workers = cpus
-    split = controls and not rate and not smoke
-    isolated = controls and rate and not smoke
+    split = headroom and not rate and not smoke
+    isolated = headroom and rate and not smoke
     if not client_cpus or (isolated and len(client_cpus) != 2):
         raise ValueError('insufficient disjoint physical cores for the original worker width and client placement')
     shards = distribute(client_cpus, lanes, requests) if split else [(client_cpus[0], lanes, requests)]
@@ -261,11 +262,13 @@ def measure(args):
     arms = CONTROL_ARMS if args.controls else ARMS
     arch = platform.machine()
     only = re.compile(OPEN_CELLS[arch, args.calibration_load]) if args.calibration_load else args.only
-    cells = [key for key in itertools.product(protocols, CELLS, ('closed', 'paced')) if only.fullmatch('/'.join(key))]
+    cells = ([STAGE2_PACED] if args.stage2_paced else
+             [key for key in itertools.product(protocols, CELLS, ('closed', 'paced')) if only.fullmatch('/'.join(key))])
     if not cells:
         raise ValueError('no protocol cells selected')
     loads = {load for _, _, load in cells}
-    if args.controls and not args.smoke:
+    headroom = args.controls or args.stage2_paced
+    if headroom and not args.smoke:
         cores = physical_cores()
         placements = {load: control_placement(cores, arch, load) for load in loads}
     else:
@@ -278,7 +281,7 @@ def measure(args):
                     server_cpus=server, client_cpus={load: cpus[1] for load, cpus in placements.items()},
                     workers=workers, host=args.host, seconds=args.seconds, rounds=1 if args.smoke else args.rounds,
                     smoke=args.smoke, arch=arch, calibration=args.controls, lanes=2 if args.smoke else 16,
-                    pacer_lead_us=PACER_LEAD_US if args.controls else 0)
+                    stage2_paced=args.stage2_paced, pacer_lead_us=PACER_LEAD_US if headroom else 0)
     print(json.dumps(metadata), flush=True)
     with tempfile.TemporaryDirectory(dir=target) as folder:
         built = build(candidate, base, target, Path(folder), args.smoke, arms=arms)
@@ -293,7 +296,7 @@ def measure(args):
             failures = 0
             for protocol, cell, load in cells:
                 cpus = placements[load]
-                if args.controls and not args.smoke and (not cpus[1] or (load == 'paced' and len(cpus[1]) != 2)):
+                if headroom and not args.smoke and (not cpus[1] or (load == 'paced' and len(cpus[1]) != 2)):
                     writer.writerow(dict(host=args.host, protocol=protocol, cell=cell, load=load, round=1,
                                          arm='present', valid=0, failure='unfit: insufficient disjoint physical cores'))
                     out.flush()
@@ -305,7 +308,7 @@ def measure(args):
                         info = dict(host=args.host, protocol=protocol, cell=cell, load=load, round=r, arm=arm, offered=offered)
                         signal.alarm(60)
                         try:
-                            row = sample(built, arm, protocol, cell, load, cpus, args.smoke, args.seconds, controls=args.controls)
+                            row = sample(built, arm, protocol, cell, load, cpus, args.smoke, args.seconds, headroom=headroom)
                         except (ValueError, RuntimeError, OSError) as error:
                             writer.writerow({**info, 'failure': str(error), 'valid': 0})
                             out.flush()
@@ -338,7 +341,7 @@ def summarize(root):
         build = json.loads(path.with_name('protocol-build.json').read_text())
         if build['smoke'] or build.get('calibration'):
             raise ValueError('smoke and control-only results cannot be summarized as candidate timings')
-        builds.add(tuple(build[k] for k in ('present', 'candidate', 'toolchain', 'seconds', 'workers', 'arch')))
+        builds.add(tuple(build[k] for k in ('present', 'candidate', 'toolchain', 'seconds', 'workers', 'arch')) + (build.get('stage2_paced', False),))
         with path.open() as f:
             for row in csv.DictReader(f):
                 key = (row['protocol'], row['cell'], row['load'])
@@ -351,7 +354,8 @@ def summarize(root):
     print('Absolute medians are present/candidate/Tokio; ratios are candidate/present and candidate/Tokio.')
     print('Protocol | Cell | Load | Result | Host | ' + ' | '.join(metrics))
     print('---|' * (4 + len(metrics)) + '---')
-    for key in itertools.product(PROTOCOLS, CELLS, ('closed', 'paced')):
+    stage2 = next(iter(builds))[-1]
+    for key in (STAGE2_PACED,) if stage2 else itertools.product(PROTOCOLS, CELLS, ('closed', 'paced')):
         protocol, cell, load = key
         label = ' | '.join(key)
         hosts = cells.get(key, {})
@@ -361,7 +365,7 @@ def summarize(root):
             if any(row['failure'] or row['errors'] != '0' for r in rounds.values() for row in r.values()):
                 print(f'{label} | failed (see raw replies and errors) | {host} |')
                 continue
-            if len(valid) < 5:
+            if len(valid) < (8 if stage2 else 5):
                 print(f'{label} | inconclusive ({len(valid)} common rounds) | {host} |')
                 continue
             medians = []
@@ -383,8 +387,9 @@ def summarize(root):
             if '-native' in protocol:
                 verdict = 'report only; ' + verdict
             print(f'{label} | {verdict} | {host} | ' + ' | '.join(fmt(m) for m in medians))
-        if len(combined) < 3:
-            print(f'{label} | fewer than 3 valid hosts | all |')
+        required = 14 if stage2 else 3
+        if len(combined) < required:
+            print(f'{label} | fewer than {required} valid hosts | all |')
         else:
             medians = [tuple(map(statistics.median, zip(*column))) for column in zip(*combined)]
             print(f'{label} | median of host medians, not a verdict | all | ' + ' | '.join(fmt(m) for m in medians))
@@ -405,6 +410,7 @@ def main():
     parser.add_argument('--smoke', action='store_true', help='debug build and all cells, without timing output')
     parser.add_argument('--controls', action='store_true', help='compare present, a repeat of present and Tokio only')
     parser.add_argument('--calibration-load', choices=('closed', 'paced'), help='select this architecture’s outstanding cells')
+    parser.add_argument('--stage2-paced', action='store_true', help='replay only the calibrated ARM64 WSS download placement')
     parser.add_argument('--only', type=re.compile, default=re.compile('.*'), help='match protocol/cell/load')
     parser.add_argument('--target-dir', type=Path, default=ROOT / 'target/protocols')
     parser.add_argument('--out', type=Path, default=ROOT / 'target/protocol-results')
@@ -422,6 +428,9 @@ def main():
         parser.error('control calibration does not take a candidate')
     if args.calibration_load and not args.controls:
         parser.error('--calibration-load is controls-only')
+    if args.stage2_paced and (platform.machine() != 'aarch64' or args.smoke or args.calibration_load
+                              or args.only.pattern != '.*' or args.rounds != 10 or args.seconds != 2):
+        parser.error('--stage2-paced needs ARM64, ten two-second rounds and no other cell selector')
     signal.signal(signal.SIGALRM, timeout)
     return measure(args)
 

@@ -1,4 +1,5 @@
 """Probe the inventory, physical placement and the controls-only judge."""
+from argparse import Namespace
 from contextlib import redirect_stdout
 import csv
 import io
@@ -8,8 +9,9 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from protocells import CELLS, CONTROL_ARMS, FIELDS, OPEN_CELLS, PACER_LEAD_US, SHIPPED, control_placement, distribute
+from protocells import CELLS, CONTROL_ARMS, FIELDS, OPEN_CELLS, PACER_LEAD_US, SHIPPED, control_placement, distribute, measure
 from protocol_controls import fit, report, screen
 from replacement_atomic import X64_RUST
 from replacement_judge import MISS, OPEN, PASS
@@ -28,6 +30,26 @@ class Controls(unittest.TestCase):
         self.assertEqual(control_placement(cores[:3], 'aarch64', 'paced'), ('0,1', ['2'], 2))
         shards = distribute(['0', '1', '2'], 16, 201)
         self.assertEqual(shards, [('0', 6, 67), ('1', 5, 67), ('2', 5, 67)])
+
+    def test_stage2_candidate_and_controls_use_the_same_isolated_cell(self):
+        with TemporaryDirectory() as temp, patch('protocells.git', side_effect=['present', ''] * 2), \
+                patch('protocells.revision', return_value=(None, 'candidate')), patch('protocells.build'), \
+                patch('protocells.platform.machine', return_value='aarch64'), \
+                patch('protocells.physical_cores', return_value=['0', '1', '2', '3']), \
+                patch('replacement_atomic.record'), patch('protocells.sample', return_value={}) as sample, \
+                redirect_stdout(io.StringIO()):
+            for controls in (True, False):
+                args = Namespace(stage2_paced=True, controls=controls, candidate=None if controls else 'candidate',
+                                 smoke=False, calibration_load=None, only=re.compile('.*'), target_dir=Path(temp),
+                                 out=Path(temp) / str(controls), host='1', rounds=10, seconds=2)
+                self.assertEqual(measure(args), 0)
+                self.assertEqual(sample.call_count, 30)
+                self.assertEqual({call.args[1] for call in sample.call_args_list},
+                                 set(CONTROL_ARMS) if controls else {'present', 'tokio', 'candidate'})
+                for call in sample.call_args_list:
+                    self.assertEqual(call.args[2:6], ('ws-tls', 'download', 'paced', ('0,1', ['2', '3'], 2)))
+                    self.assertTrue(call.kwargs['headroom'])
+                sample.reset_mock()
 
     def test_replay_requires_each_host_and_the_wide_placement(self):
         with TemporaryDirectory() as temp:
