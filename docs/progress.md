@@ -5720,3 +5720,14 @@ payload smoke test passed once with each patch applied (0, 0) on macOS
 arm64. These checks validate trial setup and the successful replies, not a
 saving; compare the extra initialization, copy traffic and ordinary-release
 counts on the Linux runners.
+
+## 2027-01-02 — Test the copy budget macro
+
+The [block assertion](copy-lints.md#block-assertion) uses the memassert test
+scope and the common verdicts. The optimized fixture passed with the explicit
+macOS copy wrapper and instrumented Rust library. Its release-erasure check
+found identical symbols and disassembly without and with the test feature,
+and Miri passed the Rust-only budget controls (exit 0 for each command).
+Foreign hook coverage still needs the Linux run. This changes no runtime
+unsafe site and sets no operation limit. Next: apply the same test to a
+stable, counted operation rather than promoting the planted controls.

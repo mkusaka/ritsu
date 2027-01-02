@@ -123,15 +123,18 @@ ownership, cancellation, byte validation, peer isolation or progress.
   Plant each fault independently; a symbol-only hook cannot certify that
   an arbitrary block makes no copies. Test the optimized opt-in build and
   compare the relevant normal release binary with and without the assertion.
-  Check the runtime unsafe inventory and run Miri where supported. The heap
-  meter cannot count copies or clones; extension and agreement are still open.
+  Check the runtime unsafe inventory and run Miri where supported. The
+  [standalone guard trial](#block-assertion) reuses the shared test scope;
+  installing it on a Ritsu operation requires a qualified measurement.
 
 ## Linked copy pilot
 
 Run `python3 perf/test_copy_sites.py` and `python3 perf/copy-sites.py --n 200`
 with Linux binutils and a GNU-compatible linker, or dispatch the
 [function cost map](../.github/workflows/cost-map.yml) with `copies=true`.
-This reuses the checked spawn, wake, H1, Hyper H2 and WS operations for the
+`configured_x86=true` can use the configured short runner for a diagnostic
+pilot; keep that result out of standard-runner qualification. The receipt
+records the actual runner environment. This reuses the checked spawn, wake, H1, Hyper H2 and WS operations for the
 fixed and moving cores. The `cost-sites` build also checks reused H1 fixed
 and chunked uploads, TLS record echo and masked WebSocket echo with 16,385
 payload bytes per operation. The peer checks every reply. N/2N uses one
@@ -185,6 +188,34 @@ standalone Rust test under the patched stable sysroot passed on macOS arm64
 (exit 0); its process trace contained adds, drops and candidate pairs, with
 libtest traffic included. No Ritsu operation was measured with this mode.
 The diagnostic sysroot and C hook are not dependencies of a normal release.
+
+## Block assertion
+
+The test-only `assert_copy_budget!("name", bytes, { work() })` fixture
+checks linker-visible copy bytes and zero `Arc::clone` increments on the
+current thread, not arbitrary inline copies, child tasks or alternate
+refcount implementations. It uses the shared memassert `Scope`, `Level`,
+`Metric` and `Verdict` from the pinned test-support source. The copy counters
+arm only inside that scope after setup and clear during unwinding. Nested
+copy windows are rejected rather than giving a misleading zero. The patched
+sysroot, C shim and test macro are not Cargo dependencies of Ritsu.
+
+Run `python3 perf/test_copy_guard.py release-erasure` or `native` with stable
+and its `rust-src` component. The optimized control plants one exact-size copy,
+one copy-byte budget failure, one balanced clone/drop, and an unwind. macOS
+calls the copy shim explicitly; only Linux checks linker interception. `miri`
+runs the Rust budget decision without foreign hooks. The normal release
+fixture had identical `nm` and `objdump` listings with the guard feature off
+and with the feature on but the test target disabled (exit 0). No runtime
+unsafe site changed. This is not a guarantee about builds that deliberately
+link the test shim.
+
+The [costgate ledger](https://github.com/mkusaka/ritsu/blob/d11434cbfe7fcdf7071d1a6fc50ada0d95054b15f3a6da3334cb3cb4819a5e6c/docs/zero-cost-checks.md#fixed-window-operation-costs)
+qualifies per-window limits with separate runner boots and held-out controls.
+Its `bytes` unit means allocator-requested bytes, not linked copy bytes;
+`rmw` is not an Arc counter. Extend that ledger only after the new counters
+qualify on a deterministic workload. Do not set a zero limit from a missing
+probe or a limit from these planted fixtures.
 
 ## Paired interventions
 

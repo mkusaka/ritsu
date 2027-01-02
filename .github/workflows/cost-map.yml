@@ -11,6 +11,10 @@ on:
         description: Run copy, Arc, and plain instruction diagnostics instead of the usual cost map
         type: boolean
         default: false
+      configured_x86:
+        description: Use the configured short runner for non-qualifying x86 copy diagnostics
+        type: boolean
+        default: false
       trial:
         description: Optional paired intervention for the copy diagnostics
         type: choice
@@ -28,7 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ inputs.copies && inputs.configured_x86 && matrix.os == 'ubuntu-24.04' && vars.SHORT_RUNNER || matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,7 +79,7 @@ jobs:
           N: ${{ inputs.n }}
         run: |
           set -o pipefail
-          { git rev-parse HEAD; rustc +"$COST_TOOLCHAIN" -Vv; lscpu; } > host.txt
+          { git rev-parse HEAD; echo "runner=$RUNNER_ENVIRONMENT"; rustc +"$COST_TOOLCHAIN" -Vv; lscpu; } > host.txt
           python3 perf/test_copy_sites.py -v
           read -r -a arms <<< "${COPY_ARMS:-}"
           python3 perf/copy-sites.py --n "$N" "${arms[@]}" | tee copy-sites.tsv
@@ -88,6 +92,11 @@ jobs:
           rustup component add --toolchain "$COST_TOOLCHAIN" rust-src
           read -r -a arms <<< "${COPY_ARMS:-}"
           python3 perf/copy-sites.py --arcs --n "$N" "${arms[@]}" | tee arc-sites.tsv
+      - name: Check opt-in copy and Arc assertions
+        if: ${{ !cancelled() && inputs.copies }}
+        run: |
+          python3 perf/test_copy_guard.py release-erasure
+          python3 perf/test_copy_guard.py native
       - name: Count ordinary-release instructions and RMWs
         if: ${{ !cancelled() && inputs.copies }}
         env:

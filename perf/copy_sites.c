@@ -22,7 +22,38 @@ static atomic_bool enabled;
 static _Thread_local bool main_thread;
 static FILE *out;
 
+#ifdef RITSU_COPY_GUARD
+static _Thread_local struct window {
+    bool active;
+    size_t bytes, increments;
+} window;
+
+int ritsu_copy_guard_begin(void) {
+    if (window.active) return 0;
+    window = (struct window){.active = true};
+    return 1;
+}
+
+void ritsu_copy_guard_end(size_t *bytes, size_t *increments) {
+    if (!window.active) abort();
+    window.active = false;
+    *bytes = window.bytes;
+    *increments = window.increments;
+}
+#endif
+
 static void record(uintptr_t pc, enum operation op, uintptr_t clone_pc, size_t n) {
+#ifdef RITSU_COPY_GUARD
+    if (window.active) {
+        if (op == COPY || op == MOVE) {
+            if (SIZE_MAX - window.bytes < n) abort();
+            window.bytes += n;
+        } else if (op == CLONE) {
+            if (window.increments == SIZE_MAX) abort();
+            ++window.increments;
+        }
+    }
+#endif
     if (!atomic_load_explicit(&enabled, memory_order_relaxed)) return;
     if (pthread_mutex_lock(&lock)) abort();
     if (atomic_load_explicit(&enabled, memory_order_relaxed)) {
@@ -82,7 +113,14 @@ static _Thread_local struct previous {
 } clone;
 
 __attribute__((noinline)) void ritsu_arc_site(unsigned increment, const void *identity, size_t old) {
-    if (!atomic_load_explicit(&enabled, memory_order_relaxed)) return;
+    if (!atomic_load_explicit(&enabled, memory_order_relaxed)) {
+#ifdef RITSU_COPY_GUARD
+        if (increment && window.active) {
+            record(RETURN_PC, CLONE, 0, 0);
+        }
+#endif
+        return;
+    }
     uintptr_t pc = RETURN_PC, ptr = (uintptr_t)identity;
     if (increment) {
         record(pc, CLONE, 0, 0);
@@ -98,7 +136,14 @@ __attribute__((noinline)) void ritsu_arc_site(unsigned increment, const void *id
         clone.identity = 0;
     }
 }
-#else
+#endif
+#if defined(RITSU_COPY_GUARD) && defined(__APPLE__)
+// The macOS control calls the wrapper explicitly; it does not test linker interception.
+#include <string.h>
+void *__real_memcpy(void *dst, const void *src, size_t n) { return memcpy(dst, src, n); }
+void *__real_memmove(void *dst, const void *src, size_t n) { return memmove(dst, src, n); }
+#endif
+#if !defined(RITSU_ARC_SITES) || defined(RITSU_COPY_GUARD)
 #define WRAP(name, op)                                                           \
     void *__real_##name(void *, const void *, size_t);                            \
     __attribute__((noinline))                                                    \
