@@ -189,7 +189,9 @@ fn every_head_limit_refuses_its_stream_and_keeps_the_connection() {
         let mut peer = common::connect(addr, &executor).await;
         let long = "p".repeat(40);
         let wide = "v".repeat(120);
-        let cases: [(&str, &[(&str, &str)], u16, Option<ParseError>); 4] = [
+        // Path, fields, status and the reported reason.
+        type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], u16, Option<ParseError>);
+        let cases: [Case; 4] = [
             (&long, &[], 414, Some(ParseError::StartLineTooLong)),
             (
                 "",

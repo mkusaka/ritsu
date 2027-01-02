@@ -5,7 +5,7 @@ use crate::{
         driver::{Driver, HeaderPolicy},
         mail::{block, Budget, Endpoint, Piece, Server, CHUNK},
     },
-    handlers::ConnectionHandlers,
+    handlers,
     proto::{Framing, Headers, Method, Status, Version},
     serve::{accept_loop, prepare},
     transport::{guarded_inline, Stopwatch},
@@ -472,135 +472,134 @@ where
         spawner.clone(),
         Arc::new(Server(Default::default(), config.protocol_budget)),
     ));
-    let connect =
-        move |socket: TcpStream, peer, closing: CancellationToken, handlers: ConnectionHandlers| {
-            let shared = shared.clone();
-            async move {
-                let (setup, handler, config, spawn, server) = &*shared;
-                let Some((io, protocol)) =
-                    prepare(socket, setup, config.setup_timeout, &closing).await?
-                else {
-                    return Ok(());
-                };
-                let full = (
-                    Stage::Setup,
-                    Error::InvalidState("server protocol budget exhausted"),
-                );
-                match protocol {
-                    Protocol::Http11 => {
-                        let left = config
-                            .max_requests_per_connection
-                            .map(|n| AtomicU64::new(n.get()));
-                        let left = &left;
-                        let transport = Transport {
-                            io,
-                            _budget: Budget::http1(server.clone(), config.connection.limits)
-                                .ok_or(full)?,
-                        };
-                        ServerConnection::new(transport, config.connection.clone())
-                            .peer(peer)
-                            .shutdown(closing.clone())
-                            .monitor(config.monitor.clone())
-                            .supervise(handlers)
-                            .run_staged(&|mut x| {
-                                let stop = closing.clone();
-                                async move {
-                                    if x.request().version != Version::Http11
-                                        || (x.request().headers.contains("upgrade")
-                                            && !x.request().offers_upgrade("websocket"))
-                                    {
-                                        x.close();
-                                        return x.respond(Response::new(Status::BAD_REQUEST)).await;
-                                    }
-                                    if left.as_ref().is_some_and(|n| n.fetch_sub(1, Relaxed) == 1) {
-                                        x.close();
-                                    }
-                                    handler(RequestExchange::new(
-                                        Side::One(x),
-                                        peer,
-                                        stop,
-                                        &config.connection,
-                                    ))
-                                    .await
-                                }
-                            })
-                            .await
-                    }
-                    Protocol::H2 => {
-                        let mut driver =
-                            Driver::new(io, spawn.clone(), server.clone(), 1).ok_or(full)?;
-                        driver.requests_left = config.max_requests_per_connection.map(|n| n.get());
-                        let monitor = config.monitor.clone();
-                        driver.headers = Some(HeaderPolicy {
-                            limits: config.connection.limits,
-                            rejected: Box::new(move |stream, error| {
-                                use ritsu_http_proto::h2::streams::Error::EnhanceYourCalm;
-                                monitor.report(crate::Event::HeaderRejected {
-                                    peer,
-                                    stream,
-                                    error: error
-                                        .map_or(Error::Http2(EnhanceYourCalm), Error::Parse),
-                                });
-                            }),
-                        });
-                        let stop = closing.clone();
-                        let service = shared.clone();
-                        let dispatch = move |mut x: Endpoint| {
-                            let service = service.clone();
-                            let stop = stop.clone();
-                            let handlers = handlers.clone();
+    let connect = move |socket: TcpStream, peer, closing: CancellationToken| {
+        let shared = shared.clone();
+        async move {
+            let (setup, handler, config, spawn, server) = &*shared;
+            let Some((io, protocol)) =
+                prepare(socket, setup, config.setup_timeout, &closing).await?
+            else {
+                return Ok(());
+            };
+            let full = (
+                Stage::Setup,
+                Error::InvalidState("server protocol budget exhausted"),
+            );
+            match protocol {
+                Protocol::Http11 => {
+                    let left = config
+                        .max_requests_per_connection
+                        .map(|n| AtomicU64::new(n.get()));
+                    let left = &left;
+                    let transport = Transport {
+                        io,
+                        _budget: Budget::http1(server.clone(), config.connection.limits)
+                            .ok_or(full)?,
+                    };
+                    ServerConnection::new(transport, config.connection.clone())
+                        .peer(peer)
+                        .shutdown(closing.clone())
+                        .monitor(config.monitor.clone())
+                        .run_staged(&|mut x| {
+                            let stop = closing.clone();
                             async move {
-                                let _request = service.2.monitor.request();
-                                if x.request
-                                    .headers()
-                                    .get_all("expect")
-                                    .any(|v| !v.eq_ignore_ascii_case(b"100-continue"))
+                                if x.request().version != Version::Http11
+                                    || (x.request().headers.contains("upgrade")
+                                        && !x.request().offers_upgrade("websocket"))
                                 {
-                                    return x
-                                        .respond(
-                                            Response::new(Status::EXPECTATION_FAILED),
-                                            Headers::new(),
-                                        )
-                                        .await;
+                                    x.close();
+                                    return x.respond(Response::new(Status::BAD_REQUEST)).await;
                                 }
-                                let active = handlers
-                                    .admit(HandlerStream::Http2(x.stream_id))
-                                    .ok_or(())?;
-                                // Destroy the user future before dropping its registration.
-                                let request = guarded_inline(|| async {
-                                    (service.1)(RequestExchange::new(
-                                        Side::Two(x),
-                                        peer,
-                                        stop,
-                                        &service.2.connection,
-                                    ))
-                                    .await
-                                });
-                                match either(active.cancelled(), request).await {
-                                    Either::Left(()) => Err(()),
-                                    Either::Right(Some(result)) => result.map_err(|_| ()),
-                                    Either::Right(None) => {
-                                        active.panicked();
-                                        Err(())
-                                    }
+                                if left.as_ref().is_some_and(|n| n.fetch_sub(1, Relaxed) == 1) {
+                                    x.close();
+                                }
+                                handler(RequestExchange::new(
+                                    Side::One(x),
+                                    peer,
+                                    stop,
+                                    &config.connection,
+                                ))
+                                .await
+                            }
+                        })
+                        .await
+                }
+                Protocol::H2 => {
+                    let mut driver =
+                        Driver::new(io, spawn.clone(), server.clone(), 1).ok_or(full)?;
+                    driver.requests_left = config.max_requests_per_connection.map(|n| n.get());
+                    let monitor = config.monitor.clone();
+                    driver.headers = Some(HeaderPolicy {
+                        limits: config.connection.limits,
+                        rejected: Box::new(move |stream, error| {
+                            use ritsu_http_proto::h2::streams::Error::EnhanceYourCalm;
+                            monitor.report(crate::Event::HeaderRejected {
+                                peer,
+                                stream,
+                                error: error.map_or(Error::Http2(EnhanceYourCalm), Error::Parse),
+                            });
+                        }),
+                    });
+                    let handlers = handlers::current(|h| h.share())
+                        .expect("the accept loop polls its connections");
+                    let stop = closing.clone();
+                    let service = shared.clone();
+                    let dispatch = move |mut x: Endpoint| {
+                        let service = service.clone();
+                        let stop = stop.clone();
+                        let handlers = handlers.share();
+                        async move {
+                            let _request = service.2.monitor.request();
+                            if x.request
+                                .headers()
+                                .get_all("expect")
+                                .any(|v| !v.eq_ignore_ascii_case(b"100-continue"))
+                            {
+                                return x
+                                    .respond(
+                                        Response::new(Status::EXPECTATION_FAILED),
+                                        Headers::new(),
+                                    )
+                                    .await;
+                            }
+                            let active = handlers
+                                .admit(peer, HandlerStream::Http2(x.stream_id))
+                                .ok_or(())?;
+                            // Destroy the user future before dropping its registration.
+                            let request = guarded_inline(|| async {
+                                (service.1)(RequestExchange::new(
+                                    Side::Two(x),
+                                    peer,
+                                    stop,
+                                    &service.2.connection,
+                                ))
+                                .await
+                            });
+                            match either(active.cancelled(), request).await {
+                                Either::Left(()) => Err(()),
+                                Either::Right(Some(result)) => result.map_err(|_| ()),
+                                Either::Right(None) => {
+                                    active.panicked();
+                                    Err(())
                                 }
                             }
-                        };
-                        let (result, live) = driver
-                            .run(
-                                Monotonic::new(),
-                                closing,
-                                config.clone(),
-                                Arc::new(dispatch),
-                            )
-                            .await;
-                        if live != 0 {
-                            return Err((Stage::Handler, Error::Timeout("stream cleanup")));
                         }
-                        result.map_err(|code| (Stage::Protocol, Error::Http2(code)))
+                    };
+                    let (result, live) = driver
+                        .run(
+                            Monotonic::new(),
+                            closing,
+                            config.clone(),
+                            Arc::new(dispatch),
+                        )
+                        .await;
+                    if live != 0 {
+                        return Err((Stage::Handler, Error::Timeout("stream cleanup")));
                     }
+                    result.map_err(|code| (Stage::Protocol, Error::Http2(code)))
                 }
             }
-        };
+        }
+    };
     accept_loop(listener, spawner, config, shutdown, connect).await
 }

@@ -1,6 +1,6 @@
 //! An accept loop with a connection limit and graceful shutdown.
 use crate::{
-    handlers::{ConnectionHandlers, HandlerBook},
+    handlers::{ConnectionHandlers, HandlerBook, Scope},
     monitor::{Event, Monitor, Stage},
     transport::{guarded_inline, now},
     Error, Exchange, HandlerId, ServerConfig, ServerConnection,
@@ -18,10 +18,9 @@ use std::{
     future::Future,
     io,
     net::SocketAddr,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
+    pin::{pin, Pin},
+    sync::Arc,
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -209,7 +208,7 @@ where
 {
     let limits = Arc::new(config.connection.clone());
     let shared = Arc::new((setup, handler, config.clone()));
-    let connect = move |stream: TcpStream, peer, closing: CancellationToken, handlers| {
+    let connect = move |stream: TcpStream, peer, closing: CancellationToken| {
         let (shared, limits) = (shared.clone(), limits.clone());
         async move {
             let (setup, handler, config) = &*shared;
@@ -220,7 +219,6 @@ where
                 .peer(peer)
                 .shutdown(closing)
                 .monitor(config.monitor.clone())
-                .supervise(handlers)
                 .run_staged(handler)
                 .await
         }
@@ -260,6 +258,22 @@ impl Accept for TcpListener {
 }
 
 /// Held by a connection task until it is destroyed.
+/// A connection task that lends its entry in the book to each poll of it.
+struct Supervised<'a, F> {
+    home: Option<ConnectionHandlers>,
+    future: Pin<&'a mut F>,
+}
+
+impl<F: Future> Future for Supervised<'_, F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let this = &mut *self;
+        let _scope = Scope::enter(&mut this.home);
+        this.future.as_mut().poll(cx)
+    }
+}
+
 struct Seat {
     monitor: Monitor,
     peer: SocketAddr,
@@ -283,17 +297,13 @@ pub(crate) async fn accept_loop<A: Accept, C, F>(
     connect: C,
 ) -> io::Result<ServeReport>
 where
-    C: Fn(A::Stream, SocketAddr, CancellationToken, ConnectionHandlers) -> F
-        + Clone
-        + Send
-        + 'static,
+    C: Fn(A::Stream, SocketAddr, CancellationToken) -> F + Clone + Send + 'static,
     F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,
 {
     if config.max_connections == 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let seats = Semaphore::new(config.max_connections);
-    let failed = Arc::new(AtomicU64::new(0));
     // Also stops connections when the server ends for another reason.
     let closing = CancellationToken::new();
     // Dropping the set cancels its tasks. A result arrives only after the task
@@ -349,7 +359,7 @@ where
             break Err(io::Error::other("connection identities exhausted"));
         };
         report.accepted = id;
-        let connection_handlers = handlers.connection(id, peer);
+        let connection_handlers = handlers.connection(id);
         config.monitor.connected();
         let mut seat = Seat {
             monitor: config.monitor.clone(),
@@ -358,13 +368,18 @@ where
             _permit: permit,
         };
         let (connect, closing) = (connect.clone(), closing.clone());
-        let failed = failed.clone();
         let connection = Box::pin(async move {
             // Made here, so that the task has room for it only once.
-            let result = connect(stream, peer, closing, connection_handlers).await;
+            // Locals drop in reverse order: the future and its handler go before the entry.
+            // A named future: a closure would keep two more references in every task.
+            let mut supervised = Supervised {
+                home: Some(connection_handlers),
+                future: pin!(connect(stream, peer, closing)),
+            };
+            let result = (&mut supervised).await;
             seat.ended = true;
             if let Err((stage, error)) = result {
-                failed.fetch_add(1, Ordering::Relaxed);
+                supervised.home.iter().for_each(ConnectionHandlers::failed);
                 seat.monitor.report(Event::Failed { peer, stage, error });
             }
             drop(seat);
@@ -409,7 +424,7 @@ where
     }
     report.running_handlers = handlers.remaining();
     report.panicked_handlers = handlers.panicked();
-    report.failed = failed.load(Ordering::Relaxed);
+    report.failed = handlers.failed();
     result.map(|()| report)
 }
 
@@ -472,6 +487,7 @@ fn classify(error: &io::Error) -> Failure {
 mod tests {
     use super::*;
     use ritsu::{LocalExecutor, Runtime};
+    use std::sync::atomic::Ordering;
     use std::{
         collections::VecDeque,
         future::pending,
@@ -529,7 +545,7 @@ mod tests {
         let stop = CancellationToken::new();
         let sum = Arc::new(AtomicUsize::new(0));
         let (seen, token) = (sum.clone(), stop.clone());
-        let connect = move |n: u32, _, _, _| {
+        let connect = move |n: u32, _, _| {
             let (seen, token) = (seen.clone(), token.clone());
             async move {
                 if seen.fetch_add(n as usize, Ordering::Relaxed) + n as usize == 3 {
@@ -563,7 +579,7 @@ mod tests {
         let listener = Fake::new(errors.into_iter().chain([Ok(1)]));
         let stop = CancellationToken::new();
         let token = stop.clone();
-        let connect = move |_, _, _, _| {
+        let connect = move |_, _, _| {
             token.cancel();
             async { Ok(()) }
         };
@@ -579,7 +595,7 @@ mod tests {
         let listener = Fake::new([Ok(1)].into_iter().chain((0..100).map(|_| broken())));
         let ended = Arc::new(AtomicUsize::new(0));
         let count = ended.clone();
-        let connect = move |_, _, closing: CancellationToken, _| {
+        let connect = move |_, _, closing: CancellationToken| {
             let count = count.clone();
             async move {
                 closing.cancelled().await;
@@ -621,7 +637,7 @@ mod tests {
             let done = Arc::new(AtomicUsize::new(0));
             let token = stop.clone();
             let total = done.clone();
-            let connect = move |_, _, _, _| {
+            let connect = move |_, _, _| {
                 let (live, done, token) = (live.clone(), done.clone(), token.clone());
                 async move {
                     assert!(live.fetch_add(1, Ordering::SeqCst) < 2);
@@ -661,7 +677,7 @@ mod tests {
         let drops = Arc::new(AtomicUsize::new(0));
         let stop = CancellationToken::new();
         let (counter, token) = (drops.clone(), stop.clone());
-        let connect = move |_, _, _, _| {
+        let connect = move |_, _, _| {
             let (count, token) = (Count(counter.clone()), token.clone());
             async move {
                 let _count = count;
@@ -704,7 +720,7 @@ mod tests {
             let (stop, end) = (CancellationToken::new(), CancellationToken::new());
             let started = Arc::new(AtomicBool::new(false));
             let (token, running) = (end.clone(), started.clone());
-            let connect = move |_, _, _, _| {
+            let connect = move |_, _, _| {
                 let (token, running) = (token.clone(), running.clone());
                 async move {
                     running.store(true, Ordering::SeqCst);
@@ -763,7 +779,7 @@ mod tests {
         let spawner = runtime.spawner();
         runtime.shutdown();
         let stop = CancellationToken::new();
-        let connect = |_, _, _, _| async { Ok(()) };
+        let connect = |_, _, _| async { Ok(()) };
         let serving = accept_loop(Fake::new([Ok(1)]), spawner, config(), stop, connect);
         assert!(within(serving).is_err());
     }
