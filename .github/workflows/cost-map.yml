@@ -14,6 +14,10 @@ on:
         description: Attribute spawn/join across Rust 1.95 to 1.101 on both cores
         type: boolean
         default: false
+      msrv_lse:
+        description: Diagnostic restoring runtime LSE selection without requiring a newer CPU
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -33,26 +37,31 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - if: inputs.msrv_trials == '' && !inputs.msrv_spawn
+      - if: inputs.msrv_trials == '' && !inputs.msrv_spawn && !inputs.msrv_lse
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy valgrind strace binutils
           rustup toolchain install "$COST_TOOLCHAIN" --profile minimal
           python3 perf/test_cost_map.py -v
       - name: Compare compiler versions and source trials
-        if: inputs.msrv_trials != '' || inputs.msrv_spawn
+        if: inputs.msrv_trials != '' || inputs.msrv_spawn || inputs.msrv_lse
         env:
           BASE: ${{ inputs.base }}
           TRIALS: ${{ inputs.msrv_trials }}
-          MSRV_SPAWN: ${{ inputs.msrv_spawn && '1' || '0' }}
+          MSRV_SPAWN: ${{ (inputs.msrv_spawn || inputs.msrv_lse) && '1' || '0' }}
+          MSRV_LSE: ${{ inputs.msrv_lse && '1' || '0' }}
         run: |
           set -o pipefail
           sudo apt-get update -q
           sudo apt-get install -qy valgrind binutils
           versions=(1.95.0 "$COST_TOOLCHAIN")
-          if [[ $MSRV_SPAWN == 1 ]]; then versions+=(1.96.0 1.97.0 1.98.0 1.99.0 1.100.0); fi
+          if [[ $MSRV_LSE == 1 ]]; then
+            versions+=(1.100.0)
+          elif [[ $MSRV_SPAWN == 1 ]]; then
+            versions+=(1.96.0 1.97.0 1.98.0 1.99.0 1.100.0)
+          fi
           rustup toolchain install "${versions[@]}" --profile minimal
-          { git rev-parse HEAD; valgrind --version; lscpu; } > host.txt
+          { git rev-parse HEAD; valgrind --version; lscpu; } | tee host.txt
           read -ra trials <<< "$TRIALS"
           for trial in "$BASE" "${trials[@]}"; do
             if [[ ! $trial =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
@@ -62,7 +71,7 @@ jobs:
           done
           bash perf/msrv-counts.sh "$BASE" "${trials[@]}" | tee msrv.tsv
       - name: Map all eight operations per core
-        if: inputs.msrv_trials == '' && !inputs.msrv_spawn
+        if: inputs.msrv_trials == '' && !inputs.msrv_spawn && !inputs.msrv_lse
         env:
           BASE: ${{ inputs.base }}
           N: ${{ inputs.n }}
@@ -74,7 +83,7 @@ jobs:
             python3 perf/cost-map.py --n "$N" --compare "$BASE" HEAD | tee comparison.tsv
           fi
       - name: Count activations, lookout trips and worker parks
-        if: inputs.msrv_trials == '' && !inputs.msrv_spawn
+        if: inputs.msrv_trials == '' && !inputs.msrv_spawn && !inputs.msrv_lse
         run: |
           set -o pipefail
           python3 perf/cost-map.py --wake-counts --n 100 | tee wake-counts.txt
