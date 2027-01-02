@@ -553,7 +553,7 @@ row itself only when new evidence confirms or refines it.
 | 0519 | 2027-01-02 | A connection keeps its place in `max_connections` until its socket closes, also after an upgrade or handoff, with the place held by the socket's registration | adopted | Five WebSockets stayed open at a limit of two and a permit that the application carries is easy to lose, while this costs no allocation, 16 bytes for each registration and 16 more for each idle WebSocket. | [admission](fair-admission.md#a-limit-for-each-address) |
 | 0520 | 2027-01-02 | An optional limit of connections for each peer address, IPv6 by /64, off by default | adopted | One address could take all 1,024 places, but behind a NAT or proxy one address is many users and none of the five servers compared limits it unasked. | [admission](fair-admission.md#a-limit-for-each-address) |
 | 0521 | 2027-01-02 | Hold the place in a field of `TcpStream`, as a shared allocation for each connection | rejected | It added 16 bytes to every stream, 32 to the echo future and one allocation for each accepted connection, over seven count limits. | [admission](fair-admission.md#a-limit-for-each-address) |
-| 0522 | 2027-01-02 | A listening HTTP server reports `Event::ConnectionLimit` once each time it fills up | open | Clients past the limit wait in the backlog, which an operator cannot tell from a slow server. | [admission](fair-admission.md#a-limit-for-each-address) |
+| 0522 | 2027-01-02 | A listening HTTP server reports `Event::ConnectionLimit` once each time it fills up | adopted | An operator has to see that the limit refuses or delays connections. | [admission](fair-admission.md#a-limit-for-each-address) |
 
 ## Core experiment decisions by branch
 

@@ -1,4 +1,5 @@
 //! What a server is doing, for logs and metrics.
+use crate::seat_steps::refusal;
 use crate::Error;
 use ritsu::channel::{self, mpsc};
 use std::{
@@ -186,7 +187,7 @@ impl Monitor {
     }
 
     pub(crate) fn peer_limit_rejected(&self) {
-        self.0.peer_limit_rejections.fetch_add(1, Relaxed);
+        self.0.peer_limit_rejections.fetch_add(refusal(), Relaxed);
     }
 
     pub(crate) fn connected(&self) {

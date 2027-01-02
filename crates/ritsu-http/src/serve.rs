@@ -1,4 +1,5 @@
 //! An accept loop with a connection limit and graceful shutdown.
+use crate::seat_steps::{seat, unseat, vacant};
 use crate::Phase;
 use crate::{
     handlers::{ConnectionHandlers, HandlerBook, Scope},
@@ -327,7 +328,7 @@ impl<K> Drop for Seat<K> {
 type Seats = Arc<Mutex<Vec<OwnedPermit>>>;
 
 fn give_back(seats: &Seats) {
-    let permit = seats.lock().unwrap().pop();
+    let permit = unseat(&mut seats.lock().unwrap());
     drop(permit);
 }
 
@@ -355,11 +356,10 @@ impl Admission {
     /// The release of one more socket of this peer, or None at its limit.
     fn admit(&self, peer: IpAddr, permit: OwnedPermit) -> Option<Release> {
         let release = match &self.per_peer {
-            Some((addresses, limit)) => addresses.join(peer, *limit, &self.seats)?,
-            None => self.any.clone(),
+            Some((addresses, limit)) => addresses.join(peer, *limit, &self.seats),
+            None => Some(self.any.clone()),
         };
-        self.seats.lock().unwrap().push(permit);
-        Some(release)
+        seat(&mut self.seats.lock().unwrap(), permit, release)
     }
 }
 
@@ -398,7 +398,7 @@ impl Addresses {
         let mut open = self.0.lock().unwrap();
         let (count, _) = open.get_mut(&key).expect("an open socket is counted");
         count_out(count);
-        if *count == 0 {
+        if vacant(*count) {
             let entry = open.remove(&key);
             // The entry holds this map. Its release runs, so a clone lives on.
             drop(open);

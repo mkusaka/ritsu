@@ -94,14 +94,21 @@ A first form held the place in a field of `TcpStream`, as a shared allocation
 for each connection. That added 16 bytes to the stream, 32 to the echo future
 (which holds the stream twice) and one allocation, and broke seven limits.
 
-**The count is proved in part.** The number of places is the `Semaphore` of
-`max_connections`, whose [permits are conserved](../crates/ritsu/proofs/permits.rs).
-The permit of an open socket waits in a list of the server until its release.
-The count of an address is changed, under the lock of the map, by the pool's
-`reserve` and `release`, which [never pass the limit](../crates/ritsu-http/proofs/open_bound.rs);
-[source cuts](../scripts/http-links.py) pin the calls and who holds the place.
-That each owner drops its part once rests on Rust ownership. The list and the map
-are not proved.
+**The counting is proved.** [proofs/seats.rs](../crates/ritsu-http/proofs/seats.rs)
+composes the [production steps](../crates/ritsu-http/src/seat_steps.rs) with the
+pool's `reserve` and `release`: the count of an address never passes its limit,
+each admitted socket has one serial and one permit, a release retires the serial
+so that it cannot give back twice, and a refused connection changes nothing.
+[Planted faults](../scripts/http-links.py) that give back twice, forget a place or
+admit one over the limit are rejected, and source cuts pin the calls.
+
+Assumed, not proved: the release runs once, after the last owner of the
+registration (the stream wherever it moved, and the task) is gone, also after a
+panic, a cancellation or a hand-over to a WebSocket. That is Rust ownership; the
+cuts pin who holds the registration and the tests named in the proof run it. The
+locks serialize the steps, the `Semaphore` of `max_connections` has
+[conserved permits](../crates/ritsu/proofs/permits.rs), and the atomic counter of
+refusals adds the value it is given.
 
 ## Where the probe disappears
 

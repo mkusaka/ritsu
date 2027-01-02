@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from rust_source import Source, blank, close
-from wrong_rules import REFUSED, ROOT
+from wrong_rules import REFUSED, ROOT, refuse
 
 HTTP = ROOT / "crates/ritsu-http"
 
@@ -405,12 +405,13 @@ def server():
     cut(serve, "Err(error) => { drop(permit);", ("drop(permit)", "std::mem::forget(permit)"),
         "a failed accept returns its place")
     admit = body("serve.rs", "fn admit(&self, peer: IpAddr, permit: OwnedPermit) -> Option<Release>")
-    cut(admit, "self.seats.lock().unwrap().push(permit);", ("push(permit)", "clear()"),
-        "the place of an admitted socket stays taken")
+    cut(admit, "Some((addresses, limit)) => addresses.join(peer, *limit, &self.seats), "
+        "None => Some(self.any.clone()), }; seat(&mut self.seats.lock().unwrap(), permit, release)",
+        ("permit, release", "permit, Some(self.any.clone())"), "a refused address takes no place")
     cut(serve, "let admit = |peer: SocketAddr| admission.admit(peer.ip(), permit.take()?);",
         ("permit.take()?", "permit.as_ref()?.clone()"), "one accepted socket takes the permit of the turn")
     cut(serve, "_keep: keep, };", ("_keep: keep", "_keep: ()"), "the connection task holds the place too")
-    cut(body("serve.rs", "fn give_back(seats: &Seats)"), "let permit = seats.lock().unwrap().pop(); drop(permit);",
+    cut(body("serve.rs", "fn give_back(seats: &Seats)"), "let permit = unseat(&mut seats.lock().unwrap()); drop(permit);",
         ("drop(permit)", "std::mem::forget(permit)"), "a closed socket returns one place")
     cut(body("serve.rs", "fn join(self: &Arc<Self>, peer: IpAddr, limit: NonZeroUsize, seats: &Seats) -> Option<Release>"),
         "count_in(count, limit.get()).then(|| release.clone())", ("limit.get()", "usize::MAX"),
@@ -419,6 +420,38 @@ def server():
         "let mut open = self.0.lock().unwrap(); let (count, _) = open.get_mut(&key)"
         '.expect("an open socket is counted"); count_out(count);',
         ("count_out(count);", "std::hint::black_box(count);"), "a closed socket gives its count back")
+    cut(body("serve.rs", "fn leave(&self, key: IpAddr)"), "if vacant(*count) {", ("*count", "0"),
+        "an entry goes with its last socket")
+    cut(body("pool_open.rs", "fn count_in(count: &mut usize, limit: usize) -> bool"),
+        "reserve(count, limit, || None::<()>), capacity::Reservation::Fresh", ("limit,", "usize::MAX,"),
+        "an address is reserved under its limit")
+    cut(body("monitor.rs", "fn peer_limit_rejected(&self)"), "peer_limit_rejections.fetch_add(refusal(), Relaxed);",
+        ("refusal()", "0"), "a refusal is counted once")
+
+    # A handed-on socket keeps its place: the stream and the task share the registration,
+    # and only its last owner runs the release.
+    io = "crates/ritsu/src/io.rs"
+    cut(flat((ROOT / io).read_text()), "let keep = Keep(stream.keep()); (TcpStream(stream), keep)",
+        ("stream.keep()", "Default::default()"), "the task shares the registration of its socket")
+    cut(flat((ROOT / io).read_text()), "impl Drop for Held { fn drop(&mut self) { self.0.run() } }",
+        ("self.0.run()", ""), "the last owner runs the release")
+    for driver in ("linux", "kqueue"):
+        cut(body(f"crates/ritsu/src/io/{driver}.rs", "fn keep(&self) -> Kept"), "self.interest.clone()",
+            ("self.interest.clone()", "Default::default()"), f"{driver} keeps that registration")
+
+    capacity = "ritsu-http/src/capacity_steps.rs"
+    seat_steps = "ritsu-http/src/seat_steps.rs"
+    seats = "ritsu-http/proofs/seats.rs"
+    refuse("crates", seat_steps, seats, [
+        ("give back twice", "    seats.pop()\n", "    let _ = seats.pop();\n    seats.pop()\n"),
+        ("forget the place of an admitted socket", "        seats.push(permit);\n", ""),
+        ("keep the place of a refused connection", "    if release.is_some() {", "    if true {"),
+        ("drop an entry with a socket left", "    count == 0\n", "    count <= 1\n"),
+        ("count a refusal twice", "    1\n}", "    2\n}"),
+    ], also=[capacity])
+    refuse("crates", capacity, seats, [
+        ("admit one over the limit", "counter.read() < limit", "counter.read() <= limit"),
+    ], also=[seat_steps])
     cut(serve, "let peer = seat.peer; seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); };",
         ("drop(seat)", "std::mem::forget(seat)"), "the connection task destroys its seat")
     cut(serve, "let connection = Box::pin(connection); match either(stop.requested(), tasks.spawn_wait(connection)).await {",
