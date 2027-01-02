@@ -6573,3 +6573,16 @@ observer, FIFO, duty, wake and channel controls passed locally.
 The TLS waker experiment remains [rejected](performance-guide.md#tls-borrowed-waker-rejection);
 its patch is linked but not part of the train. No full Checks are dispatched
 for this candidate yet.
+
+## 2027-01-02 — The recorder's client, not its qualification, hit a limit
+
+[Screen 53299809911](runtime-debug.md) reported nine raw ratios above 1.05×
+but no valid host/profile/workload cell: all 24 client CPU peaks exceeded
+85%, and one ARM64 sampled echo duplicate also exceeded 5% drift. This
+cannot distinguish clock costs from other recorder costs. Release IR shows
+the clock dispatch and lock paths, not a sampled Linux attribution. The
+follow-up keeps the recorder unchanged, paces eight validated replies per
+2 ms slot and rejects runs with at least 1% late slots. A stopped-clock
+pacing test checks lost slots and no catch-up; local socket smokes exercise
+both transports, not a performance result. Next: read the one paced Linux
+screen before changing recorder timing or reporting a qualified price.

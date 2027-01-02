@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paired local CPU pilot for the prototype echo flight recorder."""
+"""Paired CPU screen for the prototype flight recorder at a fixed burst rate."""
 import argparse
 import contextlib
 import http.client
@@ -13,6 +13,29 @@ import subprocess
 import time
 
 from swap_checks import exchange
+
+BURST_NS = 2_000_000
+
+
+def paced(bursts, exchange_one, *, clock=time.monotonic_ns, sleep=time.sleep):
+    """Offer one eight-reply burst per period without a catch-up burst."""
+    late = 0
+    for turn in range(1, bursts + 1):
+        deadline = clock() + BURST_NS
+        exchange_one(turn)
+        left = deadline - clock()
+        if left <= 0:
+            late += 1
+        else:
+            sleep(left / 1e9)
+            late += clock() >= deadline + BURST_NS
+    return late
+
+
+def verdict(ratio, drift, client, late):
+    if client >= .85 or drift >= .05 or late >= .01:
+        return 'inconclusive'
+    return 'pass' if ratio <= 1.05 else 'miss'
 
 
 def cpu():
@@ -54,8 +77,7 @@ def sample(binary, bursts, protocol, every):
 
                 one(0)
                 wall, client = time.monotonic(), time.process_time()
-                for turn in range(1, bursts + 1):
-                    one(turn)
+                late = paced(bursts, one)
                 share = (time.process_time() - client) / (time.monotonic() - wall)
             server.stdin.write('quit\n')
             server.stdin.flush()
@@ -65,7 +87,7 @@ def sample(binary, bursts, protocol, every):
             if server.poll() is None:
                 server.kill()
                 server.wait()
-    return (cpu() - before) * 1e6 / (8 * (bursts + 1)), share
+    return (cpu() - before) * 1e6 / (8 * (bursts + 1)), share, late
 
 
 def main():
@@ -79,7 +101,7 @@ def main():
     args = parser.parse_args()
     if min(args.bursts, args.every) < 1:
         parser.error('bursts and every must be positive')
-    ratios, drift, shares, starts = [], [], [], []
+    ratios, drift, shares, late_slots, starts = [], [], [], [], []
     bins = {'off': args.off, 'control': args.off, 'on': args.on}
     for order in [('off', 'on', 'control'), ('on', 'control', 'off'),
                   ('control', 'off', 'on')] * 2:
@@ -88,18 +110,22 @@ def main():
         off, control, on = (rows[arm][0] for arm in ('off', 'control', 'on'))
         ratios.append(on / ((off + control) / 2))
         drift.append(abs(off - control) / ((off + control) / 2))
-        shares.extend(share for _, share in rows.values())
+        shares.extend(share for _, share, _ in rows.values())
+        late_slots.extend(late for _, _, late in rows.values())
         print(f'off {off:.3f}  duplicate {control:.3f}  on {on:.3f} us/reply  ratio {ratios[-1]:.3f}', flush=True)
     ratio = statistics.median(ratios)
     noise = statistics.median(drift)
+    late = max(late_slots) / args.bursts
     print(f'{(args.bursts + 1) * 8} replies/start; median on/off {ratio:.3f}; '
-          f'duplicate drift {noise:.1%}; max client CPU share {max(shares):.1%}')
-    valid = max(shares) < .85 and noise < .05
-    status = 'inconclusive' if not valid else 'pass' if ratio <= 1.05 else 'miss'
+          f'duplicate drift {noise:.1%}; max client CPU share {max(shares):.1%}; '
+          f'max late slots {late:.2%}')
+    status = verdict(ratio, noise, max(shares), late)
     print(f'{args.protocol}, every={args.every}: {status}')
     if args.json:
         args.json.write_text(json.dumps(dict(protocol=args.protocol, every=args.every, status=status,
-                                             ratio=ratio, drift=noise, client_share=max(shares), starts=starts), indent=2) + '\n')
+                                             ratio=ratio, drift=noise, client_share=max(shares),
+                                             late_share=late, period_us=BURST_NS // 1000, starts=starts),
+                                        indent=2) + '\n')
 
 
 if __name__ == '__main__':
