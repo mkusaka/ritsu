@@ -536,7 +536,7 @@ where
                                     .await
                                 }
                             },
-                            Some(&handlers),
+                            || handlers.enter(),
                         )
                         .await
                 }

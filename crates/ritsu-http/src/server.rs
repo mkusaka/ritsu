@@ -1,7 +1,6 @@
 //! One server connection. Requests are handled strictly in order.
 use crate::Phase;
 use crate::{
-    handlers::ConnectionHandlers,
     monitor::{Monitor, Stage},
     proto::{
         encode_chunk, encode_interim, encode_last_chunk, encode_response, BodyDecoder, BodyLength,
@@ -1034,13 +1033,14 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
         H: Fn(Exchange<S>) -> F,
         F: Future<Output = Result<(), Error>>,
     {
-        self.run_supervised(handler, None).await
+        // A standalone handler has no listener row to carry across its await.
+        self.run_supervised(handler, || Some(())).await
     }
 
-    pub(crate) async fn run_supervised<H, F>(
+    pub(crate) async fn run_supervised<H, F, G>(
         self,
         handler: &H,
-        handlers: Option<&ConnectionHandlers>,
+        register: impl Fn() -> Option<G> + Copy,
     ) -> Result<(), (Stage, Error)>
     where
         H: Fn(Exchange<S>) -> F,
@@ -1107,13 +1107,9 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             };
             // Before the next wait, so that the connection does not keep the outcome too.
             let failure = steps::failure(
-                guarded(|| async {
-                    let _registered = match handlers {
-                        Some(handlers) => match handlers.enter() {
-                            Some(registered) => Some(registered),
-                            None => return Ok(()),
-                        },
-                        None => None,
+                guarded(|| async move {
+                    let Some(_registered) = register() else {
+                        return Ok(());
                     };
                     handler(exchange).await
                 })
