@@ -5571,3 +5571,12 @@ synthetic loss. These are test results, not timings or proofs. The Linux
 measurement trusts the OS counters and the peer's timing and ALPN checks; the
 next question is which paired cells qualify and whether the live 1 ms plant
 is detected on both architectures.
+
+## 2027-01-02 — Consolidate performance diagnostics
+
+The [performance guide](performance-guide.md) links the diagnostic order,
+tool limits, rejected trials and open questions to their reports. Reproduce
+its local link validation with `python3 scripts/decisions.py`; external
+trial links pin GitHub commits and the measurements still depend on their
+original hosts, harnesses and validity checks. No new timing or proof claim.
+The residual ARM64 burst cost and the Xeon wake mechanism remain open.

@@ -139,6 +139,10 @@ verdict.
 
 ## Tools considered
 
+See the [performance guide](performance-guide.md#pick-a-tool-for-the-question)
+for runtime counters, profilers and traces. These tools complement the map's
+static analysis:
+
 | Tool | Static or run? | Why use it or not here? |
 | --- | --- | --- |
 | Release ASM / `cargo-show-asm` / release MIR | Static | ASM of the linked binary is the ground truth for footprints and offsets. `cargo-show-asm` is useful for one monomorph; MIR explains state transitions and storage before LLVM, not final instructions. Polls are separate invocations and many generic or inlined functions have no independent symbol. |
@@ -146,8 +150,9 @@ verdict.
 | `llvm-mca` | Static model | Useful for throughput/port pressure on a short straight-line block for one CPU; does not evaluate a scheduler, cache state, taken paths or syscalls. |
 | Direct call graph, unwind tables / LLVM stack-size sections | Static | Linked direct edges and unwind data work without a nightly build; unknown callees and dynamic stack use stay unknown. A conventional stack analysis cannot count suspended future storage or asynchronously called code. |
 | WCET tools and amortized proof | Static under assumptions | Need control-flow, hardware and environment bounds. A protocol argument can bound wakes, retries or frames, but not kernel time or unbounded external interference. Pair a relevant bound with the observed count instead of assuming a loop trip count. |
-| Callgrind / Gungraun | Run | Callgrind gives instruction sites and call edges, including vtable callees that executed. Gungraun is useful for statistical microbench automation but would add another dependency; the program and Callgrind alone suffice. Neither sees in-kernel instructions. Valgrind changes scheduling. |
-| `perf stat`, `strace`, kernel tracepoints/eBPF | Run | `perf stat` gives hardware totals when available, not semantic per-function costs. `strace` gets real syscall counts at the cost of perturbing the runs. Scheduler wakeup tracepoints and thread backtraces can distinguish causes when further attribution is needed; `/proc/*/schedstat` includes preemption. |
+
+Gungraun would automate statistical microbenchmarks but add a dependency;
+this map uses the standalone harness and Callgrind.
 
 ## Five places to investigate next
 
