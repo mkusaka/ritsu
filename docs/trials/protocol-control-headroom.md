@@ -57,8 +57,10 @@ Lost work, a missing host or plant, or wrong placement leaves the test open.
 
 ### Do
 
-Base `1e4340ae`, no product changes. One free dispatch, four jobs in
-parallel at most. ARM64 runs capacity after fixed load on the same hosts.
+[Run 53345693753 and artifacts](https://github.com/mkusaka/ritsu/actions/runs/53345693753),
+dispatched once at `ad93d334f5e43a0879f3245e278c114ccb0241a26361f67ae27cd9f00ab93465`
+from base `1e4340ae`, no product changes. Eight free jobs, four in parallel
+at most. ARM64 runs capacity after fixed load on the same hosts.
 
 ```sh
 gh workflow run prototype.yml --ref chore/qualification-main -f protocol_work=calibrate-split -f 'groups=[]' -f checks=false -f rounds=10 -f arm_mode=qualifying
