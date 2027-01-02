@@ -93,3 +93,39 @@ non-atomic recorder or review those test sites. `fc298142` leaves the boxed
 `-D dead-code`; scope that fixture import without weakening the warning.
 The common borrowed-read forwarding failure is fixed here, not in the Arc
 stack. No Arc changes are included in this pilot.
+
+## Arc follow-up on the isolated base
+
+The follow-up starts at `63360bf3`. The four trial commits change the
+nonblocking join probe, cancellation observer, inline handler and mailbox
+wait in that order. Reuse the existing cancellation recorder: poll twice
+with the same observer, then change it before publishing cancellation. A
+contains-only ticket check failed because it woke the stale observer. The
+inline trial keeps the H1-only boxed helper out of the shared fixture rather
+than exempting the warning. The standalone driver suite passed 107 tests
+(one ignored) with the inline change; all four cancellation tests passed.
+
+Run `dissect.yml` with `group=h2-arcs-2`. One free hosted x86 job compares
+adjacent commits and an unchanged duplicate. `counts.jsonl` records raw
+integer counts at 32 and 64 verified 16,385-byte uploads over three rounds.
+`deltas.tsv` subtracts startup and compares adjacent arms for Arc increments,
+ordinary-release Callgrind RMWs and instructions, and DHAT allocations and
+requested bytes. DHAT includes linked native allocations; it is not used to
+price instructions. The Arc trace uses its own instrumented sysroot.
+
+For the inline arm compare its immediate parent at one, sixteen and one
+hundred parked streams per connection, over plaintext and TLS. The same
+parked peer and live meter as the upload pilot reconcile requested and usable
+allocation sizes and stacks. Preserve the 3% parked-memory guard; check
+`quiet_held` minus `idle` per stream, not just aggregate process heap.
+The compiler type report measures the spawned future payload, and the ELF
+stack records measure static per-function frames, not thread stack peaks.
+Keep missing layout or heap measurements inconclusive rather than treating
+absence as a zero-size task or frame.
+
+Reject a change if no saving exceeds the duplicate spread and the 1%
+operation bar, or if it raises instructions, RMWs or allocation work beyond
+the control spread. None of the candidates changes the checked production
+tree at the tip. The four commits remain available for counting; only a
+passing change can be applied and measured again after excluding misses.
+Paired CPU and p99 belong to the later pilot, after the base verdict.

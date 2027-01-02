@@ -126,6 +126,11 @@ default; a pilot on it is not a result on released Ritsu.
 
 ## Open questions
 
+- [H2 Arc follow-up](http2-upload-2.md#arc-follow-up-on-the-isolated-base):
+  count the join, cancellation and mailbox changes against adjacent arms.
+  Measure the inline handler's task size, frames and live parked-stream
+  heap before treating one less box as a gain.
+
 - Can the moving core avoid unnecessary peer wakes and still cover foreign
   alarms, concurrent sleepers and blocked callbacks? The [serial-sleep trial](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/serial-sleep-cost.md#coverage-and-disposition)
   did not close the CPU budget; the [self-wait trial follow-up](https://github.com/mkusaka/ritsu/blob/353112903f773b96d241fd5ce613a0067c5d4b3cf5facabb99836a046378645b/docs/sleep-parts.md)

@@ -5894,3 +5894,15 @@ tests and all three borrowed forwarding tests; the ready replay still takes
 129 positive reads, 17 wakes and 17 signals/MiB. These are functional and
 synthetic results, not a live RSS pass. Both Arc-specific failures were handed
 back separately in the pilot notes.
+
+## 2027-01-02 — Retest Arc interventions on the isolated upload base
+
+The [follow-up](http2-upload-2.md#arc-follow-up-on-the-isolated-base) archives
+four single-change candidates; none ships at the tip before its counts pay.
+The cancellation observer test failed on the stale-ticket plant (exit 101,
+one old wake where zero was expected) and the four existing cancellation
+tests passed after restoration. The standalone H2 driver replay passed 107
+tests with the inline trial; the retained mailbox wait passed the wake and
+drain test. These tests do not establish an allocation, CPU or stack win.
+The hosted probe uses one parent/child screen per change and the existing
+parked-stream fixture for the inline cut, separate from throughput and p99.
