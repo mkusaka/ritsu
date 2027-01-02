@@ -119,6 +119,49 @@ client workers for uploads, as in the original rehearsal.
   fan-out still needs calibration. Don't score burst or borrow the server
   sibling CPU for pacing.
 
+## Upload retry: settings, credit and subdivision
+
+[Run 53279040344](https://github.com/mkusaka/ritsu/actions/runs/53279040344)
+passed on three free x86-64 hosts on the same production subject and stable
+1.101.0. Socket-prefix reconstruction reconciled the full checked body on
+all arms. H2 had exactly two SETTINGS frames in each direction (including
+ACK), all at setup. The server's initial connection increment was 983,041 B,
+bringing its 65,535 B initial window to 1 MiB. The read counts below are
+positive syscalls, not poll calls; bytes/read include framing.
+
+| Cleartext upload | DATA frames/MiB | Server WINDOW_UPDATE/MiB after setup | Positive reads/MiB; bytes/read | Paired server CPU / native H2 control (by host) |
+| --- | ---: | ---: | --- | --- |
+| Ritsu H1 | — | — | 129.1–129.2; 8,113–8,121 B | 0.275 / 0.319 / 0.381 |
+| Native H2 | 96 | 33 | 160.2–160.5; 6,539–6,552 B | 1 / 1 / 1 |
+| Hyper/H2 on Ritsu | 81 | 18.8 | 133.2–133.6; 7,853–7,875 B | 0.766 / 0.745 / 0.674 |
+| Hyper/H2 on Tokio | 81 | 18.8 | 133.2–133.8; 7,846–7,875 B | 0.740 / 0.711 / 0.640 |
+| Native, peer gives 8 KiB chunks | 160 | 33 | 255.1–256.6; 4,092–4,116 B | 1.326 / 1.366 / 1.092* |
+| Native, adds one copy of every body byte | 96 | 33 | 160.2–160.9; 6,521–6,552 B | 1.030 / 1.026 / 1.039 |
+| Native, releases ready stream credit immediately | 536–561 | 536–561 | 600.2–625.2; 1,685–1,755 B | 1.182 / 1.113 / 1.194* |
+
+*Host 3 has only three clean CPU pairs for the short-chunk and immediate-grant
+arms; all other cells in this table have seven pairs per host. Duplicate CPU
+ratios were 0.994/0.998/1.002. Neither incomplete arm satisfies the three-host
+confirmation rule. Report the observations, not a gate verdict.
+
+Native's 96 DATA frames were 33 full 16,384 B, 31 pairs of 1 + 16,383 B
+and one empty end. Hyper used 48 full frames, sixteen matching remainder
+pairs of 1 + 16,383 through 16 + 16,368 B, and one empty end. Thus both H2
+stacks pay DATA framing, credit and extra output relative to H1. On the same
+Ritsu runtime, Hyper needed about four more reads than H1, while native H2
+needed about 27 more than Hyper; those additional reads and grants are not
+an inherent cost of H2. CPU includes more than protocol work, so the Hyper
+comparison is an achievable reference, not a mathematical lower bound.
+
+The short-chunk control increased DATA and receives without moving the grant
+count. The eager-credit control made hundreds of one-byte DATA fragments
+and more than 16× as many WINDOW_UPDATEs for no change to connection credit;
+it changed the actual frame shape as well as the control count. Neither is
+an upload CPU repair. An extra whole copy cost 2.6–3.9% CPU, far less than
+native's 35–56% excess over Hyper/Tokio. This prices one added pass rather
+than proving how many original bytes were copied. Per-turn notification
+coalescing remains a scoped listener handoff, not a proven win.
+
 ### One change at a time
 
 Use seven rotated, untraced pairs with a same-binary duplicate for tendencies, not a gate. Exclude a pair

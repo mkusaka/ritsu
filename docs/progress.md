@@ -5697,3 +5697,17 @@ so STREAM_CLOSED is still required on the live stream. The seven exception
 entries and all 146 cases remain. `python3 -B scripts/h2spec.py` exited 0
 locally, checking both listeners, both live-stream reset codes and no skips.
 This is conformance evidence for the fixture, not an HTTP/2 promotion result.
+
+## 2027-01-02 — Reconcile the HTTP/2 upload wire counts
+
+The [three-host upload retry](http2-attribution.md#upload-retry-settings-credit-and-subdivision)
+passed on free x86-64. Counting only successful socket prefixes reconciled
+all upload bytes. Native took 96 DATA and 33 WINDOW_UPDATE frames per MiB
+versus 81 and about 19 for Hyper. Smaller peer pieces raised read pressure;
+forcing stream grants amplified one-byte frames. Both intervention pairs
+were incomplete on one host under the original 80% peer cut. Adding a whole
+copy cost 2.6–3.9%, which did not account for the native–Hyper CPU gap.
+These are diagnostic counts and paired observations on stable 1.101.0, not
+an adoption result. Socket tracing perturbs batching; the untraced CPU data
+are separate. Next: measure whether coalescing already-ready deliveries can
+reduce wakes and total CPU without putting the live credit paths at risk.
