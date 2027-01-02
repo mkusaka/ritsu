@@ -7114,3 +7114,20 @@ No full Checks or candidate measurement was dispatched. The replay trusts
 host topology and the executable receipts; a narrow placement cannot pass
 for a wide one. Next: review the completed artifacts once and leave any
 unfit or missing cell open.
+
+## 2027-01-04 — Close the handler-book allocation check on noon
+
+The [hosted comparison and source attribution](one-server.md#exact-allocation-follow-up-on-the-noon-train)
+found the listener cost in the book, not the morning train, on x86-64 and
+ARM64. Keep the independently owned driver row and the request's lifetime
+marker across the handler await. Specialize standalone H1 to use no marker;
+all six fixed-window checks passed three rounds per architecture at the
+unchanged limits, with 128 fewer requested bytes per 16 replies than morning.
+The listener still spends one more allocation per open and 16 requested
+bytes per reply while retaining 64 fewer idle bytes per connection.
+
+The listener tests cover selected schedules; the linked handler-book module
+checks state transitions and rejects the planted wrong rules. The allocation
+attribution uses release IR and the hosted counts, not an OS allocator or RSS
+proof. The earlier native CPU verdict stays attached to its measured commit.
+Next: full Checks on the combined train after morning lands.

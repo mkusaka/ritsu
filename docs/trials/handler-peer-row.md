@@ -1,8 +1,28 @@
 # Track H1 handler lifetime in the listener peer row
 
 - Board ID: `handler-peer-row`; latest stage: Adopted · decision 0644.
-- Rounds: 4; latest result: 1.006× worst cell-median CPU.
-- Next: Check exact counts on the combined train without resetting limits.
+- Rounds: 6; latest result: standalone H1 exact gates pass on x86-64 and ARM64; the listener keeps its separately attributed book cost.
+- Next: Keep the ledger unchanged; retime listener changes against the paired CPU and p99 limits.
+
+## Round 6, 2027-01-04
+
+**Plan:** Use a zero-sized registration for hand-served H1 only. Keep the real guard in both listeners and repeat the paired census and exact first/reuse windows against `44b3fd8e`.
+
+**Do:** [Run 53342510556](https://github.com/mkusaka/ritsu/actions/runs/53342510556) measured `c116e695`, with three starts on each architecture. Stable 1.101.0 checked the ledger; the paired ARM64 fixed windows also used matching 1.100.0 and executed LSE receipts.
+
+**Check:** Standalone H1 used 128 fewer bytes per 16 replies in all six windows on each architecture, with the same allocations, reallocations, RMWs and syscalls. Listener counts stayed at +16 requested bytes per reply and one extra allocation per open.
+
+**Act:** [Decision 0671](../decisions.md#decisions) keeps registration out of hand-served H1, preserves the listener's cut and retirement, and leaves every recorded limit unchanged.
+
+## Round 5, 2027-01-04
+
+**Plan:** Split the macOS observation into the morning-train and handler-book deltas. Compare the night baseline, exact morning head and noon with clean builds on each Linux architecture.
+
+**Do:** [Run 53341914118](https://github.com/mkusaka/ritsu/actions/runs/53341914118) compared `c8ae8745`, `44b3fd8e` and `ec8aba83`. The earlier run's census reused a build and was discarded.
+
+**Check:** Morning matched night. The book added 16 requested bytes per reply and one allocation per open with unchanged open bytes, and reduced idle live bytes by 64. The [line attribution](../one-server.md#exact-allocation-follow-up-on-the-noon-train) separates the peer-row allocation from the existing guarded handler box.
+
+**Act:** Keep the driver's independent row and the running handler's guard. Repair the standalone path, which should not carry either.
 
 ## Round 4, 2027-01-04
 
