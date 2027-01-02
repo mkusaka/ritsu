@@ -45,6 +45,9 @@ fn exchange_waiter<T>(slot: &mut T, mut value: T) -> T {
 pub struct Line<W> {
     last: Number,
     waiting: VecDeque<(Number, W)>,
+    // A charged socket uses the boxed table; the inline table stays small.
+    #[cfg(all(unix, not(any(ritsu_model, ritsu_core_model)), not(verus_only)))]
+    held: Option<super::readiness::Held>,
 }
 
 /// One waiter of each side needs no memory. Its number is the last one that was given.
@@ -93,7 +96,12 @@ impl<W> Line<W> {
         if let Some(waiter) = waiter {
             waiting.push_back((last, waiter));
         }
-        Self { last, waiting }
+        Self {
+            last,
+            waiting,
+            #[cfg(all(unix, not(any(ritsu_model, ritsu_core_model)), not(verus_only)))]
+            held: None,
+        }
     }
 
     #[cfg_attr(verus_only, verus_spec(out => ensures match out {
@@ -296,6 +304,15 @@ impl<W> Table<W> {
                 Woken::All(all)
             }
         }
+    }
+}
+
+#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model)), not(verus_only)))]
+impl<W> Table<W> {
+    pub(crate) fn holding(held: super::readiness::Held) -> Self {
+        let mut read = Line::promote(NonZeroU32::MIN, None);
+        read.held = Some(held);
+        Self::Many(Box::new([read, Line::promote(NonZeroU32::MIN, None)]))
     }
 }
 

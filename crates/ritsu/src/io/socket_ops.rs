@@ -20,40 +20,19 @@ impl Async<TcpListener> {
     }
     /// See [`TcpListener::accept`](super::TcpListener::accept).
     pub async fn accept(&self) -> io::Result<(Async<TcpStream>, SocketAddr)> {
-        let (socket, peer) = self.accept_socket().await?;
-        Ok((Async::from_nonblocking(socket)?, peer))
-    }
-
-    pub(super) async fn accept_held(
-        &self,
-        admit: impl FnOnce(SocketAddr) -> Option<crate::io::Release>,
-    ) -> io::Result<(Option<(Async<TcpStream>, crate::io::Keep)>, SocketAddr)> {
-        let (socket, peer) = self.accept_socket().await?;
-        let kept = match admit(peer) {
-            Some(release) => {
-                let held = crate::moving_core::readiness::Held(release);
-                let (socket, registration) = Io::own_held(socket, held)?;
-                Some((Async(socket), crate::io::Keep(registration)))
-            }
-            None => None,
-        };
-        Ok((kept, peer))
-    }
-
-    async fn accept_socket(&self) -> io::Result<(TcpStream, SocketAddr)> {
         #[cfg(target_os = "linux")]
         {
             let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
             let (fd, peer) = self
                 .read_with(|listener| Ok(net::acceptfrom_with(listener, flags)?))
                 .await?;
-            Ok((fd.into(), peer.ok_or(io::ErrorKind::InvalidData)?.try_into()?))
+            let addr = peer.ok_or(io::ErrorKind::InvalidData)?.try_into()?;
+            Ok((Async::from_nonblocking(fd.into())?, addr))
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let (socket, peer) = self.read_with(TcpListener::accept).await?;
-            socket.set_nonblocking(true)?;
-            Ok((socket, peer))
+            let (s, a) = self.read_with(TcpListener::accept).await?;
+            Ok((Async::new(s)?, a))
         }
     }
 }

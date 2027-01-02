@@ -196,17 +196,6 @@ impl<S: Watch> Io<S> {
         io
     }
 
-    #[cfg(all(unix, not(ritsu_core_model), not(verus_only)))]
-    pub(crate) fn own_held(source: S, held: readiness::Held) -> io::Result<(Self, Arc<Readiness>)> {
-        let readiness = Arc::new(Readiness::holding(held));
-        let io = Self::own(source);
-        io.enter_with(readiness.clone(), |place| io.place.set(place).is_ok())?;
-        if io.place.get().is_none() {
-            return Err(io::Error::other("the runtime has ended"));
-        }
-        Ok((io, readiness))
-    }
-
     /// The descriptor is about to be given out.
     #[cfg(all(unix, not(ritsu_core_model)))]
     pub(crate) fn share(&mut self) -> &mut Self {
@@ -231,10 +220,8 @@ impl<S: Watch> Io<S> {
     /// As on drop, wake outstanding polls so they can observe the missing source.
     pub fn into_inner(mut self) -> io::Result<S> {
         *self.shared.get_mut() = true;
-        let registration = self.unregister();
-        let source = self.source.take().expect("source already taken");
-        drop(registration);
-        Ok(source)
+        self.unregister();
+        Ok(self.source.take().expect("source already taken"))
     }
 
     fn place(&self) -> io::Result<&Place> {
@@ -334,15 +321,8 @@ impl<S: Watch> Io<S> {
     /// the others use that place.
     #[cold]
     fn enter(&self, set: impl FnOnce(Place) -> bool) -> io::Result<()> {
-        self.enter_with(Arc::<Readiness>::default(), set)
-    }
-
-    fn enter_with(
-        &self,
-        readiness: Arc<Readiness>,
-        set: impl FnOnce(Place) -> bool,
-    ) -> io::Result<()> {
         let (home, _) = nearest(true)?;
+        let readiness = Arc::<Readiness>::default();
         // A new stream can nearly always be written. If not, the first try says so.
         readiness
             .edge(Side::Write, Signs::default())
@@ -482,18 +462,18 @@ impl<S: Watch + std::fmt::Debug> std::fmt::Debug for Io<S> {
 
 impl<S: Watch> Drop for Io<S> {
     fn drop(&mut self) {
-        let registration = self.unregister();
-        drop(self.source.take());
-        drop(registration);
+        self.unregister();
     }
 }
 
 impl<S: Watch> Io<S> {
-    fn unregister(&mut self) -> Option<Place> {
-        let first = self.place.take()?;
+    fn unregister(&mut self) {
+        let Some(first) = self.place.take() else {
+            return;
+        };
         // The driver has forgotten a source that the kernel refused. Its key can be that of another.
         if first.readiness.is_broken() {
-            return Some(first);
+            return;
         }
         let removed =
             key::first_removed(first.home.kind == Kind::Worker, self.promoted.load(Relaxed));
@@ -503,7 +483,6 @@ impl<S: Watch> Io<S> {
         if removed || first.home.is_closed() {
             self.leave_later_ones(&first);
         }
-        Some(first)
     }
 }
 
