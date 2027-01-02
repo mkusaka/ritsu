@@ -9,13 +9,12 @@ use crate::{
 };
 use ritsu::{
     future::{either, Either},
-    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
+    io::{AsyncRead, AsyncWrite, Keep, Release, TcpListener, TcpStream},
     runtime::Spawner,
     sync::{CancellationToken, OwnedPermit, Semaphore},
     time::{sleep, timeout, timeout_at},
 };
 use std::{
-    any::Any,
     collections::HashMap,
     fmt,
     future::Future,
@@ -269,21 +268,27 @@ pub(crate) async fn prepare<S, G: Future<Output = io::Result<S>>>(
 /// A source of connections, replaced in tests to produce rare errors.
 pub(crate) trait Accept {
     type Stream: Send + 'static;
-    /// Let the stream hold its place until it closes.
-    fn keep(_stream: &mut Self::Stream, _place: Arc<dyn Any + Send + Sync>) {}
-    fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, SocketAddr)>> + Send;
+    /// Held by the task of a connection, beside its stream.
+    type Keep: Send + 'static;
+    /// None if `admit` refused the peer. Otherwise the release that it gave
+    /// runs when the stream and the keep are both gone.
+    fn accept(
+        &self,
+        admit: impl FnOnce(SocketAddr) -> Option<Release> + Send,
+    ) -> impl Future<Output = io::Result<Accepted<Self::Stream, Self::Keep>>> + Send;
 }
+pub(crate) type Accepted<S, K> = (Option<(S, K)>, SocketAddr);
 impl Accept for TcpListener {
     type Stream = TcpStream;
-    fn keep(stream: &mut TcpStream, place: Arc<dyn Any + Send + Sync>) {
-        stream.keep_until_closed(place);
-    }
-    async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
-        TcpListener::accept(self).await
+    type Keep = Keep;
+    async fn accept(
+        &self,
+        admit: impl FnOnce(SocketAddr) -> Option<Release> + Send,
+    ) -> io::Result<Accepted<TcpStream, Keep>> {
+        self.accept_held(admit).await
     }
 }
 
-/// Held by a connection task until it is destroyed.
 /// A connection task that lends its entry in the book to each poll of it.
 struct Supervised<'a, F> {
     home: &'a mut Option<ConnectionHandlers>,
@@ -300,25 +305,65 @@ impl<F: Future> Future for Supervised<'_, F> {
     }
 }
 
-struct Seat {
+struct Seat<K> {
     monitor: Monitor,
     peer: SocketAddr,
     ended: bool,
-    _place: Arc<Place>,
+    _keep: K,
+}
+impl<K> Drop for Seat<K> {
+    fn drop(&mut self) {
+        self.monitor.disconnected();
+        if !self.ended {
+            self.monitor.report(Event::Aborted { peer: self.peer });
+        }
+    }
 }
 
-/// One connection's part of the limits, held by its task and by its socket and
-/// freed when both are gone. The share of the address goes first: a free permit
-/// lets the accept loop look at the addresses again.
-struct Place {
-    _share: Option<Share>,
-    _permit: OwnedPermit,
+/// The permits of the sockets that are open. Permits are alike, so a socket
+/// that closes takes any one of them out.
+type Seats = Arc<Mutex<Vec<OwnedPermit>>>;
+
+fn give_back(seats: &Seats) {
+    let permit = seats.lock().unwrap().pop();
+    drop(permit);
 }
 
-/// Open connections of each address. No entry is zero, so there are at most as
-/// many entries as open connections.
+/// Where an accepted socket is counted: its permit goes to the seats of the
+/// server, and its release takes one out, also of its address. Both releases
+/// are made once, not for each connection.
+struct Admission {
+    seats: Seats,
+    any: Release,
+    per_peer: Option<(Arc<Addresses>, NonZeroUsize)>,
+}
+
+impl Admission {
+    fn new(per_peer: Option<NonZeroUsize>) -> Self {
+        let seats = Seats::default();
+        let freed = seats.clone();
+        Self {
+            any: Release::new(move || give_back(&freed)),
+            per_peer: per_peer.map(|limit| (Arc::default(), limit)),
+            seats,
+        }
+    }
+
+    /// The release of one more socket of this peer, or None at its limit.
+    fn admit(&self, peer: IpAddr, permit: OwnedPermit) -> Option<Release> {
+        let release = match &self.per_peer {
+            Some((addresses, limit)) => addresses.join(peer, *limit, &self.seats)?,
+            None => self.any.clone(),
+        };
+        self.seats.lock().unwrap().push(permit);
+        Some(release)
+    }
+}
+
+/// Open sockets of each address, with the release of that address. No entry is
+/// zero, so there are at most as many entries as open sockets.
 #[derive(Default)]
-struct Addresses(Mutex<HashMap<IpAddr, usize>>);
+struct Addresses(Mutex<HashMap<IpAddr, (usize, Release)>>);
 
 /// The address that a limit counts: an IPv4 address, or the /64 of an IPv6 one,
 /// which is commonly what one client owns.
@@ -329,39 +374,32 @@ fn address_key(peer: IpAddr) -> IpAddr {
     }
 }
 
-/// One connection counted for its address.
-struct Share {
-    addresses: Arc<Addresses>,
-    key: IpAddr,
-}
-
 impl Addresses {
-    fn join(self: &Arc<Self>, peer: IpAddr, limit: NonZeroUsize) -> Option<Share> {
+    fn join(self: &Arc<Self>, peer: IpAddr, limit: NonZeroUsize, seats: &Seats) -> Option<Release> {
         let key = address_key(peer);
         let mut open = self.0.lock().unwrap();
-        let count = open.entry(key).or_insert(0);
-        count_in(count, limit.get()).then(|| Share {
-            addresses: self.clone(),
-            key,
-        })
+        let (count, release) = open.entry(key).or_insert_with(|| {
+            let (addresses, seats) = (self.clone(), seats.clone());
+            let release = Release::new(move || {
+                // The address first: a free permit lets the accept loop look
+                // at the addresses again.
+                addresses.leave(key);
+                give_back(&seats);
+            });
+            (0, release)
+        });
+        count_in(count, limit.get()).then(|| release.clone())
     }
-}
 
-impl Drop for Share {
-    fn drop(&mut self) {
-        let mut open = self.addresses.0.lock().unwrap();
-        let count = open.get_mut(&self.key).expect("a share is counted");
+    fn leave(&self, key: IpAddr) {
+        let mut open = self.0.lock().unwrap();
+        let (count, _) = open.get_mut(&key).expect("an open socket is counted");
         count_out(count);
         if *count == 0 {
-            open.remove(&self.key);
-        }
-    }
-}
-impl Drop for Seat {
-    fn drop(&mut self) {
-        self.monitor.disconnected();
-        if !self.ended {
-            self.monitor.report(Event::Aborted { peer: self.peer });
+            let entry = open.remove(&key);
+            // The entry holds this map. Its release runs, so a clone lives on.
+            drop(open);
+            drop(entry);
         }
     }
 }
@@ -381,7 +419,8 @@ where
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let seats = Semaphore::new(config.max_connections);
-    let addresses = Arc::new(Addresses::default());
+    let admission = Admission::new(config.max_connections_per_peer);
+    let mut full = false;
     // Also stops connections when the server ends for another reason.
     let closing = CancellationToken::new();
     // Dropping the set cancels its tasks. A result arrives only after the task
@@ -403,13 +442,30 @@ where
         while let Some(Some((key, _))) = now(|| tasks.join_next()).await {
             peers.remove(&key);
         }
-        let Either::Right(permit) = either(stop.requested(), seats.acquire()).await else {
+        let permit = match seats.try_acquire() {
+            Some(permit) => {
+                full = false;
+                permit
+            }
+            None => {
+                // Once for each time the server fills up, not for each socket
+                // that it then replaces.
+                if !std::mem::replace(&mut full, true) {
+                    let limit = config.max_connections;
+                    config.monitor.report(Event::ConnectionLimit { limit });
+                }
+                match either(stop.requested(), seats.acquire()).await {
+                    Either::Right(permit) => permit,
+                    Either::Left(()) => break Ok(()),
+                }
+            }
+        };
+        let mut permit = Some(permit);
+        let admit = |peer: SocketAddr| admission.admit(peer.ip(), permit.take()?);
+        let Either::Right(accepted) = either(stop.requested(), listener.accept(admit)).await else {
             break Ok(());
         };
-        let Either::Right(accepted) = either(stop.requested(), listener.accept()).await else {
-            break Ok(());
-        };
-        let (mut stream, peer) = match accepted {
+        let (admitted, peer) = match accepted {
             Ok(accepted) => accepted,
             Err(error) => {
                 drop(permit);
@@ -433,16 +489,10 @@ where
         };
         backoff = config.min_backoff;
         broken = 0;
-        let share = match config.max_connections_per_peer {
-            Some(limit) => match addresses.join(peer.ip(), limit) {
-                Some(share) => Some(share),
-                None => {
-                    // Closed at once: a wait would hold up every other client.
-                    config.monitor.peer_limit_rejected();
-                    continue;
-                }
-            },
-            None => None,
+        let Some((stream, keep)) = admitted else {
+            // Closed at once: a wait would hold up every other client.
+            config.monitor.peer_limit_rejected();
+            continue;
         };
         let Some(id) = report.accepted.checked_add(1) else {
             break Err(io::Error::other("connection identities exhausted"));
@@ -454,12 +504,8 @@ where
             monitor: config.monitor.clone(),
             peer,
             ended: false,
-            _place: Arc::new(Place {
-                _share: share,
-                _permit: permit,
-            }),
+            _keep: keep,
         };
-        A::keep(&mut stream, seat._place.clone());
         let (connect, closing) = (connect.clone(), closing.clone());
         let connection = Box::pin(async move {
             // Made here, so that the task has room for it only once.
@@ -595,6 +641,20 @@ mod tests {
 
     /// Yields the scripted results, then waits forever.
     struct Fake(Mutex<VecDeque<io::Result<u32>>>);
+    /// The release of a fake socket, which its connection alone holds.
+    struct Kept(Release);
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            self.0.run()
+        }
+    }
+    fn admitted(
+        n: u32,
+        peer: SocketAddr,
+        admit: impl FnOnce(SocketAddr) -> Option<Release>,
+    ) -> Accepted<u32, Kept> {
+        (admit(peer).map(|release| (n, Kept(release))), peer)
+    }
     impl Fake {
         fn new(results: impl IntoIterator<Item = io::Result<u32>>) -> Self {
             Self(Mutex::new(results.into_iter().collect()))
@@ -602,10 +662,14 @@ mod tests {
     }
     impl Accept for Fake {
         type Stream = u32;
-        async fn accept(&self) -> io::Result<(u32, SocketAddr)> {
+        type Keep = Kept;
+        async fn accept(
+            &self,
+            admit: impl FnOnce(SocketAddr) -> Option<Release> + Send,
+        ) -> io::Result<Accepted<u32, Kept>> {
             let next = self.0.lock().unwrap().pop_front();
             match next {
-                Some(result) => result.map(|n| (n, ([127, 0, 0, 1], 1).into())),
+                Some(result) => result.map(|n| admitted(n, ([127, 0, 0, 1], 1).into(), admit)),
                 None => pending().await,
             }
         }
@@ -877,10 +941,14 @@ mod tests {
     }
     impl Accept for Peers {
         type Stream = u32;
-        async fn accept(&self) -> io::Result<(u32, SocketAddr)> {
+        type Keep = Kept;
+        async fn accept(
+            &self,
+            admit: impl FnOnce(SocketAddr) -> Option<Release> + Send,
+        ) -> io::Result<Accepted<u32, Kept>> {
             let next = self.0.lock().unwrap().pop_front();
             match next {
-                Some((n, address)) => Ok((n, (address, 1).into())),
+                Some((n, address)) => Ok(admitted(n, (address, 1).into(), admit)),
                 None => pending().await,
             }
         }
@@ -964,17 +1032,50 @@ mod tests {
     }
 
     #[test]
-    fn the_last_connection_of_an_address_takes_its_entry_along() {
-        let addresses = Arc::new(Addresses::default());
-        let two = NonZeroUsize::new(2).unwrap();
+    fn the_last_socket_of_an_address_takes_its_entry_along() {
+        let seats = Semaphore::new(3);
+        let admission = Admission::new(NonZeroUsize::new(2));
         let peer = "192.0.2.1".parse().unwrap();
-        let first = addresses.join(peer, two).unwrap();
-        let second = addresses.join(peer, two).unwrap();
-        assert!(addresses.join(peer, two).is_none());
-        drop(first);
+        let admit = || admission.admit(peer, seats.try_acquire().unwrap());
+        let (first, second) = (admit().unwrap(), admit().unwrap());
+        // A refusal gives its permit back.
+        assert!(admit().is_none());
+        assert_eq!(seats.available_permits(), 1);
+        let addresses = &admission.per_peer.as_ref().unwrap().0;
+        first.run();
         assert_eq!(addresses.0.lock().unwrap().len(), 1);
-        drop(second);
+        second.run();
         assert!(addresses.0.lock().unwrap().is_empty());
+        assert_eq!(seats.available_permits(), 3);
+    }
+
+    #[test]
+    fn a_full_server_says_so_once() {
+        let runtime = Runtime::new(1, 8).unwrap();
+        let stop = CancellationToken::new();
+        let token = stop.clone();
+        let connect = move |n: u32, _, _| {
+            let token = token.clone();
+            async move {
+                if n == 2 {
+                    token.cancel();
+                }
+                Ok(())
+            }
+        };
+        let mut config = config();
+        config.max_connections = 1;
+        let (monitor, mut events) = Monitor::with_events(8);
+        config.monitor = monitor.clone();
+        let listener = Fake::new((0..3).map(Ok));
+        let serving = accept_loop(listener, runtime.spawner(), config, stop, connect);
+        assert_eq!(within(serving).unwrap().accepted, 3);
+        assert!(matches!(
+            events.try_recv(),
+            Some(Event::ConnectionLimit { limit: 1 })
+        ));
+        assert!(events.try_recv().is_none());
+        assert_eq!(monitor.stats().connection_limit_hits, 1);
     }
 
     #[test]

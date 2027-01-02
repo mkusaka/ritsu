@@ -87,9 +87,23 @@ pub(super) struct Interest {
     pub(super) writers: Direction,
     // Set before the last notification when the driver has failed.
     pub(super) failure: OnceLock<Errno>,
+    // Of an accepted socket that a server counts. Set before the Arc is made,
+    // and dropped with its last owner: the socket or its Keep.
+    #[allow(dead_code)] // Held for its drop.
+    held: Option<crate::io::Held>,
 }
 
+/// What [crate::io::Keep] owns.
+pub(super) type Kept = std::sync::Arc<Interest>;
+
 impl Interest {
+    pub(super) fn holding(held: Option<crate::io::Held>) -> Self {
+        Self {
+            held,
+            ..Self::default()
+        }
+    }
+
     #[cfg(any(target_os = "linux", test))]
     pub(super) fn report_read(&self, stop: bool) {
         self.stream
