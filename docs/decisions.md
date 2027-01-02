@@ -522,6 +522,7 @@ row itself only when new evidence confirms or refines it.
 | 0488 | 2027-01-02 | Lengthen the lookout period to meet CPU and 3 ms held help together | rejected | At fixed 3 ms held p99 was already about 6 ms; with regular looks off ARM64 burst still cost 1.116× present and 1.049× Tokio. The no-look floor does not price a new placement design. | [Cost curve](help-cost.md#results) |
 | 0489 | 2027-01-02 | Run untimed Linux CI off the shared hosted pool | adopted | Moving untimed jobs and packaging release builds with checked hashes transfers about 519 gross hosted minutes across the sampled runs while preserving the 20-slot pool for hosted timings, audit and untrusted forks. | [Runner policy and job samples](ci.md#hosted-minutes-moved-in-january-2027) |
 | 0490 | 2027-01-02 | Allow paid ARM64 timing pilots, never qualification | adopted | A pilot can find an effect without taking a hosted slot, with at most five jobs of 60 minutes each and a recorded runner identity that keeps paid samples out of qualifying verdicts. | [ARM64 timing pilots](ci.md#arm64-timing-pilots) |
+| 0491 | 2027-01-02 | Check Mini-Redis expiration at lookup, not just at reclamation | adopted | At its exact one-second deadline a key could still be served until the next purge poll, so the lookup now rejects expired entries even if the purger is delayed. | [Mini-Redis checks](mini-redis-port.md#reproduction-and-limits) |
 
 ## Core experiment decisions by branch
 

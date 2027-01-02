@@ -5586,3 +5586,13 @@ The local guard test refuses missing and self-hosted provenance for a
 qualifying verdict. That is a workflow test, not a measurement. The short
 calibration repeats the same executable and reports its observed spread;
 no prior run is reclassified or used to relax a limit.
+
+## 2027-01-02 — Mini-Redis expiration is independent of purge order
+
+The relocated [native Mini-Redis check](https://github.com/mkusaka/ritsu/actions/runs/53267679884)
+returned the old value at its expiry deadline. The deterministic regression
+creates a database without a purger and repeats the exact deadline with a
+scoped clock. Before the fix it returned the value and exited 101. Lookup now
+checks the deadline, leaving reclamation to the background task. The existing
+loopback assertion is unchanged. This is a test of the example, not a proof of
+purge progress or a change to Ritsu's scheduling rule.
