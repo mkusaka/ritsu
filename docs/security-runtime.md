@@ -260,8 +260,11 @@ These are readings, not proofs.
 
 **Open: a timer can wait although a worker sleeps.** Medium. The lookout keeps
 the next deadline as covered also while it does not wait, for example while it
-calls a timer waker. A later timer then calls no sleeper. If that waker blocks
-and the worker that added the timer stays in a long turn, the other workers
+calls a timer waker. A later timer then calls no sleeper. The record must be
+stale: its timer was cancelled, or fired without an event wait taking the cover
+over. The first version of the test left that timer armed, and the third timer
+fired: the event wait for the second one had replaced the record. If the waker
+blocks and the worker that added the later timer stays in a long turn, the other workers
 sleep on and the timer does not fire. At `b9519326` every first timer of a
 store called one. It lasts until the waker returns or a worker parks, and a
 long batch of wakers opens the same window for its duration. It needs a program
@@ -273,7 +276,21 @@ without the pending deadline. With the call restored in `Driver::alarm` for a
 run, the first case fired too. A repair is not part of this review. The record
 should count as cover only while the lookout waits for it.
 
-Dropped suspicions:
+### Open, not shown by a test
+
+- **Timer batches in a row.** Schedule: every worker is in a turn; the lookout
+  takes a due deadline and calls its wakers, which run past the next deadline;
+  it takes that one before it checks whether its look is due. While each batch
+  outlasts the gap to the next armed timer there is no look. It ends when the
+  live timers run out or a worker takes the event role. One long batch is
+  recorded by `a_due_timer_batch_delays_shared_help_beyond_one_callback_budget`
+  (ritsu-core-proto/src/runtime/lookout.rs); batches in a row are not tested.
+- **Detach under the lookout gate.** Schedule: many timers share a deadline;
+  the lookout, or a worker at the end of its event wait, detaches them all
+  under the gate, and every event wait and first timer of a store waits for it.
+  The length is the number of live timers. Not measured.
+
+### Dropped suspicions
 
 - A later timer of a store calls nobody: `Timers::add` takes a place in the
   count only for an empty store, and such a timer is the first one.
@@ -281,12 +298,20 @@ Dropped suspicions:
   shared queue needs the event role.
 - Wakers that the end of a wait collects are left: `has_events` counts them.
 - A waker that panics ends the lookout: `task::deliver` contains each call.
-- Alarms that are due again and again keep the lookout from its look, because
-  it takes them before it checks the time of the look. The wakers would have to
-  arm the next one within the batch, and a sleep armed on the lookout thread
-  goes to the process queue. Reasoned only; no schedule was built.
-- The detach of due timers under the lookout gate has no bound of its own. It
-  is as long as the number of live timers. Not measured.
+- A deadline that only the lookout knows is lost at its stop: it stops after
+  every worker has left, or closes the drivers, which wakes their timers. A
+  pending request is [not an obligation across shutdown](task-core-swap-checks.md#deadline-aware-alarm-attendance-for-the-attempt-2-base).
+- The reused steal buffer changes the counts: the `keep` of the locked queue,
+  like its `haul`, adds to the queue and drops the same mark, and the guard
+  writes both lengths when it is released. The queue proof states that `half`
+  with `take_into` keeps the same tasks.
+- `deliver` finds no current worker and panics: only the loops of a worker
+  call it, before `run_worker` clears the slot. A nested `block_on` that
+  clears it for a while runs no such loop.
+
+Of the tests and proofs that changed, the removed lines were read: assertions
+moved with the removed code or shrank only under Miri. Added tests were not
+reviewed.
 
 ### What a later change makes stale
 

@@ -316,9 +316,13 @@ fn out_of_rest_without_a_worker_watcher_and_drop_inside_the_turn() {
 /// The lookout keeps the next deadline as covered while it calls a timer waker. If that call
 /// blocks, a later timer wakes no sleeper, although nobody watches the clock for it. Without
 /// a pending deadline the same timer wakes one. A repair turns the first case around.
-#[cfg(all(feature = "adaptive-lookout", not(feature = "few-cpus")))]
+#[cfg(feature = "adaptive-lookout")]
 #[test]
 fn a_blocked_alarm_callback_keeps_later_timers_from_calling_a_sleeper() {
+    // With fewer CPUs than workers, `few-cpus` changes how they sleep.
+    if thread::available_parallelism().map_or(1, usize::from) < 2 {
+        return;
+    }
     struct Blocks(mpsc::Sender<bool>, std::sync::Mutex<mpsc::Receiver<()>>);
     impl Wake for Blocks {
         fn wake(self: Arc<Self>) {
