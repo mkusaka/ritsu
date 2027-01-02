@@ -52,10 +52,13 @@ cleartext CPU vs matched Hyper on Ritsu/Tokio and 1.069×/1.085× under TLS.
 Upload p99 ratios were 1.006×/1.010× clear and 1.030×/1.042× TLS; p99 did not
 have qualifying duplicate coverage. Versus old native, its CPU/p99 ratios were
 0.846×/0.924× clear and 0.947×/0.981× TLS. These figures are not for the reverted,
-merged tip. The next cause to isolate is **stream-credit feedback cadence**:
-price how many separate credit publications/flushes cause driver and peer
-turns after matching reads, keeping the 1 MiB connection window and the
-single-page progress guarantee. Do not repeat eager grants or the dropped
+merged tip. The checked x86-64 host 1 wire capture (eight cleartext MiB)
+shows why **stream-credit feedback cadence** is the next cause to isolate:
+batching brings positive reads from 160.4 to 129.4/MiB (both Hyper arms
+133.5), but WINDOW_UPDATE stays at 32.1/MiB vs 18.9 on both Hyper arms,
+including setup. Price how many separate credit publications and flushes
+cause driver and peer turns after matching reads. Keep the 1 MiB connection
+window and single-page progress; do not repeat eager grants or the dropped
 Arc changes.
 
 ## Fixed criteria
