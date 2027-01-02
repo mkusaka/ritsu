@@ -20,11 +20,19 @@ test: a client over its limit is refused while a neighbour is served, every end
 of a connection gives the count back, and a handed-out WebSocket, split or
 taken back as a stream, keeps its place until it is dropped.
 
-**The count moves with the socket.** The place is one value that the connection
-task and the `TcpStream` both hold. It goes back when both are gone. A TLS
-stream, a WebSocket and split halves own the `TcpStream`, so no handler has to
-carry a permit. `into_std` leaves the count. This changes what
-`max_connections` counts also where no new setting is used.
+**The count moves with the socket.** Accept registers the socket with the
+server's release, and the connection task keeps that registration. The place
+goes back when both the socket and the task are gone. A TLS stream, a WebSocket
+and split halves own the `TcpStream`, so no handler has to carry a permit.
+`into_std` leaves the count. This changes what `max_connections` counts also
+where no new setting is used: a program that keeps more than 1,024 sockets has to
+raise it. The server says so with `Event::ConnectionLimit`, once each time it
+fills up.
+
+The seam is `TcpListener::accept_held` of `ritsu`, hidden and outside the stable
+promise. The release is one thin pointer inside the registration, shared by all
+sockets of a server (of one address with that limit), so a connection allocates
+nothing more and `TcpStream` keeps its size.
 
 **`max_connections_per_peer`, default `None`.** The key is the address of the TCP
 peer, IPv6 cut to /64 and an IPv4-mapped address read as IPv4. An excess

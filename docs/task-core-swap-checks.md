@@ -258,7 +258,9 @@ checks that a socket handed on by its handler keeps its place in
 `max_connections`, and of its address, until it is dropped, split or not. The
 place [moves with the socket](fair-admission.md#a-limit-for-each-address). HTTP
 shutdown and `ServeReport` still cover connection tasks only. The stream of the
-new core has no `keep_until_closed` yet, so the swap has to add it and keep this
+new core has no `accept_held` yet. The swap has to add it to its listener: run a
+release once, after the accepted stream (wherever it moved) and the `Keep` of
+its task are both gone, without an allocation for each connection, and keep this
 test passing.
 
 ## Public switch counts and coverage

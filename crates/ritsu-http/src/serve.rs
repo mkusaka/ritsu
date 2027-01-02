@@ -37,8 +37,10 @@ pub struct ServeConfig {
     /// closed, also after it left HTTP: a WebSocket that a handler handed on
     /// holds its place, with its TLS stream or split halves, until the last of
     /// them is dropped. Only [TcpStream::into_std](ritsu::io::TcpStream::into_std)
-    /// takes a socket out of the count. Further clients wait in the listen
-    /// backlog. Allow this many tasks in the runtime. If it is full, an
+    /// takes a socket out of the count. A program that keeps more than the
+    /// default of 1,024 sockets open has to raise this. Further clients wait in
+    /// the listen backlog, and the server reports
+    /// [Event::ConnectionLimit](crate::Event::ConnectionLimit). Allow this many tasks in the runtime. If it is full, an
     /// accepted connection waits for a place.
     ///
     /// Also keep this below the limit on open files, with room for the files

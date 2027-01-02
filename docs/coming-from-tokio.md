@@ -26,6 +26,13 @@ Paths without a crate name start at `ritsu`.
 | tokio-tungstenite | [ritsu-ws](../crates/ritsu-ws/README.md): `ritsu_ws::accept` or `ritsu_ws::connect` over a stream |
 | tokio-rustls | [ritsu-tls](../crates/ritsu-tls/README.md): `ritsu_tls::Acceptor::accept` or `ritsu_tls::Connector::connect`; use `ritsu_tls::rustls` for configuration |
 
+## Updating an earlier Ritsu
+
+An accepted socket now counts toward `ServeConfig::max_connections` (default
+1,024) until it is closed, also after a handler handed it on as a WebSocket or
+another upgraded stream. A server that keeps more sockets than that open has to
+raise the limit, and reports `Event::ConnectionLimit` when it is full.
+
 ## First programs
 
 To move an HTTP service without preserving the Hyper stack, start with the
