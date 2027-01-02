@@ -43,7 +43,7 @@ impl Mail {
         ensures final(self).revisit@ == old(self).revisit@ + 1, final(self).state == old(self).state,
     { unimplemented!() }
 }
-struct Row { key: Key, mail: Mail, draining: bool, check_grant: bool, receipt: Option<u64>, command: Option<Command>, child: Option<u64> }
+struct Row { key: Key, mail: Mail, draining: bool, check_grant: bool, notify_input: bool, receipt: Option<u64>, command: Option<Command>, child: Option<u64> }
 impl Row {
     #[verifier::external_body]
     fn load(&mut self, streams: &mut Streams, next: (Option<Command>, bool)) -> (r: Result<(), ()>)
@@ -127,8 +127,8 @@ impl Driver {
 
     // Only the row of the frame's stream receives its bytes. A frame that the
     // wire collected across reads may move with its buffer; no other may.
-    fn deliver(&mut self, key: Key, data: Option<(&[u8], bool)>, trailers: Option<Trailers>, direct: bool)
-        -> (r: Result<(), ()>)
+    fn deliver(&mut self, key: Key, data: Option<(&[u8], bool)>, trailers: Option<Trailers>, direct: bool,
+        notify: &mut bool) -> (r: Result<(), ()>)
         requires distinct(old(self).live@),
             exists|j: int| 0 <= j < old(self).live@.len() && old(self).live@[j].key == key,
             direct && data is Some ==> (data->0).0@.len() <= old(self).wire.buf@.len()
@@ -142,10 +142,12 @@ impl Driver {
                 &&& 0 <= i < old(self).live@.len() && #[trigger] old(self).live@[i].key == key
                 &&& forall|j: int| 0 <= j < old(self).live@.len() && j != i
                     ==> #[trigger] final(self).live@[j] == old(self).live@[j]
+                &&& data is None ==> final(self).live@[i].notify_input && *final(notify)
                 &&& data is Some ==> {
                     let held = final(self).live@[i].mail.state.data@;
                     ||| held == old(self).live@[i].mail.state.data@ + (data->0).0@
                         && final(self).return_credit == old(self).return_credit
+                        && final(self).live@[i].notify_input && *final(notify)
                     ||| held == Seq::<u8>::empty() && final(self).return_credit
                         && (final(self).resets@ == old(self).resets@ || final(self).resets@ == old(self).resets@.push(key.id))
                 }

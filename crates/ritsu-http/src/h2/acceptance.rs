@@ -1,4 +1,4 @@
-use super::{cx, driver::Driver, mail::*, Error, Socket, FULL, PAGE};
+use super::{cx, driver::Driver, mail::*, Error, Socket, DATA_PREFIX, FULL, PAGE};
 use crate::{Response, ServeConfig};
 use ritsu::{sim::Clock, sync::CancellationToken, Runtime};
 use ritsu_http_proto::{Headers, Status};
@@ -1005,7 +1005,7 @@ fn window_remainders_preserve_page_alignment() {
     for n in [1, 2, 3] {
         d.wire.io.frame(0, 0, 1, &vec![2; n]);
         d.wire.read(&mut cx(), 2).unwrap();
-        assert_eq!(d.wire.end, 9);
+        assert_eq!(d.wire.end, 9 + n);
         d.turn(&mut cx(), 2, &h).unwrap();
         assert_eq!(d.frames, 1);
         assert_eq!(rt.block_on(x.read_chunk()).unwrap(), vec![2; n]);
@@ -1013,14 +1013,9 @@ fn window_remainders_preserve_page_alignment() {
     // No prefetch when the peer paused for window credit.
     d.wire.io.frame(0, 0, 1, &[3]);
     d.wire.io.frame(0, 1, 1, &[4; PAGE]);
-    for _ in 0..2 {
-        d.turn(&mut cx(), 3, &h).unwrap();
-    }
-    assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [3]);
-    d.wire.read(&mut cx(), 3).unwrap();
-    assert_eq!(d.wire.end, 9);
     d.turn(&mut cx(), 3, &h).unwrap();
-    assert_eq!(d.wire.incoming, Some((1, 1, PAGE, 0)));
+    assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [3]);
+    assert_eq!(d.wire.incoming, Some((1, 1, PAGE, DATA_PREFIX - 19)));
     d.turn(&mut cx(), 3, &h).unwrap();
     assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [4; PAGE]);
 }
@@ -1085,7 +1080,7 @@ fn split_data_moves_the_read_page_and_preserves_the_next_frame() {
         assert_eq!(d.wire.deadline(), 10001);
         d.wire.io.read = 997;
         let reads = d.wire.io.reads;
-        // One page, then a separate header and padded payload after a direct read.
+        // The small header offer can take this padded frame in one read.
         while !d.wire.io.input.is_empty() {
             assert!(d.wire.io.reads - reads < PAGE.div_ceil(997) + 2);
             d.turn(&mut cx(), 3, &h).unwrap();
@@ -1093,7 +1088,7 @@ fn split_data_moves_the_read_page_and_preserves_the_next_frame() {
         if first >= 9 {
             assert_eq!(
                 d.wire.io.reads - reads,
-                (PAGE + 9 - first).div_ceil(997) + 2
+                (PAGE + 9 - first).div_ceil(997) + 1
             );
         }
         assert_eq!(d.budget.used.load(Relaxed), base + 2 * PAGE);
@@ -1469,7 +1464,10 @@ fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
         d.wire.io.frame(0, u8::from(i == 64), 1, &[i; PAGE]);
         d.turn(&mut cx(), 0, &h).unwrap();
         if i > 1 {
-            assert_eq!(d.wire.incoming, Some((1, u8::from(i == 64), PAGE, 0)));
+            assert_eq!(
+                d.wire.incoming,
+                Some((1, u8::from(i == 64), PAGE, DATA_PREFIX - 9))
+            );
         }
         d.turn(&mut cx(), 0, &h).unwrap();
         assert!(d.wire.io.out.is_empty());
