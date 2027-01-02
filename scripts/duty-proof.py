@@ -45,6 +45,7 @@ WRONG = [
     ("the last limit can be given up", "while seen > 1 {", "while seen > 0 {"),
     ("the watcher that rests is not told", REST, ""),
     ("the duties are handed on before the bit is cleared", CLEAR + REST + RELIEVE, REST + RELIEVE + CLEAR),
+    ("the single-park worker never clears its bit", CLEAR + REST, "        if self.watched { self.marks.clear_asleep(me); }\n" + REST),
     ("a sleeper without a limit has no bit", "            self.marks.set_deep(me);\n            // A watcher", "            // A watcher"),
     ("the watcher is not looked for again after the bit", "let watched = self.marks.is_watched(me);", "let watched = true;"),
     ("a limit is not counted", "            self.marks.count(me);\n", ""),

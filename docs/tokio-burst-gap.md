@@ -228,6 +228,15 @@ unmodified shared core separately from comparisons with present and Tokio.
    clear. Keep the existing <2²⁷ intervening edges assumption. No extra
    read on success; a changed generation can cost one failed CAS instead
    of a load. Retain the wrong-generation and refresh-after-empty controls.
+4. **Back to sleep.** On the single-park route `park` ends the role,
+   records `keep` (a local field, no callback) and returns to `leave`,
+   whose first operation clears the sleeper bit. Do not clear the same bit
+   twice. A racing claimant can still set a sticky token. When the worker
+   itself can loop before `leave`, keep the early `stay_awake` so that
+   it leaves instead of parking again. No change to the lookout, timers,
+   attendance, handoffs or SC orders. Publication and withdrawal of spare
+   work and clearing the searching bit already test their masks first;
+   an early observation cannot replace the final claim.
 
 ## Before measuring
 

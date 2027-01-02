@@ -455,8 +455,10 @@ impl Duty {
             self.marks.end_role(me);
             // After the limit alone the worker still counts as asleep.
             if woken || sleeper.has_events() {
-                // Without its bit it leaves the sleep, and the wakers are called after that.
-                self.marks.stay_awake(me);
+                // Only the worker-watch loop can park again before leave clears the bit.
+                if self.watched {
+                    self.marks.stay_awake(me);
+                }
                 sleeper.keep(waited);
             }
         }
