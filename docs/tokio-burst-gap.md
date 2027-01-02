@@ -145,6 +145,51 @@ not a call count. A useful next comparison would target both runtimes equally
 for LSE and separate the driver and task paths with symbolized samples.
 Neither samples nor these timings establish wake safety or a time bound.
 
+## Counting the operations, before the second run
+
+Use the merge `f3638d87` with the same pinned Tokio, toolchain, server,
+workload, validity checks and CPU split. Compare five fresh free ARM64
+jobs, not a historical Tokio number; hosted VMs cannot be reserved again.
+Predict 50–80 RMW attempts/reply if 4–6 extra instructions per outlined
+operation explain the 323. Refute that range by counting at the Rust
+intrinsic wrappers, not by dividing two PMU readings. Count weak retries
+and failed CAS once each, mutex acquisitions (including successful try and
+condvar reentry) separately, and only explicit SeqCst loads. The mutex
+RMWs are **already included**. Scope: Rust server including std, not C
+libraries, kernel operations, relaxed feature detection or probe traffic.
+
+[Collect](../perf/tokio_sites.py) two windows of 50,000 replies with sockets
+held open through the stop barrier. A disposable copy of stable rust-src
+reports operation and return PC before each RMW/SC load and on successful
+Linux futex mutex acquisition. Resolve each PC with inline frames; retain
+unattributed/shared sites. A planted failed CAS, failed and successful try,
+normal lock, two unlocks and different load orders must reconcile. The
+[probe](../perf/atomic_sites.c) changes schedules, so its integers describe
+**that execution**, not a constant path length or the uninstrumented run.
+Owner question for any reuse: accept the diagnostic-only C return-address
+hook and foreign declaration? Neither goes in the runtime.
+
+Rotate and reverse the two portable binaries, then the two **pairs** with
+std rebuilt from official 1.101.0 sources (Cargo's unstable build-std
+switch via bootstrap for these diagnostics only), generic and `+lse` for
+all target crates. Five rounds, two starts per binary per round; compare
+paired host medians as above. Predict a smaller but still >3% gap if the
+candidate pays more for outlined atomics; a flat or wider paired gap
+refutes that direction. In separate runs compare split PMU totals with
+fixed-period `cycles:u` leaves on stock, native/off override and Tokio.
+Predict at least half the prior excess in synchronization, readiness and
+scheduling combined. Keep ambiguous callers separate; samples can locate
+work but cannot assign stall cycles to an individual atomic.
+
+Try only portable removals that preserve the wake, lifecycle, readiness
+and callback rules. Expect fewer RMWs for a borrowed scheduling reference
+and fewer reads from reusing a registration. A missed counterexample or
+failed existing proof stops a change. Pilot the sum with the existing
+shared controls on five ARM64 and three x64 jobs. Require CPU ≤1.03×
+Tokio on burst, no other regressions, no lost help and held p99 ≤3 ms;
+keep the original replacement rules and report noise or misses. No timer
+or lookout policy edit, weaker ordering, new runtime unsafe or freeze.
+
 ## Before measuring
 
 At `8e048a96` the question is **why the shared candidate costs more than

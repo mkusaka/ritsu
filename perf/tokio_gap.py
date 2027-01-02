@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+import time
 
 import baseline as b
 import defaults
@@ -199,7 +200,12 @@ def sample(tree, cpus, arm, tool, raw):
     cmd = ['env', 'PROTO_CANDIDATE_LAYOUT=shared']
     if arm == 'off':
         cmd.append('RITSU_HELP_PERIOD=off')
-    cmd.extend([tree / name, 'tokio' if arm == 'tokio' else 'proto'])
+    if tool == 'sites':
+        name = 'counted'
+        cmd.append(f'ATOMIC_SITES={raw}')
+    cmd.extend([tree / name, 'tokio' if arm.split('-')[0] == 'tokio' else 'proto'])
+    if tool == 'profile':
+        cmd = ['perf', 'record', '-q', '-e', 'cycles:u', '-c', '40009', '-o', raw, '--', *cmd]
     if tool in ('pmu', 'cache'):
         events = 'cycles:u,cycles:k,instructions:u,instructions:k' if tool == 'pmu' else 'cycles,instructions,r03,r17'
         cmd = ['perf', 'stat', '-x,', '--no-big-num', '-o', raw, '-e', events, '--', *cmd]
@@ -214,6 +220,10 @@ def sample(tree, cpus, arm, tool, raw):
         client = b.load_client(cpus[1], addr[0], conns, size, load, WINDOW)
         client.expect('connected')
         server.send('noise')
+        if tool == 'sites':
+            time.sleep(.1)
+            server.send('start')
+            server.expect('started')
         client.send('go')
         client.expect('begin')
 
@@ -226,6 +236,9 @@ def sample(tree, cpus, arm, tool, raw):
         client.expect('end')
         after = take()
         _, lines = client.expect('done')
+        if tool == 'sites':
+            server.send('stop')
+            server.expect('stopped')
         server.send('quit')
         if server.process.wait(timeout=15):
             raise defaults.Failure(f'{tool} server failed')

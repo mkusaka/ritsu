@@ -1,0 +1,109 @@
+"""Count Rust atomic and Linux mutex operations, never time this build."""
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+from help_cost import cut
+
+OPS = ('load', 'swap', 'add', 'sub', 'compare_exchange', 'compare_exchange_weak',
+       'and', 'nand', 'or', 'xor', 'max', 'min', 'umax', 'umin', 'lock', 'try_lock')
+
+
+def probes(library):
+    core = library / 'core/src/sync/atomic.rs'
+    text = core.read_text()
+    # Insert on the intrinsic side of all wrappers, including Arc and Waker.
+    for i, op in enumerate(OPS[:-2]):
+        pattern = rf'const unsafe fn atomic_{op}<[^{{]*\{{'
+        match, = re.finditer(pattern, text)
+        code = f'count_site({i});' if i else 'if let SeqCst = order { count_site(0); }'
+        text = text[:match.end()] + ' ' + code + text[match.end():]
+    core.write_text(text + '''
+#[doc(hidden)]
+#[stable(feature = "rust1", since = "1.0.0")]
+#[rustc_const_unstable(feature = "const_atomic", issue = "160078")]
+#[inline(always)]
+pub const fn count_site(op: u32) {
+    #[inline(always)]
+    fn runtime(op: u32) {
+        unsafe extern "C" { safe fn atomic_site(op: u32); }
+        atomic_site(op);
+        compiler_fence(SeqCst);
+    }
+    const fn compiletime(_: u32) {}
+    intrinsics::const_eval_select((op,), compiletime, runtime);
+}
+''')
+    mutex = library / 'std/src/sys/sync/mutex/futex.rs'
+    cut(mutex, '            self.lock_contended();\n        }', '''            self.lock_contended();
+        }
+        crate::sync::atomic::count_site(14);''')
+    attempt = 'self.futex.compare_exchange(UNLOCKED, LOCKED, Acquire, Relaxed).is_ok()'
+    cut(mutex, attempt, f'''let ok = {attempt};
+        if ok {{ crate::sync::atomic::count_site(15); }}
+        ok''')
+
+
+def counted(tree, cargo, target, library, check):
+    copy = tree / 'library'
+    shutil.copytree(library, copy)
+    probes(copy)
+    home = tree / 'perf/baseline'
+    server = home / 'src/bin/server.rs'
+    cut(server, 'fn main() {', '''fn main() {
+        if std::env::args().nth(1).as_deref() == Some("verify") {
+                use std::sync::atomic::{self, Ordering::SeqCst};
+                let word = AtomicU64::new(0);
+                let mutex = std::sync::Mutex::new(());
+                atomic::count_site(102);
+                word.fetch_add(1, Relaxed);
+                assert_eq!(word.load(SeqCst), 1);
+                assert_eq!(word.load(Relaxed), 1);
+                assert!(word.compare_exchange(0, 1, SeqCst, SeqCst).is_err());
+                let guard = mutex.lock().unwrap();
+                assert!(mutex.try_lock().is_err());
+                drop(guard);
+                drop(mutex.try_lock().unwrap());
+                atomic::count_site(101);
+                return;
+        }''')
+    cut(server, '            "quit" => break,', '''            "start" => {
+                std::sync::atomic::count_site(100);
+                println!("started");
+            }
+            "stop" => {
+                std::sync::atomic::count_site(101);
+                println!("stopped");
+            }
+            "quit" => break,''')
+    cut(home / '../multicore/client.rs', '    seen\n}', '    std::mem::forget(peers);\n    seen\n}')
+    cut(home / '../multicore/client.rs', '    say("done");', '''    say("done");
+    io::stdin().lock().read_line(&mut line).unwrap();''')
+    obj = tree / 'atomic_sites.o'
+    subprocess.run(['cc', '-O2', '-std=c11', '-c', Path(__file__).with_suffix('.c'), '-o', obj], check=True)
+    flags = f'-Ctarget-feature=+lse,-outline-atomics -Cdebuginfo=2 -Crelocation-model=static -Clink-arg={obj}'
+    env = os.environ | dict(__CARGO_TESTS_ONLY_SRC_ROOT=str(copy), RUSTC_BOOTSTRAP='1', RUSTFLAGS=flags)
+    subprocess.run([*cargo, 'check' if check else 'build', '--release', '--locked', '--target', target,
+                    '--target-dir', tree / 'count', '-Zbuild-std=std,panic_unwind', '--bin', 'server',
+                    '--features', 'proto-candidate'], cwd=home, env=env, check=True)
+    if not check:
+        shutil.copy2(tree / 'count' / target / 'release/server', tree / 'counted')
+        subprocess.run([*cargo, 'build', '--release', '--locked', '--bin', 'multicore_client'], cwd=home, check=True)
+
+
+def symbolize(binary, raw):
+    rows = [line.split() for line in raw.read_text().splitlines()]
+    addresses = [row[0] for row in rows]
+    listing = subprocess.check_output(['addr2line', '-aifC', '-e', binary, *addresses], text=True)
+    frames = re.split('(?m)^0x[0-9a-f]+\n', listing)[1:]
+    counts = {op: 0 for op in OPS}
+    with raw.with_suffix('.sites').open('w') as out:
+        for (pc, index, value), stack in zip(rows, frames, strict=True):
+            op = OPS[int(index)]
+            counts[op] += int(value)
+            print(pc, op, value, file=out)
+            print(stack, end='', file=out)
+    assert counts['lock'] and counts['compare_exchange'] and counts['swap']
+    return counts
