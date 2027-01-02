@@ -123,5 +123,13 @@ fn a_source_takes_no_more_bytes_than_with_one_waiter() {
     #[cfg(target_os = "macos")]
     const _: () = assert!(IO + READINESS <= 104);
     #[cfg(all(target_pointer_width = "64", not(feature = "test-clock")))]
-    const _: () = assert!(SLEEP <= 56);
+    const _: () = {
+        // The opt-in recorder adds just its caller-location pointer.
+        let diagnostic_bytes = if cfg!(feature = "runtime-debug") {
+            8
+        } else {
+            0
+        };
+        assert!(SLEEP <= 56 + diagnostic_bytes);
+    };
 }

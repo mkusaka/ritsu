@@ -4,7 +4,7 @@ use crate::{Rng, Token};
 use std::{
     any::Any,
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::Write,
     panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError},
@@ -38,13 +38,21 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type Trace = Arc<Mutex<Vec<String>>>;
+const TRACE_LINES: usize = 300;
+type Trace = Arc<Mutex<History>>;
+
+#[derive(Default)]
+struct History {
+    phases: VecDeque<String>,
+    wire: VecDeque<String>,
+}
 
 struct Watched {
     name: String,
     seed: u64,
     deadline: Instant,
     trace: Trace,
+    trace_fresh: bool,
 }
 
 static WATCHED: Mutex<BTreeMap<u64, Watched>> = Mutex::new(BTreeMap::new());
@@ -88,14 +96,32 @@ fn setting<T: std::str::FromStr>(name: &str) -> Option<T> {
     }
 }
 
-/// Record one operation of the current case. The closure runs only when a
-/// seed is replayed. The trace is printed on failure or hang.
+/// Record one operation of the current case. The closure runs only for a
+/// traced case. The trace is printed on failure or hang.
 pub fn note(text: impl FnOnce() -> String) {
+    record(false, text);
+}
+
+/// Record wire operations separately so keepalive traffic cannot evict phases.
+pub fn note_wire(text: impl FnOnce() -> String) {
+    record(true, text);
+}
+
+fn record(wire: bool, text: impl FnOnce() -> String) {
     TRACE.with(|trace| {
         if let Some(trace) = &*trace.borrow() {
             let since = START_TIME.get_or_init(Instant::now).elapsed();
             let line = format!("{:.3} {}", since.as_secs_f64(), text());
-            lock(trace).push(line);
+            let mut trace = lock(trace);
+            let lines = if wire {
+                &mut trace.wire
+            } else {
+                &mut trace.phases
+            };
+            if lines.len() == TRACE_LINES {
+                lines.pop_front();
+            }
+            lines.push_back(line);
         }
     });
 }
@@ -122,15 +148,34 @@ fn report(text: &str) {
 }
 
 fn replay(name: &str, seed: u64) -> String {
-    format!("replay with RITSU_STRESS_SEED={seed} cargo +stable test -p ritsu-stress {name}\n")
+    let driver = match std::env::var("RITSU_STRESS_IO").as_deref() {
+        Ok("worker") => "RITSU_STRESS_IO=worker ",
+        Ok("thread") => "RITSU_STRESS_IO=thread ",
+        _ => "",
+    };
+    let tcp = std::env::var("RITSU_STRESS_TCP")
+        .ok()
+        .and_then(|text| text.parse::<usize>().ok())
+        .map(|limit| format!("RITSU_STRESS_TCP={limit} "))
+        .unwrap_or_default();
+    let clock = if cfg!(feature = "test-clock") {
+        " --features test-clock"
+    } else {
+        ""
+    };
+    format!("replay with {driver}{tcp}RITSU_STRESS_SEED={seed} cargo +stable test --locked -p ritsu-stress{clock} {name} -- --exact\n")
 }
 
 fn tail(trace: &Trace) -> String {
     let trace = lock(trace);
-    let skip = trace.len().saturating_sub(300);
     let mut text = String::new();
-    for (index, line) in trace.iter().enumerate().skip(skip) {
-        text.push_str(&format!("  {index}: {line}\n"));
+    for (label, lines) in [("phases", &trace.phases), ("wire", &trace.wire)] {
+        if !lines.is_empty() {
+            text.push_str(&format!("{label}:\n"));
+            for line in lines {
+                text.push_str(&format!("  {line}\n"));
+            }
+        }
     }
     text
 }
@@ -141,6 +186,42 @@ fn capture_runtime() {
         .is_some_and(|dir| ritsu::runtime_debug::capture(std::path::Path::new(&dir)).is_err())
     {
         eprintln!("ritsu-stress: runtime debug capture failed");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn native_waits() {}
+
+// An epoll fdinfo entry lists the registered events and token, not readiness.
+#[cfg(target_os = "linux")]
+fn native_waits() {
+    use std::fs::{read_dir, read_to_string};
+    for thread in read_dir("/proc/self/task").into_iter().flatten().flatten() {
+        let path = thread.path();
+        let comm = read_to_string(path.join("comm")).unwrap_or_default();
+        let wait = read_to_string(path.join("wchan")).unwrap_or_default();
+        let cpu = read_to_string(path.join("schedstat")).unwrap_or_default();
+        report(&format!(
+            "  thread {:?} {} wait={} schedstat={}\n",
+            thread.file_name(),
+            comm.trim(),
+            wait.trim(),
+            cpu.trim()
+        ));
+    }
+    for fd in read_dir("/proc/self/fdinfo")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let info = read_to_string(fd.path()).unwrap_or_default();
+        for line in info.lines().filter(|line| {
+            line.starts_with("tfd:")
+                || line.starts_with("it_value:")
+                || line.starts_with("clockid:")
+        }) {
+            report(&format!("  fd {:?}: {line}\n", fd.file_name()));
+        }
     }
 }
 
@@ -162,12 +243,16 @@ fn start() {
                 #[cfg(feature = "runtime-debug")]
                 capture_runtime();
                 report(&format!(
-                    "\nritsu-stress: HANG in {} with seed {}\n{}{}",
+                    "\nritsu-stress: HANG in {} with seed {} (watchdog overdue by {:?})\n{}{}",
                     hung.name,
                     hung.seed,
+                    now.duration_since(hung.deadline),
                     replay(&hung.name, hung.seed),
                     tail(&hung.trace),
                 ));
+                if hung.trace_fresh {
+                    native_waits();
+                }
                 std::process::exit(101);
             }
         });
@@ -176,7 +261,7 @@ fn start() {
 
 struct Watch(u64);
 impl Watch {
-    fn new(name: &str, seed: u64, trace: Trace) -> Self {
+    fn new(name: &str, seed: u64, trace: Trace, trace_fresh: bool) -> Self {
         let limit = Duration::from_secs(setting("RITSU_STRESS_HANG_SECS").unwrap_or(120));
         let mut watched = lock(&WATCHED);
         let id = watched.last_key_value().map_or(0, |(id, _)| id + 1);
@@ -185,6 +270,7 @@ impl Watch {
             seed,
             deadline: Instant::now() + limit,
             trace,
+            trace_fresh,
         };
         watched.insert(id, case);
         Self(id)
@@ -196,13 +282,18 @@ impl Drop for Watch {
     }
 }
 
-fn attempt(name: &str, seed: u64, case: impl FnOnce(&mut Rng)) -> Result<(), Box<dyn Any + Send>> {
-    let traced = setting::<u64>("RITSU_STRESS_SEED").is_some();
+fn attempt(
+    name: &str,
+    seed: u64,
+    trace_fresh: bool,
+    case: impl FnOnce(&mut Rng),
+) -> Result<(), Box<dyn Any + Send>> {
+    let traced = trace_fresh || setting::<u64>("RITSU_STRESS_SEED").is_some();
     let trace = Trace::default();
     if traced {
         TRACE.with(|slot| *slot.borrow_mut() = Some(trace.clone()));
     }
-    let watch = Watch::new(name, seed, trace.clone());
+    let watch = Watch::new(name, seed, trace.clone(), trace_fresh);
     let result = catch_unwind(AssertUnwindSafe(|| case(&mut Rng::new(seed))));
     drop(watch);
     TRACE.with(|slot| *slot.borrow_mut() = None);
@@ -249,8 +340,17 @@ fn drive(name: &str, mut each: impl FnMut(u64)) {
 /// the test but not the thread schedule, so replay it with
 /// `RITSU_STRESS_REPEAT`. `name` must be the name of the test function.
 pub fn stress(name: &str, case: impl Fn(&mut Rng)) {
+    threaded(name, false, case);
+}
+
+/// As [`stress`], but also retain the last operations for a fresh seed.
+pub fn stress_traced(name: &str, case: impl Fn(&mut Rng)) {
+    threaded(name, true, case);
+}
+
+fn threaded(name: &str, trace_fresh: bool, case: impl Fn(&mut Rng)) {
     drive(name, |seed| {
-        if let Err(payload) = attempt(name, seed, &case) {
+        if let Err(payload) = attempt(name, seed, trace_fresh, &case) {
             report(&format!("{}\n{}", failed(name, seed), replay(name, seed)));
             resume_unwind(payload);
         }
@@ -264,12 +364,12 @@ pub fn model(name: &str, max_steps: usize, case: impl Fn(&mut Rng, usize)) {
     let fixed = setting::<usize>("RITSU_STRESS_STEPS");
     drive(name, |seed| {
         let steps = fixed.unwrap_or(max_steps);
-        let Err(payload) = attempt(name, seed, |rng| case(rng, steps)) else {
+        let Err(payload) = attempt(name, seed, false, |rng| case(rng, steps)) else {
             return;
         };
         QUIET.with(|quiet| quiet.set(true));
         let least = (0..steps)
-            .find(|&n| attempt(name, seed, |rng| case(rng, n)).is_err())
+            .find(|&n| attempt(name, seed, false, |rng| case(rng, n)).is_err())
             .unwrap_or(steps);
         QUIET.with(|quiet| quiet.set(false));
         report(&format!(

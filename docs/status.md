@@ -53,11 +53,13 @@ before selecting anything for the joint hash. Neither branch is a pass.
   changing the 1.101.0 limits. The IR lane's own Checks had quick and Linux
   memory-diagnostics failures. Noon keeps the corpus in quick and runs the
   process census without libtest; the Linux-target Miri replay passed.
-  The morning run still decides when noon can be dispatched.
-- [Noon Checks](https://github.com/mkusaka/ritsu/actions/runs/53302572162)
-  run on `30b2aa37`. Afternoon adds socket-owned connection limits and the
-  opt-in runtime debugger. The TLS borrowed-waker patch is rejected and
-  recorded as evidence only. Afternoon does not dispatch Checks yet.
+  [Noon Checks](https://github.com/mkusaka/ritsu/actions/runs/53302572162)
+  runs on `30b2aa37`.
+- Afternoon adds socket-owned connection limits, opt-in runtime debugging,
+  and the [bounded WebSocket flush](websocket-proof.md). The TLS ending test
+  uses `TCP_NODELAY` without changing its deadlines. The runtime-debug build
+  repairs preserve unambiguous HTTP/2 assertions and the ordinary timer size
+  bound. The TLS borrowed-waker patch remains documentation-only.
 
 ## Known problems
 
