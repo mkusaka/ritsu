@@ -564,6 +564,8 @@ row itself only when new evidence confirms or refines it.
 
 
 
+| 0528 | 2027-01-02 | Report whole-process profile shares beside fixed-window counts | adopted | All ten whole-process captures passed the leaf gate (0.29–4.97% unattributed weight), although none qualified for the user-only catalog. | [Profiles and counts](performance-guide.md#where-the-two-cores-spend-cpu) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

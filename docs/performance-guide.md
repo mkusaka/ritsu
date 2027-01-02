@@ -62,18 +62,24 @@ default; a pilot on it is not a result on released Ritsu.
 
 ## Where the two cores spend CPU
 
-Self share ranks sampled addresses (including actual hot library code); it
-neither prices a single RMW nor counts operations. The pinned [costgate CSV](https://github.com/mkusaka/ritsu/blob/e3da1d8125df037ea75bf113491922a29f5cfaed70c0b7da01c11bd04c64a76a/perf/baseline/costgate.csv)
-reports x86-64 Rust 1.101.0 minima for **16-operation instrumented windows**
-(H1 reuse uses a 32-minus-16 slope), not the native profile measurements.
+The [ten largest self shares per arm](../perf/prof-assert/self-shares-x86_64.tsv)
+are from 200,000 operations on one hosted Linux x86-64 runner ([capture](https://github.com/mkusaka/ritsu/actions/runs/53287986068), revision `0c26f4c6`).
+The two leaders in all ten profiles were `_raw_spin_unlock_irqrestore` and
+`finish_task_switch.isra.0`, in that order. Each pair below gives their
+percentages of **whole-process CPU-clock** (user plus kernel). The separately
+planned user-only catalog did not qualify. These are descriptive ranks,
+not a causal attribution to locks or switches, or a cross-host speed claim.
+The pinned [costgate CSV](https://github.com/mkusaka/ritsu/blob/e3da1d8125df037ea75bf113491922a29f5cfaed70c0b7da01c11bd04c64a76a/perf/baseline/costgate.csv)
+contains x86-64 Rust 1.101.0 minima from **different, instrumented 16-operation
+windows** (H1 reuse uses a 32-minus-16 slope).
 
-| Workload | Present instructions / RMW | Moving instructions / RMW | Native user self shares |
-| --- | ---: | ---: | --- |
-| Spawn | 23,242 / 360 | 24,774 / 362 | Screening |
-| Wake | 5,001 / 104 | 5,907 / 106 | Screening |
-| H1 (gate: one field, reused) | 290,024 / 678 | 290,045 / 678 | Screening |
-| H2 (gate: one stream) | 210,715 / 6 | 211,217 / 8 | Screening |
-| WebSocket (gate: one message) | 320,386 / 104 | 321,076 / 106 | Screening |
+| Workload | Instructions / RMW: present → moving | Top two self shares: present → moving |
+| --- | ---: | ---: |
+| Spawn | 23,242 / 360 → 24,774 / 362 | 39.50%, 23.35% → 40.75%, 22.57% |
+| Wake | 5,001 / 104 → 5,907 / 106 | 39.82%, 23.82% → 41.64%, 19.79% |
+| H1 (gate: one field, reused) | 290,024 / 678 → 290,045 / 678 | 20.98%, 12.65% → 20.39%, 12.85% |
+| H2 (gate: one stream) | 210,715 / 6 → 211,217 / 8 | 18.73%, 12.19% → 23.49%, 9.62% |
+| WebSocket (gate: one message) | 320,386 / 104 → 321,076 / 106 | 21.92%, 13.26% → 23.95%, 12.64% |
 
 ## Patterns worth checking first
 

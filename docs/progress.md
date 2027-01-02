@@ -5920,3 +5920,17 @@ and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
 passed again (exit 0), including the replacement test that withholds the ACK
 through a partial SETTINGS write. Full Checks on the repaired candidate decide
 whether it can land; ARM64 timing pilots are outside that qualification.
+
+## 2027-01-02 — Leaf-only native profiles
+
+The [profile guide](prof-assert.md) separates sampled addresses from caller
+stacks. The hosted ARM64 probe resolved all 1,443 cycle leaves with no call
+chain; spawn resolved 2,002 of 2,044 CPU-clock leaves. The older Ubicloud
+pilot detected no hardware counters and did not test sampling. On one
+hosted x86-64 runner, all ten paired named captures passed the whole-process
+leaf gate; the user-only catalog did not qualify. The [ten-leaf readout and
+fixed-window counts](performance-guide.md#where-the-two-cores-spend-cpu)
+show scheduling-related kernel symbols leading both cores, not the callers
+or a cause. One fixture host missed the fixed sample minimum, so the x86-64
+spread is inconclusive. Neither those observations nor the 11 targeted
+policy tests are proofs of runtime behavior.

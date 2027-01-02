@@ -100,7 +100,7 @@ def analyze(root):
 
 
 def catalog(root):
-    print("operation\tcore\tevent\tuser samples\trank\tself % (of all user weight)\tphysical symbol")
+    print("operation\tcore\tevent\ttotal samples\trank\tself % (of whole-process weight)\tphysical symbol")
     for op in ("spawn", "wake", "h1", "h2", "ws"):
         for core in ("ritsu", "proto-lazy"):
             path = root / f"{op}-{core}"
@@ -109,10 +109,11 @@ def catalog(root):
             except (OSError, ValueError) as error:
                 print(f"{op}\t{core}\tunavailable\t0\t-\t-\t{error.strerror if isinstance(error, OSError) else error}")
                 continue
-            rows, ok = P["eligible"](p, "user")
-            prefix = f"{op}\t{core}\t{p['settings'][2]}\t{sum(r[4] for r in rows)}"
-            if not ok:
-                print(f"{prefix}\t-\t-\tinconclusive: leaf quality, privilege split or sample count")
+            rows = p["rows"]
+            ok, n, *_ = P["quality"](rows, p["lost"])
+            prefix = f"{op}\t{core}\t{p['settings'][2]}\t{n}"
+            if not ok or n < P["MIN_SAMPLES"] or p["settings"][4] != "user+kernel" or any(r[1] == "unclassified" for r in rows):
+                print(f"{prefix}\t-\t-\tinconclusive: leaf quality, privilege coverage or sample count")
                 continue
             shares, unknown = P["shares"](rows)
             for i, (symbol, share) in enumerate(sorted(shares.items(), key=lambda kv: (-kv[1], kv[0]))[:10], 1):

@@ -5,13 +5,14 @@ python3 scripts/prof-assert.py workload --out target/profile-spawn spawn
 ```
 
 ```text
-Self quality: 1,000 samples; unresolved leaves 0 (0.00% samples, 0.00% weight); loss reported 0; limit 5%
-Caller quality: inconclusive; 1000 broken, 1000 missing or broken stacks (includes captures without stacks)
-user | worker 12/13 | 1,000,000 ns
-   72.00% example::poll
+Self quality: 2044 samples; unresolved leaves 42 (2.05% samples, 2.05% weight); loss reported 0; limit 5%
+Caller quality: inconclusive; 2044 broken, 2044 missing or broken stacks (includes captures without stacks)
+kernel | cost-work 3926/3926 | 825,476,407 ns
+   48.72% _raw_spin_unlock_irqrestore
 ```
 
-Illustrative output. The caller verdict does not block the self ranking.
+Excerpt from a hosted ARM64 `spawn -- 200000` capture. The caller verdict
+does not block the self ranking.
 Use Python 3.11+, stable Cargo, and a **new** output directory. Choose
 `--core proto-lazy` for the moving core. `cargo --bin NAME` builds another
 Cargo binary; `run ./binary -- ARGS` profiles an existing executable.
@@ -71,8 +72,9 @@ smallest dose; count false alarms with each host held out. The target is
 0/9 duplicate alarms and detection of the 10% dose, not a CI error-rate
 estimate. Repeat separately on three hosted ARM64 runners if the probe
 opens a sampling event and meets leaf quality; do not pool it with x86-64.
-For the workload catalog, use at
-least 1,000 user samples and rank ten physical leaves per arm on one host.
+The planned user-only catalog required 1,000 good user samples per arm;
+none qualified on the catalog host. The separate whole-process readout
+requires 1,000 total samples and the same 5% leaf limit across both modes.
 Those ranks are diagnostic, not cross-host winner claims.
 
 ## Evidence and tuning
@@ -101,6 +103,10 @@ for the original tool comparisons and misses. With no call graph, the
 [hosted ARM64 probe](https://github.com/mkusaka/ritsu/actions/runs/53287986068)
 resolved 1,443/1,443 cycle leaves; named spawn resolved 2,002/2,044
 CPU-clock leaves. Both correctly reported caller quality inconclusive.
-An ARM64 qualification cohort can therefore run, separately from x86-64.
+The [ARM64 cohort](https://github.com/mkusaka/ritsu/actions/runs/53292721639)
+is separate from x86-64. The x86-64 cohort cannot qualify: only 15 of 30
+arms on host 1 met the sample gate (979–1,117 samples). On host 2 alone,
+duplicate spread was 0.115 pp; the 1% plant moved +0.731 to +0.832 pp in
+all three pairs. That is not a three-host margin.
 The [performance guide](performance-guide.md)
 puts self-share evidence alongside, not in place of, instruction and RMW counts.
