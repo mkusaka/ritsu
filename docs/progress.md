@@ -7691,3 +7691,23 @@ an unused initial attendance obligation in the new test (stable and
 features, exit 101). The fixture now checks that no sleeper was present and
 the first obligation was consumed. Targeted Clippy with warnings denied and
 both test targets passed again, exit 0.
+
+## 2027-01-03 — Make replacement receipts comparable before qualification
+
+ARM64 performance jobs pin Rust 1.100.0 and attach executed add/CAS/swap modes
+from the hashed measurement binaries. The current-stable repeat has a separate
+receipt and cannot add a pinned vote. `python3 perf/test_replacement.py`
+passed 27 tests; missing, unknown, mismatched, malformed and wrong-compiler
+receipts did not qualify. An isolated Linux ARM64 probe on 1.100.0 reported
+`on`; the explicit `+lse` plant reported `inline-lse` and the matcher rejected
+the pair. These are executable checks of the probes, not throughput or tail
+evidence. The judge trusts the linked binaries and hosted artifacts; it does
+not infer how often timed operations reach each atomic site.
+
+The local quick suites passed with the CI tool versions. The candidate-free
+HTTP smoke checked 12 replies in three control processes. `python3
+scripts/ci-jobs.py 53330561596` found both failures among 38 jobs: an apt 404
+in the x64 cost job and the demo assertion. No qualification or full Checks
+was dispatched. Next: select a qualifying 8/12-worker ARM64 venue, and port
+and widen the controls-only harness on main before spending the 8–12 jobs
+for the 39 still-open protocol cells.
