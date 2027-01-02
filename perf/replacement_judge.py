@@ -17,6 +17,7 @@ from baseline import (
 )
 from gatecensus import MEMORY_CYCLES, OVERLOAD_CYCLES, HeldGrowth, LiveGrowth, check_live, check_rss
 from protocells import CELLS, SHIPPED
+from replacement_restarts import MIN_HOSTS, MIN_ROUNDS, RESTART_ROUNDS, WINDOW_MS, assess
 
 PASS, MISS, OPEN = 'pass', 'miss', 'no verdict'
 ARCHES = ('x86_64', 'aarch64')
@@ -181,6 +182,8 @@ class Evidence:
         self.samples = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
         self.single_models = defaultdict(dict)
         self.single_slots = single_slots or {}
+        self.restart_models = defaultdict(dict)
+        self.unresolved_models = []
         self.census = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: defaultdict(list))))
         self.counts, self.wakes, self.soaks, self.arrival, self.review, self.notes = [], defaultdict(list), [], {}, {}, []
         files = set()
@@ -215,7 +218,14 @@ class Evidence:
         name = path.name
         if name == 'baseline-build.json':
             meta = json_file(path)
-            if (meta.get('group') == 'any' and int(meta['workers']) == 2 and int(meta['rounds']) == SCREEN_ROUNDS
+            if self.restart_receipt(meta):
+                sha, arch = self.environment(path)
+                if sha == self.revision and arch:
+                    model = re.search(r'(?m)^Model name:[ \t]*(.+)$', path.with_name('environment.txt').read_text())
+                    hosts = self.restart_models['restart', arch, 2, meta['only']]
+                    slot = int(meta['host'])
+                    hosts[slot] = None if slot in hosts or not model else model[1].strip()
+            elif (meta.get('group') == 'any' and int(meta['workers']) == 2 and int(meta['rounds']) == SCREEN_ROUNDS
                     and int(meta['window']) == 10000 and set(meta['runtimes'].split(',')) ==
                     {*self.arms, REPEAT, f'{self.candidate}@again'}):
                 sha, arch = self.environment(path)
@@ -239,12 +249,13 @@ class Evidence:
             depth = group == 'any' and arms == self.depth_arms
             confirmation = group == 'any' and arms == CONFIRMATION_ARMS and rounds == 8
             single_repeats = group == 'any' and rounds == SCREEN_ROUNDS and set(arms) == {*self.arms, REPEAT, f'{self.candidate}@again'}
+            restarts = group == 'any' and self.restart_receipt(meta)
             if (group in ('busy-trace', 'quota-trace') or meta['group'] != group or rounds < 5
-                    or (not (depth or confirmation or single_repeats) and
+                    or (not (depth or confirmation or single_repeats or restarts) and
                         not set(CONTROLS) < set(arms) <= {*ARMS, *([REPEAT] if group == 'quota' else [])})):
                 return  # Never use traced or smoke timing as uninstrumented evidence.
             width, host = int(meta['workers']), int(meta['host'])
-            if group != 'micro' and int(meta['window']) != 10000:
+            if not restarts and group != 'micro' and int(meta['window']) != 10000:
                 return
             placement = json_file(path.with_name('placement.json'))
             isolated = placement.get('physical_disjoint') is True
@@ -258,7 +269,9 @@ class Evidence:
                     continue
                 if single_repeats and (width != 2 or row['scenario'] not in SINGLE_CELLS or not re.fullmatch(meta['only'], row['scenario'])):
                     continue
-                screen = 'depth' if depth else 'confirmation' if confirmation else group
+                if restarts and row['scenario'] != meta['only']:
+                    continue
+                screen = 'restart' if restarts else 'depth' if depth else 'confirmation' if confirmation else group
                 data = self.series((screen, arch, width, row['scenario']), host, rnd, arm)
                 if metric in data:
                     data['duplicate'] = True
@@ -364,6 +377,39 @@ class Evidence:
                 print(f'#   {label}: {values}')
         return status
 
+    def restart_arms(self):
+        return ('ritsu', REPEAT, self.candidate, f'{self.candidate}@again')
+
+    def restart_receipt(self, meta):
+        return (meta.get('group') == 'any' and int(meta['workers']) == 2 and int(meta['window']) == WINDOW_MS
+                and int(meta['rounds']) == RESTART_ROUNDS and meta['only'] in SINGLE_CELLS
+                and tuple(meta['runtimes'].split(',')) == self.restart_arms())
+
+    def confirm_restarts(self, key, model):
+        restart = ('restart', *key[1:])
+        hosts = []
+        arms = self.restart_arms()
+        for h, cpu in sorted(self.restart_models.get(restart, {}).items()):
+            if cpu != model:
+                continue
+            matched = [row for _, row in sorted(self.samples.get(restart, {}).get(h, {}).items()) if all(
+                a in row and not row[a].get('duplicate') and small_load_ok(row[a], False) and num(row[a].get('p99_us'))
+                for a in arms)]
+            print(f'#   restart confirmation {model}, host {h}: {len(matched)} valid restart blocks')
+            if len(matched) >= MIN_ROUNDS:
+                hosts.append(tuple([num(r[a]['p99_us']) for r in matched[:MIN_ROUNDS]] for a in arms))
+        if len(hosts) < MIN_HOSTS:
+            print(f'#   {model}: confirmation pending ({len(hosts)}/{MIN_HOSTS} matching hosts)')
+            return OPEN
+        status, ratio, shares = assess(hosts)
+        pct = ' / '.join(f'{share:.2%}' for share in shares)
+        print(f'#   {model}: {status}; median ratio {ratio:.3f}; slow restart shares P/P-repeat/C/C-repeat {pct}')
+        if status == 'unresolved':
+            self.unresolved_models.append((key[1], key[3], model))
+            print(f'#   CONDITIONAL ONLY: {key[1]} {key[3]} {model} unresolved; integrator must take it to the owner.')
+            return PASS  # The voting screen must still pass; this CPU is expressly not cleared.
+        return status
+
     def single_p99(self, key):
         samples = self.samples.get(key, {})
         models = self.single_models.get(key, {})
@@ -381,7 +427,15 @@ class Evidence:
             model = models.get(h, 'no CPU model receipt') or 'multiple receipts for this slot'
             print(f'#   host {h} ({model}): present/repeat/candidate/repeat p99 µs '
                   f'{numbers}; {common} common rounds; {result}')
-        return status
+        excluded = {models.get(h) for h, (_, _, _, ratio) in report.items() if ratio is None}
+        # A missing or unknown CPU cannot be turned into a named exception.
+        results = [status]
+        for model in sorted(excluded - {None, 'unknown model'}):
+            results.append(self.confirm_restarts(key, model))
+        if excluded & {None, 'unknown model'}:
+            print('#   Unidentified non-voter receipt: confirmation pending until its CPU is known.')
+            results.append(OPEN)
+        return combine(results)
 
     def screen(self, key, metrics, valid, *, count=STAGE2_HOSTS, arms=None, **kwargs):
         # Failed single-arrival jobs still count toward the usual CPU evidence floor.
@@ -704,19 +758,24 @@ def main():
     print(f'# Opt-in screen at {args.revision}; not a public-core adoption verdict.')
     print('# Shared is the main candidate and decides. Own queues are an arm of the paid cells at 8 and 12 workers only.')
     print(UNSEEN)
-    results = []
+    results, exceptions = [], []
     for candidate in CANDIDATES:
         print(f'\n# {candidate}')
         e = Evidence(args.roots, args.revision, candidate, single_slots=single_slots)
         for note in e.notes or ['No evidence files found.']:
             print(f'# {note}')
         results.append(judge(e))
+        exceptions.extend((candidate, *row) for row in e.unresolved_models)
     for title, shared, owned in zip(('Condition (task-core.md)', 'Screen (task-core-swap-checks.md)'), *results, strict=True):
         print(f'\n| {title} | Shared queues | Own queues |\n| --- | --- | --- |')
         for (name, s), (_, o) in zip(shared, owned, strict=True):
             print(f'| {name} | {s} | {o} |')
+    if exceptions:
+        print('\nUnresolved single-arrival CPU exceptions (owner review required; not fleet-wide passes):')
+        for candidate, arch, scene, model in sorted(exceptions):
+            print(f'- {candidate}, {arch}, {scene}: {model}')
     dispositions = [combine(value for _, value in conditions + screens) for conditions, screens in results]
-    return 0 if PASS in dispositions else 1 if dispositions[0] == MISS else 2
+    return 0 if PASS in dispositions and not exceptions else 1 if dispositions[0] == MISS else 2
 
 
 if __name__ == '__main__':

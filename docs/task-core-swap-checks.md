@@ -470,14 +470,53 @@ rates can be considerably more optimistic. The original median could
 already hide minority-host losses; withholding votes cannot prove those
 hosts safe.
 
-**Proposed repair, not a change to the approved vote:** predeclare
-CPU/topology strata and a confirmation budget before comparing binaries.
-On a stratum that leaves non-voters, run additional randomized paired
-windows with both duplicates, and require its uncertainty interval for
-the candidate/present ratio to clear the same 1.10 limit before making a
-fleet-wide claim. If it cannot, report that stratum unresolved, not that
-the nine voters cleared it. Do not select confirmations by the sign of
-the candidate difference. Archive non-voter CPU and latencies either way.
+#### Restart confirmation for non-voting CPU models
+
+Before attempt 2, add a separate confirmation for each exact CPU model and
+architecture represented among non-voters, in each affected single cell.
+Do not select by the sign of the observed difference. Nine votes
+are still necessary; neither the CPU evidence nor a primary p99 miss is
+replaced. A missing or unidentified model is pending, not an exception.
+
+Use `replacement_dispatch.py REF SHA --stage stage1 --restart-confirm
+RUNNER FIRST_SLOT CELL` to **print** three jobs per batch; run on the
+original placement and use fresh, distinct job slots per cell. Hosted
+placement does not promise a CPU model. Retain exact matching jobs by
+receipt and add new slots until three complete matching jobs are available;
+nonmatching jobs do not substitute for the required model. Each job rotates
+four labels of the two unchanged binaries across 160 two-second blocks. Every sample
+starts a new server and client, rather than pooling multiple windows of a
+process. Use the first 144 common valid restart blocks per host (same
+arrival and placement checks); fewer leaves that host incomplete.
+
+On each host, compare the pooled candidate restart median against the
+pooled present restart median; take the median ratio across hosts and
+keep 1.10. Define quiet p99 from the present labels only, as the median of
+the lower half of their restart p99 values. Count a slow restart when its
+p99 exceeds twice that reference. Pool equal-sized host samples: the
+candidate share may not exceed the larger present-label share (the lower
+share plus the observed control spread). Declare the model unresolved if
+on any host the present medians disagree by more than 1.10 in either
+direction, or their slow shares differ by more than three pooled binomial
+standard errors. Report the model, both duplicate shares and median
+ratio. An unresolved model allows a **conditional** stage 1 pass only if
+all other checks pass and the model is named; the integrator takes it to
+the owner. A stable-control miss remains a miss, and absent confirmation
+remains no verdict. The CLI does not return an unconditional success
+while a named exception is outstanding.
+
+Offline synthetic replays (`python3 perf/replacement_restarts.py`, 600 per
+case) use independent process states, ±5% quiet variation, and a slow
+state at 3× quiet. At 144 retained restarts per arm per host, +15% median
+loss was detected in 600/600 and 596/600 replays at 2% and 10% baseline
+slow shares. Doubling the slow share was detected in 572/600 and 596/600.
+At 2%, 80 retained windows caught only 526/600 doubled shares. This is a
+planning sensitivity, not a guarantee for rarer slow processes or
+correlated restarts. The exact share envelope also rejected 162/600 and
+190/600 equal-arm replays respectively; it is not a calibrated 5% test.
+Budget 1,920 starts per model/cell, at least 64 runner-minutes (21m20s per
+matching job), plus builds, connections, warmup, and scouting for the
+model. No candidate was measured to set the budget.
 
 | Other archived cells | Repeat check; existing rules stay in force |
 | --- | --- |

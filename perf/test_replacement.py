@@ -16,6 +16,7 @@ from replacement_dispatch import ARMS as DISPATCH_ARMS, SINGLE_ARMS, STAGES, pla
 from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, confirmation_help, judge as judge_artifacts, main, paired, screened, single_votes, small_load_ok
 from replacement_power import DepthControls, Recorded, resample
 from replacement_repeats import rescreen
+from replacement_restarts import MIN_ROUNDS, RESTART_ROUNDS, WINDOW_MS, power as restart_power
 from swap_checks import help_waits
 
 SHA = 'a' * 64
@@ -303,7 +304,7 @@ class Replacement(unittest.TestCase):
         e.samples[key] = hosts([same] * 9 + [(100, 125, 115, 143.75)])
         e.single_models[key][10] = 'Test CPU'
         with redirect_stdout(io.StringIO()) as report:
-            self.assertEqual(e.single_p99(key), PASS)  # A stratum-specific loss can hide from this vote.
+            self.assertEqual(e.single_p99(key), OPEN)  # A voting pass alone does not clear this CPU.
         self.assertIn('host 10 (Test CPU)', report.getvalue())
         self.assertIn('host 11 (no CPU model receipt)', report.getvalue())
         self.assertIn('present / candidate duplicate disagrees', report.getvalue())
@@ -323,8 +324,47 @@ class Replacement(unittest.TestCase):
             read = Evidence([out], SHA)
             self.assertEqual(read.single_models[key], {10: 'Test CPU'})
             self.assertEqual(single_votes(read.samples[key], arm)[1][10][:2], ((100, 125, 115, 143.75), 10))
+            (out / 'baseline-build.json').write_text(json.dumps(dict(group='any', workers=2, rounds=RESTART_ROUNDS,
+                window=WINDOW_MS, runtimes=','.join(arms), only=key[3], host=10)))
+            read = Evidence([out], SHA)
+            restart = ('restart', *key[1:])
+            self.assertEqual(read.restart_models[restart], {10: 'Test CPU'})
+            self.assertIn(arm, read.samples[restart][10][0])
+            self.assertNotIn(key, read.samples)  # Restart windows cannot qualify the primary screen.
             (out / 'any.csv').unlink()
-            self.assertEqual(Evidence([out], SHA).single_models[key], {10: 'Test CPU'})
+            self.assertEqual(Evidence([out], SHA).restart_models[restart], {10: 'Test CPU'})
+
+    def test_nonvoter_restart_confirmation_plants_both_losses(self):
+        key = ('any', 'x86_64', 2, 'single-5000-64')
+        e = Evidence([], SHA)
+        arms = e.restart_arms()
+        def row(p99):
+            return dict(isolated=True, replies=10000, max_us=900, client_lag_us=10, near=.02,
+                        per_second=5000, p99_us=p99)
+
+        e.samples[key] = {h: {n: {arm: row(125 if h == 10 and arm == baseline.REPEAT else 100) for arm in arms}
+                              for n in range(10)} for h in range(1, 11)}
+        e.single_models[key][10] = 'Excluded CPU'
+        restart = ('restart', *key[1:])
+        for count, median_loss, slow_loss, control_disagrees, expected in (
+                (2, False, False, False, OPEN), (3, False, False, False, PASS),
+                (3, True, False, False, MISS), (3, False, True, False, MISS), (3, False, False, True, PASS)):
+            e.restart_models[restart] = {h: 'Excluded CPU' for h in range(count)}
+            e.samples[restart] = {
+                h: {n: {a: row(330 if n < (28 if i >= 2 and slow_loss else 14) else
+                              115 if i >= 2 and median_loss else 120 if i == 1 and control_disagrees else 100)
+                        for i, a in enumerate(arms)} for n in range(MIN_ROUNDS)} for h in range(count)}
+            with redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(e.single_p99(key), expected)
+            if control_disagrees:
+                self.assertIn('Excluded CPU unresolved; integrator must take it to the owner', text.getvalue())
+        with redirect_stdout(io.StringIO()) as text:
+            plan('candidate-ref', SHA, 'stage1', restarts=('ubuntu-24.04', 4, key[3]))
+        self.assertIn(f'-f rounds={RESTART_ROUNDS} -f window={WINDOW_MS}', text.getvalue())
+        self.assertIn('hosts=[4,5,6]', text.getvalue())
+        stats = restart_power(n=MIN_ROUNDS, screens=120, baseline=.02)
+        self.assertGreaterEqual(stats['median', 'detected'], 108)
+        self.assertGreaterEqual(stats['slow share', 'detected'], 108)
 
     def test_shutdown_has_an_absolute_limit(self):
         key = ('swap', 'aarch64', 8, 'lifecycle')

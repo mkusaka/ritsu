@@ -5788,3 +5788,15 @@ The archived resampling and Stage 2 repeat audit are not candidate tests.
 They show that a loss on a non-voting stratum can remain hidden. Next:
 confirm such strata separately before a fleet-wide claim, and wait for the
 idle-protocol lane before measuring attempt 2. No runtime behavior changed.
+
+## 2027-01-02 — Add the non-voter restart confirmation
+
+[Decision 0468](task-core-swap-checks.md#restart-confirmation-for-non-voting-cpu-models)
+compares three hosts of each excluded CPU model in the affected cell.
+The planted 15% median and doubled-share losses are both rejected; a
+weak or unidentified receipt cannot pass. Disagreeing controls print a
+named conditional exception for the integrator and owner. The budget is
+64 runner-minutes of load per model/cell, excluding overhead and scouting.
+Synthetic independent restart states justify the budget only at the
+reported slow shares. No candidate timing or runtime change. Next: wait
+for the idle protocol and confirm the excluded models before a fleet claim.

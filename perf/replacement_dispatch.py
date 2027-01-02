@@ -8,6 +8,8 @@ from baseline import (
     SINGLE_CELLS, SINGLE_MAX_HOSTS, SINGLE_VOTES, STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
 )
 
+from replacement_restarts import MIN_HOSTS, RESTART_ROUNDS, WINDOW_MS
+
 ARMS = ','.join(('ritsu', 'tokio', CANDIDATE))  # Own queues are an arm of the paid cells only.
 SINGLE_ARMS = f'{ARMS},{REPEAT},{CANDIDATE}@again'
 SINGLE_ONLY = 'single-5000(-64)?'
@@ -21,7 +23,7 @@ def hosts(count):
     return str(list(range(1, count + 1))).replace(' ', '')
 
 
-def plan(ref, sha, stage, *, top_up=None):
+def plan(ref, sha, stage, *, top_up=None, restarts=None):
     def job(workflow, **inputs):
         fields = [arg for key, value in inputs.items() for arg in ('-f', f'{key}={value}')]
         print(shlex.join(['gh', 'workflow', 'run', f'{workflow}.yml', '--ref', ref, *fields]))
@@ -58,6 +60,13 @@ def plan(ref, sha, stage, *, top_up=None):
     elif stage == 'stage1':
         print('# After the smokes. Small load and depth, shared queues only. At most six free jobs at a time.')
         print('# Before reading ARM64: python3 perf/replacement_power.py on its own rounds.')
+        if restarts:
+            runner, first, scene = restarts
+            if runner not in RUNNERS or first < 1 or scene not in SINGLE_CELLS:
+                raise ValueError('restart confirmation needs a free runner, next unused confirmation slot and single-arrival cell')
+            screen(runner, '["any"]', runtimes=f'ritsu,{REPEAT},{CANDIDATE},{CANDIDATE}@again', only=scene,
+                   hosts=str(list(range(first, first + MIN_HOSTS))).replace(' ', ''), rounds=RESTART_ROUNDS, window=WINDOW_MS)
+            return
         if top_up:
             runner, start, votes_short, votes_wide = top_up
             if runner not in RUNNERS or not STAGE1_HOSTS < start <= SINGLE_MAX_HOSTS + 1 or not all(
@@ -126,16 +135,20 @@ def main():
     parser.add_argument('--stage', choices=(*STAGES, 'all'), default='all')
     parser.add_argument('--top-up', nargs=4, metavar=('RUNNER', 'NEXT_SLOT', 'VOTES', 'VOTES_64'),
                         help='plan only the missing single-arrival host slots on one runner')
+    parser.add_argument('--restart-confirm', nargs=3, metavar=('RUNNER', 'FIRST_SLOT', 'CELL'),
+                        help='print three fresh-process confirmation jobs; the judge retains hosts by exact model')
     args = parser.parse_args()
-    if args.top_up and args.stage != 'stage1':
-        parser.error('--top-up is only for stage1')
+    if (args.top_up or args.restart_confirm) and (args.stage != 'stage1' or (args.top_up and args.restart_confirm)):
+        parser.error('choose at most one of --top-up and --restart-confirm, only for stage1')
     if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', args.sha):
         parser.error('expected a full 40- or 64-digit lowercase commit ID')
     for stage in STAGES if args.stage == 'all' else (args.stage,):
         print(f'\n# === {stage} / {args.sha} ===')
         try:
             top_up = (args.top_up[0], *map(int, args.top_up[1:])) if args.top_up else None
-            plan(args.ref, args.sha, stage, top_up=top_up)
+            restart = args.restart_confirm
+            restarts = (restart[0], int(restart[1]), restart[2]) if restart else None
+            plan(args.ref, args.sha, stage, top_up=top_up, restarts=restarts)
         except ValueError as error:
             parser.error(str(error))
 
