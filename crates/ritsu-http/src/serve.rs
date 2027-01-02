@@ -236,9 +236,7 @@ where
     H: Fn(Exchange<S>) -> F + Send + Sync + 'static,
     F: Future<Output = Result<(), Error>> + Send + 'static,
 {
-    let mut limits = config.connection.clone();
-    limits.listed = true;
-    let limits = Arc::new(limits);
+    let limits = Arc::new(config.connection.clone());
     let shared = Arc::new((setup, handler, config.clone()));
     let connect = move |stream: TcpStream, peer, closing: CancellationToken| {
         let (shared, limits) = (shared.clone(), limits.clone());
@@ -251,7 +249,7 @@ where
                 .peer(peer)
                 .shutdown(closing)
                 .monitor(config.monitor.clone())
-                .run_staged(handler)
+                .run_staged_inner::<_, _, true>(handler)
                 .await
         }
     };

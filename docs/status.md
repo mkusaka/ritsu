@@ -65,9 +65,11 @@ before selecting anything for the joint hash. Neither branch is a pass.
 - Evening starts at `e262820b`, adds the listener's 1 MiB open-head limit,
   ALPN ordering and handler-book repair alongside socket-owned seats. It
   includes the paced recorder screen and only the direct-body trial's
-  [rejection record](h1-direct-body.md). Listener memory tests passed without
-  raising limits; the exact train's Linux allocation gate is still pending.
-  No evening full Checks dispatched.
+  [rejection record](h1-direct-body.md). It takes the afternoon's faster WebSocket
+  flush and qualified monitor and spawn costs. The hosted count screen isolated
+  an extra HTTP/1.1 configuration byte charge; registration now selects at the
+  listener call sites without a stored flag. Full Checks of the repaired train
+  remain the landing gate.
 
 ## Known problems
 

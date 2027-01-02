@@ -40,9 +40,6 @@ use std::{
 pub struct ServerConfig {
     /// HTTP/1 parser limits. The HTTP/2 codec has separate fixed limits.
     pub limits: Limits,
-    // Set on the copy of the accept loop alone, so that its connections register
-    // their handlers. A flag of the connection would cost every connection bytes.
-    pub(crate) listed: bool,
     /// Longest wait for the first byte of a request.
     pub idle_timeout: Duration,
     /// Age from which the next response is the last, against clients that hold
@@ -147,7 +144,6 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             limits: Limits::default(),
-            listed: false,
             idle_timeout: Duration::from_secs(60),
             max_connection_age: Duration::from_secs(60 * 60),
             header_timeout: Duration::from_secs(10),
@@ -819,14 +815,6 @@ impl<S> Drop for Exchange<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite> Exchange<S> {
-    /// The peer of a connection that the accept loop serves. A connection that
-    /// a program serves by hand, inside a handler too, has no entry in the
-    /// listener's book and must not use the one of the connection around it.
-    fn listed_peer(&self) -> Option<SocketAddr> {
-        let core = self.core.as_ref()?;
-        self.peer.filter(|_| core.config.listed)
-    }
-
     fn core(&mut self) -> &mut Core<S> {
         self.core.as_mut().expect("present until drop")
     }
@@ -1037,11 +1025,25 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
         H: Fn(Exchange<S>) -> F,
         F: Future<Output = Result<(), Error>>,
     {
-        self.run_staged(handler).await.map_err(|(_, error)| error)
+        self.run_staged_inner::<H, F, false>(handler)
+            .await
+            .map_err(|(_, error)| error)
     }
 
     /// As [run](Self::run), also telling which part failed.
     pub async fn run_staged<H, F>(self, handler: &H) -> Result<(), (Stage, Error)>
+    where
+        H: Fn(Exchange<S>) -> F,
+        F: Future<Output = Result<(), Error>>,
+    {
+        self.run_staged_inner::<H, F, false>(handler).await
+    }
+
+    // Only the accept loop supplies a handler book, even if a manual run has a peer address.
+    pub(crate) async fn run_staged_inner<H, F, const LISTED: bool>(
+        self,
+        handler: &H,
+    ) -> Result<(), (Stage, Error)>
     where
         H: Fn(Exchange<S>) -> F,
         F: Future<Output = Result<(), Error>>,
@@ -1109,7 +1111,8 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             let failure = steps::failure(
                 guarded(|| async {
                     // Refused only once the listener has cut this connection off.
-                    let Some(_registered) = Registered::enter(exchange.listed_peer()) else {
+                    let peer = if LISTED { exchange.peer } else { None };
+                    let Some(_registered) = Registered::enter(peer) else {
                         return Ok(());
                     };
                     handler(exchange).await

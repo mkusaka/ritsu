@@ -387,8 +387,8 @@ def server():
     text = flat((HTTP / "src" / source).read_text().split("#[test]")[0])
     for name in ["self.received = ", "self.waited = "]:
         cut(text, name, (name, name.replace("self", "other")), f"one reset of {name.split()[0]}")
-    run = body(source, "fn run_staged<H, F>(self, handler: &H) -> Result<(), (Stage, Error)> "
-               "where H: Fn(Exchange<S>) -> F, F: Future<Output = Result<(), Error>>,")
+    run = body(source, "fn run_staged_inner<H, F, const LISTED: bool>( self, handler: &H, ) "
+               "-> Result<(), (Stage, Error)> where H: Fn(Exchange<S>) -> F, F: Future<Output = Result<(), Error>>,")
     cut(run, "core.prepare(&head);", ("&head", "&previous"), "every request is prepared")
     cut(run, "let Some(next) = core.conclude(Some(clean)).await? else { return Ok(()); }; permit = next;",
         ("permit = next;", "permit = wait::first();"), "the next head needs the permit of conclude")
@@ -837,13 +837,21 @@ def handler_book():
         ("h2/api.rs", "let active = handlers .admit(peer, HandlerStream::Http2(x.stream_id)) .ok_or(())?; "
          "let request = guarded_inline(", ("let active =", "let _ ="),
          "an HTTP/2 handler is declared after its entry"),
-        ("server.rs", "let Some(_registered) = Registered::enter(exchange.listed_peer()) else { return Ok(()); }; "
+        ("server.rs", "let Some(_registered) = Registered::enter(peer) else { return Ok(()); }; "
          "handler(exchange).await", ("Some(_registered)", "Some(_)"),
          "an HTTP/1.1 handler runs while its entry is held"),
         ("serve.rs", "let mut home = Some(connection_handlers); let future = pin!(connect(stream, seat.peer, closing));",
          ("home = Some", "late = Some"), "a connection's future is declared after its entry"),
-        ("server.rs", "self.peer.filter(|_| core.config.listed)", ("core.config.listed", "true"),
-         "only the listener's connections register"),
+        ("server.rs", "let peer = if LISTED { exchange.peer } else { None };",
+         ("if LISTED", "if true"), "only a listed connection registers"),
+        ("server.rs", "self.run_staged_inner::<H, F, false>(handler) .await .map_err(|(_, error)| error)",
+         ("F, false", "F, true"), "run does not register a hand-served connection"),
+        ("server.rs", "self.run_staged_inner::<H, F, false>(handler).await",
+         ("F, false", "F, true"), "run_staged does not register a hand-served connection"),
+        ("serve.rs", ".run_staged_inner::<_, _, true>(handler)",
+         ("_, true", "_, false"), "the H1 listener lists its connections"),
+        ("h2/api.rs", ".run_staged_inner::<_, _, true>(&|mut x| {",
+         ("_, true", "_, false"), "the mixed listener lists its H1 connections"),
     ]:
         cut(flat((HTTP / "src" / path).read_text()), expected, wrong, label)
 

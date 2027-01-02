@@ -506,13 +506,11 @@ where
                         _budget: Budget::http1(server.clone(), config.connection.limits)
                             .ok_or(full)?,
                     };
-                    let mut limits = config.connection.clone();
-                    limits.listed = true;
-                    ServerConnection::new(transport, limits)
+                    ServerConnection::new(transport, config.connection.clone())
                         .peer(peer)
                         .shutdown(closing.clone())
                         .monitor(config.monitor.clone())
-                        .run_staged(&|mut x| {
+                        .run_staged_inner::<_, _, true>(&|mut x| {
                             let stop = closing.clone();
                             async move {
                                 if x.request().version != Version::Http11

@@ -6797,3 +6797,19 @@ byte rows and the x86-64 spawn instruction row were copied from those
 qualified results, in separate commits with reasons and unchanged zero
 tolerances. The WebSocket exit has its own paired screen and retains its
 existing ceiling. The final integrated revision still needs full Checks.
+
+## 2027-01-03 — Remove the listener book flag's configuration padding
+
+The evening [hosted count screen](https://github.com/mkusaka/ritsu/actions/runs/53312378235)
+at `9cd2b223` measured 128 extra requested bytes per 16 connections in each
+H1 first-request window, with unchanged allocation counts. One x86-64 and two
+ARM64 receipts agreed across all 11 launches per host, with no other deny miss.
+The equivalent macOS release IR shows the configuration allocation grows from
+256 to 264 B. The extra bytes also affect standalone
+connections that never use the book. Select registration statically at the two
+listener call sites instead, leaving public methods and the registration policy
+unchanged. The macOS allocation returns to 256 B with the original 1,392 B
+fixture future. The linked book proof and nested manual-connection regression
+cover that boundary; socket-seat ownership is unchanged. Do not raise a ceiling
+for this padding or tighten a ceiling from these diagnostic changes. Next: check the repaired
+revision in full Checks, including the Linux budgets.
