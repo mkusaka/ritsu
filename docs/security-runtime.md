@@ -210,8 +210,8 @@ Read on 2027-01-02 at `b9519326`: `task.rs`, `task/`, `state.rs`, `local.rs`, `s
 `runtime.rs` without its builder, `runtime/queue.rs`, `runtime/lookout.rs`,
 `runtime/patrol.rs`, `closing.rs`, `closing_steps.rs`, the task limit in
 `scope.rs` and the choice of a queue in `place.rs`. No memory safety defect was
-found. `main` has since changed `source.rs`, `room.rs` and tests of this
-crate, not the files of the task path. The scheduler has no unsafe code. The path has three unsafe places, and
+found. The [later review](#changes-from-b9519326-to-b49c2505) covers what
+changed since. The scheduler has no unsafe code. The path has three unsafe places, and
 none rests on reading alone.
 
 | Place | Needs | Who keeps it | Checked by |
@@ -242,6 +242,64 @@ The other questions of the review:
 - **Pinned tasks.** Only their worker runs and destroys them, which the number
   of a local task in `local.rs` relies on. No proof covers the routing; tests in
   tests/runtime.rs and tests/limit.rs do.
+
+## Changes from `b9519326` to `b49c2505`
+
+A second reader, who wrote none of it, read the change of
+`ritsu-core-proto/src`: the alarm look (`runtime/alarm_look.rs`,
+`runtime/lookout.rs`, `driver.rs`), the removal of the held call
+(`runtime.rs`, `duty.rs`, `marks.rs`), the reused steal buffer (`runtime.rs`,
+`runtime/queue.rs`), and comments and tests elsewhere.
+
+No unsafe block and no atomic operation of the product code is new or changed.
+Apart from the finding below, reading found no memory safety defect, double
+poll, use after retirement or new queue that a peer can grow without limit.
+These are readings, not proofs.
+
+### The alarm look
+
+**Open: a timer can wait although a worker sleeps.** Medium. The lookout keeps
+the next deadline as covered also while it does not wait, for example while it
+calls a timer waker. A later timer then calls no sleeper. If that waker blocks
+and the worker that added the timer stays in a long turn, the other workers
+sleep on and the timer does not fire. At `b9519326` every first timer of a
+store called one. It lasts until the waker returns or a worker parks, and a
+long batch of wakers opens the same window for its duration. It needs a program
+whose waker is slow or blocks; a remote peer cannot choose that.
+`a_blocked_alarm_callback_keeps_later_timers_from_calling_a_sleeper`
+(ritsu-core-proto/tests/lookout.rs) shows it with the shared event queue and the
+adaptive lookout: the timer of 20 ms had not fired after 1 s, and had fired
+without the pending deadline. With the call restored in `Driver::alarm` for a
+run, the first case fired too. A repair is not part of this review. The record
+should count as cover only while the lookout waits for it.
+
+Dropped suspicions:
+
+- A later timer of a store calls nobody: `Timers::add` takes a place in the
+  count only for an empty store, and such a timer is the first one.
+- A second event wait trips the assertion of `begin_event_wait`: a wait in the
+  shared queue needs the event role.
+- Wakers that the end of a wait collects are left: `has_events` counts them.
+- A waker that panics ends the lookout: `task::deliver` contains each call.
+- Alarms that are due again and again keep the lookout from its look, because
+  it takes them before it checks the time of the look. The wakers would have to
+  arm the next one within the batch, and a sleep armed on the lookout thread
+  goes to the process queue. Reasoned only; no schedule was built.
+- The detach of due timers under the lookout gate has no bound of its own. It
+  is as long as the number of live timers. Not measured.
+
+### What a later change makes stale
+
+The Git blob of each file names what was read:
+
+| Area | Files and blobs | Read again after |
+| --- | --- | --- |
+| Alarm look and event wait | `runtime/lookout.rs` b04c1a1a, `runtime/alarm_look.rs` 4d8ea783, `driver.rs` cedb6097 | any change of the sleep path; the finding too |
+| Wake, offer, steal, queues | `runtime.rs` 671d650f, `runtime/queue.rs` ba9ec5f6, `duty.rs` 4daaf997, `marks.rs` 8a4aa542 | any change of the task, queue or readiness path; the dropped suspicions about sleeping too if the park changes |
+| Unsafe code of the task path | `task.rs` 6a38a542, `task/cell.rs` 9d8135ec | only a change of these files or of `task/` |
+
+Not covered: the Linux split wait (`few-cpus`) and epoll ran no test here, and
+Miri and loom run in CI only.
 
 ## Miri
 

@@ -275,7 +275,9 @@ wait already entered for an earlier uncovered alarm may finish normally;
 no second wait or worker bell is requested for it once covered. For an
 earlier uncovered alarm, the existing attendance call can select a sleeper.
 That request is not itself a committed wait, so the lookout still records
-coverage until the queue takes over. A genuinely later alarm can use an
+coverage until the queue takes over. A [later review](security-runtime.md#the-alarm-look)
+found that this record outlives the lookout's wait and can leave a timer
+unserved; that is open. A genuinely later alarm can use an
 already committed lookout wait without ringing a peer.
 
 On return, while still holding the role, detach due events and alarms in the

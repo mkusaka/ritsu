@@ -311,3 +311,90 @@ fn out_of_rest_without_a_worker_watcher_and_drop_inside_the_turn() {
     });
     wait.recv_timeout(LIMIT).unwrap().unwrap();
 }
+
+/// A finding, pinned as it behaves now; see "The alarm look" in docs/security-runtime.md.
+/// The lookout keeps the next deadline as covered while it calls a timer waker. If that call
+/// blocks, a later timer wakes no sleeper, although nobody watches the clock for it. Without
+/// a pending deadline the same timer wakes one. A repair turns the first case around.
+#[cfg(all(feature = "adaptive-lookout", not(feature = "few-cpus")))]
+#[test]
+fn a_blocked_alarm_callback_keeps_later_timers_from_calling_a_sleeper() {
+    struct Blocks(mpsc::Sender<bool>, std::sync::Mutex<mpsc::Receiver<()>>);
+    impl Wake for Blocks {
+        fn wake(self: Arc<Self>) {
+            let name = thread::current().name().map(str::to_owned);
+            let _ = self.0.send(name.is_some_and(|n| n.ends_with("-lookout")));
+            let _ = self.1.lock().unwrap().recv_timeout(LIMIT);
+        }
+    }
+    fn arm(after: Duration, waker: Waker) -> std::pin::Pin<Box<Sleep>> {
+        let mut timer = Box::pin(sleep(after));
+        assert!(timer
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        timer
+    }
+
+    for pending in [true, false] {
+        // The shared event queue with the adaptive lookout. Both workers must be
+        // busy, so that no event wait covers the first alarm.
+        let runtime = Builder::new(2).build().unwrap();
+        let (entered, on_lookout) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let blocks = Waker::from(Arc::new(Blocks(entered, std::sync::Mutex::new(gate))));
+        let (second, second_fired) = mpsc::channel();
+        let (armed, is_armed) = mpsc::channel();
+        let (go, wait) = mpsc::channel::<()>();
+        let (other_up, other_is_up) = mpsc::channel();
+        let (other_go, other_wait) = mpsc::channel::<()>();
+        let other = runtime.spawn(async move {
+            other_up.send(()).unwrap();
+            let _ = other_wait.recv_timeout(LIMIT);
+        });
+        other_is_up.recv_timeout(LIMIT).unwrap();
+        let first = runtime.spawn(async move {
+            let first = arm(Duration::from_millis(50), blocks);
+            let next = pending.then(|| {
+                arm(
+                    Duration::from_millis(100),
+                    Waker::from(Arc::new(Flag(second))),
+                )
+            });
+            armed.send((first, next)).unwrap();
+            let _ = wait.recv_timeout(LIMIT);
+        });
+        let timers = is_armed.recv_timeout(LIMIT).unwrap();
+        assert!(on_lookout.recv_timeout(LIMIT).unwrap());
+        // Cancel the second timer. An event wait for it would take over the
+        // coverage; cancelled, no worker waits and the lookout's record stays.
+        let (first_timer, next) = timers;
+        drop(next);
+        go.send(()).unwrap();
+        other_go.send(()).unwrap();
+        ritsu_core_proto::runtime::block_on(first).unwrap();
+        ritsu_core_proto::runtime::block_on(other).unwrap();
+        // Let both workers park. There is no source and no timer left.
+        thread::sleep(Duration::from_millis(100));
+
+        let (fired, third) = mpsc::channel();
+        let (keep, kept) = mpsc::channel();
+        let (end, busy) = mpsc::channel::<()>();
+        let holder = runtime.spawn(async move {
+            keep.send(arm(
+                Duration::from_millis(20),
+                Waker::from(Arc::new(Flag(fired))),
+            ))
+            .unwrap();
+            // A long turn. Its worker does not look at the clock.
+            let _ = busy.recv_timeout(LIMIT);
+        });
+        let last = kept.recv_timeout(LIMIT).unwrap();
+        let seen = third.recv_timeout(Duration::from_secs(1));
+        end.send(()).unwrap();
+        release.send(()).unwrap();
+        ritsu_core_proto::runtime::block_on(holder).unwrap();
+        assert_eq!(seen.is_err(), pending, "pending deadline: {pending}");
+        drop((first_timer, last, second_fired));
+    }
+}
