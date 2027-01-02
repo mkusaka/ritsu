@@ -6751,3 +6751,49 @@ will redesign registration. Added the three pacing controls from `5430788d`;
 the paced Linux recorder cost is not qualified. The direct-body trial is
 [recorded](h1-direct-body.md), not merged. Next: qualify the exact train's
 Linux counts and run full Checks when requested.
+
+## 2027-01-03 — Attribute the afternoon cost gate failures
+
+[Checks 53305729686](https://github.com/mkusaka/ritsu/actions/runs/53305729686)
+left the HTTP/1 first-connection cells, x86 spawn and x86 WebSocket over
+budget. Each HTTP/1 fixture constructs one `ServerConnection`, which
+creates a `Monitor` shared allocation. Client isolation adds exactly two
+8-byte counters to that allocation, `peer_limit_rejections` and
+`connection_limit_hits`. The synthetic transport never takes a listening
+socket seat. Each cell gained 256 requested bytes per 16 connections on
+both architectures, with no increase in allocation or reallocation count.
+`ir-debug.py --against origin/main` on the Mac confirms that `Monitor::new`
+makes the same allocation with size 112 instead of 96. The extra bytes pay
+for visibility into the connection limits, not for a socket permit allocation.
+
+The x86 spawn increase of 16 self instructions is entirely in
+`Output::poll` (`executor_output.rs:50`); no other function grew in that
+profile. The executor, cleanup and delivery source is unchanged from the
+recorded window and Cargo resolves only `internals` and `test-clock` on the
+fixture's `ritsu` dependency. The Mac release IR for the same monomorphization
+is unchanged against main; that does not identify the particular x86 machine
+instruction. A one-instruction increase on this compiled path does not
+justify changing the ordering of future destruction and result publication.
+
+The x86 WebSocket increase of 576 instructions splits into 480 in
+`Outbound::load_owed`, 80 in `WebSocket::flush` and 16 in `Whole::poll_flush`,
+with unchanged RMW and allocation counts. All are part of the bounded flush
+path. The [fast-exit trial](https://github.com/mkusaka/ritsu/actions/runs/53309008029)
+avoids reloading after a successful flush probe with no queued work. In
+three x86 windows it changed 49,682 to 48,978 instructions, below the old
+49,106 limit, without changing any other unit. On ARM64 the range was
+50,253–50,257 instructions versus 50,813, and 109–110 RMWs versus 109, inside
+the recorded report-only RMW band. The stalled and split paths retain the
+two-chunk guard. Both liveness regressions passed and the outbound proof
+verified 209 items with zero errors; the local negative-control suite timed
+out after rejecting eight wrong rules. The extra exit is pinned to an empty
+outgoing queue. Adopt the fast exit without raising the WebSocket limit.
+
+[Qualification 53308419455](https://github.com/mkusaka/ritsu/actions/runs/53308419455)
+recorded the pre-fast-exit revision on four distinct boots per architecture.
+The local `record --update --reason` calls caught the planted controls and
+passed 32 held-out suite runs per architecture. Only the six HTTP/1
+byte rows and the x86-64 spawn instruction row were copied from those
+qualified results, in separate commits with reasons and unchanged zero
+tolerances. The WebSocket exit has its own paired screen and retains its
+existing ceiling. The final integrated revision still needs full Checks.

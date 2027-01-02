@@ -281,6 +281,9 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
                 && !self.inbound.unfinished()
                 && poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await?
             {
+                if !self.link.out.pending() {
+                    break;
+                }
                 continue;
             }
             let now = Instant::now();
