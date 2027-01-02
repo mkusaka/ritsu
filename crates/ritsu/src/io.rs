@@ -128,17 +128,8 @@ pub struct TcpListener(Async<std::net::TcpListener>);
 ///
 /// This is not the trait for asynchronous sequences,
 /// [`stream::Stream`](crate::stream::Stream).
-pub struct TcpStream(Async<std::net::TcpStream>, Kept);
-
-/// What [TcpStream::keep_until_closed] holds for a stream. Declared after the
-/// socket, so it is dropped after the descriptor is closed.
-type Kept = Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>;
-
-impl std::fmt::Debug for TcpStream {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("TcpStream").field(&self.0).finish()
-    }
-}
+#[derive(Debug)]
+pub struct TcpStream(Async<std::net::TcpStream>);
 impl TcpListener {
     /// Bind to an address and start to listen. Does not wait. Port 0 lets the
     /// system choose, see [`local_addr`](Self::local_addr).
@@ -161,24 +152,10 @@ impl TcpListener {
     /// out, since the waiting connection makes the next call fail at once.
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
         let (stream, addr) = self.0.accept().await?;
-        Ok((TcpStream(stream, None), addr))
+        Ok((TcpStream(stream), addr))
     }
 }
 impl TcpStream {
-    fn adopt(socket: Async<std::net::TcpStream>) -> Self {
-        Self(socket, None)
-    }
-
-    /// Keep a value until the socket closes, wherever the stream moves: into a
-    /// TLS stream, a WebSocket or [split halves](Self::into_split). It replaces
-    /// an earlier one. [into_std](Self::into_std) drops it.
-    ///
-    /// This is how a server of Ritsu counts a connection for as long as it is open.
-    #[doc(hidden)]
-    pub fn keep_until_closed(&mut self, value: std::sync::Arc<dyn std::any::Any + Send + Sync>) {
-        self.1 = Some(value);
-    }
-
     /// Connect to the first address that answers. Start with the first list entry, then alternate
     /// IPv4 and IPv6 while both remain, preserving list order within each family. Each entry,
     /// including duplicates, counts separately. Start the next after 250 ms or at once on failure.
@@ -229,9 +206,7 @@ impl TcpStream {
     /// a minute, so wrap this in [`timeout`](crate::time::timeout). Dropping the future closes the socket,
     /// but the peer may already have seen the connection.
     pub async fn connect(addr: SocketAddr) -> io::Result<Self> {
-        Async::<std::net::TcpStream>::connect(addr)
-            .await
-            .map(Self::adopt)
+        Async::<std::net::TcpStream>::connect(addr).await.map(Self)
     }
     /// Wait for bytes and read as many as are there and fit. Zero means that the
     /// peer has ended its side, unless `buf` is empty. Then this returns at once, also if

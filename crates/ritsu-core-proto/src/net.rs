@@ -50,11 +50,6 @@ fn accept(listener: &net::TcpListener) -> io::Result<net::TcpStream> {
 pub struct TcpStream(pub(crate) Async<net::TcpStream>);
 
 impl TcpStream {
-    /// For the socket sources shared with ritsu. This stream holds no server's place yet.
-    pub(crate) fn adopt(socket: Async<net::TcpStream>) -> Self {
-        Self(socket)
-    }
-
     /// Connect with the default socket options.
     pub async fn connect(address: SocketAddr) -> io::Result<Self> {
         crate::io::SocketBuilder::new().connect(address).await

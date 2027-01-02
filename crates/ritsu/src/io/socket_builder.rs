@@ -96,7 +96,7 @@ impl SocketBuilder {
         }
         Async::<std::net::TcpStream>::established(fd)
             .await
-            .map(TcpStream::adopt)
+            .map(TcpStream)
     }
 
     /// Bind a UDP socket. Backlog does not apply.
