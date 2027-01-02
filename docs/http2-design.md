@@ -207,7 +207,7 @@ runs only against it, through the private test listener and through
 `serve_requests`; Hyper's server is not under this gate. The columns for h2 and
 Go are a comparison, not a run.
 
-**Why 6.1/2 and 6.3/2 need a live stream.** The [v2.6.0 case](https://github.com/summerwind/h2spec/blob/v2.6.0/http2/6_3_priority.go)
+**Why four cases need a live stream.** The [v2.6.0 case](https://github.com/summerwind/h2spec/blob/v2.6.0/http2/6_3_priority.go)
 sends GET with END_STREAM, then writes the PRIORITY frame header and
 its four-byte payload separately. `VerifyStreamError` keeps reading past DATA. On timeout
 it reports the last ordinary frame, not necessarily the first reply.
@@ -218,16 +218,17 @@ On a live stream the same length error requires FRAME_SIZE_ERROR (§6.3).
 
 The [6.1/2 case](https://github.com/summerwind/h2spec/blob/v2.6.0/http2/6_1_data.go)
 has the same shape with DATA after END_STREAM: where the reply won, the late
-DATA only returns its connection credit, as in 5.1/11. It failed so once in CI,
-against `serve_requests`.
+DATA only returns its connection credit, as in 5.1/11. 5.1/5 is the same
+case under another number; 5.1/6 sends HEADERS in that place. The public
+listener's CI observed the race for 6.1/2 and 5.1/6.
 
-Only final five-byte DATA on stream 1, and for 6.1/2 also the connection
-WINDOW_UPDATE, can take the race path. Every run also repeats both requests with
-initial stream window zero, waits for response HEADERS, then sends the same bad
-frame. The gate requires RST_STREAM on stream 1 with code 6 for PRIORITY and 5
-for DATA. A timeout, disconnect, DATA or another error fails this replay. It
-tests the live branch, not the timing of the original CI run, for which there is
-no frame trace.
+Only final five-byte DATA on stream 1, and for the DATA cases also the
+connection WINDOW_UPDATE, can take the race path. Every run also repeats each
+request with initial stream window zero, waits for response HEADERS, then
+sends the same bad frame. The gate requires RST_STREAM on stream 1 with code 6
+for PRIORITY and 5 for DATA and HEADERS. A timeout, disconnect, DATA or another
+error fails this replay. It tests the live branch, not the timing of the
+original CI runs, for which there is no frame trace.
 
 Keep these seven exceptions in [the gate](../scripts/h2spec.py). The numbers
 are [v2.6.0 HTTP/2 cases](https://github.com/summerwind/h2spec/tree/v2.6.0/http2),

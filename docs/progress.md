@@ -5723,6 +5723,11 @@ so STREAM_CLOSED is still required on the live stream. The seven exception
 entries and all 146 cases remain. `python3 -B scripts/h2spec.py` exited 0
 locally, checking both listeners, both live-stream reset codes and no skips.
 This is conformance evidence for the fixture, not an HTTP/2 promotion result.
+[The next full run](https://github.com/mkusaka/ritsu/actions/runs/53282092297)
+observed the same race in 5.1/6. Reuse the listener lane's follow-up
+(`8a0c81ce`) to require live-stream resets for 5.1/5 and 5.1/6 as well, with
+no new permanent exceptions. The targeted h2spec command again exited 0,
+requiring all four exact resets against both listeners.
 
 ## 2027-01-02 — Reconcile the HTTP/2 upload wire counts
 

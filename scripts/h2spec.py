@@ -49,7 +49,10 @@ EXPECTED = {
 REPLY = 'DATA Frame (length:5, flags:0x01, stream_id:1)'
 # Case, what it reports when the reply won, its bad frame and the code that a live stream answers.
 RACES = (
-    # DATA after END_STREAM: STREAM_CLOSED. The closed stream returns the credit instead.
+    # DATA or HEADERS after END_STREAM: STREAM_CLOSED. A closed stream returns the
+    # credit of DATA and discards HEADERS.
+    ('http2/5.1/5', (REPLY, CREDIT), '000004 00 01 00000001 74657374', 5),
+    ('http2/5.1/6', (REPLY,), '000006 01 05 00000001 828684010178', 5),
     ('http2/6.1/2', (REPLY, CREDIT), '000004 00 01 00000001 74657374', 5),
     # A PRIORITY of four bytes: FRAME_SIZE_ERROR.
     ('http2/6.3/2', (REPLY,), '000004 02 00 00000001 80000001', 6),
