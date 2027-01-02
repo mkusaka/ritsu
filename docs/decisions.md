@@ -529,6 +529,7 @@ row itself only when new evidence confirms or refines it.
 | 0495 | 2027-01-02 | An optional limit of connections for each peer address, IPv6 by /64, off by default | adopted | One address could take all 1,024 places, but behind a NAT or proxy one address is many users and none of the five servers compared limits it unasked. | [admission](fair-admission.md#a-limit-for-each-address) |
 | 0496 | 2027-01-02 | Hold the place in a field of `TcpStream`, as a shared allocation for each connection | rejected | It added 16 bytes to every stream, 32 to the echo future and one allocation for each accepted connection, over seven count limits. | [admission](fair-admission.md#a-limit-for-each-address) |
 | 0497 | 2027-01-02 | A listening HTTP server reports `Event::ConnectionLimit` once each time it fills up | adopted | Clients past the limit wait in the backlog, which an operator cannot tell from a slow server (stated afterwards, 2027-01-02). | [admission](fair-admission.md#a-limit-for-each-address) |
+| 0494 | 2027-01-02 | Share one HTTP/1.1 gate for body output and finish | adopted | A cancelled HEAD response sent two head bytes but its discarded body write reported success, so buffered and streamed output and finish all check the transport before using the framing state. | [Output prefixes](http-server-proof.md#transport-prefixes) |
 
 ## Core experiment decisions by branch
 
