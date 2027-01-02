@@ -10,6 +10,7 @@ use std::{
 
 static WORD: AtomicUsize = AtomicUsize::new(1);
 static LOCK: Mutex<usize> = Mutex::new(0);
+static OTHER: AtomicUsize = AtomicUsize::new(1);
 
 #[inline(never)]
 #[unsafe(no_mangle)]
@@ -61,6 +62,67 @@ pub fn cost_indirect(f: fn(usize) -> usize, x: usize) -> usize {
 }
 
 #[inline(never)]
+#[unsafe(no_mangle)]
+pub fn cost_branch(x: usize) -> usize {
+    let result = if x & 1 == 0 {
+        WORD.fetch_add(x, Ordering::AcqRel)
+    } else {
+        OTHER.swap(x, Ordering::AcqRel)
+    };
+    result ^ WORD.fetch_xor(x, Ordering::AcqRel)
+}
+
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub fn cost_loop(x: usize) -> usize {
+    loop {
+        let value = WORD.fetch_add(x, Ordering::AcqRel);
+        if black_box(value) & 1 == 0 {
+            return value;
+        }
+    }
+}
+
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub fn cost_panic_only(x: usize) -> usize {
+    if x == 0 {
+        black_box(cost_alloc(x));
+        panic!("planted panic-only allocation");
+    }
+    x
+}
+
+struct CostOnUnwind(usize);
+impl Drop for CostOnUnwind {
+    fn drop(&mut self) {
+        black_box(cost_alloc(self.0));
+    }
+}
+
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub fn cost_unwind_only(x: usize) -> usize {
+    let guard = CostOnUnwind(x);
+    let result = cost_panic_only(x);
+    std::mem::forget(guard);
+    result
+}
+
+#[inline(never)]
+#[cold]
+#[unsafe(export_name = "cost_edge.cold")]
+pub fn cost_cold(x: usize) -> usize {
+    cost_alloc(x)
+}
+
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub fn cost_cold_branch(x: usize) -> usize {
+    if x == 0 { cost_cold(x) } else { x }
+}
+
+#[inline(never)]
 fn cost_generic<T>(x: T) -> usize {
     black_box(&x);
     std::mem::size_of::<T>()
@@ -104,6 +166,10 @@ fn main() {
         cost_transitive(x),
         cost_rmw(x),
         cost_indirect(black_box(cost_plain), x),
+        cost_branch(x),
+        cost_loop(x),
+        cost_unwind_only(x),
+        cost_cold_branch(x),
         cost_generic(x),
         cost_generic(x as u16),
     ));

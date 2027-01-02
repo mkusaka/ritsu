@@ -5682,3 +5682,16 @@ unparsed Rust candidate, and ran in 0.60 s locally. The scanner still does
 not infer a scheduler role or a transport receipt.
 Next: check the exact branch in full Checks and find a type-level boundary
 for callbacks and in-flight I/O rather than expanding the lexical rules.
+
+## 2027-01-02 — Path-scoped artifact cost follow-up
+
+The [two rounds](static-cost-checks.md#two-path-sensitive-rounds) separated
+Rust ELF landing pads, named panic exits and marked cold boundaries from
+ordinary returns. The two Linux targets passed the planted scope and
+simple-path RMW controls, including a two-branch maximum of two rather than
+three. Exact-site assumptions are tied to a release-image digest and refused
+when stale or unused. One of ten real roots resolved on each architecture;
+the two planned task-dispatch exclusions were unused, not passing results.
+This is evidence about decoded artifacts and compiler unwind metadata, not
+about poll frequencies, contention, or atomics per reply. Keep the checker
+on demand and defer further source hints to a shared typed frontend.

@@ -67,8 +67,8 @@ but cannot prove absence. A register/vtable edge, import body, missing range,
 missing symbol or absent instantiation is unknown. Imported names can witness a
 forbidden symbol without disclosing the imported implementation.
 
-`PASS` applies only to the supported machine-side rule and the graph read by
-this tool. `FAIL` reports an instruction/site chain or a refused budget, not
+`pass` applies only to the supported machine-side rule and the graph read by
+this tool. `over` reports an instruction/site chain or a refused budget, not
 necessarily executed work; branches, panic cleanup and runtime startup edges
 are included. The named allocator, panic, and lock checks are not a semantic
 recognizer for a custom allocator, panic strategy or lock. Results for inlined
@@ -79,8 +79,8 @@ bound. `stack` needs LLVM `.stack_sizes` in all reachable bodies, adds an x86-64
 red-zone/return-slot allowance, and refuses cycles or opaque callees. It does
 not infer stack use from unwind tables; Linux normally omitted records, and
 this trial did not establish a Mach-O stack bound. Absence of a record is not
-zero. The tool exits 0 for a fully passing policy, 1 for a refusal without any
-unknowns, and 2 if any unknown is present.
+zero. Unprefixed rows retain this whole-artifact behavior with the `deny` level.
+The [path follow-up](#two-path-sensitive-rounds) describes the runner's exit codes.
 
 ### Ten real runtime functions
 
@@ -113,6 +113,103 @@ inventory and the stock proof specify the operation, not just the value.
 Likewise, the lock reachable through `run_limited` is from the timer path;
 that does not establish one lock per task turn. For the gate, use actual
 counts on a controlled workload and keep the existing proof assumptions.
+
+## Two path-sensitive rounds
+
+Before trying the two rounds, keep the same ten functions, stable 1.101.0,
+and both Linux musl architectures; require 8/10 complete useful policies on
+**each** architecture, all planted faults found, no false alarms on clean
+controls, and under 120 s per image. A policy counts as useful here only if
+both a named-lock query and the simple-path RMW budget return `pass` or `over`
+for every emitted instance. Eight is a deliberately strict probe budget,
+not a product regression limit. A row with an unresolved alternative does
+not qualify even if another rule found a witness there.
+
+Prefix a row with `allow`, `warn` or `deny`, then `all`, `normal`, `panic`,
+`unwind` or `cold`. Results are `pass`, `over`, `inconclusive` or `not found`.
+`deny` exits 1 for `over` and 2 for unresolved or absent evidence; configuration
+and unused assumptions are errors (2) regardless of level. `warn` reports without failing the process. `allow` also suppresses `over`
+unless a site assumption needs a receipt. Neither changes an inconclusive
+result into a pass.
+
+- `normal` uses direct fallthrough, branch, call and return edges, prunes
+  recognizable noreturn calls, and does not introduce DWARF landing-pad edges.
+  `panic` selects paths to a named panic sink in the selected body; it is not
+  a whole-program no-unwind proof. `unwind` enters only from decoded ELF
+  LSDA landing pads. Unrecognized or absent landing-pad metadata is
+  inconclusive, including on Mach-O. `cold` uses an explicit cold symbol or
+  section boundary, not address distance or sampled frequency. For a call to
+  such a boundary, it measures through that cold call, not the remaining hot
+  continuation.
+- For `rmw<=N`, the bound is the largest number of RMW **instructions on a
+  simple entry-to-exit path**. Sum consecutive operations; take the maximum
+  across alternatives. A loop back to a dominating header cannot be part of
+  a simple path; residual irreducible cycles are inconclusive. Inlined
+  frames are keyed by DWARF instance, with costs attributed to those ranges
+  in their enclosing function and their static callees. After an irreducible
+  enclosing cycle, an inline projection can supply a conservative upper
+  bound, but an over-limit projection is inconclusive, not a fault witness.
+  An inlined instance that has no selected simple path is also inconclusive.
+  Neither loops nor atomic retry frequency are bounded by this rule.
+- A policy may exclude a particular opaque call or tail transfer. Bind it to
+  the exact image, one owner symbol, a byte offset and the instruction bytes;
+  a mismatch, duplicate or unused assumption refuses the policy. Each used
+  exclusion is printed with its reason and the success says `pass under N
+  assumptions`. This excludes cost rather than proving the callback free.
+  Per-path stack policy remains unsupported; the original `all` stack rule
+  still needs compiler frame records.
+
+```text
+image IMAGE_SHA256
+assume cost_indirect +0x6 ffe0; user callback outside this budget
+deny normal ^cost_indirect$; rmw<=0
+```
+
+Replace the digest and receipt with the exact image and instruction. The
+[regression runner](../scripts/test-costlint.py) verifies the receipt, two
+stale variants, an unused receipt and a clean configured pass on both ELF
+architectures. It also plants an allocation only on each of the panic, unwind
+and explicit cold paths: normal passes, the corresponding scoped rule says
+`over`. A RMW diamond has a maximum of two, not three; the returning loop
+control has one on a simple path. The four original target controls still
+exercise symbol, generic, stack-record and opaque-edge behavior where
+supported. These are static checks of the fixtures, not proofs about every
+compiler or binary.
+
+| Trial | ARM64 | x86-64 | What changed |
+| --- | ---: | ---: | --- |
+| A: branches, noreturn and landing pads | 0/10 (33.58 s) | 1/10 (48.62 s) | Panic/unwind/cold controls separate from ordinary returns; real indirect edges and enclosing cycles remain. |
+| B: per-instance paths, conservative projection and exact opaque-call receipts | 1/10 (33.19 s) | 1/10 (25.23 s) | `Part::look` resolves on both; instruction-path count is one on each observed ARM64 instance and 1, 5 and 3 in the three x86-64 attribution cuts. |
+
+The [ten-root policy](../scripts/checkers/cost_paths_runtime.policy) names the
+same roots as before. In B the two task-run vtable sites in `run_worker` matched
+on each architecture (ARM64 `+0x10ec` and `+0x11c8`, both `20013fd6`; x86-64
+`+0x17c5` and `+0x18da`, both `ff5038`). `llvm-symbolizer --inlines` tied those
+sites to `Runnable::run`; it distinguished the separate drop callbacks, which
+were not excluded. The two images were `84a7058a5ec33efc4cd619b8cdc2ec1951c78e79ba5625d6269d8a52f7dfc1e79b`
+(ARM64) and `5c2f86da6c07a723b8c2ae0ae07a4cc3dbe4dfdce79d189dd46f53d74decdc86`
+(x86-64). The vtable receipts were **unused**: neither instance had an
+identified simple normal path through its surrounding worker loop. Both
+policies refused rather than turning the opaque calls into a pass. Elsewhere
+`Signal::wake` and `Duty::park` did yield normal-path mutex witnesses on both
+architectures, but not an RMW upper bound for either root. Keep the screen on
+demand only. Identifying the right per-operation boundary mattered more than
+adding more exclusions.
+
+### What it could have caught in the burst gap
+
+The [burst run](https://github.com/mkusaka/ritsu/blob/a74f9ceb731e7eaec82d0badc9e60cd76630643ce0143465b56b2340c025a446/docs/tokio-burst-gap.md)
+reports **10.73 mutex acquisitions and 41.04 RMWs per reply** on the candidate
+against 6.32 and 28.07 on Tokio. Those are dynamic median-host totals over
+hundreds of thousands of replies. The static policy could have pointed at
+normal-path mutex instructions and the outlined stock observation, or
+refused a new RMW on a small, explicitly bounded function. It could **not**
+notice or enforce the aggregate 10.73/41.04 per reply: one reply can involve
+several task turns and workers, retried atomics, wakeups, shared background
+work and callbacks. Excluding those callbacks makes that gap wider, not
+smaller. A gate needs the counted workload (or an independently proved
+composition of path frequencies and retries); use the static witnesses only
+to pick interventions. No new CI limits follow from this trial.
 
 ## Source and dynamic dispatch
 
@@ -214,6 +311,7 @@ triple=aarch64-unknown-linux-musl # repeat on x86_64-unknown-linux-musl
 CARGO_PROFILE_RELEASE_DEBUG=2 cargo +stable rustc --release --locked -p ritsu-core-proto --test runtime \
   --target "$triple" -- -Clinker=rust-lld -Clinker-flavor=ld.lld
 python scripts/costlint.py artifact RELEASE_RUNTIME_TEST scripts/checkers/cost_runtime.policy
+python scripts/costlint.py artifact RELEASE_RUNTIME_TEST scripts/checkers/cost_paths_runtime.policy
 ```
 
 The fixture corpus needs no Ritsu dependency. It includes two concrete

@@ -4,6 +4,7 @@ import argparse
 from bisect import bisect_right
 from collections import defaultdict, deque
 from functools import cache
+from hashlib import file_digest
 from io import BytesIO
 from pathlib import Path
 import re
@@ -16,6 +17,8 @@ from elftools.dwarf.dwarfinfo import DebugSectionDescriptor, DWARFInfo, DwarfCon
 from elftools.common.exceptions import ELFError
 from elftools.dwarf.structs import DWARFStructs
 from elftools.elf.elffile import ELFFile
+
+from checkers.cost_paths import LEVELS, SCOPES, Paths, assumption, landing_pads
 
 FORBID = {
     'alloc': re.compile(r'(^|::|_)_*(rust_(alloc|alloc_zeroed|realloc)|__rdl_(alloc|alloc_zeroed|realloc))\b|^(malloc|calloc|realloc|aligned_alloc)$'),
@@ -121,9 +124,12 @@ def macho(path):
 
 
 class Artifact:
-    def __init__(self, path):
+    def __init__(self, path, need_unwind=False):
         self.names = defaultdict(set)
+        self.pads, self.bad_pads, self.has_pads = {}, set(), False
+        self.section_names = {}
         self.inline = defaultdict(list)
+        self.inline_instances = defaultdict(list)
         self.ambiguous = set()
         self.frames = {}
         self.imports = {}
@@ -131,7 +137,7 @@ class Artifact:
         with open(path, 'rb') as stream:
             is_elf = stream.read(4) == b'\x7fELF'
             if is_elf:
-                self.load_elf(ELFFile(stream), path)
+                self.load_elf(ELFFile(stream), path, need_unwind)
             else:
                 self.x86, self.sections, self.bodies, dwarf, self.imports = macho(path)
                 self.starts = sorted(self.bodies)
@@ -140,13 +146,14 @@ class Artifact:
         self.dis = cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64) if self.x86 else cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_LITTLE_ENDIAN)
         self.dis.detail = True
 
-    def load_elf(self, elf, path):
+    def load_elf(self, elf, path, need_unwind):
         machine = elf['e_machine']
         if (elf['e_type'] not in ('ET_EXEC', 'ET_DYN') or elf.elfclass != 64
                 or not elf.little_endian or machine not in ('EM_X86_64', 'EM_AARCH64')):
             raise ValueError('expected x86-64 or AArch64 little-endian linked ELF')
         self.x86 = machine == 'EM_X86_64'
         self.sections = {i: (s['sh_addr'], s.data()) for i, s in enumerate(elf.iter_sections()) if s['sh_flags'] & 4}
+        self.section_names = {i: elf.get_section(i).name for i in self.sections}
         symtab = elf.get_section_by_name('.symtab')
         if not symtab or not elf.has_dwarf_info(strict=True):
             raise ValueError('missing .symtab or DWARF')
@@ -170,7 +177,10 @@ class Artifact:
                 if r['r_info_type'] == 8 and target in self.bodies and any(lo <= slot <= hi - 8 for lo, hi in relro):
                     self.got[slot] = target
         self.load_names(path)
-        self.load_inline(elf.get_dwarf_info())
+        dwarf = elf.get_dwarf_info()
+        self.load_inline(dwarf)
+        if need_unwind:
+            self.pads, self.bad_pads, self.has_pads = landing_pads(elf, dwarf)
         if section := elf.get_section_by_name('.stack_sizes'):
             fmt = DWARFStructs(little_endian=True, dwarf_format=32, address_size=8)
             data = BytesIO(section.data())
@@ -196,9 +206,17 @@ class Artifact:
                 if not ranges:
                     continue
                 names = name_of(die)
+                instance = defaultdict(list)
                 for lo, hi in ranges:
                     owner = self.owner(lo, hi)
                     self.inline[owner].append((lo, hi, names))
+                    instance[owner].append((lo, hi))
+                for owner, cut in instance.items():
+                    # A DIE split across distinct bodies is attribution, not a closed instance.
+                    if len(instance) == 1:
+                        self.inline_instances[owner].append((tuple(cut), names))
+                    else:
+                        self.inline_instances[None].append(((), names))
 
     def owner(self, lo, hi):
         i = bisect_right(self.starts, lo) - 1
@@ -284,6 +302,12 @@ class Artifact:
                     found[a] = ranges
         return found
 
+    def match_paths(self, pattern):
+        roots = [(a, ()) for a, names in self.names.items() if any(pattern.search(name) for name in names)]
+        for owner, instances in self.inline_instances.items():
+            roots.extend((owner, cut) for cut, names in instances if any(pattern.search(name) for name in names))
+        return set(roots)
+
     def score(self, root, rules, ranges):
         pending = deque([(root, ranges)])
         visited, unknown, rmws = set(), set(), set()
@@ -357,33 +381,77 @@ def main():
     binary.add_argument('policy', type=argparse.FileType())
     args = cli.parse_args()
     try:
-        cases = [policy(line) for raw in args.policy if (line := raw.strip()) and not line.startswith('#')]
+        cases, assumptions = [], []
+        image = None
+        for raw in args.policy:
+            line = raw.strip()
+            if not line or line.startswith('#'):
+                continue
+            if line.startswith('assume '):
+                assumptions.append(assumption(line))
+                continue
+            if line.startswith('image '):
+                if image is not None or not re.fullmatch(r'image [0-9a-f]{64}', line):
+                    raise ValueError('expected a single image SHA256')
+                image = line[6:]
+                continue
+            fields = line.split(maxsplit=2)
+            if fields[0] in LEVELS:
+                if len(fields) != 3 or fields[1] not in (*SCOPES, 'all'):
+                    raise ValueError('expected LEVEL SCOPE SYMBOL_REGEX; RULE[; RULE ...]')
+                level, scope, rest = fields
+                cases.append((level, scope, *policy(rest)))
+            else:
+                cases.append(('deny', 'all', *policy(line)))
         if not cases:
             raise ValueError('empty policy')
-        artifact = Artifact(args.artifact)
+        if assumptions and image is None:
+            raise ValueError('assumptions require an image SHA256')
+        if image is not None:
+            with open(args.artifact, 'rb') as executable:
+                if file_digest(executable, 'sha256').hexdigest() != image:
+                    raise ValueError('stale policy: image SHA256 differs')
+        artifact = Artifact(args.artifact, need_unwind=any(scope == 'unwind' for _, scope, *_ in cases))
+        paths = Paths(artifact, assumptions, FORBID)
     except (ValueError, OSError, ELFError, subprocess.SubprocessError) as error:
-        cli.exit(2, f'UNKNOWN: {error}\n')
+        cli.exit(2, f'inconclusive: {error}\n')
+
     result = 0
-    for pattern, rules in cases:
-        roots = artifact.match(pattern)
+
+    def report(status, level, description, detail, used=()):
+        nonlocal result
+        suffix = f' under {len(used)} assumptions' if status == 'pass' and used else ''
+        if status != 'over' or level != 'allow' or used:
+            print(f'{status}{suffix} {level} {description}: {detail}'.rstrip())
+        for pc in sorted(used):
+            item = paths.assumes[pc]
+            print(f'  assumption {item.owner.pattern}+{item.offset:#x} ({pc:#x}, {item.machine.hex()}): {item.reason}')
+        if level == 'deny':
+            result = max(result, {'pass': 0, 'over': 1, 'inconclusive': 2, 'not found': 2}[status])
+
+    for level, scope, pattern, rules in cases:
+        roots = artifact.match(pattern).items() if scope == 'all' else artifact.match_paths(pattern)
+        desc = f'{scope} {pattern.pattern}'
         if not roots:
-            print(f'UNKNOWN {pattern.pattern}: no emitted instance')
-            result = max(result, 2)
+            report('not found', level, desc, 'no emitted instance; check the symbol and build')
             continue
-        for root, inline in sorted(roots.items(), key=lambda item: item[0] or 0):
+        for root, inline in sorted(roots, key=lambda item: (item[0] or 0, item[1])):
             if root is None:
-                print(f'UNKNOWN {pattern.pattern}: inline range has no unique enclosing body')
-                result = max(result, 2)
+                report('inconclusive', level, desc, 'inline range has no unique enclosing body')
                 continue
-            for status, rule, detail in artifact.score(root, rules, inline):
-                scope = 'inline ranges in' if inline else 'symbol body'
-                action = ''
-                if status == 'UNKNOWN':
-                    action = '; inspect the unresolved edge or supply a matching build with debug/stack metadata'
-                if status == 'FAIL':
-                    action = '; inspect this witness before changing the budget or implementation'
-                print(f'{status} {pattern.pattern} [{scope} {root:#x}] {rule} {detail}{action}'.rstrip())
-                result = max(result, {'PASS': 0, 'FAIL': 1, 'UNKNOWN': 2}[status])
+            place = f'inline instance {inline[0][0]:#x} in' if inline and scope != 'all' else 'inline ranges in' if inline else 'symbol body'
+            where = f'{desc} [{place} {root:#x}]'
+            if scope == 'all':
+                for status, rule, detail in artifact.score(root, rules, inline):
+                    status = {'PASS': 'pass', 'FAIL': 'over', 'UNKNOWN': 'inconclusive'}[status]
+                    report(status, level, f'{where} {rule}', detail or 'no named witness')
+            else:
+                for rule in rules:
+                    status, detail, used = paths.verdict(root, scope, rule, inline)
+                    report(status, level, f'{where} {rule}', detail, used)
+    for pc, item in paths.assumes.items():
+        if pc not in paths.used:
+            report('inconclusive', 'deny', f'assumption {item.owner.pattern}+{item.offset:#x}', 'unused by any selected path')
     return result
 
 

@@ -536,6 +536,8 @@ row itself only when new evidence confirms or refines it.
 
 | 0502 | 2027-01-02 | Replace the erased stdin read callback | rejected | The owner declined a 384-byte text reduction and one less dispatch on the stdin path without evidence of a useful runtime gain. | [Dispatch interventions](static-cost-checks.md#source-and-dynamic-dispatch) |
 
+| 0503 | 2027-01-02 | Gate on path-scoped linked-artifact cost policies | rejected | Panic, unwind and cold controls separated cleanly and simple paths counted exclusive arms correctly, but only one of ten real roots resolved on both architectures and the task-run assumptions were unused. | [Path-sensitive rounds](static-cost-checks.md#two-path-sensitive-rounds) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

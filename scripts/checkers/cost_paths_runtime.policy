@@ -1,0 +1,12 @@
+# The same ten runtime loci as cost_runtime.policy; not a proposed product budget.
+# Eight RMWs and zero named locks per selected simple normal path are probe limits.
+deny normal ritsu_core_proto::runtime::run_worker$; lock; rmw<=8
+deny normal runtime::Shared>::offer$|^_R.*16ritsu_core_proto7runtime.*6Shared5offer; lock; rmw<=8
+deny normal ^_R.*16ritsu_core_proto7runtime.*6Locked10push_woken; lock; rmw<=8
+deny normal runtime::run_limited$; lock; rmw<=8
+deny normal ^_R.*16ritsu_core_proto7runtime.*6Shared6retire; lock; rmw<=8
+deny normal ^_R.*16ritsu_core_proto4room.*4Part4look; lock; rmw<=8
+deny normal ritsu_core_proto::duty::Duty>::park::<.*runtime::Asleep>|^_R.*16ritsu_core_proto4duty.*4Duty.*4park; lock; rmw<=8
+deny normal ^_RNvM[^_]+_NtCs[^_]+_16ritsu_core_proto4taskINtB[0-9]+_8Runnable.*E3runB[0-9]+_$; lock; rmw<=8
+deny normal runtime::Signal.*::wake$; lock; rmw<=8
+deny normal room::Delivery.*::wake$; lock; rmw<=8
