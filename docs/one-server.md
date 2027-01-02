@@ -177,6 +177,22 @@ exact content for 32/32 serial probes, p99 at most 500 ms, and a bounded replay
 that reaches each named disposition. This is a responsiveness smoke gate, not
 an adoption benchmark; record the observed host and values separately.
 
+## Cost of the handler book for plain `serve`
+
+The supervision above also runs under the stable `serve`: each poll of a
+connection lends the listener's handler book to the thread, and each HTTP/1.1
+handler enters and leaves it. The [paired request-cost
+screen](http2-measure.md#request-cost-screens-one-method-for-http11-and-http2)
+times that with its `serve` fixture: `a2181120` against `bbcf284b`, each built
+twice, on both architectures, in the cells `get1-serial`, `get1-paced`,
+`get1-window` and `get1-train`. Small requests make the added work the largest
+share. This rule is fixed before the run: the cost is accepted when, in every
+cell on both architectures, the median over hosts of candidate to control is at
+most 1.01 for CPU per request and 1.05 for p99. A cell where the second control
+build differs from the first by more than 1% in CPU cannot answer the question
+and is repeated. The screen's own 3% limit does not apply here. A miss in CPU
+means the thread-local exchange is repaired and timed again.
+
 ## Decisions before stabilization
 
 Accepted by the integrator for the unstable listener. These do not certify
