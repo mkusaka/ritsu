@@ -260,8 +260,26 @@ waited for the runners. The larger misses are where a poll carries many
 requests, which points at the work per request and not at the exchange per
 poll (inferred). Each HTTP/1.1 request took the book's lock to enter, again to
 leave, and then the signal's lock to wake a supervisor that was not waiting. The
-removal now signals only once a supervisor waits. Whether that is enough is for
-the second run, under the same rule.
+removal now signals only once a supervisor waits, which takes one of the three
+locks of a request away.
+
+**Second run: the miss stands.** [Run 53280401962](https://github.com/mkusaka/ritsu/actions/runs/53280401962)
+timed `d1060ab8`, that change on `35cc82c8`, under the same rule. All x86-64
+hosts reported; it was cancelled with 2 of 25 ARM64 hosts done, because one cell
+over on one architecture decides and other work waited for the runners.
+
+| Cell | CPU x86-64 | p99 x86-64 | CPU ARM64, 2 hosts only |
+| --- | --- | --- | --- |
+| `get1-window` | 1.010 | 1.010 | 1.023 |
+| `get1-paced` | 1.010 | 1.008 | 1.027 |
+| `get1-serial` | 1.006 | 0.996 | 0.996 |
+| `get1-train` | **1.017** | 1.016 | 1.023 |
+
+The signal was not where the time goes: nothing improved beyond what cells move
+between runs, up to 0.8 points on x86-64, which is about the limit itself. What
+each request still does under the listener's lock is to insert and to remove its
+entry. Whether a design without a lock per request is worth its cost, which
+includes proving the book again, is not decided.
 
 ## Decisions before stabilization
 

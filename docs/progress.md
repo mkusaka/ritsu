@@ -5888,3 +5888,7 @@ and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
 passed again (exit 0), including the replacement test that withholds the ACK
 through a partial SETTINGS write. Full Checks on the repaired candidate decide
 whether it can land; ARM64 timing pilots are outside that qualification.
+
+## 2027-01-02 — The handler book misses the CPU rule for plain serve
+
+Under the rule fixed before the first run, at most 1.01 in CPU per request in every cell, the [request-cost screen](one-server.md#cost-of-the-handler-book-for-plain-serve) puts the listener's handler book over it: up to 1.024 on ARM64 and, after removing an unneeded signal, still 1.017 on x86-64. p99 stayed within 1.05. Registration under a listener-wide lock for each HTTP/1.1 request is the likely cost (inferred, not counted in `serve` mode: the workflow's instruction counts run the single-connection server). The open question is whether to accept it or to redesign the registration.
