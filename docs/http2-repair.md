@@ -141,3 +141,16 @@ not repeat the smaller-header-read trial, which raised positive reads from
 129 to 145 per MiB in the repaired fixture. Leave the receive code unchanged
 until the paired copy-site receipt establishes how often the large move
 survives.
+
+Dispatch `dissect.yml` with `group=h2-arcs`. For each of the product
+commits, the same hashed harness checks the exact 16,385-byte echo on
+hosted x86-64 and ARM64. Report three 32/64 slopes per image, interleaved
+with two labels for the same control image. Retain linked `memcpy` and
+`memmove` calls and requested bytes by return PC, strong increments and
+drops plus candidate pairs, and ordinary release instructions and RMWs in
+three different builds. Link wrapping cannot see inlined moves; a pair
+is not proof that two events belong to the same handle. Compare consecutive
+product revisions, not just the whole stack. Reject missing completions
+and a saving within the duplicate spread. These are pilot criteria; no
+copy or Arc limit is added and the target remains unconfirmed before the
+receipts return.

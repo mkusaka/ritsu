@@ -5967,3 +5967,19 @@ read is preserved and that small requests do not re-grow the receive page.
 These are executable results on a synthetic socket, not live timing or RSS.
 The next question is whether the CPU and residency gains survive matched live
 pilots without a loss above 3% in another cell.
+
+## 2027-01-02 — Isolate strong-reference and move leads after the H2 repair
+
+The [paired pilot](http2-repair.md#arc-pilot-on-the-repaired-driver) tests
+four changes independently in commit order: nonblocking joins, equivalent
+cancellation observers, the guarded handler's inner box, and a retained
+mailbox readiness wait. The 98 H2 tests passed after the join change;
+focused cancellation, panic, upload and mailbox replays passed as the next
+changes were added. The cancellation module verified 36 items with zero
+errors; the wire, mailbox and delivery source links verified 21, 44 and 12
+items, respectively. The delivery link rejected all 15 wrong cuts. Both
+archives completed the checked 16,385-byte echo in a two-request smoke.
+The protocol still owns the receive page at the existing cut; the
+new copy probe checks whether the old large realignment move still occurs
+on the repaired driver before changing the page layout. These checks do
+not establish the Arc target or a throughput change.
