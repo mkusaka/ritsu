@@ -551,6 +551,8 @@ row itself only when new evidence confirms or refines it.
 | 0517 | 2027-01-02 | Pin Python 3.13 for the shared Rust syntax frontend in Checks | adopted | Both Linux jobs passed but the ARM64 Mac image selected 3.15 and could not install the pinned wheel, so pin the interpreter without widening the timing bar. | [Hosted receipt](https://github.com/mkusaka/ritsu/actions/runs/53270039461/job/164968273137), [Checks](ci.md) |
 | 0518 | 2027-01-02 | Release the fixture's SETTINGS acknowledgment only after complete server output | adopted | The planted partial-write check failed before sequencing and passed after it, so the budget replay no longer depends on whether the scheduler writes SETTINGS before reading the peer input. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
 
+| 0519 | 2027-01-02 | Isolate ready HTTP/2 upload batching and paired grants | open | The previous bundle reached 17 ready-peer wakes and signals per MiB; isolate the delivery change without idle or table changes before attributing its cost. | [Batch arm](http2-upload-2.md#batching) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

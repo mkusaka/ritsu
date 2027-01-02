@@ -113,6 +113,11 @@ default; a pilot on it is not a result on released Ritsu.
 | Require inline LSE in the candidate | Trial rejection 0495: real saving, not portable and still over the CPU limit ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
 | Raise the Rust floor for slice splitting or per-function size optimization | Neither source trial qualified: an isolated x86-64 scan improved, but HTTP/1 duplicate spread obscured whole-request effects and the size attribute grew `.text` on both hosts ([compiler-only control and source trials](rust-version.md#results), run 53270926783). |
 
+## Isolated HTTP/2 upload repair
+
+- [0519](decisions.md#decisions): isolate the ready-only upload batch after
+  the original bundle missed the parked-stream RSS guard. [Experiment](http2-upload-2.md#batching).
+
 ## Open questions
 
 - Can the moving core avoid unnecessary peer wakes and still cover foreign
