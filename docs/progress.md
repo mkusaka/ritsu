@@ -5564,3 +5564,12 @@ passed (0). The full capacity fixture could not run its loopback cases without
 the debug client binary (1). These are fixture checks and source comparisons,
 not timings or proof results. Next: check whether the live judges can share
 validity and verdict logic without sharing experiment thresholds.
+
+## 2027-01-02 — Consolidate performance diagnostics
+
+The [performance guide](performance-guide.md) links the diagnostic order,
+tool limits, rejected trials and open questions to their reports. Reproduce
+its local link validation with `python3 scripts/decisions.py`; external
+trial links pin GitHub commits and the measurements still depend on their
+original hosts, harnesses and validity checks. No new timing or proof claim.
+The residual ARM64 burst cost and the Xeon wake mechanism remain open.
