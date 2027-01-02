@@ -5573,3 +5573,18 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Trial the paired verdict as a standalone crate
+
+The [quality bar and calibration](paired-screen.md) fixed matched rounds and
+same-binary repeats before testing. The new `hostpair` crate passed its
+single-package tests on stable 1.101.0, with 199/200 planted 3% losses and
+200/200 planted 15% losses detected under the narrow noise model. The wide
+noise case was inconclusive. The original Attempt 1 judge still exits 1 on
+its downloaded artifacts; the new judge refuses to pass any of their 44
+comparisons because the necessary unchanged repeat was not collected. Tests
+and archival replay trust the supplied build and host provenance, and are
+not claims about new runner timing or proofs. The first affected check refused
+an unlisted `forbid(unsafe_code)` declaration (exit 1); list the declarations
+without changing the source check. Next: check the native reference probes
+and collect true repeated controls before considering migration.

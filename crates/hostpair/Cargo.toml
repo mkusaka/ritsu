@@ -1,0 +1,8 @@
+[package]
+name = "hostpair"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Verdicts from matched performance samples on independent hosts"
+readme = "README.md"
+publish = false

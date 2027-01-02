@@ -303,7 +303,8 @@ Ritsu aims to provide independently usable async components built on Rust
 Future, Waker and Pin. Keep the current workspace while contracts evolve.
 Names below describe logical modules. Extract a crate when at least two
 clients need a stable interface and its dependency direction is clear. The
-[reuse survey](reusable-crates.md) recommends no new tooling crates yet.
+[reuse survey](reusable-crates.md) favors existing tools except for the
+[unpublished paired-verdict trial](paired-screen.md); no live gate has moved.
 
 | Phase | Scope and current state | Exit evidence |
 | --- | --- | --- |
