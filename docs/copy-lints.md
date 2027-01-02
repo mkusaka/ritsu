@@ -153,6 +153,27 @@ bindings (1); the corrected portable control, trace reader and return-PC
 fixture passed (0). macOS explicitly calls the shim in the control; it does
 not validate Linux linking, nor have the real workloads been measured.
 
+## Arc site pilot
+
+`python3 perf/copy-sites.py --arcs` uses the same workloads with a different
+binary. It copies the pinned compiler's `rust-src` to a temporary directory,
+probes the existing `Arc::clone` add and `Arc::drop` subtract, and rebuilds
+`std` with that copy. The probe never dereferences an allocation address or
+prints it. It records clone/drop counts at the caller PC. `arc-pair` is a
+**candidate**: adjacent Arc events on the same thread, same allocation,
+clone then drop, with the strong count restored. Retain both PCs. Other
+threads, pre-existing handles and task switches mean this cannot identify
+which handle was dropped. It misses clones handled by other mechanisms and
+pairs separated by an intervening observed Arc event. Weak upgrades, custom
+counts, and RMWs from the probe itself must not be read as clone traffic.
+
+The compiled controls plant one candidate and two look-alikes with a changed
+allocation or count; they keep both PCs only for the candidate. An optimized
+standalone Rust test under the patched stable sysroot passed on macOS arm64
+(exit 0); its process trace contained adds, drops and candidate pairs, with
+libtest traffic included. No Ritsu operation was measured with this mode.
+The diagnostic sysroot and C hook are not dependencies of a normal release.
+
 ## Sites to triage, not a measured ranking
 
 | Site | One-change screen |

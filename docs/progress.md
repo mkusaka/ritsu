@@ -5668,3 +5668,14 @@ linker's redirection, so the Linux pilot and the Ritsu workload data remain
 open. The diagnostic build does not change runtime sources or add a cost
 limit. Next: validate the calls on both Linux architectures and add the
 body and record operations before pricing copy or Arc interventions.
+
+## 2027-01-02 — Strong-reference site pilot
+
+The [Arc probe](copy-lints.md#arc-site-pilot) passed its compiled pair and
+look-alike controls; all five Python tests passed (0). A single optimized
+clone/drop test under the patched stable 1.101.0 sysroot passed (0) on macOS
+arm64 and produced a complete trace with clone, drop and candidate-pair
+rows. This is a probe smoke test with libtest traffic, not a Ritsu operation
+count. The Rust library patch is confined to a disposable diagnostic build.
+Next: measure checked workloads on Linux and inspect candidates before
+claiming that a given pair is avoidable.

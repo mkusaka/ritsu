@@ -47,6 +47,21 @@ int main(void) {
 """
 
 
+ARC_CONTROL = r"""
+#include <stddef.h>
+extern void ritsu_arc_site(unsigned, const void *, size_t);
+static char a, b;
+int main(void) {
+    ritsu_arc_site(1, &a, 1);
+    ritsu_arc_site(0, &a, 2);
+    ritsu_arc_site(1, &a, 1);
+    ritsu_arc_site(0, &b, 2);
+    ritsu_arc_site(1, &b, 1);
+    ritsu_arc_site(0, &b, 3);
+}
+"""
+
+
 class CopySites(unittest.TestCase):
     def test_compiled_controls(self):
         system = platform.system()
@@ -73,17 +88,44 @@ class CopySites(unittest.TestCase):
             ("memmove", "main"): (1, 31),
         })
 
+    def test_adjacent_matching_arc_events_keep_both_sites(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source, program, trace = (work / name for name in ("control.c", "control", "calls"))
+            source.write_text(ARC_CONTROL)
+            subprocess.run(["cc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
+                            "-DRITSU_ARC_SITES", source, PROBE["ROOT"] / "perf/copy_sites.c", "-o", program], check=True)
+            subprocess.run([program], check=True, env=os.environ | {"RITSU_COPY_SITES": str(trace)})
+            with trace.open() as stream:
+                rows = PROBE["rows"](stream)
+        up = {key[2] for key in rows if key[0] == "arc-clone"}
+        down = {key[2] for key in rows if key[0] == "arc-drop"}
+        self.assertEqual(len(up), 3)
+        self.assertEqual(len(down), 3)
+        [(op, thread, addr, from_addr)] = [key for key in rows if key[0] == "arc-pair"]
+        self.assertEqual(rows[op, thread, addr, from_addr], (1, 0))
+        self.assertIn(from_addr, up)
+        self.assertIn(addr, down)
+
+    def test_arc_patch_refuses_different_sources(self):
+        patch = PROBE["patch_arc"]
+        source = PROBE["ARC_UP"] + "\n" + PROBE["ARC_DOWN"]
+        self.assertIn("ritsu_note_arc(0, identity, old_size)", patch(source))
+        self.assertIn("ritsu_note_arc(1, self.ptr.as_ptr().cast(), old_size)", patch(source))
+        with self.assertRaisesRegex(ValueError, "hook anchors changed"):
+            patch(source + "\n" + source)
+
     def test_signed_slopes_reject_incomplete_data(self):
         parse = PROBE["rows"]
-        first = parse(["copy-sites-v1", "memmove,main,0x10,2,80", "complete"])
-        second = parse(["copy-sites-v1", "memcpy,other,0x20,6,900", "complete"])
+        first = parse(["hot-sites-v1", "memmove,main,0x10,0x0,2,80", "complete"])
+        second = parse(["hot-sites-v1", "memcpy,other,0x20,0x0,6,900", "complete"])
         self.assertEqual(list(PROBE["slopes"](first, second, 2)), [
-            (("memcpy", "other", 32), 3, 450), (("memmove", "main", 16), -1, -40),
+            (("memcpy", "other", 32, 0), 3, 450), (("memmove", "main", 16, 0), -1, -40),
         ])
         with self.assertRaisesRegex(ValueError, "missing complete"):
-            parse(["copy-sites-v1", "memmove,main,0x10,2,80"])
-        with self.assertRaisesRegex(ValueError, "invalid copy record"):
-            parse(["copy-sites-v1", "memmove,main,0x10,2,80", "memmove,main,0x10,1,40", "complete"])
+            parse(["hot-sites-v1", "memmove,main,0x10,0x0,2,80"])
+        with self.assertRaisesRegex(ValueError, "invalid site record"):
+            parse(["hot-sites-v1", "memmove,main,0x10,0x0,2,80", "memmove,main,0x10,0x0,1,40", "complete"])
 
     def test_tail_jump_is_not_a_direct_caller(self):
         asm = """\

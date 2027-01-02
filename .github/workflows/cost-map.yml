@@ -62,6 +62,8 @@ jobs:
           { git rev-parse HEAD; rustc +"$COST_TOOLCHAIN" -Vv; lscpu; } > host.txt
           python3 perf/test_copy_sites.py -v
           python3 perf/copy-sites.py --n "$N" | tee copy-sites.tsv
+          rustup component add --toolchain "$COST_TOOLCHAIN" rust-src
+          python3 perf/copy-sites.py --arcs --n "$N" | tee arc-sites.tsv
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -70,6 +72,7 @@ jobs:
             host.txt
             cost-map.tsv
             copy-sites.tsv
+            arc-sites.tsv
             comparison.tsv
             wake-counts.txt
             wake-trial.txt
