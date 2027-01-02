@@ -123,3 +123,21 @@ endpoint drop and terminal accounting do not change. This removes a box by
 source, not necessarily the linked 5.7–6.3 KiB move. The larger spawn future
 may put the move or allocation in a different place. The sibling-after-panic
 and ready and staggered upload tests passed.
+
+The connection owns one mailbox readiness wait until it consumes a notice
+or tears down. An unrelated I/O or join wake can start a turn without
+cloning the notification pool again. Poll it with the live context before
+any park; endpoint ownership, credit refund and the selected permit
+rules are unchanged. The mailbox-wake and stopped-clock driver poll tests
+passed.
+
+For the receive move, remeasure `Wire::next` on the repair base. It already
+does bounded header lookahead and transfers a directly assembled page to
+its mailbox. A coalesced header and partial full-size DATA frame can still
+require realignment: with a prefix in a 16 KiB allocation there is no room
+to finish a full payload at its nonzero offset. A wrapped page or extra
+headroom would change the verified slice and page-charge boundaries. Do
+not repeat the smaller-header-read trial, which raised positive reads from
+129 to 145 per MiB in the repaired fixture. Leave the receive code unchanged
+until the paired copy-site receipt establishes how often the large move
+survives.

@@ -564,6 +564,7 @@ row itself only when new evidence confirms or refines it.
 | 0530 | 2027-01-02 | Do not register the H2 driver for a nonblocking join probe | open | The earlier 16 KiB echo attributed 3.75 increments per request to join polling. Keep the true park registered; a poll that must return to the driver loop only needs to inspect the ready queue. | [Arc pilot](http2-repair.md#arc-pilot-on-the-repaired-driver) |
 | 0531 | 2027-01-02 | Retain an equivalent registered cancellation waker | open | The prior H2 trace found 3.25 cancellation-observer increments per request. A live matching ticket under the registration lock can stutter without cloning; a changed observer still uses the sticky retry. | [Arc pilot](http2-repair.md#arc-pilot-on-the-repaired-driver) |
 | 0532 | 2027-01-02 | Keep the guarded H2 handler in its spawned task | open | The earlier trace attributed a 5.7–6.3 KiB request move to handler construction. Remove the inner box without moving the panic boundary, and check where the compiler places the larger parent future. | [Arc pilot](http2-repair.md#arc-pilot-on-the-repaired-driver) |
+| 0533 | 2027-01-02 | Retain the H2 mailbox wait across unrelated turns | open | The earlier trace attributed 3.94 pool retains per request to the driver root. One pending mailbox wait can persist through I/O and child wakeups until it consumes a permit or the driver exits. | [Arc pilot](http2-repair.md#arc-pilot-on-the-repaired-driver) |
 
 ## Core experiment decisions by branch
 

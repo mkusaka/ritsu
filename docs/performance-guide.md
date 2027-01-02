@@ -122,7 +122,10 @@ default; a pilot on it is not a result on released Ritsu.
   with a live ticket can retain an equivalent waker without cloning under
   the lock; the changed-waker path still needs the sticky recheck. Removing
   the inner handler box must be priced at the enclosing spawn boundary:
-  the parent future can grow even though the local move goes away.
+  the parent future can grow even though the local move goes away. Keep a
+  pending mailbox notice through unrelated wakes rather than rebuilding its
+  wait. Reprice receive realignment on the repaired driver before trading
+  a copy against extra reads or storage.
 
 | Row | What it means for the next comparison |
 | --- | --- |
