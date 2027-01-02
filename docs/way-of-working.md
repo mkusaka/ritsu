@@ -79,7 +79,7 @@ has recipes and limits.
 | Which linked copies or strong-reference operations ran? | [Copy and Arc probes](copy-lints.md#diagnostic-costgate-ledger) report only what the diagnostic binary intercepted; their columns are not limits. |
 | What takes the largest share of CPU time? | A sampled CPU profile with symbols. Use the [public HTTP/2 rehearsal and attribution](http2-gate.md) for that workload; its calibration is not an adoption verdict. |
 | Are sampled CPU shares and caller claims supported? | [`prof-assert`](prof-assert.md) separates leaf and caller quality, event units and duplicate noise. A VM unlock sample is not proof of contention. |
-| Why this instruction, allocation or future size? | [`ir-debug`](ir-debug.md) finds compiler locations, layout and missed inlining for the selected build. Confirm executed work in the measured linked artifact or a count. |
+| What release code came from this symbol or source range? | [ir-debug](ir-debug.md) for cost sites, surviving calls, inlining, and future layout; confirm backend changes in the linked binary. |
 | Did two ARM64 revisions execute the same atomic path? | [`costgate compare`](zero-cost-checks.md#compare-revisions-without-updating-limits) pins both revisions to official Rust 1.100.0 and checks the plain and counting binaries. This does not replace the 1.101.0 ledger. |
 | Who waits for whom? | Join scheduler and runtime traces by thread and operation; check the join with a planted delay. |
 

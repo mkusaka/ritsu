@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Explain static costs in a Cargo release build, without installing a profiler."""
 import argparse
+from bisect import bisect_right
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
-from difflib import unified_diff
+from difflib import get_close_matches, unified_diff
 from functools import cached_property
 import hashlib
 import json
@@ -12,11 +13,11 @@ import os
 from pathlib import Path
 import re
 import runpy
-import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
-import textwrap
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = 'RITSU_IR_DEBUG_CAPTURE'
@@ -28,7 +29,20 @@ DEF = re.compile(rb'^; ([^\n]+)\n(?:; Function Attrs: [^\n]*\n)?define [^\n@]*@"
 META = re.compile(rb'^!(\d+) = (.*)$', re.M)
 ASM_END = re.compile(rb'^\s*\.cfi_endproc\b|^\s*\.size\s|^_[_A-Za-z][\w.$]*:', re.M)
 MISS = re.compile(r"^(.+?:\d+:\d+) inline \(missed\): '?([^' ]+)'? (?:will not be|not) inlined into '?([^' ]+)'? because (.+)$")
-SOURCE_LIMIT = 18
+COSTS = ('alloc', 'atomic', 'lock', 'panic edge', 'copy', 'indirect/dyn?')
+DIRECT = re.compile(r'\b(?:call|invoke|callbr)\b [^@%\n]*?([@%])"?(' + SYMBOL + r')"?\(')
+DBG = re.compile(r'!dbg !(\d+)')
+RANGE = re.compile(r'^(.+?):(\d+)(?::(\d+))?(?:-(\d+)(?::(\d+))?)?$')
+
+
+class NotFound(ValueError):
+    pass
+
+
+class Ambiguous(ValueError):
+    def __init__(self, message, matches=()):
+        super().__init__(message)
+        self.matches = matches
 
 
 def arg_value(args, name):
@@ -62,8 +76,9 @@ def capture():
     receipt = Path(config['receipts']) / artifact_key(manifest, crate, kind)
     # Preserve Cargo's codegen settings; full debug metadata adds source and type layout.
     args[args.index(emit)] += ',' + ','.join(EMITS)
+    macro = ['-Ccollapse-macro-debuginfo=yes'] if config.get('macro_calls') else []
     with receipt.with_suffix('.remarks').open('w') as remarks:
-        with subprocess.Popen([rustc, *args, '-Cdebuginfo=2', '-Cremark=inline'], stderr=subprocess.PIPE) as proc:
+        with subprocess.Popen([rustc, *args, '-Cdebuginfo=2', '-Cremark=inline', *macro], stderr=subprocess.PIPE) as proc:
             for line in proc.stderr:
                 if b'inline (missed):' in line or b'inline (success):' in line or b'inline (analysis):' in line:
                     if b'inline (missed):' in line:
@@ -156,7 +171,8 @@ def build(root, cache, opts):
     if opts.target:
         cargo += ['--target', opts.target]
     compiler = command(['rustc', '+' + opts.toolchain, '-vV'], root, stdout=subprocess.PIPE).stdout
-    key = hashlib.sha256(compiler + repr((cargo, extra, env.get('RUSTFLAGS'), env.get('CARGO_ENCODED_RUSTFLAGS'), SCHEMA)).encode()).hexdigest()[:20]
+    key = hashlib.sha256(compiler + repr((cargo, extra, env.get('RUSTFLAGS'), env.get('CARGO_ENCODED_RUSTFLAGS'), SCHEMA)).encode()
+                         + (b'macro-calls' if opts.macro_call_sites else b'')).hexdigest()[:20]
     target_dir = cache / key
     receipts = target_dir / 'receipts'
     receipts.mkdir(parents=True, exist_ok=True)
@@ -164,14 +180,15 @@ def build(root, cache, opts):
     wrapper = target_dir / 'rustc-capture'
     if not wrapper.is_symlink():
         wrapper.symlink_to(Path(__file__).resolve())
-    env.update(RUSTC_WRAPPER=str(wrapper), **{WRAPPER: json.dumps(dict(roots=list(map(str, roots)), receipts=str(receipts)))})
+    env.update(RUSTC_WRAPPER=str(wrapper), **{WRAPPER: json.dumps(dict(roots=list(map(str, roots)), receipts=str(receipts),
+                                                         macro_calls=opts.macro_call_sites))})
     with tempfile.TemporaryFile() as errors:
         proc = subprocess.run(cargo + ['--target-dir', str(target_dir), '--message-format=json-render-diagnostics']
                               + (['--', *extra] if extra else []), cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=errors)
         if proc.returncode:
-            errors.seek(0)
-            sys.stderr.buffer.write(errors.read())
-            raise ValueError(f'Cargo build failed ({proc.returncode})')
+            errors.seek(max(0, errors.tell() - 4096))
+            diagnostics = errors.read().decode(errors='replace').strip().splitlines()
+            raise ValueError(f'Cargo build failed ({proc.returncode}): ' + ' | '.join(diagnostics[-8:]))
     result = []
     seen = set()
     for line in proc.stdout.splitlines():
@@ -259,18 +276,11 @@ class Function:
 
     @cached_property
     def layout(self):
-        module, sub = self.module, self.subprogram
-        name = module.attr(sub, 'name')
-        if name.startswith('{async_fn#'):
-            # rustc gives the poll routine and the corresponding environment the
-            # same scope and concrete type arguments.
-            namespace = module.namespace(module.attr(sub, 'scope'))
-            rows = list(module.layouts(namespace, name.replace('{async_fn#', '{async_fn_env#', 1)))
-        else:
-            ty = module.attr(module.attr(sub, 'type'), 'types')
-            ret = re.match(r'!\{!(\d+)', module.meta.get(ty, ''))
-            rows = [module.layout(ret[1])] if ret and module.attr(ret[1], 'name').startswith('{async_fn_env#') else []
-        return rows[0] if len(rows) == 1 else None
+        return self.module.future(self.subprogram)
+
+    @cached_property
+    def asm_size(self):
+        return len(asm_lines(self)) or None
 
     @cached_property
     def remarks(self):
@@ -283,23 +293,27 @@ class Function:
                     found.append((self.module.file(m[1]), m[2], m[4]))
         return list(dict.fromkeys(found))
 
+    def records(self):
+        for i, line in enumerate(self.ir):
+            if not re.match(r'^  [a-z%]', line) or line.lstrip().startswith(('to label ', 'cleanup', 'catch ', 'filter ')):
+                continue
+            end = i + 1
+            while end < len(self.ir) and (self.ir[end].startswith('    ') or
+                    self.ir[end].lstrip().startswith(('to label ', ']', 'cleanup', 'catch ', 'filter '))):
+                end += 1
+            span = '\n'.join(self.ir[i:end])
+            dbg = DBG.search(span)
+            name = re.match(r'\s*; (?:call|invoke|callbr) (.*)', self.ir[i - 1])
+            yield i, span, dbg[1] if dbg else '', name[1] if name else ''
+
     @cached_property
     def sites(self):
-        result = []
-        call_name = ''
-        for i, line in enumerate(self.ir):
-            if m := re.match(r'; (?:call|invoke) (.*)', line):
-                call_name = m[1]
-                continue
-            cost = classify(line, call_name)
-            call_name = ''
-            if cost:
-                span = line
-                if i + 1 < len(self.ir) and self.ir[i + 1].lstrip().startswith('to label '):
-                    span += self.ir[i + 1]
-                dbg = re.search(r'!dbg !(\d+)', span)
-                result.append((i, cost, self.module.chain(dbg[1]) if dbg else (), line))
-        return result
+        return [(i, cost, self.module.chain(dbg), span) for i, span, dbg, name in self.records()
+                if (cost := classify(span.split('\n', 1)[0], name))]
+
+    @cached_property
+    def counts(self):
+        return dict(Counter(kind for _, (kind, _), _, _ in self.sites))
 
 
 class Module:
@@ -311,6 +325,16 @@ class Module:
         path = os.path.normpath(path).removeprefix(str(self.root) + '/')
         path = re.sub(r'^.*?/rustlib/src/rust/library/|^/rustc/[^/]+/library/', 'rust/', path)
         return re.sub(r'^.*?/registry/src/[^/]+/', 'registry/', path)
+
+    def hits(self, pattern):
+        """Map matching bytes to a candidate body without loading all IR bodies."""
+        if not self.functions:
+            return
+        offsets = [f.offset for f in self.functions]
+        with self.path.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            end = data.find(b'\n!0 = ', offsets[-1])
+            for match in pattern.finditer(data, offsets[0], end if end >= 0 else len(data)):
+                yield self.functions[bisect_right(offsets, match.start()) - 1]
 
     @cached_property
     def meta(self):
@@ -328,10 +352,16 @@ class Module:
         d, f = (self.attr(ident, key) for key in ('directory', 'filename'))
         return self.file(str(Path(d) / f)) if f else '?'
 
+    @cached_property
+    def frames(self):
+        return {}
+
     def chain(self, ident):
-        result = []
-        while ident:
-            row = self.attr(ident, 'line')
+        if not ident:
+            return ()
+        if ident not in self.frames:
+            row = int(self.attr(ident, 'line') or 0)
+            col = int(self.attr(ident, 'column') or 0)
             scope = self.attr(ident, 'scope')
             file = sub = ''
             while scope:
@@ -343,9 +373,8 @@ class Module:
                         sub = owner.split('<', 1)[0] + '::' + sub
                     break
                 scope = self.attr(scope, 'scope')
-            result.append((self.filename(file), int(row or 0), sub))
-            ident = self.attr(ident, 'inlinedAt')
-        return tuple(result)
+            self.frames[ident] = ((self.filename(file), row, sub, col, scope),) + self.chain(self.attr(ident, 'inlinedAt'))
+        return self.frames[ident]
 
     def members(self, node):
         return re.findall(r'!(\d+)', self.meta.get(self.attr(node, 'elements'), ''))
@@ -357,9 +386,21 @@ class Module:
             node = self.attr(node, 'scope')
         return '::'.join(reversed(result))
 
+    def future(self, sub):
+        name = self.attr(sub, 'name')
+        if name.startswith(('{async_fn#', '{async_block#', '{async_closure#')):
+            namespace = self.namespace(self.attr(sub, 'scope'))
+            kind, num = name.split('#', 1)
+            rows = list(self.layouts(namespace, kind + '_env#' + num))
+        else:
+            ty = self.attr(self.attr(sub, 'type'), 'types')
+            ret = re.match(r'!\{!(\d+)', self.meta.get(ty, ''))
+            rows = [self.layout(ret[1])] if ret and self.attr(ret[1], 'name').startswith('{async_fn_env#') else []
+        return rows[0] if len(rows) == 1 else None
+
     def layouts(self, namespace, env_name=None):
         for node, desc in self.meta.items():
-            if desc.startswith('!DICompositeType(') and 'name: "{async_fn_env#' in desc:
+            if desc.startswith('!DICompositeType(') and re.search(r'name: "\{async_(?:fn|block|closure)_env#', desc):
                 if env_name and self.attr(node, 'name') != env_name:
                     continue
                 if self.namespace(self.attr(node, 'scope')) == namespace:
@@ -378,11 +419,11 @@ class Module:
                 loc = f"{self.filename(self.attr(member, 'file'))}:{self.attr(member, 'line') or '?'}"
                 fields = [(int(self.attr(f, 'size') or 0) // 8, self.attr(f, 'name'), int(self.attr(f, 'offset') or 0) // 8)
                           for f in self.members(state)]
-                fields = sorted((x for x in fields if x[0]), reverse=True)
-                if fields:
-                    end = max(n + offset for n, _, offset in fields)
-                    details.append((fields[0][0], f'{state_name} {loc} (fields end at {end} B): ' + ', '.join(f'{n} {s} B' for s, n, _ in fields[:4])))
-        return self.attr(node, 'name'), size, tuple(line for _, line in sorted(details, reverse=True))
+                fields.sort(reverse=True)
+                end = max((n + offset for n, _, offset in fields if n), default=0)
+                details.append(dict(state=state_name, location=loc, extent_bytes=end,
+                                    fields=[dict(name=n, bytes=b, offset=o) for b, n, o in fields]))
+        return self.attr(node, 'name'), size, tuple(sorted(details, key=lambda d: (-d['extent_bytes'], d['state'])))
 
 
 def classify(line, call_name):
@@ -390,15 +431,14 @@ def classify(line, call_name):
         op = re.search(r'\b(atomicrmw \w+|cmpxchg|fence|load atomic|store atomic)\b', line)[0]
         order = ' '.join(re.findall(r'\b(?:monotonic|acquire|release|acq_rel|seq_cst|unordered)\b', line.split(', !', 1)[0]))
         return 'atomic', f'{op} {order}'.rstrip()
-    if not (call := re.search(r'\b(?:call|invoke)\b [^@%\n]*?([@%])"?(' + SYMBOL + r')"?\(', line)):
+    if not (call := DIRECT.search(line)):
         return None
     target = HASH.sub('', call_name or call[2])
     if call[1] == '%':
         return 'indirect/dyn?', 'indirect call'
     if target.startswith(('llvm.memcpy', 'llvm.memmove')) or target in ('memcpy', 'memmove'):
         length = re.search(r', i\d+ (?:noundef )?(\d+)(?:,|\))', line)
-        if not length or int(length[1]) >= 64:
-            return 'copy', target.split('.')[1] + (f' {length[1]} B' if length else ' (size unknown)') if target.startswith('llvm.') else target
+        return 'copy', target.removeprefix('llvm.').split('.')[0] + (f' {length[1]} B' if length else ' (size unknown)')
     if target.startswith('llvm.'):
         return None
     if re.search(r'(?:^|::)_{0,2}(?:rust_|rdl_|rgl_)?(?:alloc|alloc_zeroed|realloc|malloc|calloc|aligned_alloc)$', target):
@@ -426,18 +466,21 @@ def resolve(modules, query):
                      and key in (name_key(f.name).removesuffix('::{closure#0}'),
                                  strip_generics(name_key(f.name)).removesuffix('::{closure#0}'))
                      and f.module.attr(f.subprogram, 'name').startswith('{async_fn#')]
+    if not exact and '<' not in query:
+        exact = [f for f in entries if strip_generics(name_key(f.name)).endswith('::' + query)]
     if len(exact) > 1:
-        matches = '\n'.join(f'  {f.name} [{f.module.path.name}]' for f in exact[:8])
-        raise ValueError(f'ambiguous: {query} ({len(exact)} matches)\n{matches}')
+        matches = [(f.name, f.symbol, f.asm_size if i < 11 else None)
+                   for i, f in enumerate(sorted(exact, key=lambda f: (f.name, f.symbol)))]
+        raise Ambiguous(f'ambiguous: {query} ({len(exact)} matches)', matches)
     return exact[0] if exact else None
 
 
 def place(chain):
-    return ' <- '.join(f'{path}:{line or "?"}' for path, line, _ in chain) or 'location unavailable'
+    return ' <- '.join(f'{path}:{line or "?"}' + (f':{col}' if col else '') for path, line, _, col, _ in chain) or 'location unavailable'
 
 
 def short_name(name):
-    return name if len(name) <= 72 else strip_generics(name_key(name))[:69] + '…'
+    return name if len(name) <= 72 else name[:35] + '…' + name[-36:]
 
 
 def asm_lines(func):
@@ -445,8 +488,8 @@ def asm_lines(func):
 
 
 def source(func):
-    counts = Counter(kind for _, (kind, _), _, _ in func.sites)
-    width = len(asm_lines(func))
+    counts = Counter(func.counts)
+    width = func.asm_size
     size = f'{width} asm instructions' if width else 'asm size unavailable'
     calls = sum(kind != 'atomic' and (kind != 'copy' or '@llvm.' not in line) for _, (kind, _), _, line in func.sites)
     header = f'{size}; calls left (IR): {calls}; ' + '; '.join(f'{counts[k]} {k}' for k in ('alloc', 'atomic', 'lock', 'panic edge', 'copy', 'indirect/dyn?'))
@@ -454,27 +497,36 @@ def source(func):
     for _, (kind, value), chain, line in func.sites:
         if kind == 'atomic' and value.startswith('atomicrmw add ') and any(
                 sub.startswith(('Arc::clone', 'clone<')) and path.endswith(('alloc/src/sync.rs', 'alloc/src/rcs/arc.rs'))
-                for path, _, sub in chain):
+                for path, _, sub, _, _ in chain):
             value += ' (Arc::clone)'
         if kind == 'alloc' and any(sub.startswith('Box::') or path.endswith(('alloc/src/boxed.rs', 'alloc/src/boxed/mod.rs'))
-                                   for path, _, sub in chain):
+                                   for path, _, sub, _, _ in chain):
             value += ' (Box)'
         reason = ''
         if kind != 'atomic' and (callee := re.search(r'@"?(' + SYMBOL + r')"?\(', line)):
-            sites = {f'{path}:{row}' for path, row, _ in chain}
-            reasons = sorted({why for pos, sym, why in func.remarks if sym == callee[1] and pos.rsplit(':', 1)[0] in sites})
+            points = {f'{path}:{row}:{col}' for path, row, _, col, _ in chain if col}
+            lines = {f'{path}:{row}' for path, row, _, col, _ in chain if not col}
+            reasons = sorted({why for pos, sym, why in func.remarks if sym == callee[1] and
+                              (pos in points or pos.rsplit(':', 1)[0] in lines)})
             if len(reasons) == 1:
                 reason = f' [not inlined: {reasons[0]}]'
         label = f'{kind}: {short_name(value)}{reason}'
-        events.append(((kind, value, tuple((path, sub) for path, _, sub in chain), reason),
+        events.append(((kind, value, tuple((path, sub) for path, _, sub, _, _ in chain), reason),
                        f'{label} @ {place(chain)}'))
     # Show one of each cost before a large group (usually atomic loads) fills the screen.
     first, rest, seen = [], [], set()
-    for event in sorted(events, key=lambda item: item[0][0] == 'call'):
+    for event in sorted(events, key=lambda item: (item[0][0] == 'call', 'Arc::clone' not in item[0][1])):
         kind = event[0][0]
         (rest if kind in seen else first).append(event)
         seen.add(kind)
     return header, first + rest
+
+
+def state_text(state):
+    fields = state['fields']
+    names = ', '.join(f"{f['name']} {f['bytes']} B" for f in fields[:4])
+    extra = f' (+{len(fields) - 4} fields)' if len(fields) > 4 else ''
+    return f"{state['state']} {state['location']} (fields end at {state['extent_bytes']} B): {names or 'no stored fields'}{extra}"
 
 
 def normalize_ir(func):
@@ -547,7 +599,7 @@ def mir_view(func):
         if len(candidates) == 1:
             path = candidates[0]
     if not path:
-        raise ValueError('not found: MIR file')
+        raise NotFound('not found: MIR file')
     # MIR prints impl spans instead of type names. Match the method and source file;
     # if that is not unique, report it rather than choose between impls.
     key = strip_generics(name_key(func.name))
@@ -567,14 +619,14 @@ def mir_view(func):
                     break
             matches.append(body)
     if len(matches) != 1:
-        raise ValueError(f'{"ambiguous" if matches else "not found"}: MIR for {func.name}')
+        raise (Ambiguous if matches else NotFound)(f'{"ambiguous" if matches else "not found"}: MIR for {func.name}')
     return [func.module.file(line) for line in matches[0]]
 
 
 def view(func, mode, diff):
     if mode == 'asm':
         if not func.asm:
-            raise ValueError(f'not found: assembly for {func.name}')
+            raise NotFound(f'not found: assembly for {func.name}')
         return normalize_asm(func) if diff else func.asm
     if mode == 'mir':
         lines = mir_view(func)
@@ -589,23 +641,6 @@ def view(func, mode, diff):
         return normalize_ir(func)
     locations = {i: place(chain) for i, _, chain, _ in func.sites}
     return [s + (f' ; {locations[i]}' if i in locations else '') for i, s in enumerate(func.ir)]
-
-
-def screen(lines):
-    columns, rows = shutil.get_terminal_size((100, 24))
-    if not sys.stdout.isatty():
-        if len(lines) > SOURCE_LIMIT:
-            lines = lines[:SOURCE_LIMIT - 1] + [f'… {len(lines) - SOURCE_LIMIT + 1} more; use --view ir']
-        print('\n'.join(lines))
-        return
-    remaining = max(2, rows - 2)
-    for i, line in enumerate(lines):
-        wrapped = textwrap.wrap(line, width=max(20, columns), subsequent_indent='  ')
-        if len(wrapped) >= remaining:
-            print(f'… {len(lines) - i} more; use --view ir')
-            return
-        print('\n'.join(wrapped))
-        remaining -= len(wrapped)
 
 
 def changes(before, after):
@@ -626,13 +661,307 @@ def changes(before, after):
 def layout_report(modules, query):
     """An async constructor can be entirely inlined but still have layout metadata."""
     namespace, sep, env = query_key(query).partition('::{async_fn_env#')
-    rows = list(dict.fromkeys(row for module in modules for row in module.layouts(namespace, '{async_fn_env#' + env if sep else None)))
+    rows = list({json.dumps(row): row for module in modules
+                 for row in module.layouts(namespace, '{async_fn_env#' + env if sep else None)}.values())
     if len(rows) > 1:
-        raise ValueError(f'ambiguous: {query} has {len(rows)} concrete future layouts; narrow the build target')
+        raise Ambiguous(f'ambiguous: {query} has {len(rows)} concrete future layouts; narrow the build target')
     if rows:
         name, size, details = rows[0]
-        return [f'future {size} B {name} (no standalone constructor body)', *details]
+        return [f'future {size} B {name} (no standalone constructor body)', *map(state_text, details)]
     return []
+
+
+def fact(kind, source, text, **data):
+    return dict(kind=kind, source=source, text=text, data=data)
+
+
+def layouts_facts(layout, *, exact=None):
+    name, size, states = layout
+    return [fact('future', 'LLVM debug types', f'future {size} B', name=name, bytes=size),
+            *(fact('state', 'LLVM debug types', state_text(s), await_line_match=exact, **s) for s in states)]
+
+
+def body_fact(func, head):
+    return fact('body', 'release LLVM IR / asm', head, name=func.name, symbol=func.symbol,
+                asm_instructions=func.asm_size, counts=func.counts)
+
+
+def callees(func):
+    return Counter((m[2], HASH.sub('', name or m[2])) for _, ir, _, name in func.records()
+                   if (m := DIRECT.search(ir.split('\n', 1)[0])) and m[1] == '@' and not m[2].startswith('llvm.'))
+
+
+def callers(modules, func):
+    pattern = re.compile(rb'@"?' + re.escape(func.symbol.encode()) + rb'"?\(')
+    for module in modules:
+        candidates = {peer.offset: peer for peer in module.hits(pattern)}
+        for peer in candidates.values():
+            count = sum(n for (symbol, _), n in callees(peer).items() if symbol == func.symbol)
+            if count:
+                yield peer.name, peer.symbol, count
+
+
+def name_refs(func):
+    name = strip_generics(name_key(func.name)).removesuffix('::{closure#0}')
+    leaf = name.rsplit('::', 1)[-1]
+    key = '::'.join(name.split('::')[-2:])
+    return leaf, key
+
+
+def repository_facts(func):
+    leaf, key = name_refs(func)
+    decisions = ROOT / 'docs/decisions.md'
+    if decisions.is_file():
+        for i, line in enumerate(decisions.read_text().splitlines(), 1):
+            if re.match(r'^\| \d{4} \|', line) and (key in line or f'`{leaf}`' in line):
+                yield fact('decision', f'docs/decisions.md:{i}', 'decision ' + line.split(' | ')[0][2:] + ': ' + line.split(' | ')[2], row=line)
+    if re.fullmatch(r'[a-zA-Z_]\w*', leaf):
+        proc = subprocess.run(['git', 'grep', '-n', '-I', '-w', '-F', '-e', leaf, '--', 'proofs/', ':(glob)**/proofs/**'],
+                              cwd=ROOT, text=True, capture_output=True)
+        for line in sorted(proc.stdout.splitlines()):
+            path, row, text = line.split(':', 2)
+            yield fact('proof mention', f'{path}:{row}', f'proof name hit: {Path(path).name}:{row}', match=text.strip())
+    module, sub = func.module, func.subprogram
+    path = module.filename(module.attr(sub, 'file'))
+    start = int(module.attr(sub, 'line') or 0)
+    if start and (ROOT / path).is_file() and not Path(path).is_absolute():
+        own = {row for _, _, dbg, _ in func.records() for f, row, _, _, scope in module.chain(dbg)
+               if f == path and scope == sub and row >= start}
+        end = min(max(own, default=start), len((ROOT / path).read_text().splitlines()))
+        if end < start:
+            return
+        proc = subprocess.run(['git', 'blame', '--line-porcelain', '-L', f'{start},{end}', '--', path],
+                              cwd=ROOT, text=True, capture_output=True)
+        commits = set()
+        for sha, stamp, title in re.findall(r'^([0-9a-f]{40,64}) [^\n]+\n(?:(?!summary ).*\n)*?^committer-time (\d+)\n[^\n]*\n^summary (.*)$', proc.stdout, re.M):
+            if sha.strip('0'):
+                commits.add((int(stamp), sha, title))
+        for _, sha, title in sorted(commits, reverse=True):
+            yield fact('commit', f'git blame {path}:{start}-{end}', f'{sha[:8]} {title}', sha=sha, subject=title)
+
+
+def measured_facts(func, capture):
+    name = HASH.sub('', func.name)
+    ledger = ROOT / 'perf/baseline/costgate-functions.json'
+    if ledger.is_file():
+        for cell, table in sorted(json.loads(ledger.read_text()).items()):
+            hits = [n for sym, n in table.items() if HASH.sub('', sym) == name]
+            if len(hits) == 1:
+                yield fact('count', 'perf/baseline/costgate-functions.json', f'{cell}: {hits[0]}/16 ops',
+                           cell=cell, value=hits[0], operations=16)
+    if capture:
+        for mode in sorted({r[1] for r in capture['rows']}):
+            rows = [r for r in capture['rows'] if r[1] == mode]
+            total = sum(r[5] for r in rows)
+            samples = sum(r[4] for r in rows)
+            unresolved = [r for r in rows if not r[2] or not r[2][0]]
+            if not total or not samples or capture['lost'] or max(sum(r[5] for r in unresolved) / total,
+                                                                 sum(r[4] for r in unresolved) / samples) > .05:
+                continue
+            hits = [r[5] for r in rows if r[2] and (HASH.sub('', r[2][0]) == name or r[2][0] == func.symbol)]
+            if hits:
+                weight, unit = sum(hits), capture['settings'][5]
+                yield fact('profile', capture['source'], f'{weight / total:.2%} {mode} self ({unit}; {capture["workload"][0]})',
+                           mode=mode, unit=unit, weight=weight, total=total, samples=samples,
+                           workload=capture['workload'], sha256=capture['sha256'])
+
+
+def symbol_facts(modules, func, capture):
+    head, sites = source(func)
+    yield body_fact(func, head)
+    if func.layout:
+        yield from layouts_facts(func.layout)
+    sample = [fact('site', 'release LLVM IR / inline remarks', text, cost=key[0], detail=key[1],
+                   reason=key[3] or None, location=text.rpartition(' @ ')[2]) for key, text in sites]
+    graph = []
+    for direction, entries in (('callers', sorted(callers(modules, func))),
+                               ('callees', sorted((name, sym, n) for (sym, name), n in callees(func).items()))):
+        for name, symbol, n in entries:
+            graph.append(fact(direction, 'release LLVM IR', f'{direction}: {n}× {short_name(name)}',
+                              name=name, symbol=symbol, count=n))
+    key = strip_generics(name_key(func.name))
+    instances = sorted({(f.name, f.symbol): f for m in modules for f in m.functions if
+                        strip_generics(name_key(f.name)) == key and f.symbol != func.symbol}.items())
+    generic = [fact('instance', 'release asm', f'{short_name(name)}: {f.asm_size or "?"} asm insns',
+                    name=name, symbol=sym, asm_instructions=f.asm_size) for (name, sym), f in instances]
+    repo = list(repository_facts(func))
+    recorded = list(measured_facts(func, capture))
+    # A large class of sites must not hide every other kind of evidence.
+    groups = [deque(row for row in sample if row['data']['cost'] != 'call'), deque(row for row in graph if row['kind'] == 'callers'),
+              deque(row for row in graph if row['kind'] == 'callees'), deque(generic),
+              deque(recorded), *(deque(row for row in repo if row['kind'] == kind)
+                                for kind in ('decision', 'proof mention', 'commit')),
+              deque(row for row in sample if row['data']['cost'] == 'call')]
+    while any(groups):
+        for group in groups:
+            if group:
+                yield group.popleft()
+
+
+@dataclass(frozen=True)
+class Span:
+    path: str
+    start: tuple
+    end: tuple
+
+    @classmethod
+    def parse(cls, query):
+        match = RANGE.fullmatch(query)
+        if not match:
+            return None
+        path, line, col, end, last = match.groups()
+        if end and bool(col) != bool(last):
+            raise ValueError(f'mixed line and column range: {query}')
+        start = int(line), int(col or 1)
+        finish = int(end or line), int(last or col) if col else sys.maxsize
+        if min(*start, *finish) < 1 or finish < start:
+            raise ValueError(f'invalid source range: {query}')
+        file = (ROOT / path).resolve()
+        path = str(file.relative_to(ROOT)) if file.is_relative_to(ROOT) else str(file)
+        return cls(path, start, finish)
+
+    def snippet(self, lines):
+        for row in range(self.start[0], min(self.end[0], len(lines)) + 1):
+            lo = self.start[1] - 1 if row == self.start[0] else 0
+            hi = self.end[1] if row == self.end[0] else sys.maxsize
+            yield lines[row - 1][lo:hi]
+
+    def macro_invocation(self):
+        file = ROOT / self.path
+        return file.is_relative_to(ROOT) and file.is_file() and any(
+            re.search(r'\b(?!macro_rules\b)\w+!\s*[({\[]', line.split('//', 1)[0])
+            for line in self.snippet(file.read_text().splitlines()))
+
+    def match(self, frame):
+        path, row, _, col, _ = frame
+        if path != self.path or not self.start[0] <= row <= self.end[0]:
+            return 0
+        lo = self.start[1] if row == self.start[0] else 1
+        hi = self.end[1] if row == self.end[0] else sys.maxsize
+        if not col:
+            return 1 if lo > 1 or hi < sys.maxsize else 2
+        return 2 if lo <= col <= hi else 0
+
+
+def range_facts(modules, span, macro_calls):
+    file = ROOT / span.path
+    if not file.is_relative_to(ROOT) or not file.is_file():
+        raise NotFound(f'not found: source file {span.path}')
+    rows = file.read_text().splitlines()
+    if span.end[0] > len(rows) or any(col != sys.maxsize and col > len(rows[line - 1]) + 1
+                                     for line, col in (span.start, span.end)):
+        raise NotFound(f'not found: position outside {span.path}')
+    found, unknown = [], 0
+    for module in modules:
+        if not any('!DIFile(' in value and module.filename(ident) == span.path for ident, value in module.meta.items()):
+            continue
+        locations, inline = {}, defaultdict(list)
+        for ident, value in module.meta.items():
+            if '!DILocation(' not in value:
+                continue
+            if site := re.search(r'inlinedAt: !(\d+)', value):
+                inline[site[1]].append(ident)
+            if (row := re.search(r'\bline: (\d+)', value)) and span.start[0] <= int(row[1]) <= span.end[0]:
+                if quality := span.match(module.chain(ident)[0]):
+                    locations[ident] = quality
+        todo = deque(locations)
+        while todo:
+            outer = todo.popleft()
+            for inner in inline[outer]:
+                if locations.get(inner, 0) < locations[outer]:
+                    locations[inner] = locations[outer]
+                    todo.append(inner)
+        if not locations:
+            continue
+        pattern = re.compile(rb'!dbg !(?:' + b'|'.join(k.encode() for k in locations) + rb')(?!\d)')
+        candidates = {f.offset: f for f in module.hits(pattern)}
+        for func in candidates.values():
+            selected, other, unlocated = [], Counter(), 0
+            scopes = set()
+            for _, ir, dbg, name in func.records():
+                cost = classify(ir.split('\n', 1)[0], name)
+                if locations.get(dbg) != 2:
+                    unknown += locations.get(dbg) == 1
+                    other['instructions'] += 1
+                    if cost:
+                        other[cost[0]] += 1
+                    unlocated += not dbg or module.attr(dbg, 'line') in ('', '0')
+                    continue
+                chain = module.chain(dbg)
+                for i, frame in enumerate(chain):
+                    if span.match(frame) == 2:
+                        scopes.update(s for *_, s in chain[i:] if s)
+                kind, detail = cost or (None, None)
+                selected.append(fact('instruction', 'release LLVM IR',
+                                     (f'{kind}: {short_name(detail)}' if cost else ir.split('\n', 1)[0].strip()) + f' @ {place(chain)}',
+                                     ir=ir.strip(), cost=kind, detail=detail,
+                                     locations=[dict(file=p, line=r or None, column=c or None, frame=n,
+                                                     symbol=module.attr(s, 'linkageName') or None)
+                                                for p, r, n, c, s in chain]))
+            if selected:
+                found.append((func.name, func.symbol, module.path.name, selected, dict(other), unlocated, module, scopes))
+    if not found:
+        yield fact('coverage', 'source / release LLVM debug locations',
+                   'No attributed instructions; valid source, not a missing file or position.',
+                   status='no_attributed_code', unknown_columns=unknown)
+        text = '\n'.join(span.snippet(rows))
+        if re.search(r'\bfn\s+\w+\s*<', text):
+            hint = 'Generic declaration: no instance attributed here; select a workload that instantiates it.'
+            reason = 'generic_no_instance_evidence'
+        elif not text.strip() or all(line.lstrip().startswith('//') for line in text.splitlines() if line.strip()):
+            hint = 'No code of its own (blank/comment selection).'
+            reason = 'no_code_of_its_own'
+        else:
+            hint = 'Could be optimized away, not instantiated, or missing/merged debug locations.'
+            reason = 'optimized_away_or_unattributed'
+        yield fact('coverage', 'source / release LLVM debug locations', hint, reason=reason)
+    else:
+        yield fact('coverage', 'release LLVM debug locations', f'{len(found)} emitted bodies; {sum(len(f[3]) for f in found)} selected IR instructions.',
+                   bodies=len(found), instructions=sum(len(f[3]) for f in found), unknown_columns=unknown)
+    if unknown:
+        yield fact('coverage', 'release LLVM debug locations', f'{unknown} instructions lack a column on a boundary line; excluded.',
+                   unknown_columns=unknown)
+    yield fact('coverage', 'release LLVM debug locations', 'Locations are compiler points, not spans; dropped or merged locations can hide attribution.',
+               macro_locations='call' if macro_calls else 'compiler default')
+    found.sort(key=lambda f: f[:3])
+    instructions = []
+    for name, symbol, cgu, selected, *_ in found:
+        for row in selected:
+            row['data'].update(owner=name, owner_symbol=symbol, cgu=cgu)
+            row['text'] = f'{short_name(name)} | {row["text"]}'
+            instructions.append(row)
+    instructions.sort(key=lambda r: r['data']['cost'] is None)
+    for index, (name, symbol, cgu, selected, other, unlocated, module, scopes) in enumerate(found):
+        n = other.get('instructions', 0)
+        costs = ', '.join(f'{other[k]} {k}' for k in COSTS if other.get(k))
+        yield fact('range body', 'release LLVM IR', f'{short_name(name)}: {len(selected)} selected; rest: {n} IR ({costs or "no recognized costs"}; {unlocated} unlocated)',
+                   name=name, symbol=symbol, cgu=cgu, selected=len(selected), rest=other, unlocated=unlocated)
+        for sub in sorted(scopes, key=int):
+            if not module.attr(sub, 'name').startswith(('{async_fn#', '{async_block#', '{async_closure#')):
+                continue
+            layout = module.future(sub)
+            if not layout:
+                yield fact('coverage', 'LLVM debug types', 'Async state layout unavailable or ambiguous.')
+                continue
+            _, _, states = layout
+            located = [s for s in states if (m := RANGE.fullmatch(s['location'])) and
+                       m[1] == span.path and span.start[0] <= int(m[2]) <= span.end[0]]
+            if not located and states:
+                yield fact('coverage', 'LLVM debug types', 'Expression-to-state mapping unavailable; listing suspension layouts, not live values.')
+            yield from layouts_facts((layout[0], layout[1], located or states), exact=bool(located))
+        if index == 0:
+            yield instructions[0]
+    yield from instructions[1:]
+
+
+def changed_queries(rev):
+    rev = git('rev-parse', '--verify', '--end-of-options', f'{rev}^{{commit}}')
+    paths = git('diff', '--name-only', '-z', '--no-renames', '--diff-filter=AMT', rev, '--', '*.rs')
+    for path in sorted(filter(None, paths.split('\0'))):
+        diff = git('diff', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', rev, '--', path)
+        for start, count in re.findall(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@', diff, re.M):
+            if n := int(count or 1):
+                yield f'{path}:{start}-{int(start) + n - 1}'
 
 
 def compare(old_modules, new_modules, opts):
@@ -641,42 +970,168 @@ def compare(old_modules, new_modules, opts):
     if not old and old_modules and new:
         old = resolve(old_modules, new.name)
     if not old and not new:
-        if opts.view == 'source':
+        if opts.view in ('source', 'facts'):
             after = layout_report(new_modules, opts.function)
-            if after:
-                if not old_modules:
-                    screen([opts.function, *after])
-                else:
-                    before = layout_report(old_modules, opts.function)
-                    screen(list(unified_diff(before, after, n=0, lineterm='')) or ['no changes'])
-                return
-        raise ValueError(f'not found: {opts.function} (not emitted for this build; select its workload target)')
-    if opts.view == 'source':
-        after, events = source(new) if new else ('not found', [])
+            before = layout_report(old_modules, opts.function)
+            if after or before:
+                lines = (list(unified_diff(before, after, n=0, lineterm='')) or ['no changes']) if old_modules else after
+                return [fact('layout', 'LLVM debug types', line) for line in lines]
+        raise NotFound(f'not found: {opts.function} (no emitted body; select its workload target)')
+    if opts.view in ('source', 'facts'):
         if not old_modules:
-            layout = [f'future {new.layout[1]} B', *new.layout[2][:2]] if new.layout else []
-            screen([new.name, after, *layout, *(event for _, event in events)])
-        else:
-            before, old_events = source(old) if old else ('not found', [])
-            delta = [f'- {before}', f'+ {after}'] if before != after else []
-            old_layout = old.layout if old else None
-            new_layout = new.layout if new else None
-            if (old_layout and old_layout[1]) != (new_layout and new_layout[1]):
-                delta += [f'{sign} future {item[1]} B' for sign, item in (('-', old_layout), ('+', new_layout)) if item]
-            screen(delta + changes(old_events, events) or ['no cost-site changes (use --view ir for code changes)'])
+            return list(symbol_facts(new_modules, new, opts.capture))
+        after, events = source(new) if new else ('not found', [])
+        before, old_events = source(old) if old else ('not found', [])
+        delta = [f'- {before}', f'+ {after}'] if before != after else []
+        old_layout = old.layout if old else None
+        new_layout = new.layout if new else None
+        if (old_layout and old_layout[1]) != (new_layout and new_layout[1]):
+            delta += [f'{sign} future {item[1]} B' for sign, item in (('-', old_layout), ('+', new_layout)) if item]
+        lines = delta + changes(old_events, events) or ['no cost-site changes (use --view ir for code changes)']
     elif old_modules:
-        delta = list(unified_diff(view(old, opts.view, True) if old else [], view(new, opts.view, True) if new else [],
-                                  fromfile=opts.against, tofile='working tree', n=0, lineterm=''))
-        print('\n'.join(delta or ['no changes']))
+        lines = list(unified_diff(view(old, opts.view, True) if old else [], view(new, opts.view, True) if new else [],
+                                  fromfile=opts.against, tofile='working tree', n=0, lineterm='')) or ['no changes']
     else:
-        print('\n'.join(view(new, opts.view, False) or ['no missed-inline remarks']))
+        lines = view(new, opts.view, False) or ['no missed-inline remarks']
+    return [fact('view', f'compiler {opts.view}', line) for line in lines]
+
+
+def build_options(opts):
+    args = ['--' + flag.replace('_', '-') for flag in ('same_code', 'costgate', 'macro_call_sites', 'no_default_features') if getattr(opts, flag)]
+    for flag in ('manifest_path', 'package', 'bin', 'example', 'test', 'features', 'target', 'toolchain', 'profile', 'against', 'profile_capture'):
+        if value := getattr(opts, flag):
+            args += ['--' + flag.replace('_', '-'), str(value)]
+    return args
+
+
+def report(opts, results):
+    # Page by fact (not by byte) and round-robin queries on the compact page.
+    pending = deque((i, iter(r['facts'])) for i, r in enumerate(results))
+    pairs = []
+    while pending:
+        i, rows = pending.popleft()
+        if (row := next(rows, None)) is not None:
+            pairs.append((i, row))
+            pending.append((i, rows))
+    limit = 11 if opts.view == 'source' else 100
+    shown = {}
+    page_size, remaining = 0, 1770  # reserve room for the page notice and next command
+    for i, row in pairs[opts.offset:opts.offset + limit]:
+        if opts.view == 'source':
+            text = ' '.join(row['text'].split())
+            if row['kind'] == 'site' and len(text) > 132:
+                d = row['data']
+                outer = d['location'].rsplit(' <- ', 1)[-1]
+                target = d['detail'].rsplit('::', 1)[-1] if d['reason'] else short_name(d['detail'])
+                why = f" [{d['reason'].removeprefix(' [not inlined: ').removesuffix(']')}]" if d['reason'] else ''
+                text = f"{d['cost']}: {target}{why} @ {outer}"
+            row = {**row, 'text': text if len(text) <= 132 else text[:59] + '…' + text[-72:]}
+            remaining -= len(row['text']) + min(len(row['source']), 66) + 4
+            if i not in shown:
+                remaining -= min(len(results[i]['query']), 125) + 16
+            if remaining < 0:
+                break
+        shown.setdefault(i, []).append(row)
+        page_size += 1
+    out = [{**results[i], 'facts': rows, 'omitted': len(results[i]['facts']) - len(rows)} for i, rows in shown.items()]
+    omitted = len(pairs) - page_size
+    base = ['python3', 'scripts/ir-debug.py', *build_options(opts)]
+    if opts.json:
+        base += ['--json']
+    if opts.list:
+        base += ['--list']
+    selectors = ['--changed', opts.changed] if opts.changed else (['--input-json', opts.input_json] if opts.input_json and opts.input_json != '-' else ['--', *opts.queries])
+    next_offset = opts.offset + page_size
+    if next_offset < len(pairs):
+        next_args = [*base, '--view', 'facts' if opts.view == 'source' else opts.view, '--offset', str(next_offset), *selectors]
+    elif opts.view != 'ir' and not opts.list:
+        next_args = [*base, '--view', 'ir', *selectors]
+    else:
+        next_args = [*base, '--list']
+    if results and any(row['kind'] == 'suggestion' for row in results[0]['facts']):
+        pick = next(row for row in results[0]['facts'] if row['kind'] == 'suggestion')
+        next_args = [*base, *(['-p', pick['data']['package']] if not opts.package and pick['data'].get('package') else []),
+                     '--', pick['data']['selector']]
+    if results and results[0]['status'] == 'build_failed':
+        next_args = ['cargo', '+' + opts.toolchain, 'check', *(['-p', opts.package] if opts.package else [])]
+    if not opts.macro_call_sites and any(row['data'].get('status') == 'no_attributed_code' for r in out for row in r['facts']):
+        next_args = [*base, '--macro-call-sites', *selectors]
+    next_command = shlex.join(next_args)
+    if opts.json:
+        print(json.dumps(dict(version=1, results=out, omitted=omitted, omitted_queries=len(results) - len(out),
+                              next=next_command), ensure_ascii=False))
+    else:
+        for r in out:
+            label = r['query'][:125]
+            print(f'{label}: {r["status"]}')
+            for row in r['facts']:
+                src = row['source']
+                if opts.view == 'source' and len(src) > 66:
+                    src = '…' + src[-65:]
+                text = row['text'].replace('\n', ' ') if opts.view == 'source' else row['text']
+                print(text if row['kind'] == 'view' else f'{text} [{src}]')
+        if omitted:
+            print(f'… {omitted} facts and {len(results) - len(out)} whole queries omitted on this page')
+        if opts.view == 'source' and len(next_command) > 330:
+            print(f'Next: repeat with --view {"facts" if next_offset < len(pairs) else "ir"}'
+                  + (f' --offset {next_offset}' if next_offset < len(pairs) else '') + ' (same selectors and build options)')
+        else:
+            print('Next: ' + next_command)
+    return max((dict(found=0, not_found=3, ambiguous=4, build_failed=5)[r['status']] for r in results), default=0)
+
+
+def load_capture(path):
+    path = path / 'profile.json' if path.is_dir() else path
+    profile = json.loads(path.read_text())
+    if not isinstance(profile, dict) or profile.get('version') != 1:
+        raise ValueError(f'unsupported prof-assert capture: {path}')
+    lost, settings, workload = (profile.get(k) for k in ('lost', 'settings', 'workload'))
+    if (type(lost) is not int or lost < 0 or not isinstance(settings, list) or len(settings) < 6 or
+            not isinstance(settings[5], str) or not isinstance(workload, list) or not workload or
+            not all(isinstance(v, str) for v in workload) or not isinstance(profile.get('sha256'), str) or
+            not isinstance(profile.get('rows'), list)):
+        raise ValueError(f'invalid prof-assert capture: {path}')
+    for row in profile['rows']:
+        if not isinstance(row, list) or len(row) != 6:
+            raise ValueError(f'invalid prof-assert row: {path}')
+        _, mode, frames, cut, count, weight = row
+        if (mode not in ('user', 'kernel', 'unclassified') or not isinstance(frames, list) or
+                not all(isinstance(f, str) for f in frames) or type(cut) is not bool or
+                type(count) is not int or count <= 0 or type(weight) is not int or weight < 0):
+            raise ValueError(f'invalid prof-assert row: {path}')
+    return dict(profile, source=str(path))
+
+
+def inferred_package(query, span):
+    if span:
+        for path in (ROOT / span.path).parents:
+            if not path.is_relative_to(ROOT):
+                break
+            manifest = path / 'Cargo.toml'
+            if manifest.is_file() and (package := tomllib.loads(manifest.read_text()).get('package')):
+                return package['name']
+    elif match := re.match(r'^([\w-]+)::', query):
+        name = match[1].replace('_', '-')
+        if (ROOT / 'crates' / name / 'Cargo.toml').is_file():
+            return name
+        manifest = ROOT / 'Cargo.toml'
+        if manifest.is_file() and tomllib.loads(manifest.read_text()).get('package', {}).get('name') == name:
+            return name
+    return None
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('function', nargs='?', help='package::module::item or an exact emitted symbol')
+    p.add_argument('queries', nargs='*', help='symbols or FILE:LINE, FILE:LINE-LINE, FILE:LINE:COL, '
+                  'FILE:LINE:COL-LINE:COL (rustc columns, 1-based, end inclusive)')
+    p.add_argument('--changed', metavar='REV', help='select added/modified tracked Rust lines in the worktree against REV')
+    p.add_argument('--input-json', metavar='FILE', help='read an array of the same selector strings from FILE, or - for stdin')
+    p.add_argument('--json', action='store_true', help='emit the versioned result envelope')
+    p.add_argument('--offset', type=int, default=0, help='skip this many facts (see the next command)')
     p.add_argument('--against', metavar='REV')
-    p.add_argument('--view', choices=['source', 'asm', 'ir', 'mir', 'remarks'], default='source')
+    p.add_argument('--view', choices=['source', 'facts', 'asm', 'ir', 'mir', 'remarks'], default='source')
+    p.add_argument('--profile-capture', type=Path, help='prof-assert capture directory or profile.json')
+    p.add_argument('--macro-call-sites', action='store_true', help='collapse macro locations to invocation sites')
     p.add_argument('--list', action='store_true', help='list emitted names (with --against, added and removed names)')
     p.add_argument('--manifest-path', type=Path)
     p.add_argument('--package', '-p')
@@ -693,8 +1148,12 @@ def main():
     harness.add_argument('--same-code', action='store_true', help='use the same-code release harness')
     harness.add_argument('--costgate', action='store_true', help='use the measured costgate release build (Linux)')
     opts = p.parse_args()
-    if not opts.function and not opts.list:
-        p.error('supply FUNCTION or --list')
+    if sum(map(bool, (opts.queries, opts.changed, opts.input_json))) > 1:
+        p.error('choose positional selectors, --input-json or --changed')
+    if opts.offset < 0:
+        p.error('--offset must be nonnegative')
+    if not (opts.queries or opts.changed or opts.input_json or opts.list):
+        p.error('supply a selector, --changed, --input-json or --list')
     if opts.costgate and sys.platform != 'linux':
         p.error('--costgate needs Linux; choose a native Cargo target instead')
     if (opts.costgate or opts.same_code) and (opts.manifest_path or opts.package or opts.bin or opts.example or opts.test
@@ -704,22 +1163,79 @@ def main():
         p.error('--manifest-path must be relative to the repository')
     if not opts.toolchain:
         opts.toolchain = runpy.run_path(str(ROOT / 'perf/costgate.py'))['RUST'] if opts.costgate else 'stable'
+    def result(query, status, facts):
+        return dict(query=query, status=status, facts=facts)
+
+    if opts.input_json:
+        opts.queries = json.loads(sys.stdin.read() if opts.input_json == '-' else Path(opts.input_json).read_text())
+        if not isinstance(opts.queries, list) or not all(isinstance(q, str) and q for q in opts.queries):
+            p.error('--input-json expects an array of nonempty strings')
+    if opts.changed:
+        opts.queries = list(changed_queries(opts.changed))
+    if not opts.queries and not opts.list:
+        return report(opts, [result(opts.changed or '', 'found', [fact('coverage', 'git diff' if opts.changed else 'input', 'No selectors')])])
+    if opts.list and (opts.changed or len(opts.queries) > 1):
+        p.error('--list accepts at most one name filter')
+    parsed = [(q, None if opts.list else Span.parse(q)) for q in opts.queries] or [('', None)]
+    if any(span for _, span in parsed) and (opts.against or opts.view not in ('source', 'ir', 'facts')):
+        p.error('source selections support --view source, facts or ir; use --changed for revision ranges')
+    packages = [inferred_package(q, s) for q, s in parsed]
+    inferred = set(filter(None, packages))
     cache = ROOT / 'target/ir-debug'
-    before = []
-    if opts.against:
-        base = git('rev-parse', '--verify', '--end-of-options', f'{opts.against}^{{commit}}')
-        before = build(snapshot(base, cache), cache / base, opts)
-    after = build(ROOT, cache / 'working', opts)
-    if opts.list:
-        names = lambda group: {f.name for m in group for f in m.functions if not opts.function or opts.function in f.name}
-        if before:
-            print('\n'.join([*('- ' + f for f in sorted(names(before) - names(after))),
-                             *('+ ' + f for f in sorted(names(after) - names(before)))] or ['no emitted name changes']))
-        else:
-            print('\n'.join(sorted(names(after))))
-    else:
-        compare(before, after, opts)
-    return 0
+    built, results = {}, []
+    requested, macro_calls = opts.package, opts.macro_call_sites
+    opts.capture = load_capture(opts.profile_capture) if opts.profile_capture else None
+    for (query, span), package in zip(parsed, packages):
+        opts.function = query
+        opts.package = requested or (None if opts.manifest_path or opts.same_code or opts.costgate else
+                                     package or (next(iter(inferred)) if len(inferred) == 1 else None))
+        try:
+            if span and not (ROOT / span.path).is_file():
+                raise NotFound(f'not found: source file {span.path}')
+            opts.macro_call_sites = macro_calls or bool(span and span.macro_invocation())
+            key = opts.package, opts.macro_call_sites
+            if key not in built:
+                try:
+                    before = []
+                    if opts.against:
+                        base = git('rev-parse', '--verify', '--end-of-options', f'{opts.against}^{{commit}}')
+                        before = build(snapshot(base, cache), cache / base, opts)
+                    built[key] = before, build(ROOT, cache / 'working', opts)
+                except (ValueError, OSError, subprocess.CalledProcessError) as error:
+                    built[key] = error
+            pair = built[key]
+            if isinstance(pair, Exception):
+                results.append(result(query, 'build_failed', [fact('error', 'Cargo', str(pair))]))
+                continue
+            before, after = pair
+            if opts.list:
+                names = lambda group: {f.name for m in group for f in m.functions if query in f.name}
+                a, b = names(before), names(after)
+                lines = ['- ' + f for f in sorted(a - b)] + ['+ ' + f for f in sorted(b - a)] if before else sorted(b)
+                facts = [fact('name', 'release LLVM IR', line) for line in lines or ['no emitted name changes' if before else 'no matches']]
+            elif span:
+                facts = list(range_facts(after, span, opts.macro_call_sites))
+                if opts.view == 'ir':
+                    for row in facts:
+                        if row['kind'] == 'instruction':
+                            row['text'] = row['data']['ir'] + ' ; ' + row['text']
+            else:
+                facts = compare(before, after, opts)
+            results.append(result(query, 'found', facts))
+        except (Ambiguous, NotFound) as error:
+            matches = getattr(error, 'matches', ())
+            if not matches and isinstance(error, NotFound) and not span:
+                names = sorted({f.name for m in after for f in m.functions})
+                matches = [(name, name, None) for name in get_close_matches(query_key(query), names, n=8, cutoff=.52)]
+            facts = [fact('error', 'release LLVM IR / source', str(error)), *(
+                fact('suggestion', 'release LLVM IR / asm', f'did you mean {name}?' +
+                     (f' {size} asm insns;' if size else '') + f' (-- {shlex.quote(sym)})',
+                     name=name, selector=sym, asm_instructions=size, package=opts.package)
+                for name, sym, size in matches)]
+            results.append(result(query, 'ambiguous' if isinstance(error, Ambiguous) else 'not_found', facts))
+    opts.macro_call_sites = macro_calls
+    opts.package = requested or (next(iter(inferred)) if len(inferred) == 1 and not opts.manifest_path and not opts.same_code and not opts.costgate else None)
+    return report(opts, results)
 
 
 if __name__ == '__main__':
@@ -730,4 +1246,4 @@ if __name__ == '__main__':
         sys.exit(0)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f'ir-debug: {error}', file=sys.stderr)
-        sys.exit(1)
+        sys.exit(2)

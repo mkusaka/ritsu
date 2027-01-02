@@ -47,13 +47,13 @@ before selecting anything for the joint hash. Neither branch is a pass.
   [Combined full Checks](https://github.com/mkusaka/ritsu/actions/runs/53299401193)
   is the landing run for that candidate; the noon additions are separate.
 - Noon starts at `ec53df19` and adds advisory [native profile checks](prof-assert.md),
-  [release compiler-artifact diagnosis](ir-debug.md) and the repaired
+  [release symbol and source-range diagnosis](ir-debug.md) and the repaired
   [executed-helper receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt).
   Its ARM64 comparison uses official Rust 1.100.0 on both revisions without
   changing the 1.101.0 limits. The IR lane's own Checks had quick and Linux
   memory-diagnostics failures; they do not qualify the merged head. Noon
-  is staged without a full Checks dispatch.
-- Runtime-debug, symbol-explain, server and client changes, TLS/WebSocket
+  is staged separately from the morning run.
+- Runtime-debug, server and client changes, TLS/WebSocket
   fixes, and HTTP performance branches are not part of noon.
 
 ## Known problems

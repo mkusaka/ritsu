@@ -324,7 +324,10 @@ one producer shrank text, while specializing two output callbacks duplicated
 channel and future code. Check both the call site and the whole artifact.
 Use [compiler source and inline locations](ir-debug.md) to identify the
 operation before pricing it; an await state's field extent is not the full
-future layout, and neither size implies a retained allocation.
+future layout, and neither size implies a retained allocation. Debug points
+and inline frames are witnesses, not full source spans: keep unavailable
+columns and erased code distinct from zero work, and preserve the build and
+workload that produced each attached count or sample.
 
 **Name both the work and the resource.** The [memory assertion trials](memory-assertions.md)
 show why a thread's allocation delta does not own the blocks another thread
