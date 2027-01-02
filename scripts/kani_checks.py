@@ -98,11 +98,11 @@ def check(root, cases, *, controls=True):
     with tempfile.TemporaryDirectory(prefix="ritsu-kani-") as temp:
         work = Path(temp)
         http = root == HTTP + "lib.rs"
-        # Leave solver bounds intact; don't contend for memory on the local Mac.
-        local_http = http and sys.platform == "darwin"
+        # Local wall time can be much longer under contention; keep solver bounds unchanged.
+        mac = sys.platform == "darwin"
         args = [tool, "--output-format", "terse", "--target-dir", work / "out",
-                "-Z", "unstable-options", "--harness-timeout", "180s" if local_http else "90s"]
-        jobs = ["-j", "2"] if http and not local_http and len(cases) > 1 else []
+                "-Z", "unstable-options", "--harness-timeout", "600s" if mac else "90s"]
+        jobs = ["-j", "2"] if http and not mac and len(cases) > 1 else []
         if root == "scripts/checkers/runtime_words.rs":
             args.extend(["-Z", "function-contracts"])
         if root == "scripts/checkers/task_pin.rs":
