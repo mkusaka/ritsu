@@ -100,6 +100,25 @@ pub(crate) struct Timers<U> {
     stores: Box<[Store<U>]>,
 }
 
+#[cfg(all(test, not(ritsu_model)))]
+#[test]
+fn the_one_nanosecond_minimum_is_published_and_withdrawn() {
+    let timers = Timers::new(1);
+    let first = timers.begin + Duration::from_nanos(1);
+    let next = timers.begin + Duration::from_secs(1);
+    let (later, _) = timers.add(Some(0), next, Waker::noop().clone(), || ());
+    let (earlier, _) = timers.add(Some(0), first, Waker::noop().clone(), || ());
+    assert_eq!(timers.first(), Some(first));
+    assert_eq!(
+        timers.cancel(earlier),
+        None,
+        "the store still owes the later timer"
+    );
+    assert_eq!(timers.first(), Some(next));
+    assert_eq!(timers.cancel(later), Some(()));
+    assert_eq!(timers.first(), None);
+}
+
 /// The name of a timer.
 #[derive(Clone, Copy)]
 pub(crate) struct Alarm {

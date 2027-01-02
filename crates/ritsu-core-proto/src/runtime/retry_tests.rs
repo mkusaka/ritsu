@@ -389,6 +389,22 @@ fn a_failed_attempt_keeps_its_place() {
 }
 
 #[test]
+fn giving_back_a_seat_defers_the_selected_retry_callback() {
+    let (_rt, pool, held) = one();
+    let mut retry = Box::pin(pool.retry_seat());
+    let bell = Count::park(&mut retry);
+    let wake = held.give_back();
+    assert_eq!(bell.calls(), 0);
+    assert!(pool.try_seat().is_none(), "the returned seat is reserved");
+    wake.run();
+    assert_eq!(bell.calls(), 1);
+    assert!(matches!(
+        poll(&mut retry, Waker::noop()),
+        Poll::Ready(Ok(_))
+    ));
+}
+
+#[test]
 fn panic_after_claim_cannot_refund_a_live_permit() {
     let (_rt, pool, held) = one();
     let (send, recv) = mpsc::channel();

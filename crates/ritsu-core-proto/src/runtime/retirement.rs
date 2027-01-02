@@ -1,5 +1,5 @@
 //! Look inside the last destructor, before the worker can report retirement.
-use super::{block_on, current, Builder, Header, Kind, Rolls, Runtime, UNLISTED};
+use super::{block_on, current, Builder, Header, Kind, Own, Rolls, Runtime, LOOK_AFTER, UNLISTED};
 use crate::{
     local::spawn_local,
     task::{self, Handle, JoinError, Runnable},
@@ -137,6 +137,32 @@ fn shutdown_from_the_lookout_never_joins_itself() {
         .expect("lookout must not join itself");
 }
 
+#[cfg(not(miri))]
+#[test]
+fn finite_shutdown_joins_a_foreign_lookout_within_its_budget() {
+    let mut runtime = Builder::new(1).build().unwrap();
+    let spawner = runtime.spawner();
+    spawner.shared().lookout.stop();
+    runtime.lookout.take().unwrap().join().unwrap();
+    let (release, wait) = mpsc::channel::<()>();
+    runtime.lookout = Some(thread::spawn(move || wait.recv_timeout(LONG).unwrap()));
+    let (send, done) = mpsc::channel();
+    let shutdown = thread::spawn(move || send.send(runtime.shutdown(LONG)).unwrap());
+    let shared = spawner.shared();
+    assert!(shared
+        .exits
+        .workers(&[0], Some(std::time::Instant::now() + LONG))
+        .is_empty());
+    let before_release = done.recv_timeout(Duration::from_millis(100));
+    release.send(()).unwrap();
+    shutdown.join().unwrap();
+    assert!(matches!(
+        before_release,
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    done.try_recv().unwrap().unwrap();
+}
+
 #[test]
 fn immediate_refusal_does_not_allow_another_poll() {
     let runtime = Builder::new(1).build().unwrap();
@@ -158,8 +184,12 @@ fn immediate_refusal_does_not_allow_another_poll() {
 
 #[cfg(not(miri))]
 #[test]
-fn level_moves_half_the_difference_only_above_the_threshold() {
-    let runtime = Builder::new(2).watch(None).build().unwrap();
+fn handoffs_keep_the_batch_and_split_only_a_large_enough_surplus() {
+    let runtime = Builder::new(2)
+        .watch(None)
+        .spread(super::Spread::Shortest)
+        .build()
+        .unwrap();
     let spawner = runtime.spawner();
     let (ready, waiting) = mpsc::channel();
     let holds: Vec<_> = spawner
@@ -168,9 +198,13 @@ fn level_moves_half_the_difference_only_above_the_threshold() {
         .map(|home| {
             let (release, held) = mpsc::channel::<()>();
             let ready = ready.clone();
+            let has_pinned_work = home.worker == 1;
             spawner
                 .start(
                     async move {
+                        if has_pinned_work {
+                            super::start_pinned(async {}).detach();
+                        }
                         ready.send(()).unwrap();
                         let _ = held.recv_timeout(LONG);
                     },
@@ -203,7 +237,73 @@ fn level_moves_half_the_difference_only_above_the_threshold() {
     queue(1);
     shared.level(0, 1);
     assert_eq!(lengths(), [10, 10]);
+
+    let mut batch = shared.workers[0].lock().queue.take(2);
+    shared.hand_or_keep(0, 1, &mut batch);
+    assert!(batch.is_empty());
+    assert_eq!(lengths(), [8, 12], "an open recipient keeps the batch");
+
+    let now = crate::sys::time::now();
+    let turns = std::array::from_fn::<_, 2, _>(|worker| shared.workers[worker].turns.load(SeqCst));
+    let mut own = Own {
+        me: 1,
+        seen: vec![None; 2],
+        patrol: now,
+        scratch: crate::driver::Scratch::new(1),
+        stolen: Vec::new(),
+        kept: None,
+        groups: vec![Vec::new(), Vec::new()],
+        lengths: vec![0; 2],
+        turns: vec![turns[0], turns[1].wrapping_sub(1)],
+        turns_read: now - LOOK_AFTER,
+        stuck: 0b10,
+        dice: 2,
+    };
+    shared.note_turns(&mut own, 0b10);
+    assert_eq!(own.stuck, 0b01, "only the unchanged busy turn is stuck");
+    assert_eq!(own.turns, [turns[0], turns[1].wrapping_sub(1)]);
+    own.turns_read = crate::sys::time::now() - LOOK_AFTER;
+    shared.note_turns(&mut own, 0);
+    assert_eq!(own.stuck, 0b01, "the peer can wake without being stuck");
+    assert_eq!(own.turns, turns);
+
+    shared.give_surplus(&mut own, 1);
+    assert_eq!(lengths(), [8, 12]);
+    for _ in 0..6 {
+        queue(1);
+    }
+    shared.give_surplus(&mut own, 1);
+    assert_eq!(lengths(), [13, 13]);
+
+    for _ in 0..4 {
+        queue(1);
+    }
+    for (sample, turn) in own.turns.iter_mut().zip(turns) {
+        *sample = turn.wrapping_sub(1);
+    }
+    shared.place(&mut own, 4);
+    let [peer, local] = lengths();
+    assert_eq!(peer + local, 30, "placement preserves all queued work");
+    assert!(peer > 13 && local >= 13, "only the new suffix can move");
+    assert_eq!(own.lengths, [peer as u32, local as u32 + 1]);
     drop(holds);
+}
+
+#[test]
+fn an_owner_with_only_a_pinned_runnable_has_work() {
+    let runtime = Builder::new(1).build().unwrap();
+    let owner = runtime.spawn(async {
+        let here = current().unwrap();
+        let shared = &here.home.shared;
+        let worker = here.home.worker;
+        assert!(!shared.has_work(worker));
+        let pinned = super::start_pinned(async { 7 });
+        assert_eq!(shared.workers[worker].lock().queue.len(), 0);
+        assert!(shared.has_work(worker));
+        pinned
+    });
+    let pinned = runtime.block_on(owner).unwrap();
+    assert_eq!(runtime.block_on(pinned), Ok(7));
 }
 
 #[test]

@@ -632,6 +632,37 @@ mod tests {
     }
 
     #[test]
+    fn cached_credits_refill_debit_and_return_at_the_batch_boundary() {
+        let room = Room::with_batch(12, 1, 3);
+        let part = &room.stock().parts[0];
+        let cached = || (part.look() & UNITS) as usize;
+        for n in 1..=9 {
+            assert!(room.try_take_at(0));
+            assert_eq!(cached(), (3 - n % 3) % 3);
+            assert_eq!(room.used(), n);
+        }
+        for returned in 1..=6 {
+            room.give_back_at(0).run();
+            assert_eq!(cached(), returned);
+        }
+        room.give_back_at(0).run();
+        assert_eq!(cached(), 0);
+        assert_eq!(room.used(), 2);
+    }
+
+    #[test]
+    fn collecting_stock_keeps_the_full_credit_field_after_stamp_wrap() {
+        let room = Room::with_batch(UNITS as usize, 1, UNITS as usize);
+        let stock = room.stock();
+        // A full part can coexist with stamp zero after the return stamp wraps.
+        stock.parts[0]
+            .0
+            .store(UNITS, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(stock.collect(), UNITS as usize);
+        assert_eq!(stock.parts[0].look() & UNITS, 0);
+    }
+
+    #[test]
     fn close_includes_both_the_line_and_observers() {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
         struct Calls(AtomicUsize);

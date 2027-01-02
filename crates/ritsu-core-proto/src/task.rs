@@ -754,6 +754,72 @@ fn an_ended_task_discloses_its_stored_result_once() {
     }
 }
 
+#[test]
+fn shutdown_and_panic_results_keep_distinct_meanings() {
+    use JoinError::*;
+    let cases = [
+        (Cancelled, [true, false, false]),
+        (Full, [false, false, false]),
+        (Late, [true, true, false]),
+        (Closed, [true, false, true]),
+        (
+            Panicked(panicked(Box::new("fixture"))),
+            [false, false, false],
+        ),
+    ];
+    for (i, (error, expected)) in cases.iter().enumerate() {
+        assert_eq!(
+            [error.is_cancelled(), error.is_late(), error.is_closed()],
+            *expected
+        );
+        for (j, (other, _)) in cases.iter().enumerate() {
+            assert_eq!(error == other, i == j && !error.is_panic());
+        }
+    }
+}
+
+#[test]
+fn an_unclaimed_ended_output_drops_once_and_contains_its_panic() {
+    struct Output(Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for Output {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            panic!("output destructor");
+        }
+    }
+    let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    drop(Ended(std::sync::Mutex::new(Some(Ok(Output(
+        drops.clone(),
+    ))))));
+    assert_eq!(drops.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[cfg(feature = "replacement-candidate")]
+#[test]
+fn runnable_and_waker_name_the_same_allocation_only() {
+    struct Here;
+    impl Schedule for Here {
+        fn schedule(_: Runnable<Self>) {
+            unreachable!();
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (runnable, _handle) = new(
+        std::future::poll_fn(move |cx| {
+            tx.send(cx.waker().clone()).unwrap();
+            Poll::Ready(())
+        }),
+        Here,
+    );
+    let (other, _other_handle) = new(async {}, Here);
+    let reference = runnable.reference();
+    assert!(reference.is(&runnable));
+    assert!(!reference.is(&other));
+    let data = runnable.wake_data();
+    assert!(runnable.run().is_none());
+    assert_eq!(rx.try_recv().unwrap().data(), data);
+}
+
 /// The right to abort a task, apart from its handle. It neither keeps the task running nor
 /// aborts it when it is dropped. After the end of the task it does nothing, and it never
 /// reaches a later one.
