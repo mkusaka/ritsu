@@ -179,7 +179,7 @@ def sample(options):
     counted_build = MAP["build"](ROOT, work, counted=True, gate=True)
     mode = "n/a"
     if arch == "aarch64":
-        states = [LSE["receipt"](str(exe), "ritsu", "gate-lock", "1") for exe in (plain, counted_build)]
+        states = [LSE["receipt"](exe) for exe in (plain, counted_build)]
         LSE["require_match"](states)
         mode = states[0]
         print(f"ARM64 native outlined-atomic dispatch: {mode}")
