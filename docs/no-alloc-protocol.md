@@ -24,6 +24,9 @@ when requested takes away the other ordinary route to heap types. A new crate
 would duplicate the proof and packaging boundaries without buying a stronger
 check for these bodies. Mark private helpers that lose their only caller as
 unused just in the core-only build, rather than cfg-gating them out of it.
+A host build script sets `ritsu_http_core_only` only when Cargo disables
+`alloc`. Standalone proof roots include the same default bodies without a
+Cargo build script; no executable item depends on `verus_only`.
 
 ```sh
 rustup target add --toolchain 1.95.0 thumbv7em-none-eabi

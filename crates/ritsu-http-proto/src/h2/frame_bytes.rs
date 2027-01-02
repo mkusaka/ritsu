@@ -1,6 +1,6 @@
 //! Byte boundaries and frame rules shared with proofs/h2_frame.rs.
 use super::frame::{Error, Header, ACK, END_HEADERS, PADDED, PRIORITY};
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 use super::frame::{Input, HEADER};
 use super::settings;
 #[cfg(feature = "alloc")]
@@ -77,7 +77,7 @@ pub(super) fn magic<'a>(input: &'a [u8], expected: &[u8]) -> (usize, bool, &'a [
 }
 
 // First up to nine bytes, then up to the validated frame boundary.
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_spec(r =>
     requires old(buf).len() <= end,
     ensures r.0 <= input.len(), final(buf).len() <= end,
@@ -193,7 +193,7 @@ impl Header {
     }
 }
 
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 impl Input {
     // Both the first and subsequent payload slices take this path.
     #[cfg_attr(verus_only, verus_spec(r =>

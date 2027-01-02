@@ -1,6 +1,6 @@
 //! Incremental message heads and the framing rules of RFC 9112 section 6.
 use super::{framing::is_text, Status, Version};
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 use super::{
     message::{split_absolute, valid_target},
     scan::Head,
@@ -135,10 +135,10 @@ impl core::error::Error for ParseError {}
 
 /// Incremental request head parser. Reusable for the next request on the
 /// same connection. The first error is permanent.
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 #[derive(Debug)]
 pub struct RequestParser(Head<(Method, String, Version)>);
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 impl RequestParser {
     /// Create a parser at a message boundary.
     pub fn new(limits: Limits) -> Self {
@@ -173,10 +173,10 @@ impl RequestParser {
 }
 
 /// Incremental response head parser. The first error is permanent.
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 #[derive(Debug)]
 pub struct ResponseParser(Head<(Version, Status)>);
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 impl ResponseParser {
     /// Create a parser at a message boundary.
     pub fn new(limits: Limits) -> Self {
@@ -202,7 +202,7 @@ impl ResponseParser {
     }
 }
 
-#[cfg_attr(not(any(feature = "alloc", verus_only)), allow(dead_code))]
+#[cfg_attr(ritsu_http_core_only, allow(dead_code))]
 fn version(bytes: &[u8]) -> Option<Result<Version, ParseError>> {
     match bytes.strip_prefix(b"HTTP/")? {
         b"1.0" => Some(Ok(Version::Http10)),
@@ -212,7 +212,7 @@ fn version(bytes: &[u8]) -> Option<Result<Version, ParseError>> {
     }
 }
 
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 fn request_line(line: &[u8]) -> Result<(Method, String, Version), ParseError> {
     let error = ParseError::InvalidRequestLine;
     let line = core::str::from_utf8(line).map_err(|_| error)?;
@@ -232,7 +232,7 @@ fn request_line(line: &[u8]) -> Result<(Method, String, Version), ParseError> {
 
 /// The final space may be missing when the reason is empty. Many servers
 /// omit it and no boundary depends on it.
-#[cfg_attr(not(any(feature = "alloc", verus_only)), allow(dead_code))]
+#[cfg_attr(ritsu_http_core_only, allow(dead_code))]
 fn status_line(line: &[u8]) -> Result<(Version, Status), ParseError> {
     let error = ParseError::InvalidStatusLine;
     let (first, rest) = line.split_at_checked(8).ok_or(error)?;
@@ -273,7 +273,7 @@ pub fn valid_host(host: &[u8]) -> bool {
         }
 }
 
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 fn check_host(target: &str, version: Version, headers: &Headers) -> Result<(), ParseError> {
     let mut hosts = headers.get_all("host");
     let host = match (hosts.next(), hosts.next()) {
@@ -302,7 +302,7 @@ pub enum Framing {
     UntilClose,
 }
 
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 fn request_framing(version: Version, headers: &Headers) -> Result<Framing, ParseError> {
     Ok(declared_framing(version, headers)?.unwrap_or(Framing::Length(0)))
 }
@@ -310,7 +310,7 @@ fn request_framing(version: Version, headers: &Headers) -> Result<Framing, Parse
 /// Determine the body framing of a response to this method. The length
 /// fields of a bodiless response are ignored, including those of a
 /// successful response to CONNECT, after which the stream is a tunnel.
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 pub fn response_framing(method: &Method, head: &ResponseHead) -> Result<Framing, ParseError> {
     let tunnel = *method == Method::Connect && (200..300).contains(&head.status.code());
     if *method == Method::Head || head.status.is_bodiless() || tunnel {
@@ -319,7 +319,7 @@ pub fn response_framing(method: &Method, head: &ResponseHead) -> Result<Framing,
     Ok(declared_framing(head.version, &head.headers)?.unwrap_or(Framing::UntilClose))
 }
 
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 fn declared_framing(version: Version, headers: &Headers) -> Result<Option<Framing>, ParseError> {
     super::declared::declared(headers.raw(), version == Version::Http10)
 }

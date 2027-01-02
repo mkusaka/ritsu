@@ -54,7 +54,7 @@ pub fn decode(input: &[u8]) -> Option<(u64, &[u8])> {
 }
 
 // At most seven nested calls, each emitting one low byte on return.
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_spec(
     requires 1 <= width <= 8, tag <= 3, n < cap(width as int), old(out).len() + width <= isize::MAX,
     ensures final(out)@ == old(out)@ + digits(n as int, width as int, tag as int),
@@ -72,7 +72,7 @@ fn write(out: &mut Vec<u8>, n: u64, width: u8, tag: u8) {
 
 /// Append an integer. Return false without writing above [`MAX`] or if
 /// fewer than eight bytes remain in the vector's addressable length.
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_spec(ok =>
     ensures ok == (n <= MAX && old(out).len() + 8 <= isize::MAX),
         final(out)@ == if ok { old(out)@ + wire(n) } else { old(out)@ },

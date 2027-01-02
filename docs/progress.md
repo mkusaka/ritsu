@@ -5660,7 +5660,11 @@ limit defect. The first Kani control failed with a generic assertion instead
 of the named check: importing Kani's `std` macros restores its diagnostic
 without changing the assertions. The first bare-metal warning-denied build
 also found two private H3 stream helpers whose caller disappeared, and
-host test compilation found three unimported stderr macro calls.
+host test compilation found three unimported stderr macro calls. In the
+[first full Checks](https://github.com/mkusaka/ritsu/actions/runs/53281297947),
+the trusted-boundary scan refused `verus_only` on feature-gated executable
+items (1). A host build script now selects the core-only items without a
+verifier condition; the unchanged source scan passes.
 
 The optimized [allocator link trial](no-alloc-protocol.md#link-refusal-trial)
 failed both refusal links, even the empty cut, and a vtable branch hid the

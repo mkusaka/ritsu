@@ -97,7 +97,7 @@ pub fn decode(input: &[u8]) -> Result<Option<(Frame<'_>, &[u8])>, Error> {
 
 /// Encode one structurally valid frame, not a stream. HEADERS are opaque
 /// field sections; the caller supplies the appropriate QPACK bytes.
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_spec(r =>
     ensures match r {
         Ok(bytes) => legal(kind, body@) && bytes@ == emitted(kind,body@) && bytes.len() <= 1048592,

@@ -6,7 +6,7 @@ use super::{
     framing::length_line,
     packed::{fields as records, same, valid},
 };
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 use super::{
     collect::valid_value,
     field_line::write_field,
@@ -145,7 +145,7 @@ fn check(entries: Entries<'_>, switching: bool) -> bool {
     true
 }
 
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_spec(requires valid(entries.0@), ensures final(out)@ == old(out)@ + serialized(records(entries.0@))))]
 pub(super) fn fields(out: &mut Vec<u8>, entries: Entries<'_>) {
     let mut rest = entries;
@@ -177,7 +177,7 @@ pub(super) fn fields(out: &mut Vec<u8>, entries: Entries<'_>) {
             final(out)@ == old(out)@ + method@ + b" "@ + target@ + b" HTTP/1.1"@ + b"\r\n"@
                 + serialized(records(entries.0@)) + connection_line(connection) + length_line(length) + seq![13u8,10u8],
 ))]
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 pub(super) fn write_request(
     out: &mut Vec<u8>,
     method: &[u8],
@@ -216,7 +216,7 @@ pub(super) fn write_request(
                 else { final(out)@ == prefix + tail }
         }),
 ))]
-#[cfg(any(feature = "alloc", verus_only))]
+#[cfg(not(ritsu_http_core_only))]
 pub(super) fn write_head(
     out: &mut Vec<u8>,
     start: [&[u8]; 5],
