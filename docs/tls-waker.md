@@ -40,3 +40,10 @@ peers are included; this is not process RSS, allocator slack or socket
 memory. Record all receipts, including misses, before selecting the
 candidate for main. The historical cached result is not a result for
 this borrowed implementation.
+
+[Run 53296051131](https://github.com/mkusaka/ritsu/actions/runs/53296051131)
+failed before producing paired counts: the saved release image was named
+`ordinary`, but the pinned Callgrind reader matches linked addresses only
+for `cost-work`. Keep the two builds in separate directories and preserve
+that basename. All four cells used the same broken path, so retry the
+entire matrix without changing the workloads or acceptance bars.

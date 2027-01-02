@@ -73,7 +73,9 @@ def build(source, target):
     os.environ["COST_TOOLCHAIN"] = gate["RUST"]
     m = gate["MAP"]
     binary = m["build"](source, target, gate=True)
-    ordinary = target / "ordinary"
+    # The pinned Callgrind reader attributes instructions by executable basename.
+    ordinary = target / "ordinary" / binary.name
+    ordinary.parent.mkdir()
     shutil.copy2(binary, ordinary)
     counted = m["build"](source, target, counted=True, gate=True)
     disassembly = gate["text"]("objdump", "-dw", "--no-show-raw-insn", "--demangle=rust", ordinary)
