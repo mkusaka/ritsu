@@ -514,7 +514,7 @@ class Coverage(unittest.TestCase):
         workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
         job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
         self.assertIn('options: [protocol, protocol-controls, protocol-headroom, protocol-headroom-one, '
-                      'protocol-headroom-eight, memory, overload, smoke]\n        default: protocol', workflow)
+                      'protocol-headroom-eight, protocol-headroom-tail, memory, overload, smoke]\n        default: protocol', workflow)
         self.assertIn('calibration+=(--controls)', job)
         self.assertIn('protocol-headroom*) calibration+=(--controls --headroom)', job)
         self.assertIn('--only "$PROTOCOL_ONLY"', job)

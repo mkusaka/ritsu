@@ -29,7 +29,7 @@ CELLS = {
 }
 RUNTIME = tuple('crates/' + name for name in ('ritsu', 'ritsu-macros', 'verus-async', 'verus-memory'))
 FIELDS = ('host protocol cell load round arm offered requests accepted replied_connections errors '
-          'elapsed_ns cpu_ns_per_request p99_ns p999_ns lag99_ns client_cpu '
+          'elapsed_ns cpu_ns_per_request p99_ns p999_ns lag99_ns pacer_lag99_ns pickup99_ns client_cpu '
           'rps upload_Bps download_Bps accepted_per_s replied_connections_per_s valid failure').split()
 
 
@@ -141,7 +141,7 @@ def quantile(sorted_samples, percentile):
     return sorted_samples[(len(sorted_samples) * percentile + 999) // 1000 - 1]
 
 
-def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=False, headroom=False, width=16):
+def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=False, headroom=False, width=16, lead=25):
     up, down, offered = CELLS[cell]
     fresh = cell == 'fresh'
     lanes = 1 if serial else 2 if smoke else width
@@ -168,7 +168,7 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=Fal
             with ExitStack() as processes:
                 clients = []
                 for cores, concurrency, total in shards:
-                    flags = [str(bool(value)).lower() for value in (split, isolated)]
+                    flags = [str(split).lower(), str(lead if isolated else 0)]
                     command = (client_binary, 'client', server_protocol, str(up), str(down), cert, port,
                                str(concurrency), str(total), str(rate), str(fresh).lower(), str(smoke).lower(), str(threads), *flags)
                     if rate and not smoke:
@@ -216,9 +216,9 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=Fal
                            replied_connections=connections, errors=errors)
                 if smoke:
                     return row
-                if any(not 0 < p99 <= tail <= ns for ns, p99, tail, _ in timing):
+                if any(not 0 < p99 <= tail <= ns for ns, p99, tail, *_ in timing):
                     raise ValueError('invalid latency summary')
-                ns, p99, tail, lag = timing[0]
+                ns, p99, tail, lag, pacer_lag, pickup = timing[0]
                 if split:
                     latency.sort()
                     p99, tail = (quantile(latency, k) for k in (990, 999))
@@ -234,7 +234,8 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=Fal
                     usage.append(max(used / (2 if isolated else threads), busiest) / (t[0] / 1e9))
                 client_usage = max(usage)
                 row.update(elapsed_ns=ns, cpu_ns_per_request=cpu * 1e9 / count, p99_ns=p99, p999_ns=tail,
-                           lag99_ns=lag, client_cpu=client_usage, rps=count / seconds,
+                           lag99_ns=lag, pacer_lag99_ns=pacer_lag, pickup99_ns=pickup,
+                           client_cpu=client_usage, rps=count / seconds,
                            upload_Bps=count * up / seconds, download_Bps=count * down / seconds,
                            accepted_per_s=connections / seconds, replied_connections_per_s=connections / seconds,
                            valid=int(cpu > 0 and client_usage <= .9 and (rate == 0 or lag <= 100_000)))
@@ -264,7 +265,7 @@ def measure(args):
                     server_cpus=cpus[0], client_cpu=cpus[1], second_client_cpu=cpus[3], workers=cpus[2], host=args.host, seconds=args.seconds,
                     rounds=1 if args.smoke else args.rounds, smoke=args.smoke, arch=platform.machine(),
                     layout=candidate_layout(args.prototype), mode='prototype' if args.prototype else 'public',
-                    calibration=args.controls, headroom=args.headroom, lanes=args.lanes)
+                    calibration=args.controls, headroom=args.headroom, lanes=args.lanes, pacer_lead_us=args.pacer_lead_us)
     print(json.dumps(metadata), flush=True)
     with tempfile.TemporaryDirectory(dir=target) as folder:
         built = build(candidate, base, target, Path(folder), args.smoke, prototype=args.prototype, arms=arms)
@@ -282,7 +283,7 @@ def measure(args):
                         signal.alarm(60)
                         try:
                             row = sample(built, arm, protocol, cell, load, cpus, args.smoke, args.seconds,
-                                         headroom=args.headroom, width=args.lanes)
+                                         headroom=args.headroom, width=args.lanes, lead=args.pacer_lead_us)
                         except (ValueError, RuntimeError, OSError) as error:
                             writer.writerow({**info, 'failure': str(error), 'valid': 0})
                             raise RuntimeError(f'{protocol}/{cell}/{load} round {r} {arm}: {error}') from error
@@ -376,6 +377,7 @@ def main():
     parser.add_argument('--headroom', action='store_true', help='pin paced clients or split closed clients onto two CPUs')
     parser.add_argument('--one-worker', action='store_true', help='trade a server core for an isolated client CPU')
     parser.add_argument('--lanes', type=int, choices=(8, 16), default=16)
+    parser.add_argument('--pacer-lead-us', type=int, choices=(25, 175), default=25)
     parser.add_argument('--only', type=re.compile, default=re.compile('.*'), help='match protocol/cell/load')
     parser.add_argument('--target-dir', type=Path, default=ROOT / 'target/protocols')
     parser.add_argument('--out', type=Path, default=ROOT / 'target/protocol-results')
@@ -391,7 +393,7 @@ def main():
         parser.error('provide --candidate and 1–10 rounds; timing requires Linux')
     if args.controls and not args.prototype:
         parser.error('control calibration uses --prototype with the harness checkout revision')
-    if (args.headroom or args.one_worker or args.lanes != 16) and not args.controls:
+    if (args.headroom or args.one_worker or args.lanes != 16 or args.pacer_lead_us != 25) and not args.controls:
         parser.error('experimental client placement is controls-only')
     signal.signal(signal.SIGALRM, timeout)
     measure(args)

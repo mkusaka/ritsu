@@ -176,6 +176,17 @@ present repeat against present, then perturb it by +15% CPU or p99 or
 Three hosts and deterministic offline plants check the fixture, not the
 power of a fresh candidate measurement or the full 15-host verdict.
 
+The first split placement left 16 x86-64 paced cells without eight common
+rounds on every host. Two Xeon hosts supplied the late bulk arrivals; the
+EPYC host had at least eight rounds in all paced cells. Follow up only
+these paced cells plus the named ARM64 bulk misses: wake the clock thread
+175 µs before the deadline, rather than 25 µs. The limit remains 100 µs
+from scheduled arrival to I/O launch. Measure p99 clock release and I/O
+pickup separately; their percentiles cannot be subtracted from one another.
+At 500/s, 175 µs of spin per arrival costs at most 8.75% of one CPU before
+channel and sleep overhead. The prediction is lower clock-release lag, not
+that more clock CPU can fix a slow I/O pickup.
+
 ## Sustained tail: `tail-busy`
 
 [Hosts 1–2][tx12], [hosts 3–4][tx34] and [host 5][tx5] each contributed ten
