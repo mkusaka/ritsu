@@ -562,8 +562,9 @@ checks the calls connecting the phase decision, refusal and worker loop;
 
 `TcpListener::accept_held` admits before registering. A rejection drops
 an unregistered socket. On acceptance, the optional release is installed
-before readiness is shared. `Keep` clones the readiness `Arc`, not the
-release obligation. Normal receive, owned halves and a foreign protocol
+in the boxed waiter table before readiness is shared, preserving the
+inline registration size bound. `Keep` clones the readiness `Arc`, not
+the release obligation. Normal receive, owned halves and a foreign protocol
 wrapper retain the same source. Ending or moving a wait is not retirement
 of the socket. Drop removes registrations and closes the descriptor before
 releasing its original readiness owner; failed registration also unwinds

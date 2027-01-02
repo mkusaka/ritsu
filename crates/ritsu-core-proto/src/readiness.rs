@@ -237,9 +237,6 @@ impl<W> Readiness<W> {
 pub struct Readiness<W> {
     words: [AtomicU32; 2],
     table: Mutex<Table<W>>,
-    #[cfg(all(unix, not(ritsu_model), not(verus_only)))]
-    #[allow(dead_code)] // Released by the last registration owner.
-    held: Option<Held>,
 }
 
 impl<W> Default for Readiness<W> {
@@ -248,8 +245,6 @@ impl<W> Default for Readiness<W> {
         Self {
             words: [AtomicU32::new(0), AtomicU32::new(0)],
             table: Mutex::default(),
-            #[cfg(all(unix, not(ritsu_model), not(verus_only)))]
-            held: None,
         }
     }
 }
@@ -285,7 +280,7 @@ impl Drop for Held {
 impl<W> Readiness<W> {
     pub(crate) fn holding(held: Held) -> Self {
         Self {
-            held: Some(held),
+            table: Mutex::new(Table::holding(held)),
             ..Self::default()
         }
     }
