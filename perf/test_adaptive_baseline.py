@@ -1,4 +1,4 @@
-"""Check the split rescue plumbing without starting a benchmark."""
+"""Check baseline gates and split rescue plumbing without starting a benchmark."""
 from contextlib import redirect_stdout
 import csv
 from io import StringIO
@@ -10,6 +10,18 @@ from unittest.mock import patch
 
 import baseline
 from busy_tail_shards import free_depth
+
+
+class CountLimits(unittest.TestCase):
+    def test_arm_reports_unqualified_instructions_but_rejects_extra_allocations(self):
+        instructions = "instructions/spawn_and_join"
+        opens = "http_connection/open/allocations"
+        limits = {instructions: 3312.9, opens: 10.5}
+        rows = [(instructions, "ritsu", 3816), (opens, "ritsu", 11.325)]
+        with patch.object(baseline, "LINUX", True), patch.object(baseline, "read_limits", side_effect=limits.copy), redirect_stdout(StringIO()):
+            for arm, expected in ((True, [opens]), (False, [instructions, opens])):
+                with patch.object(baseline, "ARM", arm):
+                    self.assertEqual([line.split()[0] for line in baseline.check(rows)], expected)
 
 
 class RescueProbe(unittest.TestCase):

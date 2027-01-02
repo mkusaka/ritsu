@@ -143,7 +143,7 @@ def run(out, host):
                     record('sleep', arm, n, lambda: sleep_sample(probe, server))
                     def http():
                         label = dict(ritsu='present', tokio='tokio').get(native, 'candidate')
-                        row = h.sample(binaries, label, 'h1', '64', 'closed', (cpu_list(server), str(client[0]), 2, None),
+                        row = h.sample(binaries, label, 'h1', '64', 'closed', (cpu_list(server), [str(client[0])], 2),
                                        False, 2, serial=True)
                         return dict(row, cpu_us=row['cpu_ns_per_request'] / 1000, p99_us=row['p99_ns'] / 1000)
                     record('http1', arm, n, http)

@@ -312,6 +312,8 @@ def rehearse(options, rust):
                     '--manifest-path', 'perf/baseline/Cargo.toml', '--bin', 'overload'],
                    env=dict(os.environ, CARGO_BUILD_JOBS='2', CARGO_INCREMENTAL='0'), check=True)
     options.binary = 'perf/baseline/target/release/overload'
+    from replacement_atomic import record
+    record(options.out, rust, dict.fromkeys(options.runtimes, options.binary))
     options.out = options.out / 'overload.jsonl'
     options.full = False
     options.cpu = options.only == 'cpu'

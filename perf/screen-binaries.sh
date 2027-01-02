@@ -40,7 +40,20 @@ case "$1" in
         cp "$target/release/$benchmark" "$out/$arm"
         rm -rf "$target"
       done
-      cmp "control/$host-candidate-src/$src/Cargo.lock" "control/$host-present-src/$src/Cargo.lock"
+      if [[ ${HISTORICAL_H1:-false} == true ]]; then
+        # The historical serve control lacks unrelated fixture capabilities.
+        # Each archive uses its own lock; the active registry pins and features must match.
+        registry() {
+          cargo "+$SCREEN_RUST" tree --locked --edges normal,build --prefix none --no-dedupe \
+            --format '{p}|{f}' --manifest-path "$1/Cargo.toml" \
+            | awk -F '|' '$1 !~ / \(/' | LC_ALL=C sort -u
+        }
+        registry "control/$host-candidate-src/$src" > "$out/candidate-registry"
+        registry "control/$host-present-src/$src" > "$out/present-registry"
+        diff -u "$out/present-registry" "$out/candidate-registry"
+      else
+        cmp "control/$host-candidate-src/$src/Cargo.lock" "control/$host-present-src/$src/Cargo.lock"
+      fi
       (cd "$out" && sha256sum present candidate present2 candidate2 > SHA256SUMS)
       rm -rf control/"$host"-{present,candidate,present2,candidate2}-src
     done

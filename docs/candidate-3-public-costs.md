@@ -273,6 +273,57 @@ The base's only old x86 denial becomes a warning. The public denial count
 is 24 under the morning rule, not a qualification. The new full Checks
 must measure the merged sources before restating any of these deltas.
 
+## Fresh morning receipt: 22 x86-64 denies
+
+[Checks 53349260120](https://github.com/mkusaka/ritsu/actions/runs/53349260120),
+artifact `operation-costs-ubuntu-24.04`, identifies `fea9aa21`, official
+Rust 1.101.0, `fixed-clock-v1`, and 16 operations per window. Main is
+`44b3fd8e`'s recorded reference, not a new measurement. Instructions warn
+above that value and deny above `floor(1.02 × main)`; the other counters
+keep their exact limits. The job's executed-symbol map agrees with the
+archived source links. These are pre-noon measurements, not the post-merge
+verdict.
+
+`Seat` below means `Poller::enter` at `crates/ritsu/src/core/executor.rs:121`
+clones the local `Arc<Seat>` into TLS and `Restore::drop` at line 31 restores
+the prior owner and drops the new reference. This keeps the local driver
+owner live across the entered scope, including nested polling and unwind.
+The pair is once per complete window, not once per operation. Removing it
+would need another ownership mechanism; shortening the lifetime or moving
+the boundary outside the measured window is not a repair.
+
+| Operation and metric | Main | Candidate | Limit | Source and cause |
+| --- | ---: | ---: | ---: | --- |
+| `broadcast` RMW | 168 | 170 | 168 | Seat |
+| `channel` RMW | 72 | 74 | 72 | Seat |
+| `echo-script` RMW | 8 | 10 | 8 | Seat |
+| `h1-first-1` RMW | 1,048 | 1,050 | 1,048 | Seat |
+| `h1-first-10` RMW | 1,048 | 1,050 | 1,048 | Seat |
+| `h1-first-body` RMW | 1,240 | 1,242 | 1,240 | Seat |
+| `h2-stream` RMW | 6 | 8 | 6 | Seat |
+| `join` RMW | 8 | 10 | 8 | Seat |
+| `lock` RMW | 72 | 74 | 72 | Seat |
+| `notify` RMW | 264 | 266 | 264 | Seat |
+| `select` RMW | 8 | 10 | 8 | Seat |
+| `semaphore` RMW | 104 | 106 | 104 | Seat |
+| `spawn` RMW | 360 | 362 | 360 | Seat |
+| `timeout` RMW | 72 | 74 | 72 | Seat |
+| `timer-arm` RMW | 118 | 120 | 118 | Seat |
+| `timer-fire` RMW | 158 | 160 | 158 | Seat |
+| `tls-record` RMW | 1,286 | 1,288 | 1,286 | Seat |
+| `wake` RMW | 104 | 106 | 104 | Seat |
+| `spawn` instructions | 19,600 | 20,191 | 19,992 | Local drive loop (`crates/ritsu/src/executor.rs:573`, +2,403 gross) and submission wrapper (`:461`). |
+| `timer-arm` instructions | 9,902 | 10,326 | 10,100 | Timer poll and registration (`crates/ritsu/src/io/clock.rs:136`, +496 gross). |
+| `timer-fire` instructions | 9,708 | 9,996 | 9,902 | Timer registration removal (`crates/ritsu/src/io/clock.rs:106`, +672 gross). |
+| `wake` instructions | 4,434 | 4,614 | 4,522 | Local drive loop (`crates/ritsu/src/executor.rs:573`, +995 gross) and wake fixture wrapper. |
+
+No requested-byte, allocation, reallocation, or syscall deny. Unlike the
+archived receipt, `timeout` instructions are a warning (5,238 vs 5,170;
+limit 5,273) and `ws-message` RMWs are below the 104 ceiling (14). The four
+instruction attributions identify growing paths, not the net contribution
+of each line. No additional reduction was verified without changing the
+ownership, clock or attendance premises. Keep all references unchanged.
+
 ## Where the counts grew
 
 Function deltas below join the archived map against

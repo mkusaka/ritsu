@@ -7,6 +7,10 @@ on:
         type: choice
         options: [qualifying, pilot]
         default: qualifying
+      arm_stable_confirmation:
+        description: Repeat a matched ARM64 baseline comparison on current stable (not a pinned vote)
+        type: boolean
+        default: false
       runtimes:
         description: Runtimes in one comparison, see PROTOTYPES in perf/baseline.py
         default: ritsu,tokio,proto,proto-lazy
@@ -38,12 +42,12 @@ on:
         description: Worker threads. More than two may share CPUs with the load client; use only as an indication then
         default: '2'
       protocol_candidate:
-        description: Exact replacement commit for the selected three-core protocol job; leave empty to skip
+        description: Exact replacement commit; leave empty to skip, or use only controls in protocol-stage2
         default: ''
       protocol_work:
         description: Protocol load, controls-only calibration, memory, overload, or untimed smoke
         type: choice
-        options: [protocol, protocol-controls, protocol-headroom, protocol-headroom-one, protocol-headroom-eight, protocol-headroom-tail, memory, overload, smoke]
+        options: [protocol, protocol-controls, protocol-headroom, protocol-headroom-one, protocol-headroom-eight, protocol-headroom-tail, memory, overload, smoke, calibrate, protocol-stage2]
         default: protocol
       protocol_prototype:
         description: Use the opt-in candidate on this exact checkout instead of a public replacement archive
@@ -248,7 +252,10 @@ jobs:
           path: evidence
           if-no-files-found: error
   measure:
-    if: inputs.groups != '[]' && (inputs.arm_mode != 'pilot' || inputs.protocol_candidate == '')
+    if: inputs.protocol_work != 'calibrate' && inputs.groups != '[]' && (inputs.arm_mode != 'pilot' || inputs.protocol_candidate == '')
+    env:
+      BASELINE_RUST: ${{ inputs.arm_stable_confirmation && 'stable' || ((inputs.arm_mode == 'pilot' || inputs.runner != 'ubuntu-24.04') && '1.100.0' || '1.101.0') }}
+      REPLACEMENT_ATOMICS: ${{ inputs.arm_mode != 'pilot' && '1' || '0' }}
     runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || (inputs.runner == 'github-arm64' || inputs.runner == 'ubuntu-24.04-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ inputs.arm_mode == 'pilot' && 60 || 180 }}
     strategy:
@@ -274,7 +281,18 @@ jobs:
           go-version: 1.24.3
           cache: false
       - run: python3 perf/arm-host.py start results
-      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - if: inputs.arm_stable_confirmation && (runner.arch != 'ARM64' || inputs.arm_mode == 'pilot')
+        run: |
+          echo 'Current-stable confirmation requires free Linux ARM64' >&2
+          exit 2
+      - run: |
+          if [[ $BASELINE_RUST == stable ]]; then
+            rustup update stable --no-self-update
+          else
+            rustup toolchain install "$BASELINE_RUST" --profile minimal
+          fi
+      - if: runner.arch == 'ARM64' && env.REPLACEMENT_ATOMICS == '1'
+        run: command -v gdb || (sudo apt-get update -q && sudo apt-get install -qy gdb)
       - shell: bash
         run: |
           mkdir -p results
@@ -378,10 +396,55 @@ jobs:
           name: baseline-${{ matrix.group }}-${{ matrix.host }}
           path: host-${{ matrix.host }}/results
           if-no-files-found: ignore
+  protocol-calibration:
+    if: inputs.protocol_work == 'calibrate'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        host: [1, 2, 3, 4]
+    env:
+      BASELINE_RUST: ${{ matrix.runner == 'ubuntu-24.04-arm' && '1.100.0' || '1.101.0' }}
+      REPLACEMENT_ATOMICS: '1'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: inputs.protocol_candidate != '' || inputs.arm_mode != 'qualifying' || inputs.groups != '[]' || inputs.checks || inputs.rounds != '10'
+        run: |
+          echo 'Calibration takes no candidate, paid runner, or unrelated work, and requires ten rounds.' >&2
+          exit 2
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - if: runner.arch == 'ARM64'
+        run: command -v gdb || (sudo apt-get -o Acquire::Retries=3 update -q && sudo apt-get -o Acquire::Retries=3 install -qy gdb)
+      - run: python3 perf/arm-host.py start results
+      - name: Calibrate open protocol cells with present and Tokio only
+        run: |
+          { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; lscpu -e; } > results/environment.txt
+          status=0
+          if [[ $HOST != 4 ]]; then
+            python3 perf/protocells.py --controls --calibration-load closed --rounds 10 --host "$HOST" --out results/closed || status=1
+          fi
+          python3 perf/protocells.py --controls --calibration-load paced --rounds 10 --host "$HOST" --out results/paced || status=1
+          exit "$status"
+      - if: always()
+        run: python3 perf/arm-host.py finish results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: protocol-calibration-${{ matrix.runner }}-${{ matrix.host }}
+          path: results
+          if-no-files-found: error
   protocols:
-    if: inputs.protocol_candidate != ''
+    if: inputs.protocol_work != 'calibrate' && (inputs.protocol_candidate != '' || inputs.protocol_work == 'protocol-stage2')
     # Overload and memory use timed load; smoke only checks plumbing.
-    runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || (inputs.protocol_work == 'smoke' && vars.SHORT_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.protocol_work == 'protocol-stage2' && 'ubuntu-24.04-arm' || inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || (inputs.protocol_work == 'smoke' && vars.SHORT_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
@@ -396,6 +459,9 @@ jobs:
       PROTOCOL_ONLY: ${{ inputs.only }}
       PROTOCOL_PROTOTYPE: ${{ inputs.protocol_prototype }}
       PROTO_CANDIDATE_LAYOUT: ${{ inputs.candidate_layout }}
+      ARM_MODE: ${{ inputs.arm_mode }}
+      BASELINE_RUST: ${{ (inputs.protocol_work == 'protocol-stage2' || inputs.arm_mode == 'pilot' || inputs.runner != 'ubuntu-24.04') && '1.100.0' || '1.101.0' }}
+      REPLACEMENT_ATOMICS: ${{ inputs.arm_mode != 'pilot' && inputs.protocol_work != 'smoke' && '1' || '0' }}
       WIDTH: ${{ matrix.width }}
       HOST: ${{ matrix.host }}
       ROUNDS: ${{ inputs.rounds }}
@@ -410,6 +476,8 @@ jobs:
           path: host-${{ matrix.host }}
           fetch-depth: 0
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - if: runner.arch == 'ARM64' && env.REPLACEMENT_ATOMICS == '1'
+        run: command -v gdb || (sudo apt-get update -q && sudo apt-get install -qy gdb)
       - run: python3 perf/arm-host.py start results
       - name: Compare checked protocol cells on three cores
         shell: bash
@@ -420,11 +488,13 @@ jobs:
             printf '::error::%s\n' "$1" | tee -a results/preflight.log >&2
             exit 2
           }
-          if [[ ! "$CANDIDATE" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
-            refuse 'protocol_candidate must be a full lowercase SHA-1 (40 hex digits) or SHA-256 (64 hex digits) commit ID'
-          fi
-          if ! resolved=$(git rev-parse --verify --end-of-options "$CANDIDATE^{commit}") || [[ "$resolved" != "$CANDIDATE" ]]; then
-            refuse 'protocol_candidate did not resolve to that exact commit in the checkout; publish it and use the full object ID'
+          if [[ -n $CANDIDATE || $PROTOCOL_WORK != protocol-stage2 ]]; then
+            if [[ ! "$CANDIDATE" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+              refuse 'protocol_candidate must be a full lowercase SHA-1 (40 hex digits) or SHA-256 (64 hex digits) commit ID'
+            fi
+            if ! resolved=$(git rev-parse --verify --end-of-options "$CANDIDATE^{commit}") || [[ "$resolved" != "$CANDIDATE" ]]; then
+              refuse 'protocol_candidate did not resolve to that exact commit in the checkout; publish it and use the full object ID'
+            fi
           fi
           { git rev-parse HEAD; printf '%s\n' "$CANDIDATE"; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
           mode=()
@@ -447,6 +517,12 @@ jobs:
               python3 perf/protocells.py "${mode[@]}" "${calibration[@]}" --candidate "$CANDIDATE" \
                 --only "$PROTOCOL_ONLY" --host "$HOST" --rounds "$ROUNDS" --out results
               ;;
+            protocol-stage2)
+              [[ $ARM_MODE == qualifying && $ROUNDS == 10 ]] || refuse 'Stage 2 needs hosted ARM64 and ten rounds'
+              args=(--controls)
+              if [[ -n $CANDIDATE ]]; then args=(--candidate "$CANDIDATE"); fi
+              python3 perf/protocells.py "${args[@]}" --stage2-paced --host "$HOST" --rounds "$ROUNDS" --out results/paced
+              ;;
             memory|overload)
               ulimit -n 16384 || refuse 'The runner could not provide the 16384-descriptor limit required by the census'
               python3 perf/gatecensus.py "$PROTOCOL_WORK" "${mode[@]}" --candidate "$CANDIDATE" --host "$HOST" --rounds "$ROUNDS" --workers "$WIDTH" --out results
@@ -459,13 +535,13 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ${{ inputs.protocol_work == 'protocol' && 'protocols' || inputs.protocol_work }}-${{ matrix.host }}-w${{ matrix.width }}
+          name: ${{ (inputs.protocol_work == 'protocol' || (inputs.protocol_work == 'protocol-stage2' && inputs.protocol_candidate != '')) && 'protocols' || inputs.protocol_work }}-${{ matrix.host }}-w${{ matrix.width }}
           path: host-${{ matrix.host }}/results
           if-no-files-found: error
   protocol-report:
     needs: protocols
-    if: always() && needs.protocols.result != 'skipped' && inputs.protocol_work == 'protocol'
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    if: always() && needs.protocols.result != 'skipped' && (inputs.protocol_work == 'protocol' || (inputs.protocol_work == 'protocol-stage2' && inputs.protocol_candidate != ''))
+    runs-on: ${{ inputs.protocol_work == 'protocol-stage2' && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -477,12 +553,15 @@ jobs:
           pattern: protocols-*
       - env:
           MODE: ${{ inputs.arm_mode }}
+          PROTOCOL_WORK: ${{ inputs.protocol_work }}
         shell: bash
         run: |
           if [[ "$MODE" == pilot ]]; then
             python3 perf/arm-host.py review artifacts 'protocol-cells.csv' --pilot | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            python3 perf/arm-host.py review artifacts 'protocol-cells.csv' | tee -a "$GITHUB_STEP_SUMMARY"
+            pattern=protocol-cells.csv
+            if [[ $PROTOCOL_WORK == protocol-stage2 ]]; then pattern=runner.json; fi
+            python3 perf/arm-host.py review artifacts "$pattern" | tee -a "$GITHUB_STEP_SUMMARY"
             python3 perf/protocells.py --summarize artifacts | tee -a "$GITHUB_STEP_SUMMARY"
           fi
   report:

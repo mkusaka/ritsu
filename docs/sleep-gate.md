@@ -82,7 +82,7 @@ acquisition or allocation, or termination of user callbacks.
 
 ## Screen fixed before dispatch
 
-Timerfd is the working clock. [Decision 0670](sleep-parts.md#ten-host-results)
+Timerfd is the working clock. [Decision 0697](sleep-parts.md#ten-host-results)
 (0501 at `0fe551e5`) still rejects that build. Compare against **both precision and cost**: Tokio batches
 these 1 ms sleeps roughly **1.1 ms late** at small populations; low CPU per
 sleep alone does not buy the same service. At 100, present Ritsu is the better

@@ -1,7 +1,6 @@
 //! One server connection. Requests are handled strictly in order.
 use crate::Phase;
 use crate::{
-    handlers::Registered,
     monitor::{Monitor, Stage},
     proto::{
         encode_chunk, encode_interim, encode_last_chunk, encode_response, BodyDecoder, BodyLength,
@@ -1025,9 +1024,7 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
         H: Fn(Exchange<S>) -> F,
         F: Future<Output = Result<(), Error>>,
     {
-        self.run_staged_inner::<H, F, false>(handler)
-            .await
-            .map_err(|(_, error)| error)
+        self.run_staged(handler).await.map_err(|(_, error)| error)
     }
 
     /// As [run](Self::run), also telling which part failed.
@@ -1036,13 +1033,14 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
         H: Fn(Exchange<S>) -> F,
         F: Future<Output = Result<(), Error>>,
     {
-        self.run_staged_inner::<H, F, false>(handler).await
+        // A standalone handler has no listener row to carry across its await.
+        self.run_supervised(handler, || Some(())).await
     }
 
-    // Only the accept loop supplies a handler book, even if a manual run has a peer address.
-    pub(crate) async fn run_staged_inner<H, F, const LISTED: bool>(
+    pub(crate) async fn run_supervised<H, F, G>(
         self,
         handler: &H,
+        register: impl Fn() -> Option<G> + Copy,
     ) -> Result<(), (Stage, Error)>
     where
         H: Fn(Exchange<S>) -> F,
@@ -1109,10 +1107,8 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             };
             // Before the next wait, so that the connection does not keep the outcome too.
             let failure = steps::failure(
-                guarded(|| async {
-                    // Refused only once the listener has cut this connection off.
-                    let peer = if LISTED { exchange.peer } else { None };
-                    let Some(_registered) = Registered::enter(peer) else {
+                guarded(|| async move {
+                    let Some(_registered) = register() else {
                         return Ok(());
                     };
                     handler(exchange).await

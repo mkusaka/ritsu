@@ -551,30 +551,36 @@ fn blocked_pair(socket: bool, remote: bool, shutdown: bool) {
     assert!(seen.is_ok(), "no delivery while {second} was blocked");
 }
 
-// Unlike blocked_pair, the event waiter enters its callback first.
+// The legacy watch may step in when every worker is busy. This order requires
+// the adaptive lookout to own a deadline even while the other worker sleeps.
+#[cfg(feature = "adaptive-lookout")]
 #[test]
 fn a_lookout_that_blocks_second_hands_off_the_timer() {
     if thread::available_parallelism().map_or(1, usize::from) < 2 {
         return;
     }
-    struct Blocks(mpsc::Sender<bool>, std::sync::Mutex<mpsc::Receiver<()>>);
+    struct Blocks(
+        u8,
+        mpsc::Sender<(u8, bool)>,
+        std::sync::Mutex<mpsc::Receiver<()>>,
+    );
     impl Wake for Blocks {
         fn wake(self: Arc<Self>) {
             let on_lookout = thread::current()
                 .name()
                 .is_some_and(|n| n.ends_with("-lookout"));
-            let _ = self.0.send(on_lookout);
-            let _ = self.1.lock().unwrap().recv_timeout(LIMIT);
+            let _ = self.1.send((self.0, on_lookout));
+            let _ = self.2.lock().unwrap().recv_timeout(LIMIT);
         }
     }
-    let blocks = |entered: &mpsc::Sender<bool>| {
+    let blocks = |id, entered: &mpsc::Sender<(u8, bool)>| {
         let (release, gate) = mpsc::channel();
-        let blocks = Blocks(entered.clone(), std::sync::Mutex::new(gate));
+        let blocks = Blocks(id, entered.clone(), std::sync::Mutex::new(gate));
         (Waker::from(Arc::new(blocks)), release)
     };
     for _ in 0..100 {
         let (entered, on) = mpsc::channel();
-        let ((a1, release_a1), (a0, release_a0)) = (blocks(&entered), blocks(&entered));
+        let ((a1, release_a1), (a0, release_a0)) = (blocks(1, &entered), blocks(0, &entered));
         let (fired, t_fired) = mpsc::channel();
         // This is the shared event-role protocol, not the owned-queue control.
         let runtime = Builder::new(2).build().unwrap();
@@ -592,8 +598,8 @@ fn a_lookout_that_blocks_second_hands_off_the_timer() {
         let timers = ritsu_core_proto::runtime::block_on(armed).unwrap();
         let first = on.recv_timeout(LIMIT).unwrap();
         let order = (first, on.recv_timeout(Duration::from_millis(100)));
-        let seen =
-            (order == (false, Ok(true))).then(|| t_fired.recv_timeout(Duration::from_secs(1)));
+        let seen = (order == ((1, false), Ok((0, true))))
+            .then(|| t_fired.recv_timeout(Duration::from_secs(1)));
         drop((release_a1, release_a0, timers));
         if let Some(seen) = seen {
             assert!(

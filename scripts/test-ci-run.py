@@ -1,5 +1,7 @@
 """Check that one job runs and reports each of its suites, with a stand-in for check.sh."""
+from contextlib import redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -59,6 +61,33 @@ class Run(unittest.TestCase):
     @property
     def real(self):
         return runpy.run_path(str(SCRIPTS / "ci-run.py"))["execute"]
+
+    def test_job_listing_reports_both_pages_once_and_uses_dispatch_expectations(self):
+        report = runpy.run_path(str(SCRIPTS / 'ci-jobs.py'))['report']
+        def job(id, name, conclusion, status='completed'):
+            return dict(id=id, name=name, conclusion=conclusion, status=status)
+        pages = [dict(total_count=4, jobs=group) for group in (
+            [job(1, 'pass', 'success'), job(2, 'broken on first page', 'failure')],
+            [job(3, 'cancelled on second page', 'cancelled'), job(4, 'skipped', 'skipped')],
+        )]
+        fetch = mock.Mock(side_effect=[json.dumps(pages),
+                                      'test result: ok. 7 passed; 0 failed\n'
+                                      '2027-01-02T00:00:00.000Z \x1b[31merror[E0000]: decisive\x1b[0m\n'
+                                      '##[error]Process completed with exit code 1',
+                                      subprocess.CalledProcessError(1, 'gh')])
+        route = 'repos/test/ritsu/actions/runs/7/jobs?per_page=100'
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(report(route, ['pass', 'skipped', 'not scheduled'], fetch), 1)
+        text = output.getvalue()
+        for line in ('decisive', 'failure: broken on first page', 'cancelled: cancelled on second page',
+                     'No decisive line', 'missing: skipped', 'missing: not scheduled'):
+            self.assertIn(line, text)
+        self.assertNotIn('exit code 1', text)
+        self.assertNotIn('0 failed', text)
+        self.assertNotIn('\x1b', text)
+        self.assertEqual(fetch.call_args_list, [mock.call(route, '--paginate', '--slurp'),
+                         mock.call('repos/test/ritsu/actions/jobs/2/logs', '--allow-escape-sequences'),
+                         mock.call('repos/test/ritsu/actions/jobs/3/logs', '--allow-escape-sequences')])
 
     def test_all_run_although_one_fails(self):
         code, text, record, summary = self.job("features", "stable", "comparison")
