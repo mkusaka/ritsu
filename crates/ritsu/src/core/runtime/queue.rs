@@ -1,6 +1,6 @@
 //! Operations under one worker lock. A batch between locks belongs to the caller.
 use super::Queued;
-use std::collections::{VecDeque, vec_deque::Drain};
+use std::collections::{vec_deque::Drain, VecDeque};
 #[cfg(verus_only)]
 use vstd::{multiset::Multiset, prelude::*, std_specs::iter::IteratorSpec};
 

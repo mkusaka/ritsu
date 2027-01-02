@@ -28,8 +28,8 @@ use crate::moving_core::{
     sys::{
         self,
         sync::{
-            Arc, Mutex, MutexGuard,
             atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed},
+            Arc, Mutex, MutexGuard,
         },
     },
     task::{self, Handle, JoinError, Later, Reference, Retired, Runnable, Schedule},
