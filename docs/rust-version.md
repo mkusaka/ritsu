@@ -182,6 +182,88 @@ Dispatch [Function cost map](../.github/workflows/cost-map.yml) with
 `msrv_spawn=true` and `base` set to the original source commit. Any additional
 trial commits run separately on both endpoint compilers.
 
+## Spawn/join attribution
+
+[Run 53279049296](https://github.com/mkusaka/ritsu/actions/runs/53279049296)
+passed both hosted jobs on the original source. Median user instructions per
+checked remote spawn/join, from three N/2N rounds:
+
+| Rust | ARM64 present | ARM64 moving | x86-64 present | x86-64 moving |
+| --- | ---: | ---: | ---: | ---: |
+| 1.95.0 | 3,737 | 2,599 | 3,300 | 2,320 |
+| 1.96.0 | 3,725 | 2,567 | 3,295 | 2,303 |
+| 1.97.0 | 3,648 | 2,575 | 3,189 | 2,288 |
+| 1.98.0 | 3,653 | 2,576 | 3,249 | 2,285 |
+| 1.99.0 | 3,675 | 2,559 | 3,254 | 2,271 |
+| 1.100.0 | 3,713 | 2,546 | 3,255 | 2,270 |
+| 1.101.0 | 4,044 | 2,779 | 3,291 | 2,254 |
+| 1.101.0 duplicate | 4,035 | 2,752 | 3,289 | 2,253 |
+
+The ARM64 jump is between 1.100.0 and 1.101.0 in both cores. The present
+core still takes three allocations per operation, and the moving core one.
+The median per-symbol deltas for the three biggest helpers account for
+254 extra instructions on the present core and 129 on the moving core:
+
+| ARM64 helper | Present extra Ir/op | Moving extra Ir/op |
+| --- | ---: | ---: |
+| `__aarch64_cas4_acq` | 126.02 | 62.95 |
+| `__aarch64_swp4_rel` | 75.55 | 38.19 |
+| `__aarch64_ldadd8_rel` | 52.43 | 28.08 |
+
+Across all `__aarch64_*` helpers, sums of per-symbol medians rose from 443
+to 781 on the present core and 251 to 458 on the moving core; executed
+atomic instructions in those functions stayed near 84 and 50 respectively.
+This is more work per atomic, not a jump in the number of atomics. The
+`cas4_acq` and `swp4_rel` callers include the inbox, executor queue and join
+result mutexes; `ldadd8_rel` and `ldadd8_relax` include reference counts.
+For the moving-core lane, the same helpers are reached from worker sleep and
+run paths and the shared task join and reference-count paths. There is no
+moving-core source change here.
+
+Removing the benchmark's async inline hint recovered only about 74 ARM64
+instructions in the present core and 14 in the moving core on 1.101.0. In the
+present core the out-of-line `Handle::poll` gained 176 and the formerly
+inlined `spawn_join` closure lost 131 self instructions at the release edge;
+that shift is not the dominant cost. LLVM 23 first arrived in 1.99, with no
+comparable jump. Rust 1.101 [switched from the C shims to its Rust outlined
+atomics even in C-enabled builds](https://github.com/rust-lang/rust/commit/22c6b7351dcd92cefbd5c8dacd5ddf2db762665f).
+The Rust helper's disassembly has both paths: for example `cas4_acq` takes
+five instructions with the LSE flag set, and ten on an uncontended successful
+load-exclusive/store-exclusive path with it clear. The released ARM64 GNU
+standard library's configuration only [installs the Rust initializer when
+C builtins are disabled](https://github.com/rust-lang/rust/blob/1.101.0/library/std/src/sys/configure_builtins.rs).
+These observations predict that a CPU-checked call to the private initializer
+will restore the short helper paths on 1.101, without changing the default
+target or the number of atomics. Do not ship a dependency on that symbol.
+Dispatch `msrv_lse=true` with the original base to compare the diagnostic
+startup change on 1.95.0 and 1.101.0, with an unchanged x86-64 control.
+
+### Minimal atomic reproducer
+
+On a Linux ARM64 GNU host with LSE, save this as `atomic-repro.rs`.
+Build with both `rustc +1.100.0 -O atomic-repro.rs` and
+`rustc +1.101.0 -O atomic-repro.rs`. For each binary, run
+`valgrind --tool=callgrind ./atomic-repro 1000` and again with `2000`;
+subtract instructions and divide by 1,000 to remove startup. The feature
+assertion detects an unsuitable host. No Ritsu or custom assembly is needed.
+
+<!-- msrv-atomic-repro -->
+```rust
+use std::hint::black_box;
+use std::sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed}};
+
+fn main() {
+    assert!(std::arch::is_aarch64_feature_detected!("lse"));
+    let n: u32 = std::env::args().nth(1).unwrap().parse().unwrap();
+    let counter = AtomicU32::new(0);
+    let shared = black_box(&counter);
+    for i in 0..n {
+        assert_eq!(shared.compare_exchange(i, i + 1, Acquire, Relaxed), Ok(i));
+    }
+    assert_eq!(shared.load(Relaxed), n);
+}
+```
+
 ## Who can build with distribution packages
 
 Package listings checked 2027-01-02 (x86-64 where relevant). This compares

@@ -13,6 +13,9 @@ cores=(ritsu)
 ops=(channel timer spawn host h1)
 if [[ $spawn == 1 ]]; then
     arms=(old 1.96.0 1.97.0 1.98.0 1.99.0 1.100.0 new unhinted-old unhinted)
+    if [[ ${MSRV_LSE:-0} == 1 ]]; then
+        arms=(old new lse-old lse)
+    fi
     for trial; do arms+=("old-$trial" "$trial"); done
     cores+=(proto-lazy)
     ops=(spawn)
@@ -22,8 +25,8 @@ for arm in "${arms[@]}"; do
     compiler=1.101.0
     ref=$arm
     case "$arm" in
-        old|unhinted-old) compiler=1.95.0; ref=$base ;;
-        new|unhinted) ref=$base ;;
+        old|unhinted-old|lse-old) compiler=1.95.0; ref=$base ;;
+        new|unhinted|lse) ref=$base ;;
         1.*) compiler=$arm; ref=$base ;;
         old-*) compiler=1.95.0; ref=${arm#old-} ;;
     esac
@@ -44,6 +47,28 @@ source = path.read_text()
 needle = '    #[inline(never)]\n    async fn spawn_join('
 assert source.count(needle) == 1
 path.write_text(source.replace(needle, '    async fn spawn_join('))
+PY
+    fi
+    if [[ $arm == lse* ]]; then
+        # Diagnostic only: the initializer is a private compiler symbol.
+        python3 - "$work/source/perf/connmem/src/bin/cost_work.rs" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+needle = 'fn main() {\n'
+assert source.count(needle) == 1
+path.write_text(source.replace(needle, needle + '''    #[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
+    {
+        assert!(std::arch::is_aarch64_feature_detected!("lse"));
+        unsafe extern "C" {
+            fn __rust_enable_lse();
+        }
+        // SAFETY: OS-backed detection above confirms LSE before enabling it.
+        unsafe { __rust_enable_lse() };
+    }
+'''))
 PY
     fi
     mkdir -p "$work/$arm"
@@ -91,7 +116,8 @@ for round in 1 2 3; do
                     grep -qxF "$ok" <<< "$result"
                     alloc=$(awk -F, '$2 == "allocations" {print $3}' <<< "$result")
                     realloc=$(awk -F, '$2 == "reallocations" {print $3}' <<< "$result")
-                    test "$alloc" -ge 0 && test "$realloc" -ge 0
+                    test "$alloc" -ge 0
+                    test "$realloc" -ge 0
                     printf 'counts\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                         "$arm" "$round" "$cell" "$n" "$ir" "$alloc" "$realloc"
                 done
@@ -100,5 +126,18 @@ for round in 1 2 3; do
     done
 done
 if [[ $spawn == 1 ]]; then
-    python3 "$(dirname "$0")/msrv-functions.py" "$work" msrv-asm | tee msrv-functions.tsv
+    python3 "$(dirname "$0")/msrv-functions.py" "$work" msrv-asm > msrv-functions.tsv
+fi
+if [[ ${MSRV_LSE:-0} == 1 && $(uname -m) == aarch64 ]]; then
+    awk '/^<!-- msrv-atomic-repro -->$/ {found=1; next} found && /^```rust$/ {body=1; next} body && /^```$/ {exit} body' \
+        docs/rust-version.md > "$work/atomic-repro.rs"
+    for compiler in 1.100.0 1.101.0; do
+        rustc +"$compiler" -O -C relocation-model=static -C link-arg=-no-pie \
+            "$work/atomic-repro.rs" -o "$work/atomic-repro"
+        for n in 1000 2000; do
+            timeout 90 valgrind --quiet --tool=callgrind --error-exitcode=97 \
+                --callgrind-out-file="$work/repro.cg" "$work/atomic-repro" "$n"
+            awk -v version="$compiler" -v n="$n" '$1 == "summary:" {print "atomic-repro", version, n, $2}' "$work/repro.cg"
+        done
+    done
 fi
