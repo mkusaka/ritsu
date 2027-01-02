@@ -123,8 +123,6 @@ mod accepted_tests {
 
     #[test]
     fn refusing_registration_releases_the_accepted_seat() {
-        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-
         struct Refused;
         impl Watch for Refused {
             fn watch(&self, _: &Queue, _: u64) -> io::Result<()> {
@@ -133,15 +131,15 @@ mod accepted_tests {
             fn forget(&self, _: &Queue) {}
         }
 
-        let releases = Arc::new(AtomicUsize::new(0));
+        let releases = Arc::new(std::sync::Mutex::new(0));
         let counted = releases.clone();
         let held = readiness::Held(crate::net::Release::new(move || {
-            counted.fetch_add(1, SeqCst);
+            *counted.lock().unwrap() += 1;
         }));
         assert!(
             matches!(Io::own_held(Refused, held), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
         );
-        assert_eq!(releases.load(SeqCst), 1);
+        assert_eq!(*releases.lock().unwrap(), 1);
     }
 }
 
