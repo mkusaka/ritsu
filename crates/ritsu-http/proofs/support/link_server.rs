@@ -64,10 +64,18 @@ impl Core {
         ensures final(self).body == old(self).body, final(self).keep_alive == old(self).keep_alive,
     { unimplemented!() }
     #[verifier::external_body]
-    fn finish(&mut self) -> (r: Result<(), Error>)
+    fn flush_terminal_chunk(&mut self) -> (r: Result<(), Error>)
+        requires !old(self).broken,
         ensures final(self).body == old(self).body, final(self).keep_alive == old(self).keep_alive,
             final(self).config == old(self).config,
     { unimplemented!() }
+    fn finish(&mut self) -> (r: Result<(), Error>)
+        ensures final(self).body == old(self).body, final(self).keep_alive == old(self).keep_alive,
+            final(self).config == old(self).config,
+            old(self).broken ==> r.is_err() && *final(self) == *old(self),
+    {
+        /* FINISH */
+    }
     #[verifier::external_body]
     fn close(&mut self) ensures final(self).body == old(self).body { unimplemented!() }
 
