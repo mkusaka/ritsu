@@ -240,6 +240,11 @@ can still run outlined helpers. In the [ARM64 burst comparison](tokio-burst-gap.
 changing target features in one crate saved 323 user instructions per reply
 without weakening any ordering. That prices a build option, not a difference
 between algorithms: compare both runtimes with the same targeting first.
+[Rebuilding both including std](tokio-burst-gap.md#equal-arm64-targeting)
+saved 294 and 187 instructions respectively but left a 5.97% CPU gap.
+Count operations directly: helper dispatch, register moves and spills need
+not cost a fixed number of instructions per call. A profile at an outlined
+helper includes the operation itself, not just the cost of the call.
 
 For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
 

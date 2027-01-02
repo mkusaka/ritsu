@@ -69,7 +69,11 @@ default; a pilot on it is not a result on released Ritsu.
   (53246932689), most excess cycles were in user space despite nearly equal
   user instruction counts. Disassemble the linked release binary for helpers
   versus inline LSE; the candidate-only LSE build saved CPU without changing
-  ordering. It does not tell which site stalled or what equally targeting Tokio buys.
+  ordering. [Matching both engines including std](https://github.com/mkusaka/ritsu/blob/1916a8d8951740c9a7ae979527d38a922b4a4b0f5eb6fc6db8c346048a5e1c51/docs/tokio-burst-gap.md#equal-arm64-targeting)
+  left 5.97% extra CPU. Count operations directly: the [trial probes](https://github.com/mkusaka/ritsu/blob/1916a8d8951740c9a7ae979527d38a922b4a4b0f5eb6fc6db8c346048a5e1c51/perf/atomic_sites.py)
+  found about 41 RMWs per reply, not the 50–80 suggested by saved
+  instructions ([run 53260464894](https://github.com/mkusaka/ritsu/actions/runs/53260464894)).
+  A sampled helper includes the atomic, not just dispatch; it does not identify a caller.
 - **Regular looks can be cheap relative to the miss.** The [fixed-build
   sweep](help-cost.md#results) (53232203980) left excess serial-sleep CPU and
   an ARM64 burst CPU floor with looks off. Price the observation separately
@@ -115,9 +119,8 @@ default; a pilot on it is not a result on released Ritsu.
   alarms, concurrent sleepers and blocked callbacks? The [serial-sleep trial](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/serial-sleep-cost.md#coverage-and-disposition)
   did not close the CPU budget; the [self-wait trial follow-up](https://github.com/mkusaka/ritsu/blob/353112903f773b96d241fd5ce613a0067c5d4b3cf5facabb99836a046378645b/docs/sleep-parts.md)
   separates timerfd, help and counting changes.
-- How much of the ARM64 burst residual survives symmetric LSE builds, and
-  where does it run? Use separate symbolized samples and portable one-change
-  controls from the [burst trial plan](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#counting-the-operations-before-the-second-run).
+- Which queue and gate operations account for the [mutex-shaped sample excess](https://github.com/mkusaka/ritsu/blob/1916a8d8951740c9a7ae979527d38a922b4a4b0f5eb6fc6db8c346048a5e1c51/docs/tokio-burst-gap.md#where-user-cycles-land)?
+  Check driver coverage and callback boundaries before combining gates.
 - Why are alternating waiters less exposed to the Xeon tail? The [same-binary
   worker-count intervention](single-tail.md#change-the-waiter-not-the-binary)
   (53209667828) reproduced the cliff without a moving task; it did not isolate

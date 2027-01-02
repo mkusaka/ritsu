@@ -118,6 +118,7 @@ def run(tree, host, out, trace_only, lines_only):
                             row.update(profile(raw))
                         if tool == 'sites':
                             row['operations'] = atomic_sites.symbolize(tree / 'counted', raw)
+                            assert 0 < row['operations']['driver_claim'] <= row['operations']['compare_exchange']
                     except (b.defaults.Failure, subprocess.SubprocessError, AssertionError, ValueError) as error:
                         row = dict(valid=False, failure=repr(error))
                         print(tool, arm, row, flush=True)

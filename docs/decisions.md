@@ -532,6 +532,8 @@ row itself only when new evidence confirms or refines it.
 | 0498 | 2027-01-02 | Start a readiness clear with the operation's snapshot | open | Saves 1 SC load on an unchanged edge. The SC CAS still checks all 32 bits; a concurrent edge can cost a failed attempt and cannot be cleared on retry. | [Portable pilot](tokio-burst-gap.md#portable-changes-under-test) |
 | 0499 | 2027-01-02 | Clear the sleeper bit once on direct return from event wait | open | The single-park route immediately clears it in leave before delivery, saving 1 SC AND. Keep the earlier clear when the worker-watch loop can park again. | [Portable pilot](tokio-burst-gap.md#portable-changes-under-test) |
 | 0500 | 2027-01-02 | Skip only the speculative empty pop using the queue hint | open | Can save 1 acquisition and 2 mutex RMWs on an empty turn. Never elide a requeue, a retirement or the locked pre-park recheck: a stale zero can hide a remote task. | [Portable pilot](tokio-burst-gap.md#portable-changes-under-test) |
+| 0501 | 2027-01-02 | Explain the burst miss by asymmetric LSE dispatch | rejected | With both standard libraries and all target crates built for LSE the candidate cost 1.054–1.085× Tokio on 5 hosts. Direct counts found 41 rather than 50–80 RMWs per reply. | [Matched builds](tokio-burst-gap.md#equal-arm64-targeting) |
+| 0502 | 2027-01-02 | Merge the sleeper and event-wait gates around a batch | rejected | Two different intervals: publish the sleeper before the park CAS, but cover an alarm only while actually waiting. Saving a lock cannot justify moving those boundaries or holding a gate over callbacks. | [Portable pilot](tokio-burst-gap.md#portable-changes-under-test) |
 
 ## Core experiment decisions by branch
 

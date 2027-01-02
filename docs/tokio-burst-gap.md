@@ -85,6 +85,16 @@ symbol does not identify a caller. Neither adding medians nor pricing each
 call at that sampled average gives a causal saving. The equal-targeting
 result rules out recovering the whole sampled difference by inlining.
 
+[Repeat 53260464894](https://github.com/mkusaka/ritsu/actions/runs/53260464894)
+at `dee4cf9d`, still measuring `f3638d87`, completed on three N2s and two
+V3s. All 100 records valid. Stock and Off had +974 and +1,009 user cycles;
+the mutex-shaped pair again stood out (+847 and +749). The 20 counted
+windows passed the planted check. Across 500,000 replies per engine,
+median host RMW counts were **41.04 vs 28.07**, mutex acquisitions 10.73
+vs 6.32, SC loads 28.42 vs 1.26. No host approached 50 RMWs. This build
+retained symbols but Cargo stripped source lines. Use it for totals only;
+the line run explicitly keeps release DWARF and checks its presence.
+
 ## Paired results
 
 [Free run 53246932689](https://github.com/mkusaka/ritsu/actions/runs/53246932689)
@@ -123,8 +133,9 @@ Stock reply p99 was 2.55 µs lower (2.05–4.20 lower). This is not held p99.
 
 For each row divide the saving by Tokio for points, by stock minus Tokio
 for share. Medians of ratios need not equal ratios of medians. **Do not
-add the two shares.** Lookout work uses atomics too. No joint or symmetric
-LSE experiment was run. The clock contrast estimates the policy price
+add the two shares.** Lookout work uses atomics too. The original run did
+not combine clock and LSE or target both engines; the [matched follow-up](#equal-arm64-targeting)
+addresses the latter. The clock contrast estimates the policy price
 (28.3% of its own native-build gap); its native build differs from stock by
 +0.038 µs (−0.017 to +0.096). The no-look residual is +0.391 µs or 5.14%
 over Tokio. With help intact the best resolved intervention leaves **58.7%
@@ -196,7 +207,7 @@ evidence that five wakes were lost. Counted builds are not neutral observers.
   avoids the same dispatch cost or that weaker orderings would help. A
   generic ARM64 binary cannot assume LSE. Even this asymmetric optimization
   was 1.033–1.063× Tokio. No portable repair met the burst prerequisite,
-  so no held, HTTP, sleep or second-architecture repair pilot followed.
+  so none of those four interventions advanced to a repair pilot.
 
 ### Price still open
 
@@ -218,9 +229,9 @@ rates, not a count of the no-look run. Do not add these alternatives.
 
 There were no material extra data calls, empty epolls, worker rings or steals
 to multiply by a common unit cost. The kernel excess could be cost per operation,
-not a call count. A useful next comparison would target both runtimes equally
-for LSE and separate the driver and task paths with symbolized samples.
-Neither samples nor these timings establish wake safety or a time bound.
+not a call count. The [follow-up samples](#where-user-cycles-land) identify
+hot helper families, not prices per call. Neither samples nor these timings
+establish wake safety or a time bound.
 
 ## Counting the operations, before the second run
 
@@ -243,6 +254,12 @@ unattributed/shared sites. A planted failed CAS, failed and successful try,
 normal lock, two unlocks and different load orders must reconcile. The
 [probe](../perf/atomic_sites.c) changes schedules, so its integers describe
 **that execution**, not a constant path length or the uninstrumented run.
+The first source-line run measures Linux mutex wins, not the success of
+custom driver claims. **Additional count-only control:** instrument the
+success branches of Tokio's `util/try_lock.rs` and Ritsu's `Marks::try_role`
+in disposable copies. Report those wins separately and in the all-lock
+column. Do not add them again to RMWs or infer wins from calls into epoll.
+Use complete three-arm rounds per host, not a pool of different builds.
 Owner question for any reuse: accept the diagnostic-only C return-address
 hook and foreign declaration? Neither goes in the runtime.
 
@@ -324,6 +341,13 @@ unmodified shared core separately from comparisons with present and Tokio.
    already in a poll and help disabled. Keep the actual transfer visible:
    eliding the destination lock by carrying the first task into the next
    iteration would hide work across event delivery and user wakers.
+
+**Not removed:** the event-wait gate protects the interval in which the
+lookout can rely on the driver to cover an alarm. The sleep gate must be
+entered before the park CAS and left before callbacks. Fusing them across
+an event batch would either span callbacks or move a boundary shared with
+alarm registration. Neither is justified by an echo count; timer and lookout
+attendance work belongs to the separate sleep investigation.
 
 ## Before measuring
 

@@ -1,4 +1,5 @@
 """Count Rust atomic and Linux mutex operations, never time this build."""
+import json
 import os
 from pathlib import Path
 import re
@@ -8,14 +9,14 @@ import subprocess
 from help_cost import cut
 
 OPS = ('load', 'swap', 'add', 'sub', 'compare_exchange', 'compare_exchange_weak',
-       'and', 'nand', 'or', 'xor', 'max', 'min', 'umax', 'umin', 'lock', 'try_lock')
+       'and', 'nand', 'or', 'xor', 'max', 'min', 'umax', 'umin', 'lock', 'try_lock', 'driver_claim')
 
 
 def probes(library):
     core = library / 'core/src/sync/atomic.rs'
     text = core.read_text()
     # Insert on the intrinsic side of all wrappers, including Arc and Waker.
-    for i, op in enumerate(OPS[:-2]):
+    for i, op in enumerate(OPS[:OPS.index('lock')]):
         pattern = rf'const unsafe fn atomic_{op}<[^{{]*\{{'
         match, = re.finditer(pattern, text)
         code = f'count_site({i});' if i else 'if let SeqCst = order { count_site(0); }'
@@ -51,6 +52,16 @@ def counted(tree, cargo, target, library, check):
     shutil.copytree(library, copy)
     probes(copy)
     home = tree / 'perf/baseline'
+    # Each driver has an exclusive claim outside std::sync::Mutex. Count wins, not attempts.
+    meta = json.loads(subprocess.check_output([*cargo, 'metadata', '--locked', '--format-version=1'], cwd=home))
+    package, = [p for p in meta['packages'] if p['name'] == 'tokio']
+    assert package['version'] == '1.55.0'
+    tokio = tree / 'tokio-1.55.0'
+    shutil.copytree(Path(package['manifest_path']).parent, tokio)
+    mark = 'std::sync::atomic::count_site(16);'
+    cut(tokio / 'src/util/try_lock.rs', 'Some(LockGuard {', mark + ' Some(LockGuard {')
+    claim = 'mark_claim(&mut &self.role, me.worker)'
+    cut(tree / 'crates/ritsu-core-proto/src/marks.rs', claim, f'let won = {claim}; if won {{ {mark} }} won')
     server = home / 'src/bin/server.rs'
     cut(server, 'fn main() {', '''fn main() {
         if std::env::args().nth(1).as_deref() == Some("verify") {
@@ -89,8 +100,9 @@ def counted(tree, cargo, target, library, check):
     flags = f'-Ctarget-feature=+lse,-outline-atomics -Crelocation-model=static -Clink-arg={obj}'
     env = os.environ | dict(__CARGO_TESTS_ONLY_SRC_ROOT=str(copy), RUSTC_BOOTSTRAP='1', RUSTFLAGS=flags,
                             CARGO_PROFILE_RELEASE_DEBUG='2', CARGO_PROFILE_RELEASE_STRIP='none')
-    subprocess.run([*cargo, 'check' if check else 'build', '--release', '--locked', '--target', target,
-                    '--target-dir', tree / 'count', '-Zbuild-std=std,panic_unwind', '--bin', 'server',
+    subprocess.run([*cargo, '--config', f'paths=["{tokio}"]', 'check' if check else 'build',
+                    '--release', '--locked', '--target', target, '--target-dir', tree / 'count',
+                    '-Zbuild-std=std,panic_unwind', '--bin', 'server',
                     '--features', 'proto-candidate'], cwd=home, env=env, check=True)
     if not check:
         shutil.copy2(tree / 'count' / target / 'release/server', tree / 'counted')
