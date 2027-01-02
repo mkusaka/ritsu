@@ -6323,3 +6323,19 @@ pair limit. Main's CI
 policy and proof guide supersede the branch copies.
 [Full Checks 53290347490](https://github.com/mkusaka/ritsu/actions/runs/53290347490)
 was dispatched at `f2fc193c`, before the diagnostic link repair.
+
+## 2027-01-03 — Qualify the night and morning trains together
+
+The combined branch supersedes separate dispatches: one full Checks and one
+macOS readiness run go to the same head. The night train's fixed clock and
+all existing performance limits remain unchanged. The ARM64 receipt follows
+the actual helper call; the latest published compiler lane was already
+included. Runtime-debug and the HTTP/2 upload intervention stay out.
+
+On macOS, the stopped-clock HTTP suite passed all 69 duplex, age, recovery
+and client tests. The copy harness passed its three workload tests with both
+cost build features enabled; nine probe tests and strict Clippy for the
+three affected packages passed. All diagnostic patches still apply without
+changing tracked product sources, including the TLS counterfactual updated
+for the typed lint attribute. Linked-copy byte and Arc increment columns
+remain report-only. Next: inspect the two hosted results at this exact head.
