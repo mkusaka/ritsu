@@ -6688,3 +6688,19 @@ sockets the client cases that were printed took 20.3 to 21.3 ms, in
 [a run](https://github.com/mkusaka/ritsu/actions/runs/53294773970) that then ran
 out of local ports. The test sets the option; its limits and assertions are
 unchanged, and its failures now name the case and the error.
+
+## 2027-01-03 — Bound WebSocket flush and repair debug build combinations
+
+The WebSocket merge keeps the bounded flush, both liveness regressions and
+the outbound proof. The TLS ending test keeps `TCP_NODELAY` and its original
+deadlines. Neither temporary timing output nor its workflow remains.
+
+[Runtime-debug Checks](https://github.com/mkusaka/ritsu/actions/runs/53301895838)
+failed `features` and `ohm` because `serde_json` adds another `PartialEq`
+candidate for the untyped empty HTTP/2 expectations. `b53406f1` checks
+emptiness directly and accounts for the one caller-location pointer in the
+opt-in timer test, retaining the 56-byte feature-off bound. The same type
+ambiguity in the supervisor example is avoided by explicitly summing `u32`.
+`e39a33af` fixes Stable's two verifier-mode guards; `3f249268` separately
+keeps unpublished diagnostics out of the publish dry run while making them
+available to the isolated reader workspace.
