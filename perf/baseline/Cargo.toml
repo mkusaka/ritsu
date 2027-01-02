@@ -41,6 +41,7 @@ proto-lazy-slot = ["proto-lazy", "ritsu-core-proto/wake-slot"]
 proto-shards = ["proto-lazy", "ritsu-core-proto/own-event-queues"]
 proto-candidate = ["proto", "ritsu-core-proto/replacement-candidate"]
 proto-counters = ["proto", "ritsu-core-proto/counters"]
+proto-runtime-debug = ["proto", "ritsu-core-proto/runtime-debug"]
 quota-trace = ["rustix/thread"]
 
 [lints.rust]

@@ -1037,3 +1037,89 @@ fn a_turn_takes_less_input_with_many_frames_than_with_much_payload() {
         }
     }
 }
+
+/// Accepts no byte before `opens`. Then every write and flush succeeds. A ping
+/// arrives every millisecond, more often than a blocked send looks at its output.
+struct Pinging {
+    opens: Instant,
+    next: Instant,
+}
+impl AsyncRead for Pinging {
+    async fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        // The peer sends on its own clock, so a dropped read does not delay it.
+        sleep(self.next.saturating_duration_since(Instant::now())).await;
+        self.next = Instant::now() + Duration::from_millis(1);
+        let ping = b"\x89\x80\0\0\0\0";
+        bytes[..ping.len()].copy_from_slice(ping);
+        Ok(ping.len())
+    }
+}
+impl AsyncWrite for Pinging {
+    async fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        sleep(self.opens.saturating_duration_since(Instant::now())).await;
+        Ok(bytes.len())
+    }
+}
+
+#[test]
+fn pings_do_not_keep_a_send_that_was_blocked_from_returning() {
+    let stream = Pinging {
+        opens: Instant::now() + Duration::from_millis(40),
+        next: Instant::now(),
+    };
+    let mut socket = WebSocket::new(stream, Role::Server, quiet(), vec![]).unwrap();
+    run(async {
+        let sent = timeout(Duration::from_secs(5), socket.send("answer")).await;
+        assert!(matches!(sent, Ok(Ok(()))), "{sent:?}");
+    });
+}
+
+/// Every flush takes one more turn, and the peer answers it with a ping.
+#[derive(Clone, Default)]
+struct Echo(Arc<AtomicUsize>);
+impl AsyncRead for Echo {
+    async fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        // The flush wakes the task, which is also the one that reads.
+        poll_fn(|_| match self.0.load(Ordering::Relaxed) {
+            0 => Poll::Pending,
+            _ => Poll::Ready(()),
+        })
+        .await;
+        self.0.fetch_sub(1, Ordering::Relaxed);
+        let ping = b"\x89\x80\0\0\0\0";
+        bytes[..ping.len()].copy_from_slice(ping);
+        Ok(ping.len())
+    }
+}
+impl AsyncWrite for Echo {
+    async fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len())
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        let mut yielded = false;
+        poll_fn(|cx| {
+            if std::mem::replace(&mut yielded, true) {
+                return Poll::Ready(Ok(()));
+            }
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+#[test]
+fn pings_that_the_receiver_answers_do_not_keep_a_sender_from_returning() {
+    let socket = WebSocket::new(Echo::default(), Role::Server, quiet(), vec![]).unwrap();
+    let (mut rx, mut tx) = socket.into_split(|stream| (stream.clone(), stream));
+    run(async {
+        let send = async { Some(timeout(Duration::from_secs(5), tx.send("answer")).await) };
+        let receive = async {
+            let received = rx.recv().await;
+            panic!("pings are no message: {received:?}");
+        };
+        let sent = race(send, receive).await;
+        assert!(matches!(sent, Some(Ok(Ok(())))), "{sent:?}");
+    });
+}

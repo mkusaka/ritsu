@@ -53,17 +53,21 @@ before selecting anything for the joint hash. Neither branch is a pass.
   changing the 1.101.0 limits. The IR lane's own Checks had quick and Linux
   memory-diagnostics failures. Noon keeps the corpus in quick and runs the
   process census without libtest; the Linux-target Miri replay passed.
-  The morning run still decides when noon can be dispatched.
-- Runtime-debug, server and client changes, TLS/WebSocket
-  fixes, and HTTP performance branches are not part of noon.
+  [Noon Checks](https://github.com/mkusaka/ritsu/actions/runs/53302572162)
+  runs on `30b2aa37`.
+- Afternoon adds socket-owned connection limits, opt-in runtime debugging,
+  and the [bounded WebSocket flush](websocket-proof.md). The TLS ending test
+  uses `TCP_NODELAY` without changing its deadlines. The runtime-debug build
+  repairs preserve unambiguous HTTP/2 assertions and the ordinary timer size
+  bound. The TLS borrowed-waker patch remains documentation-only.
 
 ## Known problems
 
 - [Held HTTP/2 streams](http2-api.md#held-streams-can-fill-the-servers-budget)
   can fill the server budget. [Connection age](accept-scope.md#what-is-bounded-today)
   does not end active exchanges, upgraded sessions or detached work.
-- [WebSocket handoff](task-core-swap-checks.md#websocket-handoff-limit) leaves
-  the HTTP connection limit; the proposed application permit is not in place.
+- A handed-on WebSocket counts toward `max_connections` (default 1,024), so a
+  server with more open sockets has to [raise it](coming-from-tokio.md#updating-an-earlier-ritsu).
 - Inherited descriptors on macOS and forgotten waiter permits remain
   [audit limits](security-runtime.md). See the [design review](security-design.md)
   for other gaps.

@@ -58,7 +58,7 @@ fn main() -> io::Result<()> {
         .run_until(timeout(Duration::from_secs(10), work))
         .map_err(|_| io::ErrorKind::TimedOut)?;
     rt.shutdown();
-    assert_eq!(total, (0..JOBS).sum());
+    assert_eq!(total, (0..JOBS).sum::<u32>());
     let (_, report) = &reports[0];
     assert_eq!((report.reason, report.restarts), (Reason::Shutdown, 2));
     println!("{JOBS} jobs done after {} restarts", report.restarts);

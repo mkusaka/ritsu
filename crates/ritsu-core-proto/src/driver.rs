@@ -153,6 +153,10 @@ pub(crate) struct Scratch {
     events: Vec<Event>,
     returned_events: bool,
     wakers: Vec<Waker>,
+    #[cfg(feature = "runtime-debug")]
+    readiness_wakes: usize,
+    #[cfg(feature = "runtime-debug")]
+    observed_readiness: bool,
 }
 impl Scratch {
     pub(crate) fn new(events: usize) -> Self {
@@ -163,6 +167,27 @@ impl Scratch {
             events: Vec::new(),
             returned_events: false,
             wakers: Vec::new(),
+            #[cfg(feature = "runtime-debug")]
+            readiness_wakes: 0,
+            #[cfg(feature = "runtime-debug")]
+            observed_readiness: false,
+        }
+    }
+
+    #[cfg(feature = "runtime-debug")]
+    pub(crate) fn deliver_traced(&mut self) {
+        use crate::debug::{self, Event};
+        if self.observed_readiness {
+            let _source = debug::from(Event::Readiness, 0);
+            debug::event(Event::Readiness);
+            for waker in self.wakers.drain(..self.readiness_wakes) {
+                crate::task::call(waker);
+            }
+        }
+        if !self.wakers.is_empty() {
+            let _source = debug::from(Event::Timer, 0);
+            debug::event(Event::Timer);
+            crate::task::deliver(&mut self.wakers);
         }
     }
 
@@ -229,6 +254,9 @@ impl Driver {
         self.collect(scratch, false);
         #[cfg(feature = "replacement-candidate")]
         let _delivery = crate::runtime::delivering(&scratch.wakers);
+        #[cfg(feature = "runtime-debug")]
+        scratch.deliver_traced();
+        #[cfg(not(feature = "runtime-debug"))]
         crate::task::deliver(&mut scratch.wakers);
     }
 
@@ -244,6 +272,10 @@ impl Driver {
 
     pub(crate) fn collect(&self, scratch: &mut Scratch, gated: bool) {
         scratch.returned_events = false;
+        #[cfg(feature = "runtime-debug")]
+        {
+            scratch.observed_readiness = !scratch.events.is_empty();
+        }
         if !scratch.events.is_empty() {
             #[cfg(feature = "counters")]
             crate::metrics::useful();
@@ -275,6 +307,10 @@ impl Driver {
 
     fn collect_timers(&self, scratch: &mut Scratch, gated: bool) {
         let end = |one| self.duty.remove(one);
+        #[cfg(feature = "runtime-debug")]
+        {
+            scratch.readiness_wakes = scratch.wakers.len();
+        }
         #[cfg(feature = "counters")]
         let before = scratch.wakers.len();
         if gated {
@@ -375,6 +411,8 @@ impl Driver {
         limit: Option<Instant>,
         scratch: &mut Scratch,
     ) {
+        #[cfg(feature = "runtime-debug")]
+        crate::debug::event(crate::debug::Event::Park);
         if in_queue {
             // A timer that is added later and is due earlier moves the alarm or sets the token.
             let (raw, events) = (&mut scratch.raw, &mut scratch.events);

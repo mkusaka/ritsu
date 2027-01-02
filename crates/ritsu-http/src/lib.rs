@@ -53,6 +53,7 @@ pub mod proto;
 #[cfg(feature = "unstable-h2")]
 #[path = "h2/api.rs"]
 pub mod requests;
+mod seat_steps;
 mod serve;
 mod server;
 mod server_input;

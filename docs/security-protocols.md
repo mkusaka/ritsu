@@ -81,8 +81,8 @@ of `every_split_point_gives_the_same_result` run at every split.
 | h2c upgrade smuggling ([CVE-2022-41721](https://pkg.go.dev/vuln/GO-2023-1495)) | Not applicable | There is no h2c. The HTTP/2 preface gets 505 |
 | Decompression bombs ([RUSTSEC-2026-0455](https://rustsec.org/advisories/RUSTSEC-2026-0455.html)) | Not applicable | Bodies are never decompressed |
 | Proxy faults: forwarded Connection options, path rewriting ([RUSTSEC-2026-0390](https://rustsec.org/advisories/RUSTSEC-2026-0390.html)) | Not applicable | There is no proxy. A program that forwards requests has to remove these fields |
-| One address takes all connections | Open | `max_connections` is shared by all clients. **New core:** unchanged, open on either core |
-| Client: a server that sends one byte per wait | Open | Each wait has a limit, the sum has none. **New core:** unchanged, open on either core |
+| One address takes all connections | Optional limit, off by default | `ServeConfig::max_connections_per_peer`: `a_greedy_address_leaves_places_for_its_neighbour`. Without it `max_connections` is shared by all clients ([limits](fair-admission.md#a-limit-for-each-address)) |
+| Client: a server that sends one byte per wait | Open | Each wait has a limit, the sum has none |
 
 ## WebSocket
 

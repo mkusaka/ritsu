@@ -43,9 +43,10 @@ head and switch checks; the WebSocket adapter still owns its handshake,
 including Origin and advertised protocols. HTTP/2 reuses the already bounded
 frame, HPACK, stream and output machinery. Never interpret raw bytes from the
 wrong parser or offer extended CONNECT. Reserve connection and protocol seats
-before HTTP parsing; a held upgrade keeps its connection seat while the handler
-runs. Protocol budgets do not cover arbitrary handler memory, detached work,
-TLS internals or kernel buffers. One peer can still exhaust shared admission.
+before HTTP parsing; an upgraded socket keeps its connection seat until it is
+closed. Protocol budgets do not cover arbitrary handler memory, detached work,
+TLS internals or kernel buffers. Without a [limit for each address](fair-admission.md#a-limit-for-each-address),
+one peer can still exhaust shared admission.
 
 ## The application
 
@@ -86,7 +87,7 @@ byte, timeout or seat from one row into a bound on an unrelated resource.
 | Write: `write_timeout` 30 s and `min_response_rate` 240 B/s with 30 s grace | Stalled partial writes/flush or slow reads of the reply end the connection | Stalled transport/shared window may end the connection; a stall local to one stream resets that stream. Time includes pending wire demand | WS `send_timeout` defaults to 60 s per stalled wait, not a minimum response rate |
 | `max_connection_age`, 1 h | Stops reuse at a response boundary after age, never kills active work | Sends GOAWAY and a PING at age; final cut on ACK or 10 s, then existing streams drain under their own limits | Does not end an upgraded session |
 | `max_requests_per_connection`, unset | Close after the last admitted request if configured | Final GOAWAY at the admitted head that reaches the cap; no new stream is admitted, existing streams can finish. Classic CONNECT is handled by the protocol, not counted | Upgrade can be the last request. Messages are not requests |
-| `max_connections`, 1,024 | Seat before TCP accept; shared with HTTP/2 and TLS setup | Same semaphore; runtime must also fit HTTP/2 child tasks | Same seat while the handler owns the session; transferred/detached work is not covered after return |
+| `max_connections`, 1,024 | Seat before TCP accept; shared with HTTP/2 and TLS setup | Same semaphore; runtime must also fit HTTP/2 child tasks | Same seat until the socket closes, wherever it moves; detached work that does not hold the socket is not covered |
 | Concurrent streams | One application exchange per connection | 100 protocol streams and 127 child/pending admission slots; may refuse earlier on memory or runtime exhaustion | One WebSocket on its TCP or TLS connection |
 | `protocol_budget`, 512 MiB shared, 16 MiB per connection | Up-front parser/transport charge (226,544 B by default); it is a reservation, not a measurement of all heap bytes | 448 KiB base plus charged field, page and output capacity; max 32 KiB queued output per stream and 1 MiB per connection | HTTP reservation ends at the switch. WS state and early bytes are outside it; there is no listener-wide WS memory ledger |
 
@@ -98,8 +99,9 @@ method, target, scheme, authority, and regular names and values, with Cookie
 crumbs joined. The joined Cookie is one field for `header_line`, as its line is on
 HTTP/1.1, so by default two crumbs that together pass 8 KiB now get 431. A
 configured start-line limit counts method plus target, not
-a synthetic version or separators. H1 uses its actual wire lines. One peer can consume all admission seats; the deployment
-still needs [fair admission](fair-admission.md) if that matters.
+a synthetic version or separators. H1 uses its actual wire lines. Unless
+`max_connections_per_peer` is set, one peer can consume all admission seats, see
+[fair admission](fair-admission.md).
 
 ## Shutdown and errors
 
@@ -131,7 +133,7 @@ local only, and streaming handlers must explicitly finish on both versions.
 | --- | --- | --- |
 | hyper [H1 builder](https://github.com/hyperium/hyper/blob/16ac4b5f42b0933d95ae9782c635d5d4c7173afc/src/server/conn/http1.rs#L351-L406) and [H2 builder](https://github.com/hyperium/hyper/blob/16ac4b5f42b0933d95ae9782c635d5d4c7173afc/src/server/conn/http2.rs#L205-L224) | Mistake a head timeout or stream ceiling for a listener-wide resource policy; the embedder must supply connection admission, timers and keep polling graceful shutdown | Put accept limits, setup time and drain on the listener; do not ask ordinary handlers to select a protocol |
 | axum [serve](https://github.com/tokio-rs/axum/blob/8762520da82cd99b78b35869069b36cfa305d4b9/axum/src/serve/mod.rs#L25-L30) and [body limit](https://github.com/tokio-rs/axum/blob/8762520da82cd99b78b35869069b36cfa305d4b9/axum-core/src/extract/default_body_limit.rs#L6-L25) | Assume an extractor's default protects raw body consumers, or look for transport policy in `serve` | Apply the same configured payload cap at either version's read method; keep a streaming reply inside the same async handler |
-| Go [`net/http`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3084-L3182) and [`Shutdown`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3252-L3274) | Assume H1 permits interleaved reads and writes without `EnableFullDuplex`, or that shutdown joins a hijacked socket | No duplex switch. Track a WebSocket while its original handler owns it, and explicitly exclude escaped work |
+| Go [`net/http`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3084-L3182) and [`Shutdown`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3252-L3274) | Assume H1 permits interleaved reads and writes without `EnableFullDuplex`, or that shutdown joins a hijacked socket | No duplex switch. Count a connection until its socket closes, and explicitly exclude other escaped work |
 | Deno [`serve`](https://github.com/denoland/deno/blob/7ab62a769be154c0926fe8be640d48674eb79614/ext/http/00_serve.ts#L398-L416) and [`shutdown`](https://github.com/denoland/deno/blob/7ab62a769be154c0926fe8be640d48674eb79614/ext/http/00_serve.ts#L1056-L1078) | Treat aborting the `AbortSignal` like graceful `shutdown()`, or assume an accepted upgrade is an ordinary response body | Name graceful stop and abort separately and report the driver cleanup bound; keep transfer of transport ownership explicit |
 
 ## Supervision and header-policy follow-up

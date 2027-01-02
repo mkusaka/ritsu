@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # Show that a change leaves the machine code of a normal build alone.
-#   bash scripts/same-code.sh BASE
-# builds one small release program with the sources of BASE and with the working
+#   bash scripts/same-code.sh BASE [proto]
+# builds one small release program (or the prototype echo server) with the sources of BASE and with the working
 # tree, at the same path, and compares symbols and instructions. Addresses are
 # masked and constants are kept. Moved source lines only change the panic
 # locations in the data, which are not compared.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-base=${1:?usage: same-code.sh BASE}
+base=${1:?usage: same-code.sh BASE [proto]}
+subject=${2:-}
+hint=(--same-code)
+if [[ $subject == proto ]]; then
+    hint=(--manifest-path perf/baseline/Cargo.toml --features proto --bin server)
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/app/src"
@@ -24,8 +29,13 @@ addresses() {
 }
 build() {
     find "$work/repo/crates" -name '*.rs' -exec touch {} +
-    (cd "$work/app" && cargo +stable build --release --quiet)
     local program="$work/app/target/release/app"
+    if [[ ${subject:-} == proto ]]; then
+        cargo +stable build --manifest-path "$work/repo/perf/baseline/Cargo.toml" --target-dir "$work/target" --locked --release --quiet --features proto --bin server
+        program="$work/target/release/server"
+    else
+        (cd "$work/app" && cargo +stable build --release --quiet)
+    fi
     nm "$program" >"$work/$1.names"
     nm -C "$program" >"$work/$1.demangled"
     awk '{ print $NF }' "$work/$1.names" | sort >"$work/$1.symbols"
@@ -65,9 +75,9 @@ if [[ $result == 1 ]]; then
     if [[ -n "$changed" ]]; then
         address=$(awk -v name="$changed" '$NF == name { print $1; exit }' "$work/$side.names")
         name=$(awk -v address="$address" 'address != "" && $1 == address { print substr($0, index($0, $3)); exit }' "$work/$side.demangled")
-        printf 'Inspect the first changed function: python3 scripts/ir-debug.py --same-code --against %q -- %q\n' "$base" "${name:-$changed}"
+        printf 'Inspect the first changed function: python3 scripts/ir-debug.py'; printf ' %q' "${hint[@]}" --against "$base" -- "${name:-$changed}"; printf '\n'
     else
-        printf 'Inspect the changed symbols: python3 scripts/ir-debug.py --same-code --against %q --list\n' "$base"
+        printf 'Inspect the changed symbols: python3 scripts/ir-debug.py'; printf ' %q' "${hint[@]}" --against "$base" --list; printf '\n'
     fi
 fi
 exit "$result"

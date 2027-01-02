@@ -82,6 +82,8 @@ has recipes and limits.
 | What release code came from this symbol or source range? | [ir-debug](ir-debug.md) for cost sites, surviving calls, inlining, and future layout; confirm backend changes in the linked binary. |
 | Did two ARM64 revisions execute the same atomic path? | [`costgate compare`](zero-cost-checks.md#compare-revisions-without-updating-limits) pins both revisions to official Rust 1.100.0 and checks the plain and counting binaries. This does not replace the 1.101.0 ledger. |
 | Who waits for whom? | Join scheduler and runtime traces by thread and operation; check the join with a planted delay. |
+| Which task was running, ready or suspended before the stall? | The opt-in [runtime flight recorder and task dump](runtime-debug.md) retain bounded history and export a local Perfetto trace. Missing events are not evidence of no wake. |
+| Which application span or await surrounds that task interval? | The separate [tracing bridge](runtime-debug.md#use-tracing-not-a-second-span-api) preserves poll-scoped span context. Capture no field values unless explicitly allowed. |
 
 Counts are not time. Judge CPU and latency in separate, untraced runs. Use
 matching builds on both arms: the same official stable compiler, target flags

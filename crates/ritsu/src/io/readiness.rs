@@ -71,6 +71,8 @@ impl Direction {
     }
 
     pub(super) fn notify_guarded(&self) {
+        #[cfg(feature = "runtime-debug")]
+        let _source = crate::runtime_debug::from(crate::runtime_debug::Event::Readiness, 0);
         #[cfg(feature = "retained-readiness")]
         self.reports
             .update(Ordering::AcqRel, Ordering::Acquire, advance_report);
@@ -87,9 +89,23 @@ pub(super) struct Interest {
     pub(super) writers: Direction,
     // Set before the last notification when the driver has failed.
     pub(super) failure: OnceLock<Errno>,
+    // Of an accepted socket that a server counts. Set before the Arc is made,
+    // and dropped with its last owner: the socket or its Keep.
+    #[allow(dead_code)] // Held for its drop.
+    held: Option<crate::io::Held>,
 }
 
+/// What [crate::io::Keep] owns.
+pub(super) type Kept = std::sync::Arc<Interest>;
+
 impl Interest {
+    pub(super) fn holding(held: Option<crate::io::Held>) -> Self {
+        Self {
+            held,
+            ..Self::default()
+        }
+    }
+
     #[cfg(any(target_os = "linux", test))]
     pub(super) fn report_read(&self, stop: bool) {
         self.stream
@@ -164,6 +180,11 @@ impl<T> Attempt<'_, T> {
                     // Even a reused miss must check failure after enrollment.
                     if let Some(wait) = retry_interest(&mut listener, self.failure.get().copied())?
                     {
+                        #[cfg(feature = "runtime-debug")]
+                        let wait = crate::runtime_debug::observe_wait(
+                            crate::runtime_debug::Wait::Io,
+                            wait,
+                        );
                         wait.await;
                         // A racing edge can settle every listener before
                         // its first poll, even if a peer drains the socket.
@@ -215,6 +236,8 @@ impl<T> Attempt<'_, T> {
                     // A listener found here was registered before this attempt.
                     if let Some(mut wait) = retry_interest(slot, self.failure.get().copied())? {
                         if Pin::new(&mut wait).poll(cx).is_pending() {
+                            #[cfg(feature = "runtime-debug")]
+                            crate::runtime_debug::waiting(crate::runtime_debug::Wait::Io);
                             *slot = Some(wait);
                             return Poll::Pending;
                         }

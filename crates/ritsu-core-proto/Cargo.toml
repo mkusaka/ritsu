@@ -34,6 +34,8 @@ counters = []
 metric-times = ["counters"]
 # Names of futures and counters, as in ritsu.
 diagnostics = ["ritsu/diagnostics"]
+# Per-task dumps and a bounded flight recorder.
+runtime-debug = ["ritsu/runtime-debug"]
 # A clock for tests that can be stopped, as in ritsu.
 test-clock = ["ritsu/test-clock"]
 # Files through io_uring, on a thread of its own as in ritsu.
@@ -59,6 +61,7 @@ signal-hook = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 scopebudget = { path = "../scopebudget" }
+ritsu-http = { path = "../ritsu-http" }
 ritsu-check = { path = "../ritsu-check" }
 ritsu-core-loom = { path = "models/loom" }
 ritsu-core-shuttle = { path = "models/shuttle" }
