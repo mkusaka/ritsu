@@ -730,6 +730,9 @@ row itself only when new evidence confirms or refines it.
 
 | 0694 | 2027-01-03 | Recheck shared-driver attendance while the lookout calls wakers | open | A deadline alone stranded timers and sockets in six native cases; recheck after role or search release, not inside the wait where the holder still suppresses a call. | [Schedules, controls and local counts](audit-candidate-3.md#repair-and-checks) |
 
+| 0695 | 2027-01-03 | Keep the accepted seat in the idle write slot until promotion | open | Separate inline seat fields and a third table variant failed the existing ordinary source size check. Reuse the write slot instead. Three public macOS runs reduced open allocations by 2 by median, to 10.325; the Linux 10.5 ceiling is unchanged and still needs a replay. | [Count replay](candidate-3-public-costs.md#public-repair-count-replay) |
+| 0696 | 2027-01-03 | Count runtime startup separately from steady spawn | adopted | The named lookout's one-time 13-byte copy raced the spawn census. Capture both threads' startup, with a worker probe and lookout receipt, before opening the exact spawn window. Eight macOS release runs still measured one call and 80 bytes per spawn. | [Census](candidate-3-public-costs.md#public-repair-count-replay) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

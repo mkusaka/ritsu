@@ -7,6 +7,7 @@ direct  crates/ritsu-check/src/sim.rs stop
 direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
 direct  crates/ritsu-core-proto/src/driver.rs close
+direct  crates/ritsu-core-proto/src/driver.rs lookout_calling
 direct  crates/ritsu-core-proto/src/metrics.rs add
 direct  crates/ritsu-core-proto/src/metrics.rs publish
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
@@ -55,6 +56,7 @@ direct  crates/ritsu-tls/src/stream/wakers.rs wake
 direct  crates/ritsu-ws/src/session.rs wake
 direct  crates/ritsu/src/core/closing.rs destroy
 direct  crates/ritsu/src/core/driver.rs close
+direct  crates/ritsu/src/core/driver.rs lookout_calling
 direct  crates/ritsu/src/core/probe.rs gained
 direct  crates/ritsu/src/core/room.rs change
 direct  crates/ritsu/src/core/room.rs go_on

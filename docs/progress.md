@@ -7769,3 +7769,14 @@ items. [Neither proves callback attendance](core-park-proof.md#attendance-across
 Assume SC ordering, service of calls and kernel delivery. Local macOS medians were
 1.132 / 1.154 calls per public / prototype sleep and 5.334 per HTTP request. Do Linux
 counts on the combined candidate stay within the same ceilings?
+
+The [seat and census follow-up](candidate-3-public-costs.md#public-repair-count-replay)
+keeps the seat inline without enlarging ordinary sources. On macOS the
+connection census median fell to 10.325 across three runs, with both
+request widths still at 5.000. The startup receipt separated the lookout
+allocation from eight passing release spawn censuses. Native alarm and
+seat cases, the readiness proof and source controls, Windows cross-target
+Clippy, and the sequential Kani task-pin controls passed locally. Kani's
+no-worker guard is only in the checker; it does not establish the runtime
+post-poll attendance property. The hosted fixed-clock gate for `8eeaa30b`
+lost a job to an apt 404. Linux counts and costs on the new tip remain due.

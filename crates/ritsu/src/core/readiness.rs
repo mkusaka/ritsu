@@ -272,6 +272,7 @@ impl Release {
 
 #[cfg(not(ritsu_core_model))]
 #[cfg_attr(verus_only, verus_verify)]
+#[cfg_attr(not(unix), allow(dead_code))] // The Windows facade uses it; the prototype has no sockets there.
 pub(crate) struct Held(pub(crate) Release);
 
 #[cfg(not(ritsu_core_model))]
@@ -281,7 +282,7 @@ impl Drop for Held {
     }
 }
 
-#[cfg(not(ritsu_core_model))]
+#[cfg(all(unix, not(ritsu_core_model)))]
 impl<W> Readiness<W> {
     pub(crate) fn with_table(table: Mutex<Table<W>>) -> Self {
         Self {

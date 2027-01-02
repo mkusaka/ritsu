@@ -28,7 +28,7 @@ http = ["dep:ritsu-http"]
 # Only for this crate's tests with exact timing.
 test-clock = ["ritsu/test-clock"]
 # Opt in to executing the native stack and heap diagnostics, including in release tests.
-memory-check = []
+memory-check = ["ritsu/memory-check"]
 
 [dependencies]
 ritsu = { version = "0.1.0", path = "../ritsu" }

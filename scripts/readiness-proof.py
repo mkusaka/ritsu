@@ -59,7 +59,8 @@ WRONG = [
 
 
 STORAGE = [
-    ("issue the reserved short number", "slot.is_none() && next.get() < u32::MAX", "slot.is_none()"),
+    ("issue the reserved short number", "slot.is_none() && !slot.has_seat() && next.get() < u32::MAX",
+     "slot.is_none() && !slot.has_seat()"),
     ("reuse a long ticket", "self.0.get().saturating_add(1)", "self.0.get()"),
     ("reuse a ticket for an unticketed waiter", "*last = next_short(*last);", "let _ = *last;"),
     ("promote with the other side's number", "Line::promote(last[1], waiting[1].take())", "Line::promote(last[0], waiting[1].take())"),
@@ -124,7 +125,8 @@ def accepted_seat_cut():
         "net.rs": ("let kept = match admit(peer)", "Io::own_held(socket, Held(release))?",
                    "(TcpStream(Async(io)), Keep(registration))"),
         "readiness.rs": ("fn with_table(table: Mutex<Table<W>>) -> Self", "self.0.run();"),
-        "waiters.rs": ("held: Option<super::readiness::Held>", "read.held = Some(held);"),
+        "waiters.rs": ("waiting: [Inline::empty(), Inline(Slot::Empty(Some(held)))]",
+                       "Slot::Empty(held) => Line { _held: held.take(), ..write },"),
         "source.rs": ("let table = crate::waiters::Table::holding(held);",
                       "Arc::new(Readiness::with_table(std::sync::Mutex::new(table)))",
                       "io.enter_with(readiness.clone(), |place| io.place.set(place).is_ok())?;",
@@ -142,7 +144,8 @@ def accepted_seat_cut():
 
 
     for name, expected in {
-        "core/source.rs": ("io.enter_with(&readiness, |place| io.place.set(place).is_ok())?;",
+        "core/source.rs": ("Arc::new(Readiness::with_table(Mutex::new(table)))",
+                           "io.enter_with(&readiness, |place| io.place.set(place).is_ok())?;",
                            "let registration = self.unregister(); drop(self.source.take()); drop(registration);",
                            'self.place.get().expect("admitted source").readiness.clone()'),
         "io/driver.rs": ("return Io::own_held(source, held).map(Self);", "self.0.keep()"),

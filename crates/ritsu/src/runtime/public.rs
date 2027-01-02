@@ -318,6 +318,12 @@ impl Runtime {
             .build()
     }
 
+    #[doc(hidden)]
+    #[cfg(feature = "memory-check")]
+    pub fn wait_for_lookout_start(&self) {
+        self.inner.wait_for_lookout_start();
+    }
+
     /// Compatibility spelling of [`Runtime::new`].
     pub fn with_work_stealing(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
         Self::builder()

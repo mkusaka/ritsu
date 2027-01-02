@@ -587,9 +587,10 @@ checks the calls connecting the phase decision, refusal and worker loop;
 ## Accepted connection seats
 
 `TcpListener::accept_held` admits before registering. A rejection drops
-an unregistered socket. On acceptance, the optional release is installed
-in the boxed waiter table before readiness is shared, preserving the
-inline registration size bound. `Keep` clones the readiness `Arc`, not
+an unregistered socket. On acceptance, the release occupies the inline
+write-waiter slot while it is unused. A writer or second reader promotes
+the table and moves the seat once into the boxed write row. This preserves
+the inline registration size bound. `Keep` clones the readiness `Arc`, not
 the release obligation. Normal receive, owned halves and a foreign protocol
 wrapper retain the same source. Ending or moving a wait is not retirement
 of the socket. Drop removes registrations and closes the descriptor before
@@ -602,7 +603,9 @@ adapter steps to the existing readiness proof boundary. It is a source
 link, not a proof of Rust's `Arc`, kernel teardown or user callback
 termination. The socket regression checks rejection and both release
 orders with split halves; the registration error regression checks exactly
-one release when kernel registration fails.
+one release when kernel registration fails. The waiter regression cancels
+inline and promoted tickets, checks the seat remains owned, and checks one
+release on drop after promotion by either side.
 
 ## Room
 

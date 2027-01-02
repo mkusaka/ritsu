@@ -60,6 +60,8 @@ ritsu-core-proto/scope.rs:spawn_wait ~ ritsu-core-proto/scope.rs:spawn_wait
 ritsu-core-proto/runtime/lookout.rs:new ~ ritsu-http-proto/h2/hpack/decode.rs:new
 ritsu-core-proto/runtime/lookout.rs:new ~ ritsu-http-proto/h2/streams/limits.rs:new
 ritsu-http-proto/h2/hpack/decode.rs:new ~ ritsu-http-proto/h2/streams/limits.rs:new
+ritsu-http-proto/h2/hpack/decode.rs:new ~ ritsu/core/runtime/lookout.rs:new
+ritsu-http-proto/h2/streams/limits.rs:new ~ ritsu/core/runtime/lookout.rs:new
 ritsu-http-proto/incoming.rs:new ~ ritsu-ws/shutdown.rs:new
 
 # Header lookup and origin checks both prove ASCII case-insensitive equality.
@@ -146,6 +148,7 @@ ritsu-core-proto/runtime/inspect.rs:metrics ~ ritsu/core/runtime/inspect.rs:metr
 ritsu-core-proto/runtime/inspect.rs:report ~ ritsu/core/runtime/inspect.rs:report
 ritsu-core-proto/runtime/lookout.rs:keep_watch ~ ritsu/core/runtime/lookout.rs:keep_watch
 ritsu-core-proto/runtime/lookout.rs:leave ~ ritsu/core/runtime/lookout.rs:leave
+ritsu-core-proto/runtime/lookout.rs:new ~ ritsu/core/runtime/lookout.rs:new
 ritsu-core-proto/runtime/lookout.rs:wait_timeout ~ ritsu/core/runtime/lookout.rs:wait_timeout
 ritsu-core-proto/runtime/queue.rs:drain ~ ritsu/core/runtime/queue.rs:drain
 ritsu-core-proto/runtime/queue.rs:new ~ ritsu/core/runtime/queue.rs:new

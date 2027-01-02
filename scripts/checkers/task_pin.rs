@@ -110,6 +110,18 @@ fn child_ready_boundary() {
     assert_eq!(ready.take(), None);
 }
 
+// This sequential harness has no current worker or committed post-poll wait.
+mod runtime {
+    struct NoWorker;
+    impl Drop for NoWorker {
+        fn drop(&mut self) {}
+    }
+
+    pub(crate) fn begin_poll<H: 'static>(_: &std::task::Waker) -> impl Drop {
+        NoWorker
+    }
+}
+
 // The proof harness supplies these modules at its root.
 mod moving_core {
     pub(crate) use crate::*;

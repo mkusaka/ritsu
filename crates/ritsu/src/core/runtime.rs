@@ -2154,6 +2154,11 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    #[cfg(all(feature = "memory-check", not(ritsu_core_model)))]
+    pub(crate) fn wait_for_lookout_start(&self) {
+        self.spawner.0[0].shared.lookout.started.wait();
+    }
+
     /// Start tasks from other threads.
     pub fn spawner(&self) -> Spawner {
         self.spawner.clone()

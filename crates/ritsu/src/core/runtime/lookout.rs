@@ -52,6 +52,8 @@ struct Gate {
 pub(crate) struct Lookout {
     state: Mutex<Gate>,
     bell: Condvar,
+    #[cfg(all(feature = "memory-check", not(ritsu_core_model)))]
+    pub(super) started: std::sync::OnceLock<()>,
 }
 
 impl Lookout {
@@ -62,6 +64,8 @@ impl Lookout {
                 alarm: AlarmLook::new(),
             }),
             bell: Condvar::new(),
+            #[cfg(all(feature = "memory-check", not(ritsu_core_model)))]
+            started: std::sync::OnceLock::new(),
         }
     }
 
@@ -134,10 +138,12 @@ impl Shared {
     pub(super) fn keep_watch(&self) {
         #[cfg(feature = "counters")]
         let _metrics = crate::moving_core::metrics::register(usize::MAX);
-        let Lookout { state, bell } = &*self.lookout;
+        let Lookout { state, bell, .. } = &*self.lookout;
         let mut scratch = None;
         let mut before = vec![0; self.workers.len()];
         let mut now = before.clone();
+        #[cfg(all(feature = "memory-check", not(ritsu_core_model)))]
+        self.lookout.started.set(()).unwrap();
         let mut first = true;
         let mut cadence = Cadence::new(true);
         let hold = FAST_LOOKS;

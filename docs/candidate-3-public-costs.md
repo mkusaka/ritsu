@@ -209,8 +209,15 @@ requests stayed at 5.000 and opens fell to 11.320–11.335: one fewer open
 allocation by median, not a Linux pass. Do not inline the entire table in
 production: it enlarges every ordinary readiness object. Instead permit a
 held seat in the small readiness form and carry it into the promoted table
-only when necessary. Check the ordinary-source bytes, both split/drop
-orders, failed registration, and the exact Linux ceilings before adoption.
+only when necessary. Check the ordinary-source bytes, both split/drop orders, failed registration, and
+the exact Linux ceilings before adoption.
+
+The follow-up stores the seat in the unused inline write-waiter slot and
+transfers it on promotion. The same three macOS runs at the repaired tree
+reported 10.315–10.330 allocations per connection, median 10.325 (−2.000
+from 12.325). The idle read avoids both the box and its first read-row
+allocation. Both request widths remained at 5.000, and the inline source
+size check was unchanged. This is a local census, not a Linux gate receipt.
 
 The memory gate's extra 13 bytes were not another submitted future. The
 macOS debug trace shows `std::sys::pal::unix::stack_overflow::thread_info::set_current_info`
@@ -220,10 +227,12 @@ The length matches the default `ritsu-lookout` name from
 name. The [Linux x86-64 release job](https://github.com/mkusaka/ritsu/actions/runs/53336341553/job/165178364323)
 observed the same one-call, 13-byte site without resolved frames; the debug
 job and both ARM64 runs saw only the 80-byte submission. Record one observed
-13-byte cold-thread allocation separately. The process window at
-`crates/ritsu-tls/tests/memory_cost.rs:133–135` can start before that
-thread does; leave the spawn gate exact rather than filtering unknown
-allocations by size. A deterministic startup boundary is still needed.
+13-byte cold-thread allocation separately. The process census now reports
+`runtime-start` through a worker probe and the lookout's startup receipt;
+only then does it warm and measure spawn. On macOS ARM64 the startup row
+reported 46–49 calls and 8,119–8,295 bytes over eight release runs. Every
+spawn remained at exactly one call and 80 bytes. No startup allocation
+was filtered out and no spawn limit changed.
 
 ## Where the counts grew
 

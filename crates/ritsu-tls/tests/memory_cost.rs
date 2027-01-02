@@ -120,8 +120,17 @@ fn report_sites(name: &str, scope: &Heap) {
 }
 
 fn spawned_task_sites() {
-    heap::owner("peer");
+    let startup = Heap::process(0);
     let rt = Runtime::new(1, 16).unwrap();
+    rt.wait_for_lookout_start();
+    rt.block_on(rt.spawn(async {}).unwrap()).unwrap();
+    startup.stop_process();
+    let counts = startup.counts();
+    assert!(counts.calls() > 0);
+    println!("heap,runtime-start,{counts:?}");
+    drop(startup);
+
+    heap::owner("peer");
     let (scope, value) = rt
         .block_on(
             rt.spawn(async {

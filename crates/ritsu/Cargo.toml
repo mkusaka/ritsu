@@ -39,6 +39,8 @@ process = ["signal", "rustix/process"]
 # Opens ritsu::internal for the tests and measurements of this repository.
 # Unstable, nothing there is covered by a version.
 internals = []
+# Startup receipt for the process-wide memory fixture, not a scheduler option.
+memory-check = []
 # A pausable clock for timers in tests. See docs/time.md.
 test-clock = []
 uring = ["dep:io-uring"]
