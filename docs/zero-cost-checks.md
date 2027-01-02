@@ -74,6 +74,20 @@ attribution, or the repository's acceptance rule. Keep the existing collector
 and benchmark package. Levels (`allow`, `warn`, `deny`) and verdicts (`pass`,
 `over`, `inconclusive`, `not found`) follow the [profile assertion trial](https://github.com/mkusaka/ritsu/blob/61ee9248daef7fdbcf12922e05480ef3254923cef5584fc637db998f5f12aeb2/docs/prof-assert.md#rules-and-levels).
 
+### What to do when a check fails
+
+1. Read the operation, core, unit, old and new counts, and the functions or
+   syscalls that grew. A missing or inconclusive count is not a regression
+   verdict; check the workload and runner first.
+2. Reproduce on the reported Linux architecture with the pinned tools:
+   `python3 perf/costgate.py check --operation OP --base origin/main`. Use the
+   run's `operation-costs` artifact to compare the exact CI measurements.
+3. Fix unintended work. For a repeatable improvement, run `check --update`
+   without the operation filter and review the lowered rows. For a necessary
+   increase, qualify again on the hosted runners, run the acceptance command
+   printed by the check, and explain each raise in the ledger commit under
+   `Cost-Reason:`. Do not widen tolerance to make an unchanged miss pass.
+
 ### Reproduce and update
 
 ```sh
