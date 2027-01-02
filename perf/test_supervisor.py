@@ -10,11 +10,12 @@ class SupervisorTests(unittest.TestCase):
     def test_one_slow_client_excludes_its_peers_not_just_its_own_row(self):
         rows = [dict(arm=a, label=l, round=n, reuse=False, valid=not (a == 'tokio' and l == 'A' and n < 2),
                      requests=1000, accepted=1000, replied_connections=1000, errors=0,
-                     cpu_ns_per_request=10 + n, p99_ns=100 + n)
+                     cpu_ns_per_request=10 + n + (1000 if a == 'batch' else 0), p99_ns=100 + n)
                 for a in ('present', 'candidate', 'tokio', 'batch') for l in 'AB' for n in range(5)]
         result = paired(rows, 'batch', False)
         self.assertEqual(result['common']['A'], [2, 3, 4])
         self.assertEqual(result['cpu']['labels']['present'], [13, 12])
+        self.assertEqual(result['cpu']['delta_us']['candidate'], 1)
         rows[2]['valid'] = False
         self.assertNotIn('cpu', paired(rows, 'batch', False))
         rows[2]['errors'] = 1
@@ -24,10 +25,11 @@ class SupervisorTests(unittest.TestCase):
     def test_rescue_uses_the_198th_of_200_turns_and_requires_the_plant(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
-            (path / 'pump-200.txt').write_text('50000 0\n' * 2 + '2000 1\n' * 198)
+            (path / 'pump-200.txt').write_text('11000 1\n5000 0\n' + '2000 1\n' * 198)
             plant = path / 'pump-40.txt'
             plant.write_text('50000 0\n' * 40)
-            self.assertEqual(rescue(path), dict(p99_us=2000, peers=198, plant_median_us=50000, plant_peers=0))
+            self.assertEqual(rescue(path), dict(first_us=11000, later_max_us=5000, p99_us=2000,
+                                                peers=199, plant_median_us=50000, plant_peers=0))
             plant.write_text('50000 0\n')
             with self.assertRaises(ValueError):
                 rescue(path)

@@ -1,5 +1,12 @@
 # What costs CPU when the listener waits on its caller?
 
+**Keep the caller-owned listener.** [Neither trial passed](#paired-screen-results).
+Batching joins saved little. Moving only acceptance cut fresh CPU by
+14.6% on ARM64 and 28.1% on x86-64 versus unchanged moving, but still
+missed both ARM64 CPU limits and present's p99. A free worker rescued
+all 2,000 queued pump turns. The first on **every** host took about
+11 ms despite p99 below 1.3 ms. There is no retained runtime change.
+
 ## Before timing
 
 [Design and hostile schedules](supervisor-design.md). Use the round-four
@@ -73,8 +80,10 @@ example the meter raised V3 moving total to 59.46 µs.
 | EPYC moving | 20.22 | 3.04 | 8.56 | 0.55 | 3.44 | 1.44 | 34.21 | 1.46 | 0.61 |
 | EPYC Tokio | 20.28 | 2.94 | 12.70 | — | 3.63 | — | 39.07 | — | 0.60 |
 
-Every 1,000 replies took 1,000 root polls, 1,000 signals, 2,000 accept
-polls and 1,000 submits. Ritsu polled for seats 1,000 times and probed
+Per 1,000 replies, the A/B medians were 1,000 root polls, 1,000 signals,
+2,000 accept polls and 1,000 submits. Individual V3 windows sometimes
+needed one fewer root poll, signal and accept poll; on EPYC the counts
+were exact. Ritsu polled for seats 1,000 times and probed
 joins 2,000 times. Moving needed about 1,997 child polls on V3 (1,743
 on EPYC), versus about 1,004 and 1,002 on present and 1,000 on Tokio.
 V3 moving child CPU rose from 21.41 to 27.59 µs while signal, submit and
@@ -138,7 +147,8 @@ Per 1,000 connections, A/B labels:
 | Futex waits (retry returns) | 1000/1000 (0/0) | 2203/2203 (0/0) | 2000/2000 (0/0) |
 | Worker event-role wins | — | 1963/1969 | 3037/2965 |
 
-Again no caller role wins, 1,000 root polls in each and 2,000 Ritsu probes
+Again no caller role wins, 1,000 root polls per counted window (998–1,000
+in the separate clock pass) and 2,000 Ritsu probes
 for 1,000 joins. Moving woke the caller 1,000/1,000 times, a worker from
 submission 1,000/998 and from registration 0/2; clock and lookout added
 three on each label. Tokio's 1,000/1,000 worker wakes split 874/903
@@ -183,6 +193,99 @@ abort with a single blocked worker; the caller must report it running
 before releasing it. Keep the ordinary held-turn test separately. Predict
 that moving acceptance saves the round trip, not enough child CPU to
 match Tokio on ARM64. No change to native limits or host counts.
+
+## Paired screen results
+
+One screen each, [C at 69308c66](https://github.com/mkusaka/ritsu/actions/runs/53305977959)
+then [B at ed738ead](https://github.com/mkusaka/ritsu/actions/runs/53311742170).
+The ten hosts in each screen checked 800,000 replies without a count or
+protocol error. All ARM64 machines were Neoverse-N2. The x86-64 mix changed:
+C had three Xeon 6975P-C, one EPYC 9V74 and one EPYC 7763; B had two
+Xeon 8573C, one 6975P-C and one each EPYC 9V74 and 9V45. Compare each
+trial to its **own** controls, not one trial to the other.
+
+Fresh H1, five hosts per row. Each triple is trial divided by **present /
+unchanged moving / Tokio**, medians of paired host ratios. Differences
+are medians of paired host differences, not differences of pooled values.
+
+| Trial | CPU ratios | CPU difference (µs/reply) | p99 ratios |
+| --- | --- | --- | --- |
+| C ARM64 | 1.282 / 0.986 / 1.420 | +28.95 / −1.83 / +42.17 | 1.129 / 1.008 / 1.004 |
+| C x86-64 | 1.020 / 0.998 / 1.284 | +2.24 / −0.17 / +15.96 | 1.021 / 1.022 / 0.863 |
+| B ARM64 | 1.089 / 0.854 / 1.163 | +9.10 / −20.22 / +18.10 | 1.046 / 0.952 / 0.915 |
+| B x86-64 | 0.760 / 0.719 / 0.648 | −20.12 / −22.80 / −38.67 | 0.971 / 0.916 / 0.735 |
+
+C missed Tokio CPU and present p99 on both architectures. B saved CPU
+against moving on all ten hosts, beyond the moving duplicate spread on
+each. **All five N2 hosts still missed both CPU limits**, even the best
+at 1.046× present and 1.143× Tokio. The x86-64 median hides variation:
+B reached 1.584× present p99 on host 2 and 1.007× Tokio CPU on host 5.
+
+Kept-alive H1, trial / unchanged moving, followed by the moving A/B
+spread. A missing fifth host precludes a verdict even within spread.
+
+| Trial | Hosts | CPU / spread | p99 / spread | Result |
+| --- | ---: | --- | --- | --- |
+| C ARM64 | 5 | 0.999× / 2.39% | 1.034× / 6.65% | Within |
+| C x86-64 | 5 | 1.003× / 1.20% | 0.989× / 8.65% | Within |
+| B ARM64 | 5 | 1.007× / 2.13% | 1.018× / 8.44% | Within |
+| B x86-64 | 4 | 1.004× / 0.58% | 1.029× / 3.32% | No verdict |
+
+Only launch lag invalidated windows. C qualified 798/800: ARM64 host 5
+lost fresh B rounds 3 and 4, leaving three. B qualified 785/800: x86-64
+hosts 2 and 4 each lost one common fresh round (A3 and B3). For reuse,
+host 2 had just **two** common rounds per label; host 3 had four per
+label. All other labels had five. No retiming or replacement hosts.
+
+### Help and shutdown
+
+- The ordinary held probe lost none of 4,000 turns across both screens.
+  Host p99 ranged from 1.979 to 2.005 ms; the no-help medians were
+  50.060–50.084 ms.
+- For B, **a different worker actually polled the queued accept on
+  2,000/2,000 turns**. Per-host p99 was 1.187–1.256 ms ARM64 and
+  1.109–1.260 ms x86-64. With help disabled 0/400 switched workers and
+  medians reached 50.066–50.111 ms. The one-worker abort reported the
+  blocked connection before its release on all ten hosts.
+- Keep the first sample. On every host it alone exceeded 3 ms:
+  **11.109–11.128 ms**, versus at most 1.391 ms for the remaining 1,990.
+  This fits the [slow patrol then confirmation](../crates/ritsu-core-proto/src/runtime/arming.rs)
+  schedule but does not identify the timer from latency alone. The p99
+  bar passed; a universal 3 ms bound would be false. This probe times
+  wake to next poll, not CPU or the ability to move a running poll.
+- Each pinned public control job passed 204 tests (one ignored 512 MiB
+  upload), including shutdown, blocked handlers, drain, per-address limits,
+  connection lifetime and upgrades. `http-server-proof.py` and `http-links.py`
+  recorded 88 source checks and rejected 161 planted changes per trial,
+  including reopening at shutdown, losing a socket place and admitting one
+  over the limit. These are the existing proofs and source links, not a
+  proof of the pump, its cancellation races or the moving socket binding.
+
+### Remaining cost by part
+
+- **Caller round trip.** In the two-worker meter the moving minus Tokio
+  signal cost was −0.06 µs V3, +0.10 EPYC and +0.15 Xeon. The reverse
+  direction including submission was +1.73, −0.19 and +0.42 µs. V3
+  reaping took 0.96 µs for two probes and no separate wake. Neither
+  counted server showed the caller taking the event role or a third
+  wake per connection. The 20.22 µs N2 saving from B includes changes
+  in locality, worker selection and parking, not just wake instructions.
+- **Reused work.** In B the N2 reused request was 4.24 µs cheaper than
+  present and 2.75 µs cheaper than Tokio. The remaining deficit appears
+  with a fresh connection, not in the common repeated reply.
+- **Fresh lifecycle.** On each N2 host subtract its kept-alive CPU from
+  fresh CPU before comparing arms. The median increment was 80.81 µs B,
+  101.45 unchanged moving, 66.29 present and 61.47 Tokio. The paired
+  incremental excess of B was 14.53 µs over present and 20.81 over Tokio.
+  This includes accept, submission, registration, extra child polls,
+  half-close/EOF, scheduling and retirement together. The separate V3
+  meter showed nearly two moving child polls versus one Tokio and 9.96 µs
+  more child CPU. It cannot assign native N2 time to any one of those parts.
+- **Distance to the bars.** B still needs a paired median 6.07 µs/reply
+  to reach 1.03× present on N2 and 18.10 µs to match Tokio; p99 was
+  9.69 µs above present. The x86-64 fresh medians passed but reuse did
+  not qualify. Stop here: no combined trial, caller-as-worker prototype,
+  further screen or replacement credit.
 
 ## Reproduction
 

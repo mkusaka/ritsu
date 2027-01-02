@@ -6265,3 +6265,22 @@ delayed adoption after a 6.5% H1 CPU increase. The [x86-64 repeat](fresh-lifecyc
 named two competing guest groups, not a placement fix. Next isolate the
 listener's return to its supervisor without losing cancellation or help.
 These are trial results, not replacement checks.
+
+## 2027-01-02 — Supervisor handoff screens
+
+[Counts and thread CPU](supervisor-handoff.md#where-the-cpu-went) located
+most of the second-worker increase on workers. The two counted machines
+showed about two moving and Tokio futex wakes per fresh H1 connection,
+no caller event-role wins and no extra wake for joining. Clock probes
+measure inclusive scopes, not native savings.
+
+[One screen per trial](supervisor-handoff.md#paired-screen-results) on
+five free hosts per architecture rejected bounded reaping (53305977959)
+and a movable accept pump with caller shutdown (53311742170). The pump
+saved 20.22 µs per fresh N2 reply but still cost 1.089× present and
+1.163× Tokio. Only four x86-64 hosts qualified on reuse. Peers rescued
+all 2,000 queued accepts; p99 passed but every first stall exceeded 11 ms.
+Each `d6501f71` control passed 204 tests and rejected 161 planted faults
+in the existing proof checks, not proofs of new scheduling behavior.
+No product change or replacement credit. The [remaining fresh cost](supervisor-handoff.md#remaining-cost-by-part)
+is not isolated by component on N2. Stop pending a new idea.

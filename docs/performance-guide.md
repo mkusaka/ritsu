@@ -107,6 +107,9 @@ default; a pilot on it is not a result on released Ritsu.
   With a [persistent listener](supervisor-handoff.md#counted-v3-server),
   the apparent extra registration wake almost disappeared. Measure the
   worker and caller separately, and never add nested poll CPU charges.
+  [Keep the first blocked turn](supervisor-handoff.md#help-and-shutdown):
+  a peer rescued every queued accept and p99 was at most 1.260 ms, but
+  the first took over 11 ms on all ten hosts.
 - **The client can set the ceiling.** More closed-loop connections can
   saturate the busiest client before the server. If replies pace the next
   requests, use a separately paced cell for latency at a fixed rate. Check
@@ -119,6 +122,7 @@ default; a pilot on it is not a result on released Ritsu.
 
 | Tried | Decision |
 | --- | --- |
+| Reap in batches or move just the accept pump | Reject both. The pump saved 14.6% ARM64 CPU but still cost 1.163× Tokio. Batching cost 1.420× Tokio ([paired screens](supervisor-handoff.md#paired-screen-results)). |
 | Defer adopted moving TCP registration to the first miss | Reject: H1 close can still wait for EOF. CPU rose 6.5% on the median N2 host ([0528 trial](https://github.com/mkusaka/ritsu/blob/e827c0918882a54c2eb634a66fe6a26cf389c78639d8c9e3abb8a879934aa947/docs/fresh-lifecycle.md#registration-trial-rejected)). |
 | Gate on ir-assert or exact machine-code equality | Use limits for four stable instruction counts instead; outlined work and unequal inlining mislead ([0183](decisions.md#decisions), run 52349752294). |
 | Lengthen prototype patrol from 1 to 4 ms | Reject: activations moved in opposite directions by load and lookout returns did not fall ([0396](decisions.md#decisions), [count trial](cost-map.md#after-rest-what-to-count-before-changing-the-scheduler)). |

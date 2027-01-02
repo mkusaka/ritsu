@@ -30,6 +30,7 @@ def paired(rows, trial, reuse):
         value = {a: mean(v) for a, v in med.items()}
         lo, hi = sorted(med['candidate'])
         result[metric] = dict(labels=med, spread=(hi - lo) / value['candidate'],
+                              delta_us={a: (value[trial] - value[a]) / 1000 for a in ARMS},
                               **{a: value[trial] / value[a] for a in ARMS})
     return result
 
@@ -39,11 +40,12 @@ def rescue(path):
         rows = [tuple(map(int, line.split())) for line in (path / f'pump-{count}.txt').read_text().splitlines()]
         if len(rows) != count or any(us < 0 or other not in (0, 1) for us, other in rows):
             raise ValueError('incomplete pump turns')
-        return sorted(us for us, _ in rows), sum(other for _, other in rows)
+        return [us for us, _ in rows], sum(other for _, other in rows)
 
     ordinary, peers = read(200)
     plant, planted_peers = read(40)
-    return dict(p99_us=ordinary[197], peers=peers, plant_median_us=median(plant), plant_peers=planted_peers)
+    return dict(first_us=ordinary[0], later_max_us=max(ordinary[1:]), p99_us=sorted(ordinary)[197],
+                peers=peers, plant_median_us=median(plant), plant_peers=planted_peers)
 
 
 def report(root, trial, os):
@@ -65,8 +67,9 @@ def report(root, trial, os):
     for name, hosts in [('fresh', fresh), ('kept', kept)]:
         for field in ('cpu', 'p99'):
             good = [r[field] for r in hosts if field in r]
-            print(os, name, field, len(good), 'of 5',
-                  {a: median(x[a] for x in good) for a in (*ARMS, 'spread')} if good else {})
+            print(os, name, field, len(good), 'of 5', 'no verdict' if len(good) < 5 else '',
+                  {a: median(x[a] for x in good) for a in (*ARMS, 'spread')} if good else {},
+                  'delta_us', {a: median(x['delta_us'][a] for x in good) for a in ARMS} if good else {})
 
 
 if __name__ == '__main__':

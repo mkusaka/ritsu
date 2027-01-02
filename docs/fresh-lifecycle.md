@@ -341,9 +341,9 @@ where it buys no throughput at 500/s. Tokio pays **more** to add a worker
 externally but **less** with its listener. The supervised `serve` path is
 not Hyper, and the two-worker penalty is not universal. Do not change the
 public shutdown contract, remove parallel capacity or suppress attendance
-based on this result. The next comparison should isolate the call from the
-reactor to the supervisor and back, retaining admission, cancellation,
-reaping and help for a blocked handler.
+based on this result. The [supervisor follow-up](supervisor-handoff.md#paired-screen-results)
+separated caller and worker CPU and lent acceptance alone to a worker.
+That saved 20.22 µs on a separate N2 screen but missed both CPU limits.
 
 ### Paired label medians
 
