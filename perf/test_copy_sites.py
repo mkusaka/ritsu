@@ -81,6 +81,15 @@ class CopySites(unittest.TestCase):
                     self.assertEqual([line for line in patch if line.startswith("diff --git ")],
                                      [f"diff --git a/{inner} b/{inner}\n"])
 
+    def test_borrowed_waker_trial_overlays_the_proto_and_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            subject = PROBE["trial_source"](Path(directory), "proto-borrow-waker")
+            task = subject / "crates/ritsu-core-proto/src/task.rs"
+            lock = subject / "perf/connmem/Cargo.lock"
+            self.assertIn("let waker = futures_task::waker_ref(&self);", task.read_text())
+            entry = lock.read_text().partition('name = "ritsu-core-proto"')[2].split("[[package]]", 1)[0]
+            self.assertIn(' "futures-task",', entry)
+
     def test_compiled_controls(self):
         system = platform.system()
         if system not in ("Linux", "Darwin"):

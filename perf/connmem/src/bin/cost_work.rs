@@ -150,6 +150,13 @@ async fn timer_cancel(rt: &Runtime, n: usize) {
     }
 }
 
+#[test]
+fn prototype_spawn_and_foreign_wake_complete() {
+    let rt = Runtime::new("proto-lazy");
+    rt.block_on(rt.spawn_join(16));
+    external_wake(&rt, 16);
+}
+
 #[inline(never)]
 fn external_wake(rt: &Runtime, n: usize) {
     let (send, recv) = sync_channel::<Waker>(0);

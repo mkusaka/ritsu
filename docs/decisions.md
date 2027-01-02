@@ -532,6 +532,7 @@ row itself only when new evidence confirms or refines it.
 | 0498 | 2027-01-02 | Collect HTTP/1.1 bodies without a scratch-to-vector copy | open | The archive-only trial replaces each copy with a read into a zeroed result tail, so test the cost of that initialization against the 1% bar before changing the server. | [Paired interventions](copy-lints.md#paired-interventions) |
 | 0499 | 2027-01-02 | Collect native HTTP/2 bodies without a scratch-to-vector copy | open | The isolated trial removes the second copy but not the page read, and no paired instruction or RMW result establishes a win. | [Paired interventions](copy-lints.md#paired-interventions) |
 | 0500 | 2027-01-02 | Assert covered copy bytes and Arc increments in a test scope | open | The test-only fixture identifies a 32-byte copy and a balanced clone without changing normal release code, but hot-path coverage and portable CI limits are unqualified. | [Block assertion](copy-lints.md#block-assertion) |
+| 0501 | 2027-01-02 | Borrow the moving task's waker during poll | open | The archive-only variant can avoid one increment and drop per poll while leaving escaped clones owned, but its spawn and wake smoke does not price the change. | [Paired interventions](copy-lints.md#paired-interventions) |
 
 ## Core experiment decisions by branch
 

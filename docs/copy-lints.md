@@ -271,13 +271,27 @@ of the same executable. `--trial h1-collect` and `--trial h2-collect` each
 apply one [patch](../perf/copy-trials/) to a disposable HEAD archive while
 measuring the unchanged working branch as the control. Select the same
 `--trial` for the plain, copy and Arc modes, or use the workflow's `trial`
-input. Neither patch is product code. Both trade a scratch-to-vector copy
+input. Neither HTTP patch is product code. Both trade a scratch-to-vector copy
 for extending and zeroing the result before a read. The prediction is one
 less payload copy per successful collected body; the refcount prediction is
 no meaningful change. Extra writes or vector growth can erase the benefit.
 Use the same-host plain instruction and RMW deltas to judge the 1% bar, not
 the diagnostic probe's elapsed time. Patches apply to the intended single
-file in the archive; no performance result is available yet.
+files in the archive; no intervention performance result is available yet.
+
+`--trial proto-borrow-waker` uses `futures-task` 0.3.34's `waker_ref` in the
+archived prototype's `Task::run`, keeping the same `Wake` implementation for
+both consuming and borrowed wakes. The owning `Arc` lives across the poll;
+a consumer that clones the waker still gets an owning clone. This predicts
+one fewer Arc increment/drop per successful poll, not necessarily one per
+spawn or wake operation. Spawn and foreign-wake smoke passed on the patched
+archive (0). No runtime dependency was added to the branch, and the trial
+does not change the ownership of a runnable after queue publication.
+
+The public-facade count run [53286089049](https://github.com/mkusaka/ritsu/actions/runs/53286089049)
+was dispatched with the repaired controls, but the Actions API then returned
+403 for both intervention dispatches and status reads. No new receipt was
+available when this was recorded; this is not a negative performance result.
 
 ## Sites to triage, not a measured ranking
 
@@ -293,6 +307,8 @@ file in the archive; no performance result is available yet.
 | [Fixed core `Next::poll`](../crates/ritsu/src/runtime/ready.rs) | `ReadySet::join_next` already takes a ready key before it reaches `Next`. A second pre-clone check is interesting only in the race with publication after that initial miss; price its extra lock on the ordinary Pending path. |
 | [Moving core `run_limited`](../crates/ritsu-core-proto/src/runtime.rs), core lane | Compare a per-poll scope handoff that does not increment and drop the same strong reference; require nested spawn and unwind coverage. |
 | [Moving core `Header::schedule`](../crates/ritsu-core-proto/src/runtime.rs), core lane | Count the temporary home reference first; remove it only in a trial with an independently held owner across publication and concurrent task retirement. |
+| [Moving core `Task::run`](../crates/ritsu-core-proto/src/task.rs), core lane | `proto-borrow-waker` tests eliminating the poll's owned waker; keep escaped clones and check wake and protocol costs before drawing a verdict. |
 
-These interventions were not run. The release bytes, reference-count rates,
-instruction deltas, rankings and adoption verdicts are open.
+Three patches have functional smoke tests, not paired cost results. The
+copy-byte readout, remaining interventions, ranked verdicts and CI limits
+are open.

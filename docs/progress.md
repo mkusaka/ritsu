@@ -5751,3 +5751,13 @@ The GNU copy control saw 1 of 3 expected sites (1), and the optimized
 macro copy fault was not detected (test exit 101). Keep these misses,
 force an external relocation in the linker control, and separate it from
 the macro control's explicit wrapper. No threshold qualified.
+
+## 2027-01-02 — Borrow the prototype's poll waker in a trial
+
+The [borrowed-waker archive](copy-lints.md#paired-interventions) passed the
+selected test (0) with 16 spawned tasks and 16 foreign wakes on macOS arm64.
+The unmodified product tree has no new dependency or unsafe site. This is
+an executable smoke for ownership and progress on this trace, not a proof
+or a count delta. Actions rate-limited the two HTTP trial dispatches (403),
+after accepting the public-pair run; its final status and copy receipt
+could not be read. Do not qualify a threshold from the partial receipts.

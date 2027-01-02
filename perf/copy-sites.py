@@ -15,7 +15,11 @@ MAP = runpy.run_path(str(Path(__file__).with_name("cost-map.py")))
 ROOT = MAP["ROOT"]
 OPS = ("spawn", "wake", "h1", "h1-body", "h1-chunked", "h2", "h2-native", "tls", "ws", "ws-body")
 CORES = ("ritsu", "proto-lazy")
-TRIALS = {"h1-collect": ("h1-body", "h1-chunked"), "h2-collect": ("h2-native",)}
+TRIALS = {
+    "h1-collect": ("h1-body", "h1-chunked"),
+    "h2-collect": ("h2-native",),
+    "proto-borrow-waker": ("spawn", "wake", "ws-body"),
+}
 WRAPPER = re.compile(r"<__wrap_(memcpy|memmove)>")
 COPY = ("memcpy", "memmove")
 ARC = ("arc-clone", "arc-drop", "arc-pair")
