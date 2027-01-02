@@ -1,5 +1,10 @@
 # Does moving a connection explain the ARM64 burst miss?
 
+**Keep the present core.** Moving a connection between physical cores had a
+measurable cost, but avoiding most moves did not recover the ARM64 burst
+budget. [Neither trial qualifies](#what-the-result-means-for-the-owner).
+The runtime and limits are unchanged.
+
 ## Before the control
 
 At `744885b6` the shared candidate still calls immediately. In the
@@ -191,3 +196,106 @@ Before running: the extra local lock and offer can erase the saving. Predict
 cycles/reply on ARM64 versus unchanged and ≤2.3 ms held p99. Repeat the
 same six-host pilot, comparisons and limits. Reject on any help failure;
 stop if a substantial drop in steals still leaves the ARM64 miss.
+
+## Fewer moves, almost the same CPU
+
+[Run 53217428498](https://github.com/mkusaka/ritsu/actions/runs/53217428498)
+at `1ec7031d`, all six receipts matched. The 11 blocking-waker and 23 runtime
+tests passed before timing on every host. Four jobs passed. Two x86 jobs
+failed on invalid light rounds: one present `single-5000` sample and four
+late launches (100.1–118.0 µs). Keep the valid common rounds, not an
+unpaired substitute. In each artifact's `samples.csv`, `proto-candidate`
+is the trial and `proto-candidate+744885b6` is unchanged. Intersect round
+numbers across all arms for each cell and tool, requiring `valid=1` for
+every depth row. Divide counts by replies, not timings. Take each arm's
+median within that set, then ratios or differences on that host, then the
+median across qualified hosts. The predeclared three hosts are necessary
+for a verdict; two-host entries below are descriptive only.
+
+`burst-5000-64`, server CPU µs/reply, uninstrumented:
+
+| Host | Rounds | Present | Tokio | Unchanged | Trial |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ARM64 V3 1 | 5 | 6.117 | 6.737 | 7.162 | 7.055 |
+| ARM64 V3 2 | 5 | 6.015 | 6.721 | 7.140 | 7.093 |
+| ARM64 N2 3 | 5 | 10.956 | 11.719 | 12.211 | 12.203 |
+| x86-64 EPYC 7763 | 5 | 17.617 | 18.274 | 18.480 | 18.395 |
+| x86-64 EPYC 9V74 | 5 | 13.201 | 13.260 | 13.235 | 13.249 |
+| x86-64 EPYC 9V45 | 4 | 12.177 | 12.120 | 12.140 | 11.906 |
+
+ARM64 trial/present **1.153** (1.114–1.179), trial/Tokio **1.047**
+(1.041–1.055), trial/unchanged **0.994** (0.985–0.999). Tokio/present
+**1.101** (1.070–1.117); unchanged/present **1.171**. On x86 siblings the
+same ratios were 1.004, 0.999, 0.995, 1.005 and 1.003. No claim about
+x86 physical-core pairs. The ARM64 burst miss survives on every host.
+
+| Separate burst captures, per reply | ARM64 unchanged → trial | x86-64 unchanged → trial |
+| --- | ---: | ---: |
+| Stolen tasks | 0.245 → 0.035 | 0.398 → 0.151 |
+| Previous poll worker changed | 0.569 → 0.116 | 0.445 → 0.320 |
+| Spare calls (not all remote tells) | 0.204 → 0.043 | 0.203 → 0.078 |
+| Queue locks counted as `locks` | 4.667 → 4.270 | 5.011 → 4.607 |
+
+Three rounds per tool and arm. ARM64 paired deltas: **+245 cycles**
+(−73 to +965), −113 instructions and −3.07 L1D refills per reply; L2D
++0.89 on the two V3 hosts. The N2 missed the cycle prediction. No hardware
+counts on x86. PMU whole-process cycles and untraced window CPU are not
+measurements of the same executions. An avoided steal can become a remote
+push and tell. The intervention did not hold queue and wake costs constant;
+it refutes the proposed remedy, not every cost of connection movement.
+
+| Cell | Hosts | CPU vs present / Tokio | Single p99 vs present |
+| --- | ---: | ---: | ---: |
+| ARM64 burst 1,000 | 3 | 1.108 / 1.045 | — |
+| ARM64 single 1,000 | 3 | 0.927 / 0.993 | 0.985 |
+| ARM64 single 64 | 3 | 0.939 / 1.003 | 1.004 |
+| x86-64 burst 1,000 | 2 | 0.996 / 0.998 | — |
+| x86-64 single 1,000 | 3 | 0.937 / 0.995 | 0.878 |
+| x86-64 single 64 | 3 | 0.942 / 0.999 | 1.000 |
+
+The 1,000-connection single p99 reached 1.121 and 1.106 on individual
+ARM64 and x86 hosts. No lost short tasks in either held probe; maximum
+trial held p99 was **1.997 ms** on one CPU and **1.858 ms** at half quota,
+with actual throttling. The disabled-watch plants held for at least 46.99 ms
+at the median. These are observations, not a time guarantee.
+
+| Depth, connections | Hosts | CPU vs present / Tokio | p99 vs present / Tokio | Rate vs present / Tokio |
+| --- | ---: | ---: | ---: | ---: |
+| ARM64 one worker, 83 | 3 | 0.903 / 1.008 | 0.923 / 1.000 | 1.107 / 0.992 |
+| ARM64 one worker, 125 | 3 | 0.909 / 1.026 | 0.925 / 1.006 | 1.100 / **0.975** |
+| ARM64 two workers, 166 | 2 | 0.975 / 1.054 | 1.678 / 1.281 | 1.025 / 0.949 |
+| x86-64 one worker, 83 | 3 | 0.910 / 0.993 | 0.941 / 0.978 | 1.098 / 1.007 |
+| x86-64 one worker, 125 | 3 | 0.917 / 0.994 | 0.900 / 0.975 | 1.090 / 1.006 |
+
+At 125 on ARM64, rate missed 0.98× Tokio even though it was 1.000×
+unchanged; one worker cannot return work to a peer. **No two-worker verdict.**
+The client busy limit excluded every x86 two-worker round and left ARM64
+with 4/5/0 common rounds at 166 and 0/2/0 at 250. Do not relax calibration
+or infer successful load sharing from one worker. The ARM64 burst result
+already meets the stop rule. Reject the second design; no third trial.
+
+## What the result means for the owner
+
+Five small requests arriving together each millisecond on 64 long-lived
+TCP connections model a short synchronized fan-out, for example periodic
+polling or a batch released by a gateway. The paced client requires at
+least 75% of gaps below 25 µs. With almost no application work, dispatch,
+wake and socket costs matter. This is not five evenly spaced requests,
+a busy service with expensive handlers, TLS, or a network with real RTT.
+A client and server on loopback also do not isolate NIC or interrupt costs.
+
+At 5,000/s the trial's extra 0.94–1.25 µs/reply on ARM64 used about
+4.7–6.2 ms of CPU each second. Small for one lightly loaded instance, but
+real across many such services. Ignoring the cell would give up the user's
+CPU-efficiency protection for short clustered traffic. Conversely, pinning
+keeps that locality but a connection behind a blocked poll cannot use an
+idle peer. The held plant illustrates the risk of losing help, not a timing
+of the present core. Neither trade is free.
+
+**Keep 1.03 and do not freeze this candidate.** Neither moving core met it
+on these ARM64 hosts, including Tokio with a different stealing policy.
+That is evidence against expecting this shared-queue design to get there
+by affinity alone, not a lower bound for M:N. A new attempt needs evidence
+that it reduces total dispatch and wake cost, including remote publication,
+without losing service behind a blocked poll. Count fewer moves only as a
+mechanism check. No paid qualification or replacement is recommended.

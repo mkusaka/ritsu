@@ -4953,3 +4953,18 @@ single-arrival tail. The HTTP count improvement is a public rehearsal, not
 an adoption result. Next: reduce short-alarm cost without relying on the
 owner parking before the deadline, and do not freeze without the ARM64
 burst repair.
+
+## 2027-01-02 — Separate the cost of moving a connection from the cost of sharing work
+
+The [placement control and two pilots](task-core-sticky.md) used the free
+Prototype workflow, three Linux hosts per architecture and stable 1.101.0.
+Alternating every repeat poll added a median 1,461 cycles per switch on
+ARM64 in the controlled TCP replica. The first return rule stranded a
+singleton behind a callback with patrols off. The corrected fixture at
+`1ec7031d` passed the runtime and blocking-waker tests, with held p99 below
+2 ms, but cut worker changes by 0.453/reply for only 0.65% less CPU. The
+ARM64 burst still cost 1.153× present; Tokio cost 1.101×. Client saturation
+left two-worker depth open. Tests and counts do not prove native service,
+cache-transfer attribution or an M:N lower bound. No product or limit
+change. Next question: what does remote publication cost compared with the
+steal it replaces?

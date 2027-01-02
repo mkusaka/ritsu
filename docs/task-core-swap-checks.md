@@ -395,6 +395,8 @@ that host but does not isolate the delayed path. Calls rose by only 0.0014
 per reply on that host (prediction: at least 0.01). ARM64 burst calls rose
 by a median 0.0037 per reply and eventfd writes were effectively unchanged
 (prediction: +0.10 each). Removing the cut did not fix ARM64 burst CPU.
+The [later previous-worker pilot](task-core-sticky.md) reduced migrations
+but also missed (1.153× present; Tokio 1.101× on the same ARM64 hosts).
 Do not select a replacement on these results.
 
 The [help-only retry](https://github.com/mkusaka/ritsu/actions/runs/53184685204)
