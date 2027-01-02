@@ -144,15 +144,18 @@ def frame_decoder(headers, code):
         if Path(match[1]).name != "cost-work":
             return ""  # Known non-executable frame, not an unknown executable name.
         offset = int(match[2], 16)
-        for size, vma, start in sections:
-            if start <= offset < start + size:
-                address = offset + vma - start
-                i = bisect_right(entries, address) - 1
-                if i >= 0:
-                    name, body = code[entries[i]]
-                    if address <= max(body) + 15:
-                        return MAP["HASH"].sub("", name)
-        return None
+        # libunwind reports file offsets; libdw can report a fixed ELF's virtual address.
+        candidates = {offset + vma - start for size, vma, start in sections if start <= offset < start + size}
+        if any(vma <= offset < vma + size for size, vma, _ in sections):
+            candidates.add(offset)
+        names = set()
+        for address in candidates:
+            i = bisect_right(entries, address) - 1
+            if i >= 0:
+                name, body = code[entries[i]]
+                if address <= max(body) + 15:
+                    names.add(MAP["HASH"].sub("", name))
+        return names.pop() if len(names) == 1 else None
 
     return decode
 
@@ -638,7 +641,7 @@ def budget_commands(opts):
         baseline = function_receipt(opts.budget_baseline) if opts.budget_baseline else None
         if baseline and (baseline["architecture"], baseline["atomic_mode"]) != (data[0]["architecture"], data[0]["atomic_mode"]):
             raise ValueError("function baseline needs the same architecture and atomic mode")
-        policies = function_rows()
+        policies = [r for r in function_rows() if not opts.operation or r["operation"] in opts.operation]
         failed = [budgets.check(policies, measured, N, RUST, arch=data[0]["architecture"],
                                 baseline=baseline["rounds"][0] if baseline else None, quiet=opts.quiet)
                   for measured in data[0]["rounds"]]
@@ -723,7 +726,7 @@ def main():
             cmd.add_argument("--core", choices=CORES)
             cmd.add_argument("--function", help="review one named promise, including zero-cost candidates")
             cmd.add_argument("--instances", choices=("exact", "each", "sum"), default="exact")
-            cmd.add_argument("--scope", choices=("self", "inclusive"), default="self")
+            cmd.add_argument("--scope", choices=("self", "inclusive"))
             cmd.add_argument("--cost", choices=budgets.COSTS)
             cmd.add_argument("--top", type=int, choices=range(1, 11), default=3)
         elif name == "budget-record":
@@ -731,6 +734,7 @@ def main():
             cmd.add_argument("--reason", required=True)
         else:
             cmd.add_argument("--budget-baseline", type=Path)
+            cmd.add_argument("--operation", choices=OPERATIONS, action="append")
             cmd.add_argument("--quiet", action="store_true")
     check.add_argument("--level", action="append", default=[], metavar="[OPERATION=]LEVEL")
     qualify = commands.add_parser("record")

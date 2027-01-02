@@ -253,7 +253,7 @@ python3 perf/costgate.py sample --operation wake --function-windows --out target
 python3 perf/costgate.py budget-propose target/costgate/sample.json --core ritsu > proposals.csv
 # Keep only reviewed rows; --function/--cost/--scope also propose named zero-cost promises.
 python3 perf/costgate.py budget-record target/costgate/sample.json --proposals proposals.csv --reason 'why this count is a promise'
-python3 perf/costgate.py budget-check target/costgate/sample.json    # use a full receipt for the full table
+python3 perf/costgate.py budget-check target/costgate/sample.json --operation wake
 # Controls and ten unchanged process starts per architecture, outside normal Checks:
 gh workflow run cost-map.yml --ref "$(git branch --show-current)" -f function_budgets=true
 ```

@@ -30,6 +30,11 @@ def rows(lines, operations, cores):
                 or any('\n' in value or '\r' in value for value in row.values())):
             raise ValueError(f'invalid function budget: {row}')
         expected = roster(row)
+        if row['instances'] != 'exact':
+            try:
+                re.compile(row['function'])
+            except re.error as error:
+                raise ValueError(f'invalid function pattern: {row["function"]}') from error
         if (row['instances'] == 'exact' and expected != {row['function']: 1}
                 or any(not matches(row, name) or n < 1 for name, n in expected.items())):
             raise ValueError(f'invalid expected instances: {row}')
@@ -100,32 +105,18 @@ class Window:
         return seen
 
     def bounds(self, roots, unit, scope):
+        if not roots:
+            return 0, 0
         if self.legacy and (scope == 'inclusive' or unit not in ('rmw', 'instructions')):
-            if unit in ('rmw', 'bytes', 'syscalls') and self.counts[unit] == 0 or unit == 'heap_calls' and self.total_heap == 0:
-                return 0, 0
+            total = self.total_heap if unit == 'heap_calls' else self.counts[unit]
+            return (0, 0) if total == 0 else None
+        if scope == 'inclusive' and any(self.reachable(self.out[r]) & roots for r in roots):
+            # Inclusive sum over nested instances or recursive entrances would count a subtree twice.
             return None
-        reachable = self.reachable(roots) if scope == 'inclusive' else roots
-        certain = set(roots)
-        if scope == 'inclusive':
-            if any(self.reachable(self.out[r]) & roots for r in roots):
-                # Inclusive sum over nested instances or recursive entrances would count a subtree twice.
-                return None
-            pending = reachable - certain
-            while True:
-                owned = {n for n in pending if self.parents[n] and self.parents[n].keys() <= certain
-                         and sum(self.parents[n].values()) == self.nodes[n][1] + sum(self.out[n].values())}
-                if not owned:
-                    break
-                certain.update(owned)
-                pending.difference_update(owned)
         if unit == 'instructions':
             # Like cost-map's Ir, this includes shared-library instructions in callee arcs.
             n = sum(self.nodes[r][1] + (sum(self.out[r].values()) if scope == 'inclusive' else 0) for r in roots)
             return n, n
-        unresolved = any(self.nodes[i][0].startswith('[cost-work] ') for i in reachable)
-        if unit == 'rmw':
-            low, high = (sum(self.nodes[i][2] for i in group) for group in (certain, reachable))
-            return low, self.counts['rmw'] if unresolved else high
         if unit == 'syscalls':
             names = {self.nodes[r][0] for r in roots}
             if any(i not in roots and name in names for i, (name, _, _, linked) in enumerate(self.nodes) if linked):
@@ -140,6 +131,20 @@ class Window:
             if observed > self.counts[unit]:
                 return None
             return low, high + self.counts[unit] - observed
+        certain = set(roots)
+        reachable = self.reachable(roots) if scope == 'inclusive' else roots
+        pending = reachable - certain
+        while pending:
+            owned = {n for n in pending if self.parents[n] and self.parents[n].keys() <= certain
+                     and sum(self.parents[n].values()) == self.nodes[n][1] + sum(self.out[n].values())}
+            if not owned:
+                break
+            certain.update(owned)
+            pending.difference_update(owned)
+        unresolved = any(self.nodes[i][0].startswith('[cost-work] ') for i in reachable)
+        if unit == 'rmw':
+            low, high = (sum(self.nodes[i][2] for i in group) for group in (certain, reachable))
+            return low, self.counts['rmw'] if unresolved else high
         if self.total_heap == 0:
             return 0, 0
         if self.heap.total() != self.total_heap:
@@ -175,9 +180,11 @@ def measure(row, captures, n):
     found = [instance_ids(w, row) for w in windows]
     expected = roster(row)
     actual = [Counter({name: len(ids) for name, ids in run.items()}) for run in found]
-    if actual[-1] != expected or any(run - expected for run in actual):
-        return [('not found' if expected - actual[-1] else 'inconclusive',
-                 f'instance set changed; missing {dict(expected - actual[-1])}, new {dict(actual[-1] - expected)}', None, Counter())]
+    extra = actual[0] - expected | actual[-1] - expected
+    missing = expected - actual[-1]
+    if extra or missing:
+        return [('not found' if missing else 'inconclusive',
+                 f'instance set changed; missing {dict(missing)}, new {dict(extra)}', None, Counter())]
     if (row['instances'] == 'each' or len(windows) > 1) and any(count > 1 for count in expected.values()):
         return [('inconclusive', 'cannot pair same-name linked instances', None, Counter())]
     results = []
@@ -203,7 +210,7 @@ def measure(row, captures, n):
 
 
 def propose(receipt_rounds, n, *, operation=None, core=None, function=None, instances='exact',
-            cost=None, scope='self', limit=5):
+            cost=None, scope=None, limit=5):
     """Rank large resource consumers; proposal ceilings are observations, not promises."""
     common = set.intersection(*(set(round_) for round_ in receipt_rounds))
     for cell in sorted(common):
@@ -215,10 +222,11 @@ def propose(receipt_rounds, n, *, operation=None, core=None, function=None, inst
                                    for windows in cases))
         for unit in ((cost,) if cost else ('rmw', 'heap_calls', 'syscalls')):
             ranked = []
+            unit_scope = scope or ('inclusive' if unit == 'syscalls' else 'self')
             for name in ([function] if function else sorted(names)):
                 if not function and not name.lstrip('<').startswith(('ritsu::', 'ritsu_')):
                     continue
-                row = dict(zip(FIELDS, (op, owner, name, instances, unit, scope, '0', 'warn', name, 'REVIEW', '{}'), strict=True))
+                row = dict(zip(FIELDS, (op, owner, name, instances, unit, unit_scope, '0', 'warn', name, 'REVIEW', '{}'), strict=True))
                 ids = instance_ids(Window(cases[0][-1]), row)
                 if not ids or instances == 'exact' and len(ids[name]) != 1:
                     continue
@@ -262,8 +270,8 @@ def check(items, measured, n, compiler, *, arch=None, baseline=None, base=None, 
                 if old:
                     former = Window(old[-1])
                     prior = former.callers({i for ids in instance_ids(former, row).values() for i in ids})
-                    if prior:
-                        print('  former callers: ' + ', '.join(k for k, _ in prior.most_common(3)))
+                if prior:
+                    print('  former callers: ' + ', '.join(k for k, _ in prior.most_common(3)))
             cmd = ['python3', 'scripts/ir-debug.py', '--costgate', '--toolchain', compiler]
             if base:
                 cmd += ['--against', base]

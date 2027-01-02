@@ -6514,5 +6514,9 @@ controls and compiler-artifact tests, not a runtime proof. The first
 [hosted probe](https://github.com/mkusaka/ritsu/actions/runs/53307015276)
 showed that the installed ARM64 strace lacks stack support. The collector now
 keeps the original syscall trace there and uses whole-window bounds rather
-than guessing a caller. Next: qualify the fresh per-function windows on both
-architectures and look for a real escaped regression before proposing deny.
+than guessing a caller. Both release control binaries also completed on the
+local ARM64 Mac with exactly 16 allocations and 128 requested bytes, but
+that run cannot attribute Linux counts. Fresh Linux control and preparation
+cost evidence comes from the two-runner `function_budgets` dispatch; the
+historical replay does not establish it. Next: check that evidence and look
+for a real escaped regression before proposing deny.

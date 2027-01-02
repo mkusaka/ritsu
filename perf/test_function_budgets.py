@@ -20,16 +20,19 @@ def rule(name='primary', unit='rmw', scope='self', limit=0, *, instances='exact'
 
 class BudgetTests(unittest.TestCase):
     def test_masked_move_keeps_total_and_names_the_growing_caller(self):
-        counts = dict(allocations=1, reallocations=0, bytes=24, syscalls=0, instructions=8, rmw=0)
-        nodes = [['primary', 2, 0, True], ['sibling', 4, 0, True], ['caller', 1, 0, True],
+        counts = dict(allocations=1, reallocations=0, bytes=24, syscalls=0, instructions=8, rmw=1)
+        nodes = [['primary', 2, 0, True], ['sibling', 4, 1, True], ['caller', 1, 0, True],
                  ['__rustc::__rust_alloc', 1, 0, True]]
         base = dict(nodes=nodes, counts=counts, edges=[[2, 0, 1, 2], [2, 1, 1, 5], [1, 3, 1, 1]], stacks=[])
-        head = base | {'nodes': [['primary', 4, 0, True], ['sibling', 2, 0, True], *nodes[2:]],
+        head = base | {'nodes': [['primary', 4, 1, True], ['sibling', 2, 0, True], *nodes[2:]],
                        'edges': [[2, 0, 1, 5], [2, 1, 1, 2], [0, 3, 1, 1]]}
-        budget = rule(unit='heap_calls', scope='inclusive')
+        rows = [rule(unit=unit, scope='inclusive') for unit in ('heap_calls', 'bytes', 'rmw')]
+        for row in rows:
+            self.assertEqual(B.measure(row, [base], 1)[0][0], 'pass')
+            self.assertEqual(B.measure(row, [head], 1)[0][0], 'over')
         case = lambda window: {'wake/ritsu': [counts, {'function_windows': [window]}]}
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertTrue(B.check([budget], case(head), 1, gate.RUST, baseline=case(base)))
+            self.assertTrue(B.check(rows, case(head), 1, gate.RUST, baseline=case(base)))
         self.assertIn('function over [deny]', output.getvalue())
         self.assertIn('caller arc Ir grew: caller (3)', output.getvalue())
         self.assertIn('scripts/ir-debug.py --costgate', output.getvalue())
@@ -71,6 +74,15 @@ class BudgetTests(unittest.TestCase):
         calls = gate.syscall_window(records, lambda line: 'primary' if 'caller' in line else None, frames)
         self.assertEqual(calls, {'futex': 1, 'read': 1})
         self.assertEqual(frames, {('primary',): 1, (None,): 1})
+
+    def test_strace_frames_decode_file_offsets_and_virtual_addresses(self):
+        headers = [' 12 .text         00000080  0000000000400100  0000000000400100  00001100  2**4']
+        code = {0x400120: ('primary', {0x400120: None, 0x400125: None})}
+        decode = gate.frame_decoder(headers, code)
+        for offset in ('1125', '400125'):
+            self.assertEqual(decode(f' > /tmp/cost-work(_mangled+0x5) [0x{offset}]\n'), 'primary')
+        self.assertIsNone(decode(' > /tmp/cost-work() [0x9999]'))
+        self.assertEqual(decode(' > /usr/lib/libc.so.6(read+0x5) [0x1234]'), '')
 
     def test_policy_csv_checks_roster_and_reason(self):
         for row in (rule(), rule() | {'reason': ' '}):
