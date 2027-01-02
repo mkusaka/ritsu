@@ -111,6 +111,13 @@ artifact directories with `python3 -B perf/h2_upload_guard.py summary HOSTS...`.
 The interval is exact for each fixed sample size, not a simultaneous or
 sequential confidence claim. Do not infer a pass from a missing receipt.
 
+[Run 53320916748](https://github.com/mkusaka/ritsu/actions/runs/53320916748)
+stopped at setup: both architectures printed the pinned base replay's 34
+writes, not the expected 33. Before redispatch, use
+`python3 -B perf/h2_upload_guard.py run bins results --smoke` on Linux with
+the same separately built binaries. It checks one clear duplex round across
+all seven arms and writes `smoke.jsonl`, which cannot qualify a host.
+
 ### Credit cadence
 
 Use `h2` 0.4.21's threshold: pending credit reaches half the remaining

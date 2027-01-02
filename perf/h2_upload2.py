@@ -183,7 +183,7 @@ def summarize(rows, cell, tls):
             print(f'{cell} tls={int(tls)} {m} {a}/{b}: {vals} ({len(pairs)}/6)', flush=True)
 
 
-def run(binaries, output, mode, labels, wire, *, revisions=REVISIONS, control='quiet'):
+def run(binaries, output, mode, labels, wire, *, revisions=REVISIONS, control='quiet', smoke=False):
     signal.signal(signal.SIGALRM, timeout)
     output.mkdir(parents=True, exist_ok=True)
     def binary(label, kind):
@@ -203,14 +203,14 @@ def run(binaries, output, mode, labels, wire, *, revisions=REVISIONS, control='q
 
     opts = SimpleNamespace(smoke=False, server_cpus='0', peer_cpus='1,2', pacer_cpu=3,
                            workers=1, peer_workers=2, rtt=0)
-    with (output / 'pairs.jsonl').open('w', buffering=1) as f:
+    with (output / ('smoke.jsonl' if smoke else 'pairs.jsonl')).open('w', buffering=1) as f:
         for scenario in QUICK:
             cell = scenario[0]
-            if cell == 'burst100':
+            if cell == 'burst100' or (smoke and cell != 'duplex'):
                 continue
-            for tls in (False, True):
+            for tls in ((False,) if smoke else (False, True)):
                 rounds = []
-                for i, order in enumerate(list(orders(arms))[:6]):
+                for i, order in enumerate(list(orders(arms))[:1 if smoke else 6]):
                     rows = {}
                     for label in order:
                         arm = label if label in ('compat', 'tokio') else 'h2'
@@ -222,6 +222,12 @@ def run(binaries, output, mode, labels, wire, *, revisions=REVISIONS, control='q
                             opts.peer_cpus, opts.peer_workers = ('1,2', 2) if scenario[4] else ('1,2,3', 3)
                             rows[label] = measured(lambda: sample(peer, arm, scenario, tls, opts, server_binary=server))
                     print(json.dumps(dict(cell=cell, tls=tls, round=i, order=order, rows=rows)), file=f)
+                    if smoke:
+                        # Local peer headroom is not qualifying evidence. Require all checked replies and timing receipts.
+                        failed = {a: row for a, row in rows.items() if row.get('error') not in (None, 'peer CPU')
+                                  or not all(row.get(metric, 0) > 0 for metric in METRICS)}
+                        if failed:
+                            raise RuntimeError(f'incomplete duplex smoke: {failed}')
                     rounds.append(rows)
                 if revisions is REVISIONS:
                     summarize(rounds, cell, tls)

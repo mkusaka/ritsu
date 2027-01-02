@@ -166,6 +166,7 @@ def main():
     run = sub.add_parser('run')
     run.add_argument('bins', type=Path)
     run.add_argument('output', type=Path)
+    run.add_argument('--smoke', action='store_true', help='one non-qualifying clear duplex round on Linux')
     count = sub.add_parser('count')
     count.add_argument('tree', type=Path)
     count.add_argument('arm', choices=ARMS)
@@ -181,7 +182,8 @@ def main():
         if args.cost_fixture:
             attach_cost_fixture(args.tree, args.arm)
     elif args.command == 'run':
-        return pilot.run(args.bins, args.output, 'plain', ARMS, True, revisions=ARMS, control='batch')
+        return pilot.run(args.bins, args.output, 'plain', ARMS, not args.smoke, revisions=ARMS,
+                         control='batch', smoke=args.smoke)
     elif args.command == 'count':
         opts = SimpleNamespace(operation=WINDOWS, repeats=3, validate=0, controls=False)
         receipt = costgate.sample(opts, root=args.tree.resolve(), revision=ARMS[args.arm],

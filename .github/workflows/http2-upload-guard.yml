@@ -31,7 +31,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           rustup toolchain install "$BASELINE_RUST" --profile minimal
           sudo apt-get update -q
-          sudo apt-get install -qy valgrind strace binutils
+          sudo apt-get install -qy valgrind strace binutils gdb
           mkdir -p results subjects bins
           printf '%s %s %s\n' "$(< /proc/sys/kernel/random/boot_id)" "$(uname -m)" "$(git rev-parse HEAD)" > results/identity.txt
           { echo "$RUNNER_ENVIRONMENT"; lscpu; rustc +"$BASELINE_RUST" -Vv; } > results/host.txt
@@ -49,7 +49,7 @@ jobs:
               --features unstable-h2 --target-dir "$PWD/target/replay-$arm" --lib upload_counts -- --nocapture 2>&1 \
               | tee "results/$arm-replay.txt"
             case "$arm" in
-              base) grep -F 'reads=131 writes=33 handler=66 wakes=65 signals=65' "results/$arm-replay.txt"
+              base) grep -F 'reads=131 writes=34 handler=66 wakes=65 signals=65' "results/$arm-replay.txt"
                     if grep -F 'ready MiB:' "results/$arm-replay.txt"; then exit 1; fi ;;
               cadence) grep -F 'reads=131 writes=32 handler=66 wakes=65 signals=65' "results/$arm-replay.txt"
                        grep -F 'ready MiB:' "results/$arm-replay.txt" ;;

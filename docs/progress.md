@@ -6863,3 +6863,10 @@ transition and source-link checks, not network timing. The ready replay
 remained 17 wakes, 17 signals, 16 writes and 129 positive reads/MiB.
 Next: check the hosted sign intervals and costs, including the extra duplex
 allocation seen locally, before qualifying any arm.
+
+The first hosted follow-up stopped at setup: the pinned base replay reports
+34 writes, not 33, in the x86-64 and ARM64 logs. After fixing the marker,
+local Ubuntu ARM64 on stable 1.101.0 passed all four isolated replay builds,
+one clear duplex round across all seven arms, and one instrumented duplex
+cost capture with the atomic-mode receipt. These are preflight checks only;
+the hosted cell, count and interval criteria did not change.
