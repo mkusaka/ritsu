@@ -178,6 +178,29 @@ exact content for 32/32 serial probes, p99 at most 500 ms, and a bounded replay
 that reaches each named disposition. This is a responsiveness smoke gate, not
 an adoption benchmark; record the observed host and values separately.
 
+### What is proved about the book
+
+`python3 scripts/http-links.py` puts the production bodies of the book's insert,
+removal and three `Drop` implementations in front of Verus: after the seal
+nothing enters; a removal takes out the identity it is given; the `Drop` of an
+HTTP/1.1 handler, of an HTTP/2 task and of a connection take out only their own,
+never one of another handler. With a count of the only calls of the removal,
+an identity leaves the book only through the `Drop` of the value that holds it.
+Each of five wrong versions is refused.
+
+That no handler leaves before it is destroyed then rests on Rust's order of
+destruction, which Verus does not see: locals and what an `await` holds go in
+the reverse order of their declaration. The script pins the three
+declarations that give that order. The map is a model, and the mutex an
+exclusive reference.
+
+The proof needs that a `Drop` runs under the connection that registered. A
+connection that a program serves by hand inside a handler broke that: its
+requests registered under the surrounding connection, and one moved elsewhere
+between polls would have removed another connection's handler of the same
+number. Only the accept loop's connections register now
+(`a_connection_served_inside_a_handler_takes_no_entry_of_the_one_around_it`).
+
 ## A client that leaves while a HTTP/1.1 handler waits
 
 **Not repaired: the handler is not told.** Others act on the client's FIN:

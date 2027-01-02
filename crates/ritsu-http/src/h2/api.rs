@@ -496,7 +496,9 @@ where
                         _budget: Budget::http1(server.clone(), config.connection.limits)
                             .ok_or(full)?,
                     };
-                    ServerConnection::new(transport, config.connection.clone())
+                    let mut limits = config.connection.clone();
+                    limits.listed = true;
+                    ServerConnection::new(transport, limits)
                         .peer(peer)
                         .shutdown(closing.clone())
                         .monitor(config.monitor.clone())
