@@ -6039,3 +6039,14 @@ hyper --test requests -- --test-threads=1` passed all 18 tests on macOS arm64.
 This exercises the public facade and trusts the scheduler and loopback; it is
 not a proof or a timing comparison. The moving-core [diagnostics](task-core-swap-checks.md)
 land as documentation, not a core replacement.
+
+## 2027-01-02 — Separate self wait from the clock and the offer
+
+[Five-host rules](sleep-parts.md) after merging `706f4478`. The extended
+`python3 scripts/models/self_wait.py` checks 24 offer orders and 2,202
+patrol phases; it assumes bounded progress, not arbitrary scheduler delay.
+Two new controls failed against the old rule and passed with the repair.
+The blocking-waker suite then caught the lookout delivering an outside
+alarm when a worker was available. Request a worker for an outside minimum
+before recording independent cover. Can one timerfd arm restore the tail
+without forfeiting the serial CPU saving?

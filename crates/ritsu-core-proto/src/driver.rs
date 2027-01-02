@@ -227,6 +227,8 @@ impl Driver {
     /// a lock.
     pub(crate) fn deliver(&self, scratch: &mut Scratch) {
         self.collect(scratch);
+        #[cfg(feature = "replacement-candidate")]
+        let _delivery = crate::runtime::delivering(&scratch.wakers);
         crate::task::deliver(&mut scratch.wakers);
     }
 
@@ -382,23 +384,7 @@ impl Driver {
             }
             #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
             self.begin_event_wait();
-            #[cfg(feature = "replacement-candidate")]
-            let direct = self
-                .alarm_lookout
-                .as_ref()
-                .and_then(|_| first())
-                .filter(|due| {
-                    due.saturating_duration_since(sys::time::now())
-                        <= std::time::Duration::from_millis(1)
-                });
-            #[cfg(not(feature = "replacement-candidate"))]
-            let direct: Option<Instant> = None;
-            if let Some(due) = direct {
-                let until = Some(limit.map_or(due, |end| due.min(end)));
-                self.queue.wait(raw, events, false, || None, until);
-            } else {
-                self.queue.wait(raw, events, false, first, limit);
-            }
+            self.queue.wait(raw, events, false, first, limit);
             #[cfg(feature = "counters")]
             crate::metrics::fetched(events.len(), scratch.capacity);
             #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
@@ -633,8 +619,13 @@ impl Driver {
             #[cfg(feature = "replacement-candidate")]
             if deferred {
                 return alarm;
-            } else if !first {
-                // A later foreign observer may be hidden behind a deferred minimum.
+            } else if first && current.is_none() {
+                // An outside registrar cannot take the event role on its next turn.
+                self.attend(by);
+                lookout.enroll_alarm(due, || {});
+                return alarm;
+            } else if !first && crate::runtime::deferred_here() {
+                // Only this turn can have deferred an earlier minimum of this store.
                 self.cover_first();
             }
             if first {

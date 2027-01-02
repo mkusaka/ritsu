@@ -5,6 +5,7 @@ worker cut CPU by about 70% against the moving base. It beat Tokio on all
 six hosts and cost about 1.3 µs more than a bare timed wait. [Reject this
 version](#six-host-results): late returns, concurrent CPU and echo regressions
 remain. The held tests met 3 ms; they do not prove a general time bound.
+The [parts pilot](sleep-parts.md) tests the two clocks and repairs separately.
 
 ## Floor and pilot rules, before measurement
 
@@ -260,7 +261,7 @@ live source, a computing worker may check time only every 32 turns; at
 *outside* a poll can publish one task just after a slow lookout sample
 and then block inside the callback. The in-poll offer does not cover that
 schedule. A callback that fails to return violates the model premise.
-The [model](../scripts/models/self_wait.py) checks 25 alarm states, 12
+The [original model](https://github.com/mkusaka/ritsu/blob/4dccfc00/scripts/models/self_wait.py) checks 25 alarm states, 12
 publication orders and 1,101 busy phases, rejecting 11 broken variants;
 it does not verify the Rust handoff or OS timing. The two [native tests](../crates/ritsu-core-proto/src/runtime/self_wait.rs)
 exercise changed and additional observers and a child without a lookout.

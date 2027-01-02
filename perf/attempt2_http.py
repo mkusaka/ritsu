@@ -46,15 +46,29 @@ def port(public, prototype):
         for anchor, stop in [('mod queue;\n', '#[cfg(all(test,'),
                              ('    woken: Cell<Option<usize>>,\n', '    home: Arc<Home>'),
                              ('        woken: Cell::new(None),\n', '        home,'),
-                             ('        locked.push_woken(task).by_itself();\n        let pile = locked.pile();\n', '        drop(locked);'),
                              ('            queued.by_itself();\n', '            shared.offer(pile);'),
                              ('                again = run(current, task);\n            }\n', '            #[cfg(feature = "metric-times")]')]:
             text = replace(text, anchor, moved(span(latest, anchor, stop)).replace('Asleep::<SWEEP>', 'Asleep'))
+        text = replace(text, 'Pile::behind(home.worker, movable)', 'Pile::behind(current().unwrap().home.worker, movable)')
+        text = replace(text, 'const READ_CLOCK: u32 = 32;', 'const READ_CLOCK: u32 = 1;')
+        start = '        locked.push_woken(task).by_itself();'
+        stop = '        drop(locked);'
+        text = replace(text, span(text, start, stop), moved(span(latest, '        let offer = self.driver.has_alarm_lookout()', stop)))
+        text = replace(text, '        let mut need = self.driver.duty.offer(pile);',
+                       '        let mut need = self.driver.duty.offer(pile);\n        if offer { self.call(need.take()); }')
         anchor = '        let driver = &self.shared.driver;\n'
         text = replace(text, anchor, anchor + '        self.current.turn.transfer(driver, in_queue);\n')
         task = public / 'task.rs'
+        ref = '    /// A reference that can cancel the task'
+        method = span((prototype / 'task.rs').read_text(), '    pub(crate) fn wake_data', ref)
+        body = replace(task.read_text(), ref, method + ref)
+        timers = public / 'timers.rs'
+        needle = '        let (removed, one) = waiting.cancel'
+        cancel = '    pub(crate) fn cancel(&self, alarm: Alarm)'
+        timers.write_text(replace(timers.read_text(), span(timers.read_text(), cancel, needle),
+                                  moved(span((prototype / 'timers.rs').read_text(), cancel, needle))))
         anchor = '        let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));'
-        task.write_text(replace(task.read_text(), anchor,
+        task.write_text(replace(body, anchor,
                                 '        let poll = crate::moving_core::runtime::begin_poll::<H>(&waker);\n' + anchor + '\n        drop(poll);'))
     file.write_text(replace(text, 'lookout: lookout::Lookout::new(),', 'lookout,'))
 
@@ -88,8 +102,8 @@ def port(public, prototype):
         text = replace(text, '    /// Wait in the queue, or for the bell', native + '    /// Wait in the queue, or for the bell')
         body = wait
         if trial:
-            body = (span(latest, '            let direct = self', '            #[cfg(not(feature = "replacement-candidate"))]')
-                    + span(latest, '            if let Some(due) = direct', '            #[cfg(feature = "counters")]'))
+            anchor = '        crate::moving_core::task::deliver(&mut scratch.wakers);'
+            text = replace(text, anchor, '        let _delivery = crate::moving_core::runtime::delivering(&scratch.wakers);\n' + anchor)
             anchor = '    pub(crate) fn alarm('
             text = replace(text, anchor, moved(span(latest, '    pub(crate) fn has_alarm_lookout', anchor)) + anchor)
             text = replace(text, '        let mut by = None;',
@@ -149,7 +163,5 @@ def build_pair(scratch, *, deadline_aware=None):
             (public / path).write_bytes(data)
     prototype = b.ROOT.parent / 'crates/ritsu-core-proto/src'
     port(public, prototype)
-    if (prototype / 'runtime/self_wait.rs').exists():
-        args.extend(['--features', 'rustix/linux_5_11'])
     subprocess.run(args, cwd=cwd, check=True)
     shutil.copy2(exe, scratch / 'http-after')

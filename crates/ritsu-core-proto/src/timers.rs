@@ -154,6 +154,11 @@ impl<U> Timers<U> {
     #[must_use = "it stays in the count"]
     pub(crate) fn cancel(&self, alarm: Alarm) -> Option<U> {
         let store = &self.stores[alarm.store];
+        // A live key cannot precede its store's published minimum. Ties still need the lock.
+        #[cfg(feature = "replacement-candidate")]
+        if store.read_first() > deadline::encode(self.begin, Some(alarm.key.0)) {
+            return None;
+        }
         let mut waiting = store.waiting.lock().unwrap();
         let (removed, one) = waiting.cancel(alarm.key, &mut self.publication(store));
         drop(waiting);
@@ -204,4 +209,20 @@ impl<U> Timers<U> {
             wakers.extend(std::mem::take(&mut waiting.timers).into_values());
         }
     }
+}
+
+#[cfg(all(test, feature = "replacement-candidate", not(ritsu_model)))]
+#[test]
+fn a_tied_or_later_key_is_not_known_to_be_detached() {
+    let timers = Timers::new(1);
+    let due = sys::time::now() + Duration::from_secs(1);
+    let add = |at| timers.add(Some(0), at, Waker::noop().clone(), || 7).0;
+    let first = add(due);
+    let tied = add(due);
+    let later = add(due + Duration::from_secs(1));
+    assert_eq!(timers.cancel(later), None);
+    assert_eq!(timers.cancel(tied), None);
+    assert_eq!(timers.len(), 1);
+    assert_eq!(timers.cancel(first), Some(7));
+    assert_eq!(timers.cancel(first), None);
 }

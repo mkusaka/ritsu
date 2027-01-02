@@ -495,6 +495,11 @@ impl<H: Schedule> Runnable<H> {
         self.0.as_ref().unwrap_or_else(|| broken()).header()
     }
 
+    #[cfg(feature = "replacement-candidate")]
+    pub(crate) fn wake_data(&self) -> *const () {
+        Arc::as_ptr(self.0.as_ref().unwrap_or_else(|| broken())).cast()
+    }
+
     /// A reference that can cancel the task, for a list of all tasks.
     pub fn reference(&self) -> Reference<H> {
         Reference(self.0.clone().unwrap_or_else(|| broken()))

@@ -61,7 +61,7 @@ mod queue;
 #[cfg(feature = "replacement-candidate")]
 mod self_wait;
 #[cfg(feature = "replacement-candidate")]
-pub(crate) use self_wait::{begin_poll, defer_alarm};
+pub(crate) use self_wait::{begin_poll, defer_alarm, deferred_here, delivering};
 #[cfg(all(test, not(ritsu_model)))]
 mod retirement;
 pub use crate::group::JoinKey;
@@ -75,7 +75,11 @@ const BATCH: usize = 128;
 /// Tasks that a worker cancels at its end without a pause.
 const PORTION: usize = if cfg!(ritsu_model) { 2 } else { 64 };
 /// Turns after which a worker without sockets and timers reads the clock.
-const READ_CLOCK: u32 = 32;
+const READ_CLOCK: u32 = if cfg!(feature = "replacement-candidate") {
+    1
+} else {
+    32
+};
 /// A busy worker looks for events after this many turns or this time, whichever is
 /// first. The time matters for long turns: 64 of 100 µs each would take 6.4 ms.
 const LOOK_AT_EVENTS: u32 = 64;
@@ -818,10 +822,13 @@ impl Shared {
             drop(locked);
             return self.distribute(task);
         }
+        #[cfg(feature = "replacement-candidate")]
+        let offer = self.driver.has_alarm_lookout()
+            && !current.as_ref().is_some_and(|c| c.turn.direct(&task));
         locked.push_woken(task).by_itself();
         let pile = locked.pile();
         #[cfg(feature = "replacement-candidate")]
-        let pile = if current.as_ref().is_some_and(|c| c.turn.polling()) {
+        let pile = if offer {
             Pile::behind(here, locked.queue.movable())
         } else {
             pile
@@ -1802,8 +1809,8 @@ impl Spawner {
         if here {
             queued.by_itself();
             #[cfg(feature = "replacement-candidate")]
-            let pile = if let Some(c) = current().filter(|c| c.turn.polling()) {
-                Pile::behind(c.home.worker, movable)
+            let pile = if shared.driver.has_alarm_lookout() {
+                Pile::behind(home.worker, movable)
             } else {
                 pile
             };

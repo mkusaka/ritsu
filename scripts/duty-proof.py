@@ -209,7 +209,7 @@ def check_delivery():
             "let Some(queued) = locked.hand(group) else { return false; }; count(Count::Pushed, moved); "
             "let movable = locked.queue.movable(); self.tell(queued.after_unlock(locked), movable); true",
             'let queued = queued.after_unlock(locked); if here { queued.by_itself(); #[cfg(feature = "replacement-candidate")] '
-            'let pile = if let Some(c) = current().filter(|c| c.turn.polling()) { Pile::behind(c.home.worker, movable) } '
+            'let pile = if shared.driver.has_alarm_lookout() { Pile::behind(home.worker, movable) } '
             'else { pile }; shared.offer(pile); } '
             "else { shared.tell(queued, movable); }",
             "locked.has_offer(&self.driver.duty) || locked.queue.len() > 0",
@@ -218,8 +218,9 @@ def check_delivery():
             "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.wake(call);",
             "if let Some(ring) = self.driver.duty.wake(call) { self.ring(ring); }",
             # The callback's own queue offer is paid after unlocking, before the next waker.
+            'let offer = self.driver.has_alarm_lookout() && !current.as_ref().is_some_and(|c| c.turn.direct(&task)); '
             'locked.push_woken(task).by_itself(); let pile = locked.pile(); #[cfg(feature = "replacement-candidate")] '
-            'let pile = if current.as_ref().is_some_and(|c| c.turn.polling()) { Pile::behind(here, locked.queue.movable()) } '
+            'let pile = if offer { Pile::behind(here, locked.queue.movable()) } '
             'else { pile }; drop(locked); '
             "if let Some(current) = current { current .woken .set(current.woken.get().map(|count| count + 1)); } self.offer(pile);",
             "fn offer(&self, pile: Pile) { let mut need: Option<Attend> = self.driver.duty.offer(pile); "
@@ -234,8 +235,11 @@ def check_delivery():
         ],
         "runtime/self_wait.rs": [
             'if self.deferred.take() && !in_queue { driver.cover_first(); }',
+            'self.direct.get() == Some(task.wake_data()) && self.polling.get().is_none()',
+            'let direct = match batch { [w] if c.turn.known(w) => Some(w.data()), _ => None, };',
+            'self.table .get() .is_some_and(|table| std::ptr::eq(table, waker.vtable()))',
             'if std::ptr::eq(driver, &*c.home.shared.driver) && worker.queued.load(Relaxed) == 0 '
-            '&& worker.pinned.load(Relaxed) == 0 && c.turn .waker .borrow() .as_ref() .is_some_and(|w| w.will_wake(waker)) '
+            '&& worker.pinned.load(Relaxed) == 0 && c.turn.polling.get() == Some(waker.data()) && c.turn.known(waker) '
             '{ c.turn.deferred.set(true); return true; }',
         ],
         "runtime/lookout.rs": [
@@ -370,18 +374,16 @@ def check_delivery():
             "{ if !self.queue.set_alarm(|| self.timers.first()) { self.unpark(waiter); } } "
             '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] '
             'if let Some(lookout) = &self.alarm_lookout { #[cfg(feature = "replacement-candidate")] '
-            'if deferred { return alarm; } else if !first { self.cover_first(); } '
+            'if deferred { return alarm; } else if first && current.is_none() { self.attend(by); '
+            'lookout.enroll_alarm(due, || {}); return alarm; } '
+            'else if !first && crate::runtime::deferred_here() { self.cover_first(); } '
             'if first { lookout.enroll_alarm(due, || self.attend(by)); } return alarm; } '
             "if by.is_some() { self.attend(by); }",
             "fn rescue_alarms(&self, scratch: &mut Scratch) -> Option<Instant> { self.collect_timers(scratch); self.timers.first() }",
             "let first = || self.timers.first(); #[cfg(all(not(ritsu_model), target_os = \"linux\", feature = \"own-event-queues\"))] "
             "if self.descriptors.is_some() { self.queue.wait_owned(raw, events, first(), limit);",
             '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] self.begin_event_wait(); '
-            '#[cfg(feature = "replacement-candidate")] let direct = self .alarm_lookout .as_ref() .and_then(|_| first()) '
-            '.filter(|due| { due.saturating_duration_since(sys::time::now()) <= std::time::Duration::from_millis(1) }); '
-            '#[cfg(not(feature = "replacement-candidate"))] let direct: Option<Instant> = None; '
-            'if let Some(due) = direct { let until = Some(limit.map_or(due, |end| due.min(end))); '
-            'self.queue.wait(raw, events, false, || None, until); } else { self.queue.wait(raw, events, false, first, limit); } '
+            'self.queue.wait(raw, events, false, first, limit); '
             '#[cfg(feature = "counters")] '
             'crate::metrics::fetched(events.len(), scratch.capacity); '
             '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] self.end_event_wait(scratch);',
@@ -391,7 +393,8 @@ def check_delivery():
             "let had_events = !scratch.events.is_empty(); self.collect(scratch); scratch.returned_events = had_events; "
             "self.timers.first() } else { first } });",
             "scratch.returned_events || !scratch.events.is_empty() || !scratch.wakers.is_empty() || self",
-            "fn deliver(&self, scratch: &mut Scratch) { self.collect(scratch); crate::task::deliver(&mut scratch.wakers); }",
+            'fn deliver(&self, scratch: &mut Scratch) { self.collect(scratch); #[cfg(feature = "replacement-candidate")] '
+            'let _delivery = crate::runtime::delivering(&scratch.wakers); crate::task::deliver(&mut scratch.wakers); }',
             "source.set(&event, &mut scratch.wakers); } _ => {} } } } self.collect_timers(scratch); }",
             "fn collect_timers(&self, scratch: &mut Scratch) { let end = |one| self.duty.remove(one);",
             "fn wake(&self, call: Wake) { if let Some(ring) = self.duty.wake(call) { self.ring(ring); } }",

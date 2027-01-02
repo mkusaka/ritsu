@@ -33,12 +33,14 @@ def built_pair(scratch, *, with_counts=True, alarm_screen=False):
     build('after')
     src = 'crates/ritsu-core-proto/src'
     if alarm_screen:
-        paths = [Path(src) / name for name in ('driver.rs', 'runtime.rs', 'task.rs')]
+        paths = [Path(src) / name for name in ('driver.rs', 'runtime.rs', 'task.rs', 'timers.rs')]
         paths.append(Path(src).parent / 'Cargo.toml')
         saved = [path.read_bytes() for path in paths]
         try:
             for path in paths:
                 path.write_bytes(subprocess.check_output(['git', 'show', f'{BASE}:{path}']))
+            paths[1].write_text(paths[1].read_text().replace('pub use inspect::Inventory;',
+                                                            'pub use crate::group::JoinKey;\npub use inspect::Inventory;'))
             build('before')
             driver = paths[0].read_text()
             start = driver.index('        #[cfg(', driver.index('        if let Some(waiter) = crate::timers::deadline::hasten'))

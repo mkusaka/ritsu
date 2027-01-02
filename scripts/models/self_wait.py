@@ -58,11 +58,16 @@ def alarms(cut=None):
 
 def help(cut=None):
     # Interleave the two ordered steps on each side of the sleeper-bit handshake.
-    for kind, order in product(('spawn', 'wake'), ('PSBR', 'PBSR', 'PBRS', 'BPSR', 'BPRS', 'BRPS')):
+    for kind, order in product(('spawn', 'wake', 'forward', 'batch'), ('PSBR', 'PBSR', 'PBRS', 'BPSR', 'BPRS', 'BRPS')):
         bit = offered = called = False
         for step in order:
             if step == 'P':
-                offered = cut != kind
+                # A delivered task can stay alone only if it is the entire
+                # batch, with the runtime vtable and the same task address.
+                known = kind == 'batch' or (kind == 'forward' and cut == 'forward')
+                single = kind == 'forward' or (kind == 'batch' and cut == 'batch')
+                silent = known and single
+                offered = not silent and not (kind in ('spawn', 'wake') and cut == kind)
             elif step == 'S':
                 called |= bit and offered and cut != 'signal'
             elif step == 'B':
@@ -73,16 +78,29 @@ def help(cut=None):
             return kind, order, 10000
     # Last publication may be arbitrarily far into the turn. A computing peer
     # may just have missed the turn; check every phase up to its next patrol.
-    for phase in range(1101):
-        if phase + 1100 > 3000:
-            return 'busy', phase, phase + 1100
-    print('12 offer orders and 1101 busy phases')
+    for armed in (True, False):
+        every = 32 if not armed and cut == 'bare' else 1
+        interval = 1000 + 100 * every
+        for phase in range(interval + 1):
+            if phase + interval > 3000:
+                return 'busy', armed, phase, phase + interval
+    print('24 offer orders and 2202 busy phases')
+
+
+def detached(skip):
+    # A published minimum can be equal to a live key, including a tie.
+    for our, other, fired in product(range(4), range(4), (False, True)):
+        first = min([other] + ([] if fired else [our]))
+        if skip(first, our) and not fired:
+            return first, our
 
 
 if __name__ == '__main__':
+    assert detached(lambda first, due: first > due) is None
+    assert detached(lambda first, due: first >= due) == (0, 0)
     assert alarms() is None and help() is None
     for model, cuts in [(alarms, ('earlier', 'replacement', 'later', 'again', 'queued', 'private', 'exit')),
-                        (help, ('spawn', 'wake', 'signal', 'recheck'))]:
+                        (help, ('spawn', 'wake', 'forward', 'batch', 'signal', 'recheck', 'bare'))]:
         for cut in cuts:
             witness = model(cut)
             assert witness, cut

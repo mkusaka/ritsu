@@ -3,13 +3,22 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Turn {
-    waker: RefCell<Option<Waker>>,
+    // Only compare addresses. The poll owns its waker until the guard drops.
+    polling: Cell<Option<*const ()>>,
+    table: Cell<Option<&'static std::task::RawWakerVTable>>,
+    direct: Cell<Option<*const ()>>,
     deferred: Cell<bool>,
 }
 
 impl Turn {
-    pub(super) fn polling(&self) -> bool {
-        self.waker.borrow().is_some()
+    fn known(&self, waker: &Waker) -> bool {
+        self.table
+            .get()
+            .is_some_and(|table| std::ptr::eq(table, waker.vtable()))
+    }
+
+    pub(super) fn direct(&self, task: &Runnable<Header>) -> bool {
+        self.direct.get() == Some(task.wake_data()) && self.polling.get().is_none()
     }
 
     pub(super) fn owes_wait(&self) -> bool {
@@ -28,7 +37,7 @@ pub(crate) fn begin_poll<H: 'static>(waker: &Waker) -> impl Drop {
     impl Drop for Polling {
         fn drop(&mut self) {
             if let Some(c) = &self.0 {
-                c.turn.waker.take();
+                c.turn.polling.set(None);
             }
         }
     }
@@ -38,9 +47,35 @@ pub(crate) fn begin_poll<H: 'static>(waker: &Waker) -> impl Drop {
     }
     let worker = current().filter(|c| c.home.shared.driver.has_alarm_lookout());
     if let Some(c) = &worker {
-        c.turn.waker.replace(Some(waker.clone()));
+        c.turn.table.set(Some(waker.vtable()));
+        c.turn.polling.set(Some(waker.data()));
     }
     Polling(worker)
+}
+
+// Only a single known task callback can finish delivery without more user code.
+// A vtable miss (including another task type) conservatively offers the wake.
+pub(crate) fn delivering(batch: &[Waker]) -> impl Drop {
+    struct Delivery(Option<(Rc<Current>, Option<*const ()>)>);
+    impl Drop for Delivery {
+        fn drop(&mut self) {
+            if let Some((c, old)) = &self.0 {
+                c.turn.direct.set(*old);
+            }
+        }
+    }
+    Delivery(current().map(|c| {
+        let direct = match batch {
+            [w] if c.turn.known(w) => Some(w.data()),
+            _ => None,
+        };
+        let old = c.turn.direct.replace(direct);
+        (c, old)
+    }))
+}
+
+pub(crate) fn deferred_here() -> bool {
+    current().is_some_and(|c| c.turn.owes_wait())
 }
 
 pub(crate) fn defer_alarm(driver: &Driver, waker: &Waker) -> bool {
@@ -49,11 +84,8 @@ pub(crate) fn defer_alarm(driver: &Driver, waker: &Waker) -> bool {
     if std::ptr::eq(driver, &*c.home.shared.driver)
         && worker.queued.load(Relaxed) == 0
         && worker.pinned.load(Relaxed) == 0
-        && c.turn
-            .waker
-            .borrow()
-            .as_ref()
-            .is_some_and(|w| w.will_wake(waker))
+        && c.turn.polling.get() == Some(waker.data())
+        && c.turn.known(waker)
     {
         c.turn.deferred.set(true);
         return true;
@@ -97,6 +129,55 @@ mod tests {
             }));
             runtime.block_on(task).unwrap();
         }
+    }
+
+    #[test]
+    fn bare_turns_leave_time_for_two_patrols() {
+        let interval = WATCH + Duration::from_micros(100) * READ_CLOCK;
+        assert!(2 * interval <= Duration::from_millis(3));
+    }
+
+    #[test]
+    fn a_single_forwarded_wake_does_not_wait_for_the_callback() {
+        struct Forward(Waker, Mutex<mpsc::Receiver<()>>, mpsc::Sender<bool>);
+        impl Wake for Forward {
+            fn wake(self: Arc<Self>) {
+                self.0.wake_by_ref();
+                let ran = self.1.lock().unwrap().recv_timeout(Duration::from_secs(2));
+                self.2.send(ran.is_ok()).unwrap();
+            }
+        }
+        let runtime = Builder::new(2)
+            .replacement_candidate(false)
+            .build()
+            .unwrap();
+        runtime.spawner().shared().lookout.stop();
+        let (send, first) = mpsc::channel();
+        let (done, ran) = mpsc::channel();
+        let mut ready = false;
+        let task = runtime.spawn(poll_fn(move |cx| {
+            if std::mem::replace(&mut ready, true) {
+                done.send(()).unwrap();
+                Poll::Ready(())
+            } else {
+                send.send(cx.waker().clone()).unwrap();
+                Poll::Pending
+            }
+        }));
+        let (result, observed) = mpsc::channel();
+        let forward = Waker::from(Arc::new(Forward(
+            first.recv().unwrap(),
+            Mutex::new(ran),
+            result,
+        )));
+        let mut timer = sleep(Duration::from_millis(50));
+        runtime.block_on(async {
+            assert!(Pin::new(&mut timer)
+                .poll(&mut Context::from_waker(&forward))
+                .is_pending());
+        });
+        assert!(observed.recv_timeout(Duration::from_secs(5)).unwrap());
+        runtime.block_on(task).unwrap();
     }
 
     #[test]

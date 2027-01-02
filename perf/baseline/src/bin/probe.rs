@@ -62,7 +62,10 @@ fn sleepers<F: Future<Output = ()> + Send + 'static>(
     let (ready, wait) = mpsc::channel();
     let (done, receive) = mpsc::channel();
     let start = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    for _ in 0..population {
+    // A zero turn count is a separate, traced steady-state window.
+    let progress: Arc<Vec<_>> = Arc::new((0..population).map(|_| AtomicUsize::new(0)).collect());
+    for id in 0..population {
+        let completed = progress.clone();
         let (mut ready, done, start) = (Some(ready.clone()), done.clone(), start.clone());
         spawn(Box::pin(async move {
             let mut samples = Vec::with_capacity(turns);
@@ -78,6 +81,14 @@ fn sleepers<F: Future<Output = ()> + Send + 'static>(
             })
             .await;
             let delay = Duration::from_millis(1);
+            if turns == 0 {
+                let mut n = 0;
+                while start.load(Ordering::Acquire) {
+                    sleep(delay).await;
+                    n += 1;
+                    completed[id].store(n, Ordering::Release);
+                }
+            }
             for _ in 0..turns {
                 let due = Instant::now() + delay;
                 sleep(delay).await;
@@ -97,6 +108,32 @@ fn sleepers<F: Future<Output = ()> + Send + 'static>(
     start.store(true, Ordering::Release);
     for waker in wakers {
         waker.wake();
+    }
+    if turns == 0 {
+        let snapshot = || {
+            progress
+                .iter()
+                .map(|n| n.load(Ordering::Acquire))
+                .collect::<Vec<_>>()
+        };
+        while progress.iter().any(|n| n.load(Ordering::Acquire) < 5) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let before = snapshot();
+        println!("WINDOW_BEGIN");
+        thread::sleep(Duration::from_secs(2));
+        let after = snapshot();
+        println!("WINDOW_END");
+        start.store(false, Ordering::Release);
+        assert_eq!(receive.into_iter().count(), population);
+        let delta: Vec<_> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+        assert!(delta.iter().all(|&n| n > 0));
+        println!(
+            "{} {}",
+            delta.iter().sum::<usize>(),
+            delta.iter().min().unwrap()
+        );
+        return;
     }
     let mut samples: Vec<_> = receive.into_iter().flatten().collect();
     let n = samples.len();
@@ -124,7 +161,7 @@ macro_rules! swap_arm {
                         $shutdown,
                     );
                 }
-                "help" | "help-bare" | "held-timer" | "held-socket" => {
+                "help" | "help-bare" | "held-timer" | "held-socket" | "held-forward" => {
                     let runtime = $build;
                     let start = |$job: swap::Job| {
                         let $runtime = &runtime;
