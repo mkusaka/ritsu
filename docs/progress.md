@@ -6247,3 +6247,21 @@ awake-home hint; pinning removed worker migrations without a repeatable
 CPU saving. Both paths passed the two-worker 3 ms held probe. Preserve
 those as experimental observations only; an internal acceptor or different
 park policy would need a separate controlled comparison.
+
+## 2027-01-02 — Fresh TCP lifecycle and listener placement
+
+The [paired H1 controls](fresh-lifecycle.md#the-price-of-a-second-worker)
+measured a 10.94 µs external CPU increase per connection for the second
+moving worker on three N2 hosts, versus 24.97 µs on Tokio. With the
+supervised listener on the caller the increases were 43.92 and 18.02 µs.
+Spawning the listener did not close the Tokio gap. The disposable binding
+measures successful service, not equivalent admission and shutdown behavior.
+
+The [counter and timeline passes](fresh-lifecycle.md#counted-h1-paths)
+identified one extra wake for driver coverage plus a wait, not two wakes.
+The discrete schedule assumes eventual readiness delivery. The native
+blocked-turn and planted no-help tests passed in both screens. Reverted
+delayed adoption after a 6.5% H1 CPU increase. The [x86-64 repeat](fresh-lifecycle.md#which-process-occupied-the-busy-tail-cpus)
+named two competing guest groups, not a placement fix. Next isolate the
+listener's return to its supervisor without losing cancellation or help.
+These are trial results, not replacement checks.

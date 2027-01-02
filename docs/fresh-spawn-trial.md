@@ -44,6 +44,8 @@ The hosted x86-64 controls produced no identity trace in the first run:
 bpftrace rejected two `END` probes. The retry uses one `END`, clearing the
 trace-local identity map before printing the end marker. Do not infer a
 process name or modify the server/client placement from the failed run.
+The [retry and later moving repeat](fresh-lifecycle.md#which-process-occupied-the-busy-tail-cpus)
+identified competing guest processes in new captures only.
 
 For the ARM64 retry, the same client CPU sleeps until 150 µs before the
 original deadline and then spins until that deadline. Same workload,

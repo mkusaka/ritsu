@@ -1,5 +1,13 @@
 # What wakes the second worker on a fresh connection?
 
+**Keep eager registration.** With the external acceptor, the moving core
+wakes a peer for driver coverage, not a second connection. Delaying the
+wake to a read miss usually just moved it to close. The [worker-count
+control](#the-price-of-a-second-worker) found a larger cost with the
+ordinary `block_on(serve)` call than with the external fixture. Spawning
+`serve` narrowed the gap to present but did not match Tokio. These are
+measurements of this implementation, not a minimum cost for shared work.
+
 ## Which thread accepts
 
 [`serve`](../crates/ritsu-http/src/serve.rs) is a future, not a thread.
@@ -199,3 +207,166 @@ CSV. Save the phase across Pending in the connection future, clear it before
 returning to the scheduler, and keep operations outside tagged scopes separate.
 This diagnostic cannot establish duration or justify skipping a readiness
 handoff before a user callback.
+
+## Does the caller need a peer?
+
+The separate V3 `timeline.jsonl` in the same run recorded Linux syscalls
+and scheduler edges, without rebuilding std. For each external arm and
+label: 1,000 successful accepts, ADDs, DELs, data reads, response writes,
+shutdowns and closes (except only 985/993 ADDs and DELs when delayed).
+Each received 141,890 and sent 159,000 TCP bytes. The Ritsu arms used
+`sendto`, then read EOF 1,000 times; Hyper used `writev` without that EOF
+read. The counts below exclude interrupted accepts. Divide by 1,000 for
+a mean per lifecycle; the two passes need not make the same scheduling
+choices.
+
+| External, A/B | Present | Moving | Tokio | Delayed |
+| --- | ---: | ---: | ---: | ---: |
+| `recvfrom` returning EAGAIN | 1988/1985 | 0/0 | 0/0 | 985/993 |
+| `epoll_pwait` returns with matching entry | 2175/2175 | 2028/2024 | 2066/2069 | 1025/1027 |
+| Main → worker successful futex wakes | 1000/1000 | 987/991 | 4/6 | 966/970 |
+| Main eight-byte writes waking a thread | 0/0 | 13/9 | 996/994 | 34/30 |
+| All successful futex wakes | 1000/1000 | 1991/1998 | 1000/1000 | 1955/1970 |
+| Completed futex waits with matching entry | 1000/1000 | 2192/2199 | 1000/1001 | 2155/2171 |
+
+For each eight-byte `write` return, count `sched_waking` inside the syscall
+on the same thread. This is consistent with eventfd, not an FD lookup.
+Tokio's worker also issued 4/6 such writes. In the counted build Tokio used
+futexes at both sites instead. Do not subtract those runs or infer that a
+worker did not wake just because no futex was used.
+
+Sort `kernel.txt` by monotonic timestamp and join `before-threads.json` to
+`W` targets. For an unambiguous worker-to-worker futex wake (one target,
+return >0), find the caller's next `B` (non-runnable switch out):
+
+- On moving, the previous syscall was ADD in **all 1,000/999** such wakes.
+  Median time from wake return to blocking was 22.55/22.29 µs; 970/976
+  blocked within 25 µs. The main thread blocked in about 2 µs median.
+- With the delay, 985/991 peer wakes still followed ADD, now after a read
+  miss. All blocked within 25 µs (median 9.38/9.26 µs). Waiting for EOF
+  moved the wake later instead of removing it.
+- On Tokio 996/992 single-target peer wakes followed an epoll wait; median
+  to blocking was 16.32/16.32 µs. Present had none. A `W` edge alone is
+  not a delivered futex wake: Tokio B had 1,002 such kernel targets but
+  only 1,000 successful futex returns.
+
+These are **instrumented wall gaps**, including tracing, not native CPU or
+proof that the caller can safely defer the wake. The worker often reaches
+its next driver check soon, but can block in a handler before then. A new
+policy must cover the first miss before suspension, keep generation and
+sleeper rechecks, and still help a blocked poll within 3 ms. The schedule
+model tests a missing handoff, not a bound on OS scheduling.
+
+The caller changes with the listener. In moving `block_on(serve)` a worker
+woke the caller 1,000/1,000 times and the caller woke a worker 1,000/996
+times. Present had 1,000/1,000 successful futex wakes total and Tokio
+2,000/2,000. Spawning the listener cut total wakes to 563/580 on moving,
+500/500 on present and zero on Tokio. This changes who accepts, admits and
+reaps children, not just the notification used to submit a child.
+
+## Operations by phase
+
+[Tagged repeat at 8bb23611](https://github.com/mkusaka/ritsu/actions/runs/53294550408),
+N2, restored eager moving sources (`candidate`). All six counted windows
+qualified. Of 18 separate kernel traces, exclude present `serve` B (372 µs
+launch p99); do not pool with V3. In `lifecycle-sites-1`, group each
+`<arm>-<label>.csv` by `phase` and `source` and sum `count` for the first
+14 operations in `operations.jsonl`: SeqCst loads plus RMW attempts, not
+stores, other loads, fences, kernel or C atomics. Mutex and lifecycle markers
+are not added again. `*.stages` retains raw PC, operation, count and tag;
+`*.sites` has inline stacks. Both labels again checked 1,000 accepts,
+spawns, first polls, handlers and finishes apiece.
+
+| Operations per 1,000 external H1 connections, A/B | Present | Moving | Tokio |
+| --- | ---: | ---: | ---: |
+| Accept through preparing the child | 6000/6000 | 3000/3000 | 2000/2000 |
+| Submit through next accept attempt | 16015/16006 | 14958/14823 | 15765/17788 |
+| First poll: adopt/register through protocol entry | 5000/5000 | 25568/25019 | 5000/5000 |
+| Readable event dispatch | 15482/15708 | 13467/14047 | 4913/5014 |
+| Protocol entry through request head | 12125/12175 | 16139/18392 | 29883/29942 |
+| Handler including body through reply | 9000/9000 | 10000/10000 | 26000/26000 |
+| H1 close or Tokio TCP shutdown through completion | 43624/43755 | 37409/36109 | 8998/8996 |
+| Outside those scopes | 94127/94880 | 212635/204154 | 81994/83952 |
+| Total | 201373/202524 | 333176/325544 | 174553/178692 |
+
+The connection wrapper saves its stage on each yield. Readable dispatch
+covers `report_read`, moving `Readiness::report` for a readable event, or
+Tokio `set_readiness` and `wake`, not later polls. Outside includes task
+bookkeeping before and after the marked future, parking, other events,
+lookout and retirement; it is **not** a queue-time estimate. It accounts
+for 118,508/109,274 of the 131,803/123,020 extra counted operations vs
+present. Examples in moving `outside`: `timers.rs:55` first-deadline loads
+25,014/23,985; `runtime.rs:174` lock CAS 18,517/17,906; `marks.rs:286`
+search-bit loads 9,824/9,498 and `marks.rs:270` offer loads 9,340/8,916.
+Do not assign these to one connection's poll or add savings from neighboring
+trials. In particular the delayed V3 build did fewer counted operations
+without improving the N2 native H1 screen.
+
+The N2 stacks again show **no steal** on moving. Successful futex wakes:
+present submission 1,000/1,000; moving submission 986/941, registration
+952/891, lookout 1/1, clock 2/1, mutex 1/0; Tokio submission 233/751,
+search handoff 884/951. Moving missed 2/2 mutex wakes and 1/0 clock wakes;
+no other misses. Absolute wake counts change with instrumentation and
+which parker holds the driver. They are not native per-phase timings.
+
+## The price of a second worker
+
+[Paired control at e827c091](https://github.com/mkusaka/ritsu/actions/runs/53293340737),
+three GitHub N2 hosts. 536/540 windows qualified. Host 1 `serve` label B
+lost rounds 0 and 2 across all six cells to four launch misses, leaving
+three common rounds. All other labels retained five. The 600 held turns
+lost none, held p99 1.994–1.999 ms; no-help medians 50.062–50.065 ms.
+`crates/*/src` matches `b49c2505`. No candidate repair or swap verdict.
+
+| Median paired CPU increase, µs/reply (two/one) | Present | Moving | Tokio |
+| --- | ---: | ---: | ---: |
+| External | +4.09 (1.048×)¹ | +10.94 (1.133×) | +24.97 (1.347×) |
+| `block_on(serve)` | +5.27 (1.054×) | +43.92 (1.481×) | +18.02 (1.242×) |
+| Spawned listener | +18.51 (1.211×) | +28.92 (1.340×) | +2.41 (1.040×)¹ |
+
+¹ Did not beat both duplicate spreads on two hosts. Differences and ratios
+are medians of the three host differences and ratios, not differences of
+pooled medians. For each `native.jsonl` filter the common `(case, label,
+round)` keys, take the median per label and average A and B on that host.
+
+| Accept mode | Moving/present CPU, 1 → 2 | Moving/Tokio CPU, 1 → 2 | Two-worker moving p99 vs present / Tokio |
+| --- | ---: | ---: | ---: |
+| External | 0.994 → 1.075 | 1.177 → 0.991 | 1.056 / 0.994 |
+| `block_on(serve)` | 0.942 → 1.291 | 1.253 → 1.488 | 1.092 / 0.983 |
+| Spawned listener | 0.946 → 1.054 | 1.360 → 1.737 | 1.004 / 1.002 |
+
+This reproduces the earlier screen's listener direction (two-worker moving
+CPU 1.280× present using `block_on`, 1.042× spawned). Sharing adds cost even
+where it buys no throughput at 500/s. Tokio pays **more** to add a worker
+externally but **less** with its listener. The supervised `serve` path is
+not Hyper, and the two-worker penalty is not universal. Do not change the
+public shutdown contract, remove parallel capacity or suppress attendance
+based on this result. The next comparison should isolate the call from the
+reactor to the supervisor and back, retaining admission, cancellation,
+reaping and help for a blocked handler.
+
+### Paired label medians
+
+Each cell is `A/B` in µs, rounded to nearest integer. Columns pair one then
+two workers. E = external, S = `block_on(serve)`, T = spawned task.
+
+| Host/mode | Present 1 | Present 2 | Moving 1 | Moving 2 | Tokio 1 | Tokio 2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 E CPU | 84/78 | 85/86 | 82/85 | 90/91 | 64/66 | 94/95 |
+| 1 E p99 | 212/213 | 215/205 | 198/215 | 212/232 | 211/215 | 217/211 |
+| 1 S CPU | 97/95 | 105/103 | 92/89 | 135/133 | 72/72 | 91/89 |
+| 1 S p99 | 208/202 | 216/194 | 204/209 | 229/220 | 220/208 | 234/223 |
+| 1 T CPU | 87/87 | 104/105 | 81/82 | 107/105 | 59/61 | 60/64 |
+| 1 T p99 | 196/213 | 213/214 | 201/212 | 210/218 | 223/223 | 207/220 |
+| 2 E CPU | 84/81 | 90/83 | 83/81 | 93/94 | 70/70 | 92/95 |
+| 2 E p99 | 192/187 | 195/195 | 196/200 | 209/206 | 197/203 | 205/212 |
+| 2 S CPU | 100/100 | 104/103 | 94/93 | 132/134 | 73/75 | 94/91 |
+| 2 S p99 | 197/193 | 198/196 | 201/205 | 224/232 | 199/199 | 224/219 |
+| 2 T CPU | 86/90 | 106/106 | 83/83 | 110/114 | 63/66 | 62/65 |
+| 2 T p99 | 210/204 | 210/203 | 200/196 | 204/206 | 204/199 | 200/203 |
+| 3 E CPU | 83/87 | 90/89 | 82/77 | 94/98 | 74/70 | 98/96 |
+| 3 E p99 | 217/200 | 221/215 | 213/212 | 235/219 | 229/226 | 235/228 |
+| 3 S CPU | 95/99 | 102/103 | 92/91 | 133/137 | 77/75 | 88/88 |
+| 3 S p99 | 205/212 | 206/213 | 224/216 | 221/228 | 219/215 | 249/234 |
+| 3 T CPU | 87/84 | 109/105 | 84/86 | 109/119 | 64/61 | 66/66 |
+| 3 T p99 | 227/215 | 227/223 | 209/213 | 226/228 | 217/221 | 236/219 |

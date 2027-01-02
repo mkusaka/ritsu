@@ -98,6 +98,11 @@ default; a pilot on it is not a result on released Ritsu.
   wakes by caller: the [fresh H1 stacks](fresh-lifecycle.md#counted-h1-paths)
   show a second worker called for reactor coverage on moving, but for search
   on Tokio. Count eventfd separately. A futex wait is not a second wake.
+  [Pair worker counts](fresh-lifecycle.md#the-price-of-a-second-worker)
+  with a fixed CPU mask and the same listener poller. The extra worker
+  cost moving 10.94 µs per external connection but 43.92 µs on the
+  `block_on(serve)` replay. Spawning the supervisor is not a transparent
+  optimization: a blocked handler can delay admission and shutdown.
 - **The client can set the ceiling.** More closed-loop connections can
   saturate the busiest client before the server. If replies pace the next
   requests, use a separately paced cell for latency at a fixed rate. Check

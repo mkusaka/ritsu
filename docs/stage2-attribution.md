@@ -58,7 +58,9 @@ intersect both server CPU timelines with that window. The compute subset is
 where the active TID is between its `B` and `E` markers. Present and Tokio
 also show both logical CPUs occupied in their comparable
 capture. This identifies guest competition during the delay, not the
-other process's identity or why the runtime chose that waiter. An epoll
+other process's identity or why the runtime chose that waiter. The
+[named repeat](fresh-lifecycle.md#which-process-occupied-the-busy-tail-cpus)
+identifies only the competitors on the new guests. An epoll
 return on the waker thread appeared for all 40 joined tail replies in each
 capture; it does not identify the returned event as the request's edge.
 The low qualifying trace count limits this to the captures, not all native
@@ -125,6 +127,9 @@ interrupts), so there is no confirmed phase-specific CPU, instructions,
 cycles or allocation charge for accept, spawn, registration, first read,
 reply, close or retirement. Nor is there a task-identity migration count.
 These gaps prevent naming and confirming individual dominant phases.
+A [later tagged run](fresh-lifecycle.md#operations-by-phase) counted Rust
+operations by lifecycle phase, not native cycles. The [listener replay](fresh-lifecycle.md#the-price-of-a-second-worker)
+separates the external acceptor from the public `serve` path.
 
 The later Neoverse-N2 receipt replicated the one-worker result: native
 candidate/present ratios 1.153 / 1.162 / 1.180 / 1.192 fell to 0.992 /
