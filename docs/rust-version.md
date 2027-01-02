@@ -185,8 +185,9 @@ trial commits run separately on both endpoint compilers.
 ## Spawn/join attribution
 
 [Run 53279049296](https://github.com/mkusaka/ritsu/actions/runs/53279049296)
-passed both hosted jobs on the original source. Median user instructions per
-checked remote spawn/join, from three N/2N rounds:
+passed both hosted jobs (Neoverse N2 and AMD EPYC 9V45, Valgrind 3.22.0)
+on the original source. Median user instructions per checked remote
+spawn/join, from three N/2N rounds:
 
 | Rust | ARM64 present | ARM64 moving | x86-64 present | x86-64 moving |
 | --- | ---: | ---: | ---: | ---: |
@@ -232,11 +233,21 @@ five instructions with the LSE flag set, and ten on an uncontended successful
 load-exclusive/store-exclusive path with it clear. The released ARM64 GNU
 standard library's configuration only [installs the Rust initializer when
 C builtins are disabled](https://github.com/rust-lang/rust/blob/1.101.0/library/std/src/sys/configure_builtins.rs).
-These observations predict that a CPU-checked call to the private initializer
+The linked 1.100.0 program has `init_have_lse_atomics`, which writes the
+same flag its atomics query after reading `AT_HWCAP`; the 1.101.0 program
+has neither that constructor nor the Rust LSE initializer. Both linked
+helpers contain the five-instruction LSE path. These observations predict that a CPU-checked call to the private initializer
 will restore the short helper paths on 1.101, without changing the default
 target or the number of atomics. Do not ship a dependency on that symbol.
 Dispatch `msrv_lse=true` with the original base to compare the diagnostic
 startup change on 1.95.0 and 1.101.0, with an unchanged x86-64 control.
+[Run 53282617657](https://github.com/mkusaka/ritsu/actions/runs/53282617657)
+was still queued at the last successful status check, so recovery by that
+intervention and its 1.95 and x86-64 controls are not yet measured. Do not
+change Ritsu's mutexes, task reference counts or CPU baseline to compensate
+for this linked-toolchain effect. The moving-core follow-up should look at
+`runtime::run_worker`, `duty::Duty::sleep` and task join/drop call sites with
+matched compilers, not change that core to pay for uninitialized helpers.
 
 ### Minimal atomic reproducer
 

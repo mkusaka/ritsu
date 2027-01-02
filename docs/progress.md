@@ -5691,3 +5691,16 @@ first gate implementation repolled a completed future; a direct fixture test
 caught that (exit 101). After ordering the two gates, both the direct test and
 public replay passed on macOS (exit 0). This is transport-test sequencing,
 not a change to flood limits, timing limits or the protocol implementation.
+The same public replay passed on Linux in the [second full run](https://github.com/mkusaka/ritsu/actions/runs/53281857219),
+which was cancelled before an overall verdict. The first run's Rust 1.95
+library job passed.
+
+## 2027-01-02 — Spawn/join compiler attribution
+
+The hosted [release sweep](https://github.com/mkusaka/ritsu/actions/runs/53279049296)
+found the ARM64 instruction jump on both cores at Rust 1.101.0. Linked
+assembly and executed helper counts isolate the load-exclusive/store-exclusive
+path of the outlined atomics; instruction totals are not elapsed time. The
+[reproducer and guarded diagnostic](rust-version.md#spawnjoin-attribution)
+keep the CPU baseline and runtime code intact. The diagnostic was queued when
+GitHub API polling hit its rate limit; no private ABI workaround ships.

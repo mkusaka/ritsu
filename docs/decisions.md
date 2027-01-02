@@ -529,6 +529,8 @@ row itself only when new evidence confirms or refines it.
 | 0495 | 2027-01-02 | Use slice splitting for authority validation | rejected | The isolated scan used 2.43% fewer instructions on x86-64 but 0.31% more on ARM64, with no demonstrated whole-request or allocation saving. | [Source trials](rust-version.md#source-trials-on-rust-11010) |
 | 0496 | 2027-01-02 | Optimize the HTTP/1 connection poll for size | rejected | Linked text grew by 880 bytes on x86-64 and 8,348 on ARM64, with no allocation saving and inconclusive reply counts. | [Source trials](rust-version.md#source-trials-on-rust-11010) |
 | 0497 | 2027-01-02 | Require Rust 1.95 and raise it only in a minor release with a migration note | adopted | The operation ID allocator uses a 1.95 API, and neither 1.101 source trial qualified for a higher floor. | [Policy and results](rust-version.md) |
+| 0498 | 2027-01-02 | Remove the spawn benchmark's async inline hint as a regression fix | rejected | Removing it recovered only 74 present-core and 14 moving-core instructions on ARM64, short of the roughly 292-instruction target. | [Attribution](rust-version.md#spawnjoin-attribution) |
+| 0499 | 2027-01-02 | Call the compiler's private LSE initializer from production Ritsu | rejected | The outlined helpers added 338 present-core and 207 moving-core instructions at the 1.101 edge, but a private startup symbol cannot satisfy Ritsu's supported-toolchain contract. | [Attribution and diagnostic control](rust-version.md#spawnjoin-attribution) |
 
 ## Core experiment decisions by branch
 
