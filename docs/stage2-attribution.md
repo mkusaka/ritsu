@@ -31,7 +31,12 @@ production code or judges a replacement condition.
   limits. Snapshot performance counters and outstanding or cumulative Rust
   heap only for the server; require complete counter coverage and report
   unsupported hardware or separate sampling overhead as such. Trace socket
-  calls and returned bytes separately, not syscall time as native CPU.
+  calls and returned bytes separately, not syscall time as native CPU. Require
+  the captured TCP payload count to cover every checked application byte;
+  count unsuccessful attempts but give them zero bytes. For CPU-clock samples,
+  assign only a recognizable frame to a phase; `read` means any read, not
+  necessarily the first. The remainder and absent per-task wake or migration
+  events are unknown. Linux CPU migrations count threads, not tasks.
 - **One-change controls:** keep the lifecycle and payload identical when
   changing worker count; this switches off inter-worker movement, but also
   changes runnable placement. A persistent connection with the same request

@@ -1,6 +1,6 @@
 import unittest
 
-from stage2_attribution import order, perf_totals, socket_totals
+from stage2_attribution import order, perf_totals, phase, socket_totals
 
 
 class AttributionTests(unittest.TestCase):
@@ -17,6 +17,10 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual((totals['socket_read_calls'], totals['socket_read_bytes'],
                           totals['socket_write_calls'], totals['socket_write_bytes']), (2, 888, 1, 64))
         self.assertEqual(totals['read_errors'], 1)
+
+    def test_stack_labels_are_exclusive_and_can_be_unknown(self):
+        self.assertEqual(phase([('tcp_sendmsg', 'kernel'), ('runtime::spawn', 'bench')]), 'reply')
+        self.assertEqual(phase([('[unknown]', 'kernel')]), 'unassigned')
 
     def test_perf_does_not_turn_unavailable_or_multiplexed_events_into_zero(self):
         values = perf_totals('# comment\n\n0,,cpu-migrations,100,100.00,\n'

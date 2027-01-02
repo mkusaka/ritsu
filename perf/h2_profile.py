@@ -35,7 +35,7 @@ def classify(frames):
     return 'kernel other' if kernel else 'other'
 
 
-def summarize(text, flat, pid):
+def summarize(text, flat, pid, classify_sample=classify):
     groups, leaves = Counter(), Counter()
     # Both passes traverse the same recording in timestamp order. An empty
     # call chain still has a sampled IP in the pass without unwinding.
@@ -51,7 +51,7 @@ def summarize(text, flat, pid):
         frames = re.findall(r'^\s*[0-9a-f]+\s+(.+) \((.+)\)\s*$', stack, re.M)
         if owner != str(pid) or not frames or len(frames) != len(stack.splitlines()):
             raise ValueError('unexpected perf sample: ' + block[:160])
-        groups[classify(frames)] += 1
+        groups[classify_sample(frames)] += 1
         leaves[frames[0][0]] += 1
     return groups, leaves
 

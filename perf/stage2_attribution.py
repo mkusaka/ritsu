@@ -18,6 +18,7 @@ import time
 import baseline as b
 import protocells as p
 from defaults import Failure
+from h2_profile import summarize
 from quota_trace import Intervals, Trace, analyze, schedule
 from replacement_judge import load_ok
 
@@ -28,6 +29,20 @@ FRESH = ('h1', 'h1-tls', 'ws', 'h2')
 READ = ('read', 'readv', 'recvfrom', 'recvmsg')
 WRITE = ('write', 'writev', 'sendto', 'sendmsg')
 SOCKET_CALL = re.compile(r'^(\w+)\(\d+<TCP(?:v6)?:\[[^\]]+\]>.*\)\s+= (-?\d+)\b')
+PHASES = (
+    ('accept', r'\b(?:__\w+_)?accept4?\b|TcpListener::accept'),
+    ('spawn', r'::(?:spawn|spawn_free|spawn_seated|new_task)\b|task::allocate\b'),
+    ('registration', r'\bepoll_ctl\b|(?:source|reactor|registration)::.*::register\b|TcpStream::from_std\b'),
+    ('read', r'\b(?:tcp_recvmsg|recvfrom|recvmsg)\b|::poll_read\b'),
+    ('reply', r'\b(?:tcp_sendmsg|sendto|sendmsg)\b|::poll_write(?:_vectored)?\b'),
+    ('close', r'\b(?:tcp_close|tcp_shutdown)\b|::poll_shutdown\b'),
+    ('retirement', r'::(?:retire|unlist|unregister|clear_future)\b'),
+)
+
+
+def phase(frames):
+    # The leaf wins. This labels a stack, not the first read or the last write of a connection.
+    return next((name for symbol, _ in frames for name, pattern in PHASES if re.search(pattern, symbol)), 'unassigned')
 
 
 def order(arms, slot):
@@ -47,6 +62,7 @@ class CounterWindow:
         self.proc = None
         self.heap = []
         self.control = None
+        self.pid = None
 
     def __call__(self, stage, server):
         if self.kind == 'heap':
@@ -67,14 +83,17 @@ class CounterWindow:
                         break
                     time.sleep(.01)
                 raise Failure('strace did not attach to the server threads')
-            if self.kind != 'pmu':
-                raise ValueError(self.kind)
+            self.pid = server.pid
+            if self.kind == 'profile':
+                tool = ['record', '-e', 'cpu-clock', '-c', '100000', '--call-graph', 'dwarf,8192', '-m', '128']
+            else:
+                tool = ['stat', '--no-big-num', '-x,', '-e', TOOLS]
             send, ack = os.pipe(), os.pipe()
             try:
                 with self.path.with_suffix('.err').open('w') as err:
-                    self.proc = subprocess.Popen([*cmd, 'perf', 'stat', '--delay=-1',
-                                                  f'--control=fd:{send[0]},{ack[1]}', '--no-big-num', '-x,',
-                                                  '-o', self.path, '-e', TOOLS, '-p', str(server.pid)],
+                    self.proc = subprocess.Popen([*cmd, 'perf', *tool, '-D', '-1',
+                                                  f'--control=fd:{send[0]},{ack[1]}',
+                                                  '-o', self.path, '-p', str(self.pid)],
                                                  pass_fds=(send[0], ack[1]), stderr=err)
                 self.control = (send[1], ack[0])
                 self.perf_command(b'enable\n')
@@ -94,7 +113,7 @@ class CounterWindow:
             os.write(send, command)
         except BrokenPipeError as error:
             raise Failure('perf control channel closed') from error
-        if not select.select([ack], [], [], 5)[0] or os.read(ack, 16) != b'ack\n':
+        if not select.select([ack], [], [], 5)[0] or os.read(ack, 16).rstrip(b'\n\0') != b'ack':
             raise Failure(f'perf did not acknowledge {command.strip()!r}')
 
     def close(self):
@@ -115,6 +134,14 @@ class CounterWindow:
             if not result['socket_read_bytes'] or not result['socket_write_bytes']:
                 raise Failure('no complete stream socket trace')
             return dict(result)
+        if self.kind == 'profile':
+            script = ['perf', 'script', '-i', self.path, '--show-lost-events', '-F', 'pid,ip,sym,dso']
+            text = subprocess.check_output(script, text=True)
+            flat = subprocess.check_output([*script, '--hide-call-graph'], text=True)
+            self.path.with_suffix('.stacks').write_text(text)
+            self.path.with_suffix('.ips').write_text(flat)
+            groups, leaves = summarize(text, flat, self.pid, phase)
+            return dict(samples=groups.total(), phases=dict(groups), leaves=dict(leaves.most_common(40)))
         return perf_totals(self.path.read_text())
 
 
@@ -234,13 +261,15 @@ def protocols(args):
     targets = [(proto, 'upload', 'closed', kind) for proto in uploads for kind in ('native', 'syscalls')]
     if arm64:
         targets += [(proto, 'fresh', 'paced', kind) for proto in FRESH
-                    for kind in ('native', 'one-worker', 'reuse', 'pmu', 'heap')]
+                    for kind in ('native', 'one-worker', 'reuse', 'pmu', 'heap', 'profile', 'syscalls')]
     target = p.ROOT / 'perf/receive/target'
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as tmp, (args.out / 'protocols.jsonl').open('w') as file:
         for census in (False, True) if arm64 else (False,):
             dest = Path(tmp) / ('heap' if census else 'native')
             dest.mkdir()
+            # Line tables keep optimized stacks useful without changing source or runtime options.
+            os.environ['CARGO_PROFILE_RELEASE_DEBUG'] = '1'
             built = p.build(p.revision(SUBJECT), SUBJECT, target, dest, False, census=census, prototype=True)
             for arm, path in built.items():
                 with path.open('rb') as binary:
@@ -253,12 +282,21 @@ def protocols(args):
                     name = f'{proto}-{cell}-{kind}-{arm}-{copy}'
                     raw = args.out / name
                     place = (*cpus[:2], 1, cpus[3]) if kind == 'one-worker' else cpus
-                    window = CounterWindow(kind, raw, cpus[3]) if kind in ('syscalls', 'pmu', 'heap') else None
+                    window = CounterWindow(kind, raw, cpus[3]) if kind in ('syscalls', 'pmu', 'heap', 'profile') else None
                     try:
                         row = p.sample(built, arm, proto, cell, load, place, False,
                                        2 if cell == 'fresh' else 1, reuse=kind == 'reuse', observe=window)
                         if window:
-                            row.update(window.result())
+                            try:
+                                values = window.result()
+                                if kind == 'syscalls':
+                                    up, down, _ = p.CELLS[cell]
+                                    if (values['socket_read_bytes'] < row['requests'] * up
+                                            or values['socket_write_bytes'] < row['requests'] * down):
+                                        raise Failure('traced TCP bytes did not cover checked payloads')
+                                row.update(values)
+                            except (Failure, ValueError, subprocess.SubprocessError) as error:
+                                row['tool_failure'] = str(error)
                     except Failure as error:
                         row = dict(tool_failure=str(error))
                     finally:
