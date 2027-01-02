@@ -146,7 +146,11 @@ impl Db {
         // Because data is stored using `Bytes`, a clone here is a shallow
         // clone. Data is not copied.
         let state = self.shared.state.lock().unwrap();
-        state.entries.get(key).map(|entry| entry.data.clone())
+        state
+            .entries
+            .get(key)
+            .filter(|entry| entry.expires_at.is_none_or(|when| time::now() < when))
+            .map(|entry| entry.data.clone())
     }
 
     /// Set the value associated with a key along with an optional expiration

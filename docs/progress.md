@@ -5671,10 +5671,72 @@ keys; keep the proof and its time limits unchanged.
 
 ## 2027-01-02 — The fixture replay of floods failed three times in CI
 
-Refused streams, PING and SETTINGS failed at one assertion, each naming only its case: faults of the test, not of the server or a task core. The fixture held the SETTINGS acknowledgement ahead of time, and the first turn of a connection reads before it writes. An acknowledgement of unsent SETTINGS is a protocol error, which is what the server then reported, for whichever case ran when the start gate won that race. The refused case had a second fault: one stream more than the allowance, which the refill undoes when reading takes 16 ms. The fixture now gives no input before the server has written, and sends four bursts. No limit changed.
+Refused streams, PING and SETTINGS failed at one assertion, each naming only its case: faults of the test, not of the server or a task core. The fixture held the SETTINGS acknowledgement ahead of time, and the first turn of a connection reads before it writes. An acknowledgement of unsent SETTINGS is a protocol error, which is what the server then reported, for whichever case ran when the start gate won that race. The refused case had a second fault: one stream more than the allowance, which the refill undoes when reading takes 16 ms. The fixture now gives no input before the server has written. Sending four bursts passed on the real clock in the trial below; the integrated fixture instead keeps its original bursts and uses a stopped replay clock. No limit changed.
 
 With eight to twelve copies in parallel on one Apple M1 Max, on sources with the moving core, the old test failed 66 of 4,800 runs: 47 named a protocol error, 42 of them in the ping case, 16 waited without an end in the refused case, and 3 logs named neither. The repaired one passed 12,000 of 12,000. A start gate opened early fails the old fixture at once.
 
 The server's GOAWAY was not involved, since the test reads the server's events. After a connection error the server closes its write side and discards input until the peer's end or `drain_timeout`, so a peer that still sends does not reset the connection under the GOAWAY within that time. The GOAWAY gets one write attempt: a socket that takes none or part of it gets no more.
 
 h2spec then failed twice in CI the same way, on 6.1/2 and on 5.1/5 against `serve_requests`: WINDOW_UPDATE where it expects a reset. The case sends its bad frame in its own write, and the five-byte reply had retired the stream before it arrived. The gate accepts that only beside a replay with zero stream credit that requires RST_STREAM, as for 6.3/2, now for 5.1/5, 5.1/6, 6.1/2 and 6.3/2. The seven standing differences are all of Ritsu's own driver, none of Hyper, and stay as decided in 0216.
+
+## 2027-01-02 — Move untimed CI away from the hosted queue
+
+The [baseline job and step durations](ci.md#hosted-minutes-moved-in-january-2027)
+price the shift at about 519 gross hosted job minutes across the sampled runs,
+not net slot use or elapsed savings. Protocol screens still need four layouts
+per host: a single executable pair per architecture would remove that control.
+The producer builds all four per host and the consumer checks their SHA-256
+hashes before using them, trusting the build runners and the run's artifact store.
+The local archive fixture used stand-ins for the compiler and verified three
+bundles, including refusal after a binary changed. The first `affected` run
+passed the source and package checks but stopped at missing local Verus;
+`bash scripts/bootstrap.sh` followed by `python3 scripts/run-proofs.py --changed ''`
+passed all 23 selected checks. This changes CI scheduling and evidence, not a
+proof or a runtime performance claim. Next: compare real transfer time and
+runner waits with the old build time.
+
+## 2027-01-02 — Separate ARM64 pilots from qualification
+
+The owner allowed paid ARM64 hosts to look for effects without opening a
+qualification path. [Pilot rules](ci.md#arm64-timing-pilots) bound each
+manual run and require the actual runner environment beside the samples.
+The local guard test refuses missing and self-hosted provenance for a
+qualifying verdict. That is a workflow test, not a measurement. The short
+calibration repeats the same executable and reports its observed spread;
+no prior run is reclassified or used to relax a limit.
+
+## 2027-01-02 — Mini-Redis expiration is independent of purge order
+
+The relocated [native Mini-Redis check](https://github.com/mkusaka/ritsu/actions/runs/53267679884)
+returned the old value at its expiry deadline. The deterministic regression
+creates a database without a purger and repeats the exact deadline with a
+scoped clock. Before the fix it returned the value and exited 101. Lookup now
+checks the deadline, leaving reclamation to the background task. The existing
+loopback assertion is unchanged. This is a test of the example, not a proof of
+purge progress or a change to Ritsu's scheduling rule.
+
+## 2027-01-02 — Move the landing gate off the shared Mac
+
+The shared local-check lock delayed working-branch pushes even after the
+scope of the local verification was reduced. The [new rule](ci.md#before-pushing-and-landing)
+keeps targeted checks before push and full Checks on the exact candidate
+revision before landing; it removes no CI suite or proof. The calibration's
+[paid and hosted repeats](ci.md#arm64-timing-pilots) showed that a diagnostic
+pilot is useful without treating its greater timing spread as a regression.
+[Full Checks at the runner and expiration fixes](https://github.com/mkusaka/ritsu/actions/runs/53275352406)
+passed on `4e0be794` before the documentation and landing-policy update.
+
+The next [full run](https://github.com/mkusaka/ritsu/actions/runs/53279197853)
+failed the public h2spec gate: case 5.1/6 saw the completed reply instead of a
+stream reset (138 of 146 passed instead of 139). The test now always checks
+that case against a still-live stream on both entries and requires the exact
+reset. It accepts the known completed-reply observation only in the external
+case, which cannot force the live state. The seven baseline exceptions and all
+other gate results remain unchanged; there is no production change.
+
+The [next full run](https://github.com/mkusaka/ritsu/actions/runs/53280843684)
+failed earlier, at the public listener's fixed-time `FloodPing` replay (stable
+exit 100; Ohm passed). Use the [existing stopped-clock repair](https://github.com/mkusaka/ritsu/commit/5d320a8862eefc27c912b5ec9df9cd4c80eed9578d2861442eeb45cb6aca103b):
+propagate the test clock to the spawned connection and assert its identity
+before releasing the fixture. This preserves the fixture counts, the expected
+protocol error and the separate real-time neighbour and watchdog checks.

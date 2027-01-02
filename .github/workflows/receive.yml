@@ -20,7 +20,7 @@ env:
 jobs:
   # Checks runs these too, but a newer commit can cancel it. nginx and curl have to be there.
   peers:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     env:
       CARGO_INCREMENTAL: "0"
@@ -30,9 +30,16 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - name: Ensure both HTTP/2 peers are available, so the tests cannot skip them
+        shell: bash
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy curl nginx
+          curl --version | grep -w HTTP2
+          nginx -V 2>&1 | grep -o -- --with-http_v2_module
       - run: cargo "+$BASELINE_RUST" test --locked -p ritsu-compat --all-features -- --nocapture
   counts:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,10 +55,33 @@ jobs:
         run: |
           set -o pipefail
           python3 perf/receive.py counts ${VARIANTS:+--variants "$VARIANTS"} | tee -a "$GITHUB_STEP_SUMMARY"
+  build:
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - shell: bash
+        run: |
+          cargo "+$BASELINE_RUST" build --locked --release --manifest-path perf/receive/Cargo.toml --bins
+          cd perf/receive/target/release
+          rustc "+$BASELINE_RUST" -vV > compiler.txt
+          sha256sum server client > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries-receive-x64
+          path: |
+            perf/receive/target/release/server
+            perf/receive/target/release/client
+            perf/receive/target/release/compiler.txt
+            perf/receive/target/release/SHA256SUMS
+          if-no-files-found: error
   measure:
-    needs: counts
+    needs: [counts, build]
     # A failed count is reported and does not stop the measurement.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -68,7 +98,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries-receive-x64
+          path: perf/receive/target/release
       - name: Measure
         env:
           GROUP: ${{ matrix.group }}
@@ -77,8 +110,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p results
-          { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
-          python3 perf/receive.py "$GROUP" --host "$HOST" --rounds "$ROUNDS" ${VARIANTS:+--variants "$VARIANTS"} --out results
+          (
+            cd perf/receive/target/release
+            sha256sum --strict --check SHA256SUMS
+            chmod +x server client
+          )
+          { git rev-parse HEAD; uname -srmo; lscpu; cat perf/receive/target/release/{compiler.txt,SHA256SUMS}; } | tee results/environment.txt
+          python3 perf/receive.py "$GROUP" --prebuilt --host "$HOST" --rounds "$ROUNDS" ${VARIANTS:+--variants "$VARIANTS"} --out results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -88,7 +126,7 @@ jobs:
   report:
     needs: measure
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -272,16 +272,15 @@ impl PollRead for ReplayIo {
             Self::Network(tcp) => tcp.poll_read(s, cx, dst),
             Self::Fixture(io, start) => {
                 if let Some(gate) = start {
+                    // The replay acknowledges SETTINGS; the first turn reads before it writes.
+                    if io.out.is_empty() {
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
                     if gate.as_mut().poll(cx).is_pending() {
                         return Poll::Pending;
                     }
                     *start = None;
-                }
-                // The input acknowledges the server's SETTINGS, which is only legal
-                // once they are written. The first turn reads before it writes.
-                if io.out.is_empty() {
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
                 }
                 io.poll_read(s, cx, dst)
             }
@@ -332,6 +331,8 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
         let executor = HyperExecutor::new(rt.spawner());
         let (listener, addr) = bind();
         let stop = CancellationToken::new();
+        let clock = ritsu::time::TestClock::new();
+        let replay_time = clock.now();
         let mut wire = input(Idle);
         match case {
             "ContinuationLimit" => {
@@ -362,14 +363,10 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
                     "FloodSettings" => 1,
                     _ => 0,
                 };
-                // The model spends its burst at one instant. Here the allowance refills
-                // while the server reads, so send several times the burst.
-                for round in 0..4 {
-                    for (ty, id, body) in tests::acceptance::model_burst(name, if round == 0 { spent } else { 0 }) {
-                        // Every refused request needs a new stream.
-                        let id = if name == "FloodRefused" { id + 130 * round } else { id };
-                        wire.frame(ty, if ty == 1 { 4 } else { 0 }, id, body);
-                    }
+                // Preserve the original fixture's second empty DATA batch.
+                let again = (name == "FloodEmpty").then(|| tests::acceptance::model_burst(name, 0));
+                for (ty, id, body) in tests::acceptance::model_burst(name, spent).chain(again.into_iter().flatten()) {
+                    wire.frame(ty, if ty == 1 { 4 } else { 0 }, id, body);
                 }
             }
         }
@@ -382,6 +379,7 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
         config.monitor = monitor.clone();
         let serve = serve_requests(listener, rt.spawner(), config, stop.clone(), move |tcp| {
             let io = fixture.lock().unwrap().take().map_or_else(|| ReplayIo::Network(tcp), |wire| {
+                assert_eq!(ritsu::time::now(), replay_time, "the connection must use the replay clock");
                 let gate = gate.clone();
                 ReplayIo::Fixture(wire, Some(Box::pin(async move { gate.cancelled().await })))
             });
@@ -393,7 +391,7 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
                 std::future::pending::<Result<(), HttpError>>().await
             }
         });
-        let (report, ()) = within(join(serve, async {
+        let (report, ()) = within(join(clock.scope(serve), async {
             let _fixture_seat = TcpStream::connect(addr).await.unwrap();
             until("fixture accepted", || monitor.stats().total_connections == 1).await;
             let mut healthy = connect(addr, &executor).await;
@@ -403,10 +401,11 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
             if case == "DecoderLimit" {
                 assert!(matches!(events.recv().await, Some(Event::HeaderRejected { stream: 1, .. })));
             }
-            let event = events.recv().await;
-            assert!(matches!(event, Some(Event::Failed {
+            let failure = events.recv().await;
+            assert!(matches!(&failure, Some(Event::Failed {
                 stage: Stage::Protocol, error: HttpError::Http2(Error::EnhanceYourCalm), ..
-            })), "{case} {event:?}");
+            })), "{case}: {failure:?}");
+            clock.resume();
             stop.cancel();
         }));
         let report = report.unwrap();
