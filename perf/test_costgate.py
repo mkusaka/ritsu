@@ -103,6 +103,34 @@ class CostGate(unittest.TestCase):
                 self.assertEqual([config["compiler"] for config in configs], ["1.100.0", "1.100.0"])
                 self.assertEqual(configs[0]["root"], configs[1]["root"])
 
+    def test_instruction_band_does_not_rebase_or_relax_other_counters(self):
+        arch, compiler = "x86_64", gate.RUST
+        op = "notify"
+        k = arch, compiler, op, "ritsu", "instructions"
+        row = dict(zip(gate.FIELDS, (*k, 101, 0, "deny", "n/a"), strict=True))
+        table = {k: row}
+        lowered = {}
+
+        def check(unit, count, rows):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                failed = gate.check_round(arch, compiler, {f"{op}/ritsu": [{unit: count}, {}]},
+                                          rows, {}, quiet=True, lowered=lowered)
+            return failed, output.getvalue()
+
+        self.assertEqual(check("instructions", 101, table), (False, ""))
+        for count in (102, 103):
+            failed, output = check("instructions", count, table)
+            self.assertFalse(failed)
+            self.assertIn("over [warn]", output)
+            self.assertIn("deny above 103", output)
+        self.assertTrue(check("instructions", 104, table)[0])
+        self.assertTrue(check("instructions", None, table)[0])
+        self.assertEqual((row["value"], lowered), (101, {}))
+        self.assertTrue(list(gate.limits_reason(table, {k: row | {"value": 102}})))
+        for unit in ("rmw", "allocations", "reallocations", "bytes", "syscalls"):
+            with self.subTest(unit=unit):
+                self.assertTrue(check(unit, 102, {(*k[:-1], unit): row | {"unit": unit}})[0])
+
     def test_verdicts_limits_and_exact_update_command(self):
         arch, compiler = "x86_64", gate.RUST
         k = arch, compiler, "notify", "ritsu", "rmw"

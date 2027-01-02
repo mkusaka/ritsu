@@ -70,6 +70,29 @@ metadata where it exists. Count large copies, and `Arc` clone-then-drop pairs,
 per operation on named hot paths. Count does not mean bandwidth or refcount
 contention. Count branches that repeat the work, not merely their call sites.
 
+## Loops that a peer keeps busy
+
+A loop that waits for "nothing pending" never returns when input of the peer
+can make new pending work, as pongs did for a WebSocket flush. No lint finds
+this: the shape does not show whether input refills the condition, and the
+refill can come from another task. What finds a recurrence:
+
+- For the WebSocket flush and pump, a `decreases` measure over the production
+  steps in the [session links](websocket-proof.md#flush-loops-end). A load
+  without a bound fails it, and the pinned loop text fails with it.
+- The `pings_` tests in
+  [liveness.rs](../crates/ritsu-ws/tests/liveness.rs), with a peer that answers
+  faster than the loop writes.
+- For a new loop in protocol code, a row in the
+  [sweep of such loops](security-protocols.md#loops-that-peer-input-keeps-busy)
+  with its bound, then a measure, or a test whose peer never stops.
+- A time limit is the same trap when peer input restarts it. For the HTTP
+  client's write limit the guard is `a_trickled_head_does_not_extend_a_stalled_upload`
+  in [duplex.rs](../crates/ritsu-http/tests/duplex.rs). A WebSocket message's
+  limit counted waiting time only; the guard is
+  `input_that_is_always_ready_does_not_extend_the_time_of_a_message` in
+  [liveness.rs](../crates/ritsu-ws/tests/liveness.rs).
+
 ## State
 
 `In use` means a check is on main; `in trial` means evidence is being gathered,
@@ -84,6 +107,7 @@ rescreen it as a source pattern.
 | Unsafe and atomic source inventories | In use | [Trusted code](tcb.md), [checkers](checkers.md) |
 | Allocation, instruction and syscall limits | In use | [Zero-cost checks](zero-cost-checks.md) |
 | Controlled histories and proof controls | In use | [Checking](checking.md), [checkers](checkers.md) |
+| Termination of the WebSocket flush and pump loops | In use | [WebSocket proof](websocket-proof.md#flush-loops-end) |
 | Near-verbatim function duplication | In use | Decision 0071 in [decisions](decisions.md) |
 | Guarded waker and interrupted success | In trial | `exp/defect-lints-2` |
 | Broad callback MIR gate and lexical restarted-deadline gate | Refused | `exp/defect-lints-2` |
@@ -121,7 +145,7 @@ The first eleven rows account for all 50 obligations in the [defect ledger](defe
 | Parser policy differs across paths (2); 0068, 0072, 0088, 0099–0100, 0200, 0222–0223, 0265–0266, 0292, 0298, 0304, 0316, 0333–0336, 0434, 0475 | Validated shared input types and paired parsing/fuzz controls | Not a lint; type boundary in use; one error branch does not mean consistent acceptance |
 | Fixture fails to exercise the intended cut (3); 0098, 0116, 0192, 0217, 0273, 0288, 0404, 0406, 0409–0410, 0414–0415, 0442–0444 | Controlled bad variants, model assertions and coverage/mutation gates | Not a lint; check the witness, not that every defect has a mutant |
 | Excess notifications per sleep, work item or handoff; 0004, 0011–0012, 0016–0017, 0036–0038, 0075, 0094–0097, 0106–0108, 0127, 0133–0134, 0138–0141, 0157–0164, 0173, 0175, 0215, 0291, 0294, 0302–0303, 0312–0313, 0340, 0342, 0389–0391, 0396, 0484–0488; [peer wakes during sleep](performance-guide.md#patterns-worth-checking-first) | Test block counts recipient wakes/locks; native CI counts notification requests, kernel calls, actual switches and worker moves separately | Not a lint; [wake budgets](#observer-wake-budget) cover selected cuts, not native serial-sleep peers |
-| Extra clock reads or watchdog work per turn; 0092, 0136, 0168, 0320, 0376, 0425–0426, 0431–0432, 0436, 0487; [two-clock trial and follow-up](performance-guide.md#what-not-to-repeat-unchanged) | Count actual clock reads, registrations and timer rearms on ready and pending turns, then check adverse timer coverage | Not a lint; independent clocks can be required; an extra read does not price CPU |
+| Extra clock reads or watchdog work per turn; 0092, 0136, 0168, 0320, 0376, 0425–0426, 0431–0432, 0436, 0487; [two-clock trial and follow-up](trials/README.md#rejected) | Count actual clock reads, registrations and timer rearms on ready and pending turns, then check adverse timer coverage | Not a lint; independent clocks can be required; an extra read does not price CPU |
 | RMWs, outlined ARM64 atomics and stronger ordering; 0028, 0055, 0077–0079, 0358, 0382–0383; [artifact trial](static-cost-checks.md#artifact-readout) | Existing atomic inventory and weak-memory controls first; binary scan for `__aarch64_*` helpers per target and executed RMW count for cost | Not a source lint for executed work or correctness of ordering; static RMW sites do not bound a loop, and LSE-only missed the portable CPU bar |
 | Allocations, boxing, large futures and critical sections; 0024, 0026–0027, 0031–0035, 0067, 0078, 0080, 0082, 0123–0128, 0132, 0165, 0179, 0176–0178, 0203, 0252–0253, 0295–0296, 0300–0301, 0308, 0349, 0365–0366, 0398–0399, 0407, 0411, 0433, 0467 | `no_std` without `alloc` for eligible helpers; block allocator/stack/future-size assertion (memassert), elsewhere CI allocation and lock counts | Not a lint for live cost; existing [count limits](zero-cost-checks.md) do not prove that allocations are absent specifically while a lock is held |
 | Linear sweeps or splits on sparse sets (join, queue, timers, streams); 0018, 0022–0023, 0029–0030, 0043–0044, 0101, 0104, 0182, 0188, 0257, 0263, 0318, 0320, 0397, 0416–0423, 0427, 0436, 0438 | Count rows/bytes visited at a named sparse/dense capacity and compare slope; model indexes or queue cursors separately | Not a lint; a `for` loop alone cannot say whether a row is needless |

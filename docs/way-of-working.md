@@ -14,26 +14,25 @@ Keep the API simple at every step. Simplicity is a constraint, not a trade.
 
 ## Take one question from idea to main
 
-1. Write down the question, baseline, workload and promises to keep. Before
-   measuring, fix the limits for adoption, what would refute your prediction,
-   what makes a run valid and when to say “cannot decide.” Include a workload
-   that could disprove the idea, not just one that favors it.
-2. Look for a tool or runtime that already solves it. Use it if it meets the
-   bar. If not, cite the version, say what carries over and build only what is missing.
-3. Try one small change. Plant a fault or replay the old defect and make sure
-   the check rejects it for the right reason. For a small fix, a failing test
-   before the repair and a targeted check afterward may be enough.
-4. Compare with the unchanged baseline. Run the same control binary under a
-   second label and process start to check how much the measurement moves on
-   its own. Pair rounds on each host before combining hosts.
-5. Adopt, drop or say “cannot decide.” A missed prediction is not necessarily
-   a missed adoption limit. Follow the [decision log rules](decisions.md#decision-log):
-   give numbers and evidence, including failures, and say what would change
-   the verdict. Keep raw evidence in its report and reusable lessons in
-   [principles](principles.md). See the [definition of done](plan.md#definition-of-done)
-   for tests, proofs, assumptions and milestone evidence.
-6. Send reviewable commits to the integrator. A branch can be done even if
-   the answer is to keep what we have.
+1. **Idea:** the proposer adds one row to the [trial board](trials/README.md)
+   at proposal time. Put public features in [feature candidates](feature-candidates.md).
+2. **Trial:** before building, the owner compares [rejected rows](trials/README.md#rejected),
+   says what differs, and checks for an existing tool or runtime. Start a
+   [trial page](trials/TEMPLATE.md) with the cheapest refuter, fixed limits,
+   baseline, validity rules and a breaking schedule. Each new attempt adds
+   a dated round on the same idea page: say what changed and never overwrite
+   an earlier round. Change one thing and plant a fault to verify the check can see it.
+3. **Result:** the runner records the exact builds, hosts and runs. Pair rounds
+   on each host, include independent same-binary duplicate starts, and keep
+   negative and undecided results on the trial page.
+4. **Decision:** the owner records the verdict in the [decision log](decisions.md#decision-log)
+   and moves the existing board row, updating its round count and latest stage
+   in the same commit. A rejected row keeps
+   its numbers and reopening condition. The integrator decides what lands.
+5. **Next idea:** the owner links the next board ID or says when to revisit.
+   Move lasting lessons into the [performance guide](performance-guide.md)
+   or [principles](principles.md); keep raw evidence on its trial page.
+   Follow the [definition of done](plan.md#definition-of-done) before landing.
 
 ## People and trains
 
@@ -43,10 +42,11 @@ chance to try it, test an alternative or show where it breaks. A core
 replacement needs an independent audit. One integrator decides what goes in,
 keeps [status](status.md) current and is the only person who moves `main`.
 
-A train combines finished branches on one integration branch. Review each
-branch on its own, then run one full Checks on the combined candidate. Move
-`main` only forward, to the exact commit that passed. If the candidate changes,
-qualify the new commit. Check the remote head before pushing; never force-push.
+A train combines one hot-path branch and one or two disjoint branches. Review
+and run the [entry checks](ci.md#before-pushing-and-landing) on each branch,
+then run full Checks on the combined candidate. Repair the whole failure
+list in one batch. Move `main` only forward, to the exact commit that passed.
+Check the remote head before pushing; never force-push.
 
 Use the [quick checks before pushing](ci.md#before-pushing-and-landing); leave
 heavy checks to CI. Cancel superseded runs. Do not poll CI in a loop: the API
@@ -76,6 +76,7 @@ has recipes and limits.
 | What happens at a deadline, and how often is the observer told? | [Stopped clock replays](http-deadlines.md#http1-client-deadline-replay) and [`scopebudget::assert_wakes!`](scopebudget.md). An observer wake is not a worker activation. |
 | Does a selected test allocate, or how much stack did it touch? | [Scopebudget](scopebudget.md) for heap counters, future layout and an optional stack watermark. A watermark is not a bound. |
 | How much exact work per operation? | [Fixed-clock `costgate`](zero-cost-checks.md) with Callgrind, allocation counters and syscall traces. Use the [ARM64 executed-helper receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt) before comparing outlined atomics. |
+| Did a named function grow while the operation still met its limit? | [Advisory function budgets](zero-cost-checks.md#function-budgets-in-the-same-window) reuse the same `costgate` windows; they do not change the operation gate. Qualification bounded extra work at 0.056 s on x86-64 and 0.123 s on ARM64 against 20 s. Use caller and inline evidence to review a hit. |
 | Which linked copies or strong-reference operations ran? | [Copy and Arc probes](copy-lints.md#diagnostic-costgate-ledger) report only what the diagnostic binary intercepted; their columns are not limits. |
 | What takes the largest share of CPU time? | A sampled CPU profile with symbols. Use the [public HTTP/2 rehearsal and attribution](http2-gate.md) for that workload; its calibration is not an adoption verdict. |
 | Are sampled CPU shares and caller claims supported? | [`prof-assert`](prof-assert.md) separates leaf and caller quality, event units and duplicate noise. A VM unlock sample is not proof of contention. |
@@ -84,11 +85,13 @@ has recipes and limits.
 | Who waits for whom? | Join scheduler and runtime traces by thread and operation; check the join with a planted delay. |
 | Which task was running, ready or suspended before the stall? | The opt-in [runtime flight recorder and task dump](runtime-debug.md) retain bounded history and export a local Perfetto trace. Missing events are not evidence of no wake. |
 | Which application span or await surrounds that task interval? | The separate [tracing bridge](runtime-debug.md#use-tracing-not-a-second-span-api) preserves poll-scoped span context. Capture no field values unless explicitly allowed. |
+| Which locks cost tasks time? | [Opt-in lock recording](runtime-debug.md#lock-recording) has a separate switch from task recording. It ranks application sites by cumulative wait, not acquisitions, and reports per-worker runtime contention. An inversion is not a deadlock. |
 
 Counts are not time. Judge CPU and latency in separate, untraced runs. Use
 matching builds on both arms: the same official stable compiler, target flags
 and build settings. Never loosen a limit to pass. Use paid machines only
-after the free screens pass and only within approved runs.
+after the free screens pass and only within approved runs. Record every
+trial, adopted or rejected, with measurements and the reason for the verdict.
 
 ## Replace the core in order
 

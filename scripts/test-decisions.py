@@ -7,7 +7,9 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name("decisions.py")
-check = runpy.run_path(str(SCRIPT))["check"]
+MODULE = runpy.run_path(str(SCRIPT))
+check = MODULE["check"]
+check_trials = MODULE["check_trials"]
 FIRST = "| 0001 | 2026-12-26 | Queue | replaced by 0002 | It was slow. | [page](decisions/0001-queue.md) |"
 SECOND = "| 0002 | 2026-12-27 | Other queue | adopted | It is fast. | [numbers](speed.md#a-b-and-c) |"
 PAGE = "# 0001 Queue\n\nSee [the index](../decisions.md).\n"
@@ -71,6 +73,32 @@ class Decisions(unittest.TestCase):
         self.rejects("row 0001 does not link", FIRST.replace("decisions/0001-queue.md", "speed.md"), shared)
         self.rejects("title has to start", FIRST, SECOND, page="# Queue\n")
         self.rejects("longer than", FIRST, SECOND, page=PAGE + "\n" * 50)
+
+    def test_trial_board_pages(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            trials = root / "docs/trials"
+            trials.mkdir(parents=True)
+            board = trials / "README.md"
+            history = trials / "history.md"
+            history.write_text("# History\n")
+            row = "| `test` | Test | Inferred | No growth | Idea; 1 round | not recorded | [Trial](test.md) | — |\n"
+            board.write_text(row)
+            self.assertIn("no such file: test.md", "\n".join(check_trials(root)))
+            trial = trials / "test.md"
+            (trials / "TEMPLATE.md").write_text("# Template\n")
+            trial.write_text("# Trial\n\n[Evidence](missing.md)\n")
+            self.assertIn("no such file: missing.md", "\n".join(check_trials(root)))
+            trial.write_text("# Trial\n")
+            self.assertEqual(list(check_trials(root)), [])
+            history.write_text(row)
+            self.assertIn("duplicate trial ID `test`", "\n".join(check_trials(root)))
+            board.write_text("# Board\n")
+            self.assertEqual(list(check_trials(root)), [])
+            history.write_text(row.replace("test.md", "missing.md"))
+            errors = "\n".join(check_trials(root))
+            self.assertIn("missing.md", errors)
+            self.assertIn("no trial row for test.md", errors)
 
 
 class Branches(unittest.TestCase):

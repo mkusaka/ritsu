@@ -217,6 +217,8 @@ pub struct History {
     pub loss: Loss,
     pub tasks: Vec<TaskHistory>,
     pub guard_leaks: Vec<GuardLeak>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locks: Option<super::locks::Summary>,
     #[serde(skip)]
     lanes: Vec<(usize, VecDeque<Entry>)>,
 }
@@ -253,7 +255,9 @@ pub(super) fn collect(filter: Filter<'_>, best_effort: bool) -> History {
         }
         until = micros((rec.now)().saturating_duration_since(rec.start));
     }
-    build(filter, loss, lanes, until)
+    let mut history = build(filter, loss, lanes, until);
+    history.locks = super::locks::summary(best_effort);
+    history
 }
 
 fn build(
@@ -336,6 +340,7 @@ fn build(
         loss,
         tasks,
         guard_leaks,
+        locks: None,
         lanes,
     }
 }
@@ -535,6 +540,8 @@ pub struct Report<'a> {
     pub long_waits: Vec<Outlier>,
     pub ended: Vec<(u64, u64)>,
     pub guard_leaks: &'a [GuardLeak],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locks: Option<&'a super::locks::Summary>,
 }
 
 impl History {
@@ -627,6 +634,7 @@ impl History {
             long_waits,
             ended,
             guard_leaks: &self.guard_leaks,
+            locks: self.locks.as_ref(),
         }
     }
 
@@ -822,6 +830,9 @@ impl fmt::Display for Report<'_> {
                 leak.worker,
                 leak.at_us
             )?;
+        }
+        if let Some(locks) = self.locks {
+            write!(f, "{locks}")?;
         }
         Ok(())
     }

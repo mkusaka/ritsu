@@ -168,11 +168,13 @@ impl H2 {
         request[5..9].copy_from_slice(&id.to_be_bytes());
         let (read, frame) = self.0.receive(&request);
         assert_eq!(read, request.len());
-        let (Action::Open(key, true), Some(Fields::Head(_))) =
+        let (Action::Open(key, true), Some(Fields::Head(head))) =
             self.1.receive(frame.unwrap().unwrap(), true).unwrap()
         else {
             panic!("request did not open a stream")
         };
+        // Drop the known request head inside the window, not the generic result.
+        drop(head);
         assert_eq!(key.id(), id);
         self.0.send(1, 5, id, &[0x88]).unwrap();
         assert_eq!(

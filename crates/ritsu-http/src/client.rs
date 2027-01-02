@@ -39,8 +39,11 @@ pub struct ConnectionConfig {
     pub response_timeout: Duration,
     /// Longest wait for each piece of a response body.
     pub body_timeout: Duration,
-    /// Longest time with a blocked write and no progress in either
-    /// direction. Waiting for a streamed request body has no limit.
+    /// Longest time that a blocked write goes without progress. Until the
+    /// response head is complete, only output that the stream takes is
+    /// progress: a server that reads nothing cannot extend the limit by sending
+    /// its head in parts. Each call that reads the response body starts the
+    /// limit anew. Waiting for a streamed request body has no limit.
     pub write_stall_timeout: Duration,
 }
 impl Default for ConnectionConfig {
@@ -343,6 +346,9 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         timeout_phase: TimeoutPhase,
         mut parse: impl FnMut(&mut Self, bool) -> Result<Option<T>, Error>,
     ) -> Result<T, Error> {
+        // Input that completes no head or body piece does not extend the limit
+        // of a stalled upload.
+        let mut moved = Some(now());
         loop {
             if let Some(value) = parse(self, false)? {
                 return Ok(value);
@@ -350,7 +356,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             if self.upload.ended().is_some() && !self.io.is_unflushed() {
                 break;
             }
-            match self.receive(true).await? {
+            match self.receive(true, &mut moved).await? {
                 None => break,
                 Some(0) => return parse(self, true)?.ok_or(Error::UnexpectedEof),
                 Some(_) => (),
@@ -373,7 +379,11 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         .unwrap_or(Err(Error::Timeout(timeout_phase)))
     }
 
-    async fn receive(&mut self, read: bool) -> Result<Option<usize>, Error> {
+    async fn receive(
+        &mut self,
+        read: bool,
+        moved: &mut Option<Instant>,
+    ) -> Result<Option<usize>, Error> {
         let limit = self.config.write_stall_timeout;
         let Self {
             io,
@@ -381,7 +391,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             reading,
             ..
         } = self;
-        receive(io, upload, reading, read, limit).await
+        receive(io, upload, reading, read, limit, moved).await
     }
 
     /// Read a piece of the response body. Zero means the end, or an empty
@@ -439,7 +449,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
 
     async fn send_rest(&mut self) -> Result<(), Error> {
         // A peer can finish its output while it continues to read our request.
-        self.receive(false).await?;
+        self.receive(false, &mut Some(now())).await?;
         match self.upload.take_failure() {
             None => Ok(()),
             Some(error) => Err(error.into()),

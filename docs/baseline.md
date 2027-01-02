@@ -117,8 +117,11 @@ Allocations, bytes and connections are the lowest of five repetitions. A queue g
 when a worker falls further behind than before, and that is not a cost of each task.
 Sleeping tasks start in groups of 1,000 for the same reason.
 [Room for optimization](optimization.md) has the allocations on macOS, which differ.
-Four legacy instruction limits remain here. Checks also runs a separate
-[fixed-window operation suite](zero-cost-checks.md#fixed-window-operation-costs).
+Four legacy instruction limits remain qualified only on Linux x86-64. When
+running `counts` on Linux ARM64, the instruction readings are shown for
+comparison and the other limits still apply. Checks also runs a separate
+[fixed-window operation suite](zero-cost-checks.md#fixed-window-operation-costs)
+with architecture-specific policies.
 
 | Count | Ritsu | Tokio | smol | Go |
 | --- | ---: | ---: | ---: | ---: |

@@ -8,7 +8,7 @@ import math
 from math import log
 from pathlib import Path
 import re
-from statistics import median, quantiles
+from statistics import median, quantiles, quantiles
 
 from baseline import (
     CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_BASE, CONFIRMATION_FIXED,
@@ -99,6 +99,11 @@ def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None, m
             values = [num(r[arms[2]][metric]) for r in matches] if hard else [c]
             failed |= any(v > bound if direction == '<' else v < bound for v in values)
     return MISS if failed else PASS if enough else OPEN, medians, {h: cols for h, (cols, _) in summary.items()}
+
+
+def quiet(values):
+    lo, middle, hi = quantiles(map(float, values), n=4, method='inclusive')
+    return hi - lo <= .1 * middle
 
 
 def screened(hosts, arms, metrics, valid, *, count, both=False, again=None, repeat=None):

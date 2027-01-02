@@ -33,9 +33,10 @@ The [coverage ledger](proof-gaps.txt) records links, not the strength of a theor
 | `direct  crates/ritsu-tls/src/stream/wakers.rs wake` | Detach and routing have checked pieces, not the production lock-to-callback history. |
 | `no-proof  crates/ritsu-tls/src/stream/wakers.rs` | Need identity and reentrancy coverage of the actual fanout adapter, including last callback disposal. |
 | `no-proof  crates/ritsu-tls/src/stream/loan.rs` | The locked decisions are proved, but the real side/lock selection, destructor order, panic and wake delivery are not. |
-| `direct  crates/ritsu-http/src/handlers.rs insert` | The listener's handler book refuses entry after its seal under one mutex. [The link](one-server.md#what-is-proved-about-the-book) proves that on the production body; that an identity is new is its caller's request or stream number, assumed. |
-| `direct  crates/ritsu-http/src/handlers.rs remove` | [Proved](one-server.md#what-is-proved-about-the-book) to take out exactly the given identity. The one waiting supervisor is woken when the last entry goes; the wake is not proved. |
-| `direct  crates/ritsu-http/src/handlers.rs drop` | [Proved](one-server.md#what-is-proved-about-the-book) on the three production bodies: each takes out only its own identity. That it runs after the handler future is destroyed is Rust's drop order, pinned on the declarations, not proved. |
+| `direct  crates/ritsu-http/src/handlers.rs insert` | [Linked](one-server.md#what-is-proved-about-the-book): H2 refuses new streams after the seal under one mutex. A fresh stream number is a caller premise. |
+| `direct  crates/ritsu-http/src/handlers.rs remove` | [Linked](one-server.md#what-is-proved-about-the-book): H2 removes exactly the stream key. Waking the supervisor on the last removal is not proved. |
+| `direct  crates/ritsu-http/src/handlers.rs drop` | [Linked](one-server.md#what-is-proved-about-the-book): the H1 guard clears its borrowed row and the H2 guard removes only its stream key. Rust drop order is pinned on the declarations, not proved. |
+| `direct  crates/ritsu-http/src/handlers.rs announce`, `capture`, `unfinished` | [Linked](one-server.md#what-is-proved-about-the-book) as individual H1 row steps. The store/fence ordering (`seal`) and the snapshot across connections (`remaining`) are not proved by the projection. |
 | `direct  crates/ritsu-http/src/handlers.rs failed` | A relaxed diagnostic count, read after the connections were joined; one left behind at the deadline can be missed. |
 | `direct  crates/ritsu-http/src/handlers.rs panicked` | A relaxed diagnostic count with the same limit for a late straggler. |
 | `direct  crates/ritsu-http/src/transport.rs wake` | The flag settles no race: an interrupted read wakes on the polling thread before it returns, and a wake from elsewhere costs one more poll or a refused connection. Tests cover it. A proof needs the read contract to tell a wait from an interruption. |
@@ -130,7 +131,7 @@ checks above; a Kani normal-return harness is not an unwind check.
 | `direct  crates/ritsu-demo/src/store.rs drop` | Demo cleanup needs file-removal, error and unwinding behavior. |
 | `direct  crates/ritsu-demo/src/store.rs fresh_name` | A name-counter step would not prove filesystem identity or collision handling. |
 | `direct  crates/ritsu-demo/src/log.rs event` | Demo event bookkeeping is lower risk than delivery in the runtime or protocols. |
-| `direct  crates/ritsu-demo/src/log.rs run` | Demo log draining relies on the logger thread, I/O and callback behavior. |
+| `direct  crates/ritsu-demo/src/log.rs write_to` | `run` delegates to this loop. It relies on stdio and the bounded shutdown drain; the stopped-clock test checks a delayed write acknowledgment, not I/O liveness. |
 | `direct  crates/ritsu-demo/src/metrics.rs add` | The demo counter is not a resource-limit credit. |
 | `direct  crates/ritsu-demo/src/metrics.rs drop` | The demo measurement guard's lifetime is lower priority than a real permit's lifetime. |
 | `direct  crates/ritsu-demo/src/metrics.rs new` | Registering a metric is not task admission; atomic setup remains unproved. |

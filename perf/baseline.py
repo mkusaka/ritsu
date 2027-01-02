@@ -356,6 +356,8 @@ def check(rows):
     print("| --- |" + " ---: |" * (len(RUNTIMES) + 1))
     for metric, values in table.items():
         limit, value = limits.pop(metric, None), values.get("ritsu")
+        if ARM and metric.startswith("instructions/"):
+            limit = None  # The legacy Callgrind limits were qualified on x86-64 only.
         over = limit is not None and value > limit
         if over:
             broken.append(f"{metric} is {value:.3f}, over its limit of {limit}")
@@ -821,6 +823,13 @@ def measure(options):
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "server", "--bin", "multicore_client",
             "--features", "quota-trace", "--target-dir", TRACE_BUILD, cwd=HOME)
         build_prototypes(options.runtimes, counters=True, trace=True)
+    if group in ('any', 'micro', 'swap', 'quota'):
+        from replacement_atomic import record
+        needs_probe = group in ('swap', 'quota') or (group == 'any' and any(
+            re.fullmatch(options.only, scene) for scene in BLOCKED_HELP | HOLD_CELLS))
+        kinds = ('bench',) if group == 'micro' else ('server', 'probe') if needs_probe else ('server',)
+        record(options.out, RUST, {f'{kind}/{arm}': program(kind, arm)[-2]
+                                  for kind in kinds for arm in options.runtimes if arm.partition('@')[0] != 'go'})
     if group == "micro":
         cases = MICRO + [(f"memory-{kind}", "memory", kind, WORKERS, RUNTIMES) for kind in ("trivial", "timer")]
         take = micro_sample

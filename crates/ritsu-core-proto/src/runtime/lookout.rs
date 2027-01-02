@@ -5,6 +5,8 @@ use super::{
     arming::{waiting_work, Action, Cadence, State, Work},
     *,
 };
+#[cfg(feature = "runtime-debug")]
+use crate::debug::locks::{self, Class};
 use crate::sys::{
     sync::{atomic::AtomicU64, Condvar},
     time::now as watch_now,
@@ -89,13 +91,13 @@ impl Lookout {
     pub(super) fn enter(&self) {
         #[cfg(feature = "counters")]
         crate::metrics::add(67, 1);
-        self.state.lock().unwrap().clock.enter();
+        runtime_lock!(&self.state, LookoutGate).clock.enter();
     }
 
     pub(super) fn leave(&self) {
         #[cfg(feature = "counters")]
         crate::metrics::add(67, 1);
-        let mut state = self.state.lock().unwrap();
+        let mut state = runtime_lock!(&self.state, LookoutGate);
         if state.clock.leave() {
             #[cfg(feature = "counters")]
             crate::metrics::add(68, 1);
@@ -104,7 +106,7 @@ impl Lookout {
     }
 
     pub(super) fn enter_owner(&self, worker: usize) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = runtime_lock!(&self.state, LookoutGate);
         self.parked_owners
             .store(self.parked_owners.load(Relaxed) | (1 << worker), Relaxed);
         state.clock.enter();
@@ -116,7 +118,7 @@ impl Lookout {
     pub(super) fn leave_owner(&self, worker: usize) {
         #[cfg(feature = "counters")]
         crate::metrics::add(67, 1);
-        let mut state = self.state.lock().unwrap();
+        let mut state = runtime_lock!(&self.state, LookoutGate);
         self.parked_owners
             .store(self.parked_owners.load(Relaxed) & !(1 << worker), Relaxed);
         if state.clock.leave() {
@@ -127,7 +129,7 @@ impl Lookout {
     }
 
     pub(crate) fn enroll_alarm(&self, due: Instant, attend: impl FnOnce()) {
-        let mut gate = self.state.lock().unwrap();
+        let mut gate = runtime_lock!(&self.state, LookoutGate);
         if gate.alarm.covers(due) {
             return;
         }
@@ -153,11 +155,13 @@ impl Lookout {
     }
 
     pub(crate) fn begin_event_wait(&self) {
-        self.state.lock().unwrap().alarm.begin_event_wait();
+        runtime_lock!(&self.state, LookoutGate)
+            .alarm
+            .begin_event_wait();
     }
 
     pub(crate) fn end_event_wait(&self, detach: impl FnOnce() -> Option<Instant>) {
-        let mut gate = self.state.lock().unwrap();
+        let mut gate = runtime_lock!(&self.state, LookoutGate);
         // Detach now and hand off the next deadline before returning to possible user code.
         let next = detach();
         gate.alarm.end_event_wait();
@@ -167,7 +171,7 @@ impl Lookout {
     }
 
     pub(super) fn stop(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = runtime_lock!(&self.state, LookoutGate);
         state.alarm.leave_wait();
         state.clock.stop();
         self.bell.notify_one();
@@ -186,7 +190,7 @@ impl Shared {
         #[cfg(feature = "counters")]
         crate::metrics::add(73, 1);
         // As for rescue, stop acknowledges the last detach before closing drivers.
-        let gate = self.lookout.state.lock().unwrap();
+        let gate = runtime_lock!(&self.lookout.state, LookoutGate);
         if gate.clock.stopped {
             return;
         }
@@ -229,6 +233,8 @@ impl Shared {
     pub(super) fn keep_watch(&self) {
         #[cfg(feature = "counters")]
         let _metrics = crate::metrics::register(usize::MAX);
+        #[cfg(feature = "runtime-debug")]
+        locks::watcher();
         let Lookout {
             state,
             bell,
@@ -242,7 +248,7 @@ impl Shared {
         let owned = self.owns_events();
         let hold = if owned { 100 } else { FAST_LOOKS };
         let adaptive = lookout_watches(self.watch);
-        let mut gate = state.lock().unwrap();
+        let mut gate = runtime_lock!(state, LookoutGate);
         let mut start = watch_now();
         loop {
             let interval = Duration::from_micros(cadence.micros());
@@ -264,7 +270,7 @@ impl Shared {
                     }
                     drop(gate);
                     task::deliver(batch.pending_wakers());
-                    gate = state.lock().unwrap();
+                    gate = runtime_lock!(state, LookoutGate);
                     // A chain of due batches must not displace a regular patrol.
                     if watch_now() >= regular {
                         break;
@@ -275,6 +281,8 @@ impl Shared {
                     break;
                 }
                 let due = gate.alarm.wait_until(regular);
+                #[cfg(feature = "runtime-debug")]
+                locks::condvar_park(Class::LookoutGate);
                 #[cfg(not(ritsu_model))]
                 let next = bell
                     .wait_timeout(gate, due.saturating_duration_since(at))
@@ -283,6 +291,8 @@ impl Shared {
                 #[cfg(ritsu_model = "shuttle")]
                 let next = wait_timeout(state, gate, due);
                 gate = next;
+                #[cfg(feature = "runtime-debug")]
+                locks::condvar_acquire(Class::LookoutGate);
                 #[cfg(feature = "counters")]
                 crate::metrics::Lookout::Wake.record();
             }
@@ -310,7 +320,11 @@ impl Shared {
                     crate::metrics::Lookout::Rest.record();
                     cadence.sampled(false, false, hold);
                     while gate.clock.resting {
+                        #[cfg(feature = "runtime-debug")]
+                        locks::condvar_park(Class::LookoutGate);
                         gate = bell.wait(gate).unwrap();
+                        #[cfg(feature = "runtime-debug")]
+                        locks::condvar_acquire(Class::LookoutGate);
                         #[cfg(feature = "counters")]
                         crate::metrics::Lookout::Wake.record();
                     }
@@ -356,7 +370,7 @@ impl Shared {
                         found_io = !wakers.is_empty();
                         task::deliver(wakers);
                     }
-                    gate = state.lock().unwrap();
+                    gate = runtime_lock!(state, LookoutGate);
                 }
                 Action::Wait
                     if adaptive && gate.clock.sleepers > 0 && gate.clock.sleepers < now.len() =>
@@ -380,7 +394,7 @@ impl Shared {
                         // A sampled singleton is enough to call; theft rechecks under the queue lock.
                         self.offer(Pile::behind(worker, 1));
                     }
-                    gate = state.lock().unwrap();
+                    gate = runtime_lock!(state, LookoutGate);
                     if !gate.alarm.event_waiting() {
                         self.driver.attend(None);
                     }
@@ -393,7 +407,7 @@ impl Shared {
                     batch.deliver_traced();
                     #[cfg(not(feature = "runtime-debug"))]
                     task::deliver(_wakers);
-                    gate = state.lock().unwrap();
+                    gate = runtime_lock!(state, LookoutGate);
                 }
                 _ => {}
             }

@@ -78,7 +78,7 @@ uses a stack buffer before copying the digits into a `String`, and
 
 The new combination of `#[inline(always)]` and `#[target_feature]` helps only
 when the caller can run the feature. Neither ARM64 LSE nor x86-64 BMI first
-became available in 1.101. [Unconditional LSE](performance-guide.md#what-not-to-repeat-unchanged)
+became available in 1.101. [Unconditional LSE](trials/README.md#rejected)
 improved a moving-core candidate but dropped CPU compatibility and still
 missed the CPU limit. Neither the [peer bitmap](../crates/ritsu/src/runtime.rs)
 nor [moving task wakes](../crates/ritsu-core-proto/src/task.rs) needs a new

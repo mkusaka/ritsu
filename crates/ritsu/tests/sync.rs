@@ -196,7 +196,10 @@ mod mutex_storage {
         let mut lock = Mutex::new([7u8; 1024]);
         let first = lock.try_lock().unwrap();
         let address = first.as_ptr();
-        assert!(size_of_val(&first) <= 2 * size_of::<usize>());
+        let limit = 2 * size_of::<usize>();
+        #[cfg(feature = "runtime-debug")]
+        let limit = limit + size_of::<ritsu::runtime_debug::locks::Hold>();
+        assert!(size_of_val(&first) <= limit);
         let mut wait = Box::pin(lock.lock());
         assert!(poll(wait.as_mut()).is_pending());
         drop(first);

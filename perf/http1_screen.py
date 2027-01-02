@@ -272,16 +272,34 @@ def decide(case, metric, values):
     return 'pass' if all(len(found) >= .9 * hosts(case) for found in worse) else 'undecided'
 
 
-def judge(paths, cases=CASES):
-    """0 if every cell passes, 1 if one fails, else 2. docs/http2-measure.md has the rules."""
+def book_decide(case, metric, pairs, cpu_control):
+    if not pairs or not .99 <= cpu_control <= 1.01:
+        return 'undecided'
+    limit = {'cpu_ns_request': 1.01, 'p99_ns': 1.05}[metric]
+    if statistics.median(math.exp(x) for x, _ in pairs) > limit:
+        return 'miss'
+    return 'pass' if len(pairs) >= .9 * hosts(case) else 'undecided'
+
+
+def judge(paths, cases=CASES, *, book=False):
+    """0 if every cell passes, 1 if one fails, else 2. See docs/http2-measure.md and docs/one-server.md."""
     found = effects(load(paths, cases))
     outcome = {'pass': [], 'miss': [], 'undecided': []}
-    for case, metric in itertools.product(cases, METRICS):
+    metrics = ('cpu_ns_request', 'p99_ns') if book else METRICS
+    cpu_control = {}
+    for case, metric in itertools.product(cases, metrics):
         cell = {arch: [x for key, x in sorted(found.items()) if (key[0], *key[2:]) == (arch, case, metric)]
                 for arch in ARCHES}
-        result = decide(case, metric, {arch: [x for x, _ in pairs] for arch, pairs in cell.items()})
-        outcome[result].append((case, metric))
+        if not book:
+            result = decide(case, metric, {arch: [x for x, _ in pairs] for arch, pairs in cell.items()})
+            outcome[result].append((case, metric))
         for arch, pairs in cell.items():
+            if book:
+                key = case, arch
+                if metric == 'cpu_ns_request' and pairs:
+                    cpu_control[key] = statistics.median(math.exp(control) for _, control in pairs)
+                result = book_decide(case, metric, pairs, cpu_control.get(key, 1))
+                outcome[result].append((case, metric))
             if pairs:
                 ratios, control = ([math.exp(x) for x in side] for side in zip(*pairs))
                 print(f'{result}: {case} {metric} {arch}, {len(pairs)} hosts, candidate/present '
@@ -311,6 +329,7 @@ def main():
     j = commands.add_parser('judge')
     j.add_argument('samples', type=Path, nargs='+')
     j.add_argument('--h2', action='store_true')
+    j.add_argument('--handler-book', action='store_true')
     for command in (m, j):
         command.add_argument('--cases', default='', help='only these, separated by commas')
     args = cli.parse_args()
@@ -326,7 +345,7 @@ def main():
         peer(args.port, args.case, args.smoke)
     else:
         try:
-            return judge(args.samples, args.cases)
+            return judge(args.samples, args.cases, book=args.handler_book)
         except (ValueError, OSError, KeyError, TypeError) as error:
             print(f'no verdict: {error}', file=sys.stderr)
             return 2

@@ -104,6 +104,8 @@ class IrDebug(unittest.TestCase):
 
             missing = query('probe::prob', status=3)
             self.assertIn('did you mean probe::probe', missing['results'][0]['facts'][1]['text'])
+            inlined = query('probe::heavy', status=3)['results'][0]['facts']
+            self.assertTrue(any(f['kind'] == 'inline body' and f['data']['name'] == 'probe::twins' for f in inlined))
             ambiguous = query('probe::identity', status=4)
             names = {f['data']['name']: f['data']['selector'] for f in ambiguous['results'][0]['facts'] if f['kind'] == 'suggestion'}
             for name, selector in names.items():

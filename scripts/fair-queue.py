@@ -11,35 +11,61 @@ def check_admission(primitives, locks):
     # The selected fast path may bypass budget, but an immediate grant
     # must check it again after the user-provided Waker clone.
     exact(body(primitives, "impl Future for Acquire"), "fn poll(", """
-        self.poll_grant(cx).map(OwnedPermit)
+        #[cfg(not(feature = "runtime-debug"))]
+        return self.poll_grant(cx).map(OwnedPermit);
+        #[cfg(feature = "runtime-debug")]
+        {
+            let this=self.get_mut();
+            let result=Pin::new(&mut *this).poll_grant(cx);
+            if this.ticket.is_some(){
+                let resource=this.pool.as_ref().and_then(|pool|pool.debug.as_ref());
+                if let Some((attempt,resource))=this.attempt.as_mut().zip(resource){attempt.pending(resource);}
+            }
+            result.map(|pool|{
+                let hold=this.attempt.as_mut().zip(pool.debug.as_ref())
+                    .map_or_else(Hold::default, |(attempt,resource)|{attempt.acquired(resource)});
+                OwnedPermit(pool,hold)
+            })
+        }
     """)
     exact(locks, "fn try_lock(", """
+        let guard=self.try_lock_raw()?;
+        #[cfg(feature = "runtime-debug")]
+        let guard=guard.observed(self.2.acquired());
+        Some(guard)
+    """)
+    exact(locks, "fn try_lock_raw(", """
         let mut state=self.0.lock().unwrap();
         let reserved=state.reserved;
         let value=crate::primitives::try_lock_slot(&mut state.data,reserved)?;
         #[cfg(feature = "runtime-debug")]
         self.debug_owner(crate::runtime_debug::current_task());
-        Some(MutexGuard{lock:self,value:Some(value),})
+        Some(MutexGuard{lock:self,value:Some(value),#[cfg(feature = "runtime-debug")] debug:Hold::default(),})
     """)
     exact(body(locks, "impl<'a,T> Future for Lock<"), "fn poll(", """
         let this=self.get_mut();
         assert!(!this.done,"lock future polled after completion");
         if this.ticket.is_none() && !crate::coop::exhausted(){
-            if let Some(guard)=this.lock.try_lock(){
+            if let Some(guard)=this.lock.try_lock_raw(){
                 this.done=true;
                 crate::coop::spend();
+                #[cfg(feature = "runtime-debug")]
+                let guard=guard.observed(this.attempt.acquired(&this.lock.2));
                 return Poll::Ready(guard);
             }
         }
         let result=this.contended(cx);
         if result.is_ready(){this.done=true;}
         #[cfg(feature = "runtime-debug")]
+        let result=result.map(|guard|guard.observed(this.attempt.acquired(&this.lock.2)));
+        #[cfg(feature = "runtime-debug")]
         if result.is_pending(){
+            if this.ticket.is_some(){this.attempt.pending(&this.lock.2);}
             crate::runtime_debug::waiting_at(
                 crate::runtime_debug::Wait::Lock{
                     acquired_by:this.lock.1.load(std::sync::atomic::Ordering::Relaxed),
                 },
-                Some(this.site),
+                Some(this.attempt.site()),
             );
         }
         result
@@ -55,7 +81,7 @@ def check_admission(primitives, locks):
                 #[cfg(feature = "runtime-debug")]
                 this.lock.debug_owner(crate::runtime_debug::current_task());
                 crate::coop::spend();
-                return Poll::Ready(MutexGuard{lock:this.lock,value:Some(value),});
+                return Poll::Ready(MutexGuard{lock:this.lock,value:Some(value),#[cfg(feature = "runtime-debug")] debug:Hold::default(),});
             }
         }
         let next=cx.waker().clone();
@@ -73,7 +99,7 @@ def check_admission(primitives, locks):
         drop(state);
         let result=match value{
             None=>Poll::Pending,
-            Some(value)=>Poll::Ready(MutexGuard{lock:this.lock,value:Some(value),}),
+            Some(value)=>Poll::Ready(MutexGuard{lock:this.lock,value:Some(value),#[cfg(feature = "runtime-debug")] debug:Hold::default(),}),
         };
         if result.is_ready(){crate::coop::spend();}
         crate::primitives::retire_observer(old);
@@ -91,7 +117,10 @@ def check_withdrawal(primitives, locks):
     exact(body(primitives, "impl Drop for Delivery"), "fn drop(", """
         if let Some(pool)=&self.0 {release(pool);}
     """)
-    exact(body(primitives, "impl Drop for OwnedPermit"), "fn drop(", "release(&self.0);")
+    exact(body(primitives, "impl Drop for OwnedPermit"), "fn drop(", """
+        #[cfg(feature = "runtime-debug")] self.1.release();
+        release(&self.0);
+    """)
     exact(primitives, "fn release(pool:", """
         let mut state=pool.lock().unwrap();
         let Pool{coalesce,free,queue,}=&mut *state;
@@ -126,7 +155,10 @@ def check_withdrawal(primitives, locks):
         }
     """)
     for guard in ("MutexGuard", "OwnedMutexGuard"):
-        exact(body(locks, "impl<T> Drop for " + guard), "fn drop(", "self.lock.release(&mut self.value);")
+        exact(body(locks, "impl<T> Drop for " + guard), "fn drop(", """
+            #[cfg(feature = "runtime-debug")] self.debug.release();
+            self.lock.release(&mut self.value);
+        """)
     exact(body(locks, "impl<T> Drop for Lock<"), "fn drop(", """
         if self.ticket.is_some(){
             let mut state=self.lock.0.lock().unwrap();
@@ -502,7 +534,18 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     """)
     exact(primitives, "fn try_acquire(", """
         let mut state=self.0.lock().unwrap();
-        take_signal(&mut state.free).then(||OwnedPermit(self.0.clone()))
+        #[cfg(not(feature = "runtime-debug"))]
+        return take_signal(&mut state.free).then(||OwnedPermit(self.0.clone()));
+        #[cfg(feature = "runtime-debug")]
+        {
+            if !take_signal(&mut state.free){return None;}
+            drop(state);
+            let hold=match &self.0.debug{
+                Some(resource)=>resource.acquired(),
+                None=>Hold::default(),
+            };
+            Some(OwnedPermit(self.0.clone(),hold))
+        }
     """)
     exact(primitives, "fn poll_grant(", """
         let this=self.get_mut();
