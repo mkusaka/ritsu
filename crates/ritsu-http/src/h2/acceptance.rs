@@ -1977,6 +1977,21 @@ fn one_byte_before_each_write_deadline_does_not_hold_a_connection() {
     }
 }
 
+pub(crate) fn model_burst(
+    name: &str,
+    spent: usize,
+) -> impl ExactSizeIterator<Item = (u8, u32, &'static [u8])> {
+    let (limit, ty, id, body): (_, _, u32, &'static [u8]) = match name {
+        "FloodPing" => (16, 6, 0, &[0; 8]),
+        "FloodSettings" => (8, 4, 0, &[]),
+        "FloodReset" => (64, 3, 1, &[0; 4]),
+        "FloodEmpty" => (4096, 0, 1, &[]),
+        "FloodRefused" => (64, 1, 201, GET),
+        _ => panic!("not a model burst"),
+    };
+    (spent..limit + 1).map(move |i| (ty, if ty == 1 { id + 2 * i as u32 } else { id }, body))
+}
+
 #[test]
 fn system_model_http2() {
     // Everything owed has to go out in one drain, in this order.
@@ -2027,12 +2042,13 @@ fn system_model_http2() {
                 panic!("{line}")
             };
             // Expand the model's single token to the native burst at one instant.
-            let mut flood = |spent: usize, limit: usize, ty, flags, id: u32, body: &[u8]| {
-                for i in spent..=limit {
-                    let id = if ty == 1 { id + 2 * i as u32 } else { id };
-                    d.wire.io.frame(ty, flags, id, body);
+            let mut flood = |spent| {
+                let frames = model_burst(op, spent);
+                let last = frames.len() - 1;
+                for (i, (ty, id, body)) in frames.enumerate() {
+                    d.wire.io.frame(ty, if ty == 1 { 4 } else { 0 }, id, body);
                     let turn = d.turn(&mut cx(), now, &h);
-                    if i == limit {
+                    if i == last {
                         assert_eq!(turn, Err(FULL), "{line}");
                     } else {
                         turn.unwrap();
@@ -2077,11 +2093,9 @@ fn system_model_http2() {
                     drained = true;
                 }
                 "Write" => (),
-                "FloodPing" => flood(pings, 16, 6, 0, 0, &[0; 8]),
-                "FloodSettings" => flood(settings, 8, 4, 0, 0, &[]),
-                "FloodReset" => flood(1, 64, 3, 0, 1, &[0; 4]),
-                "FloodEmpty" => flood(1, 4096, 0, 0, 1, &[]),
-                "FloodRefused" => flood(1, 64, 1, 4, 201, GET),
+                "FloodPing" => flood(pings),
+                "FloodSettings" => flood(settings),
+                "FloodReset" | "FloodEmpty" | "FloodRefused" => flood(1),
                 "FloodQueue" => {
                     // Both kinds at their own rate still fill the 128 places.
                     let end = 'full: loop {

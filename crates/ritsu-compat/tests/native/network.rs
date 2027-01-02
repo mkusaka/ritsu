@@ -6,7 +6,7 @@ use ritsu::{
     io::{AsyncRead, AsyncWrite, TcpStream},
     time::timeout,
 };
-use std::sync::atomic::Ordering::Relaxed;
+use std::{future::Future, sync::atomic::Ordering::Relaxed};
 use tests::Socket;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,6 +146,256 @@ fn input(case: Case) -> Socket {
         _ => wire.frame(1, 4, 1, GET),
     }
     wire
+}
+
+async fn probe_neighbour(healthy: &mut crate::common::Sender) -> Duration {
+    use http_body_util::{BodyExt, Full};
+    let mut samples = [Duration::ZERO; 32];
+    for sample in &mut samples {
+        let started = std::time::Instant::now();
+        let request = Request::get("http://localhost/probe")
+            .body(Full::new(Bytes::new())).unwrap();
+        let response = healthy.send_request(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "healthy");
+        *sample = started.elapsed();
+    }
+    samples.sort_unstable();
+    let p99 = samples[(99 * samples.len()).div_ceil(100) - 1];
+    assert!(p99 <= Duration::from_millis(500), "p99={p99:?}");
+    p99
+}
+
+#[test]
+fn public_entry_keeps_serving_a_neighbour_during_peer_replays() {
+    use crate::common::{connect, until, within};
+    use ritsu_compat::HyperExecutor;
+    use ritsu_http::{requests::{serve_requests, Protocol}, Error as HttpError};
+
+    for (case, reduced_head_limit) in [(Blocked, false), (Reset, false), (Block, false), (Queued, false), (Queued, true)] {
+        let rt = Runtime::new(1, 256).unwrap();
+        let executor = HyperExecutor::new(rt.spawner());
+        let (listener, addr) = bind();
+        let stop = CancellationToken::new();
+        let mut config = ServeConfig::default();
+        config.connection.header_timeout = Duration::from_millis(500);
+        config.connection.write_timeout = Duration::from_millis(500);
+        if reduced_head_limit {
+            config.connection.limits.head_bytes = 16 << 10;
+        }
+        let monitor = config.monitor.clone();
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reply_completed = completed.clone();
+        let serve = serve_requests(listener, rt.spawner(), config, stop.clone(),
+            move |tcp| async move {
+                if case == Blocked { tcp.set_send_buffer_size(4096)?; }
+                Ok((tcp, Protocol::H2))
+            }, move |mut x| {
+                let completed = reply_completed.clone();
+                async move {
+                    if x.request().path() == "/probe" {
+                        return x.respond(Response::text(Status::OK, "healthy")).await;
+                    }
+                    if case == Blocked {
+                        x.respond(Response::new(Status::OK).body(vec![7; MIB])).await?;
+                        completed.store(true, Relaxed);
+                        return Ok(());
+                    }
+                    std::future::pending::<Result<(), HttpError>>().await
+                }
+            });
+        let (report, ()) = within(join(serve, async {
+            let mut peer = TcpStream::connect(addr).await.unwrap();
+            if case == Blocked { peer.set_recv_buffer_size(4096).unwrap(); }
+            let mut healthy = connect(addr, &executor).await;
+            let (loaded, ready) = ritsu::channel::bounded(1);
+            let (probed, finished) = ritsu::channel::bounded(1);
+            let replay = async {
+                // An ACK is only legal after the server's SETTINGS have arrived.
+                let mut seen = Vec::new();
+                while seen.len() < 9 || seen.len() < 9 + usize::from(seen[2]) {
+                    let mut byte = [0];
+                    assert_eq!(peer.read(&mut byte).await.unwrap(), 1);
+                    seen.push(byte[0]);
+                }
+                let bytes: Vec<_> = input(case).input.into_iter().collect();
+                peer.write_all(&bytes).await.unwrap();
+                    if reduced_head_limit {
+                    until("decoded head rejection", || monitor.stats().header_limit_rejections > 0).await;
+                } else if case != Block {
+                    until("replay admission", || monitor.stats().total_requests > 0).await;
+                }
+                    if case == Reset {
+                    peer.set_linger(Some(Duration::ZERO)).unwrap();
+                    drop(peer);
+                    loaded.send(()).await.unwrap();
+                    until("reset cancels the handler", || monitor.stats().failed > 0).await;
+                } else {
+                    loaded.send(()).await.unwrap();
+                    // Keep this peer open and unread across the healthy probes.
+                    finished.recv().await.unwrap();
+                    if case == Block {
+                        until("fragment deadline", || monitor.stats().failed > 0).await;
+                    }
+                    if case == Blocked {
+                        until("write stall releases the handler", || monitor.stats().requests == 0).await;
+                        assert!(!completed.load(Relaxed), "peer drained a reply that should stall");
+                    }
+                    drop(peer);
+                }
+            };
+            let probes = async {
+                ready.recv().await.unwrap();
+                let p99 = probe_neighbour(&mut healthy).await;
+                eprintln!("{case:?} reduced_head_limit={reduced_head_limit}: 32/32, p99={p99:?}");
+                if case != Reset { probed.send(()).await.unwrap(); }
+            };
+            join(replay, probes).await;
+            stop.cancel();
+        }));
+        let report = report.unwrap();
+        assert_eq!(report.accepted, 2);
+        assert!(report.running_handlers.is_empty(), "{report:?}");
+    }
+}
+
+// Feed the existing model/decoder fixtures only into the listener's local test
+// transport. The healthy neighbour goes through a real loopback connection.
+enum ReplayIo {
+    Network(TcpStream),
+    Fixture(Socket, Option<Pin<Box<dyn Future<Output = ()> + Send>>>),
+}
+
+impl PollRead for ReplayIo {
+    fn poll_read(&mut self, s: &mut PollState, cx: &mut Context<'_>, dst: &mut [u8]) -> Poll<io::Result<usize>> {
+        match self {
+            Self::Network(tcp) => tcp.poll_read(s, cx, dst),
+            Self::Fixture(io, start) => {
+                if let Some(gate) = start {
+                    if gate.as_mut().poll(cx).is_pending() {
+                        return Poll::Pending;
+                    }
+                    *start = None;
+                }
+                io.poll_read(s, cx, dst)
+            }
+        }
+    }
+}
+
+impl PollWrite for ReplayIo {
+    fn poll_write(&mut self, s: &mut PollState, cx: &mut Context<'_>, src: &[u8]) -> Poll<io::Result<usize>> {
+        match self {
+            Self::Network(io) => io.poll_write(s, cx, src),
+            Self::Fixture(io, _) => io.poll_write(s, cx, src),
+        }
+    }
+    fn poll_write_vectored(&mut self, s: &mut PollState, cx: &mut Context<'_>, src: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        match self {
+            Self::Network(io) => io.poll_write_vectored(s, cx, src),
+            Self::Fixture(io, _) => io.poll_write_vectored(s, cx, src),
+        }
+    }
+    fn poll_flush(&mut self, s: &mut PollState, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self {
+            Self::Network(io) => io.poll_flush(s, cx),
+            Self::Fixture(io, _) => io.poll_flush(s, cx),
+        }
+    }
+    fn poll_close_write(&mut self, s: &mut PollState, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self {
+            Self::Network(io) => io.poll_close_write(s, cx),
+            Self::Fixture(io, _) => io.poll_close_write(s, cx),
+        }
+    }
+}
+
+#[test]
+fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
+    use crate::common::{connect, until, within};
+    use ritsu_compat::HyperExecutor;
+    use ritsu_http::{requests::{serve_requests, Protocol}, Error as HttpError, Event, Monitor, Stage};
+    use std::sync::Mutex;
+
+    mod fields {
+        include!("../../../ritsu-http-proto/tests/common/field_budget_inputs.rs");
+    }
+
+    for case in ["FloodPing", "FloodSettings", "FloodReset", "FloodRefused", "ContinuationLimit", "DecoderLimit"] {
+        let rt = Runtime::new(1, 256).unwrap();
+        let executor = HyperExecutor::new(rt.spawner());
+        let (listener, addr) = bind();
+        let stop = CancellationToken::new();
+        let mut wire = input(Idle);
+        match case {
+            "ContinuationLimit" => {
+                for (i, len) in fields::CONTINUATION_PIECES.into_iter().enumerate() {
+                    wire.frame(if i == 0 { 1 } else { 9 }, 0, 1, &[0; 16384][..len]);
+                }
+                wire.frame(9, 4, 1, &[]);
+            }
+            "DecoderLimit" => wire.frame(1, 5, 1, &fields::TOO_MANY_DECODED),
+            name => {
+                let spent = match name {
+                    "FloodReset" => {
+                        wire.frame(1, 4, 1, GET);
+                        wire.frame(3, 0, 1, &[0; 4]);
+                        1
+                    }
+                    "FloodRefused" => {
+                        for id in (1..200).step_by(2) {
+                            wire.frame(1, 4, id, GET);
+                        }
+                        wire.frame(1, 4, 201, GET);
+                        1
+                    }
+                    "FloodSettings" => 1,
+                    _ => 0,
+                };
+                for (ty, id, body) in tests::acceptance::model_burst(name, spent) {
+                    wire.frame(ty, if ty == 1 { 4 } else { 0 }, id, body);
+                }
+            }
+        }
+        let fixture = Mutex::new(Some(wire));
+        let start = CancellationToken::new();
+        let gate = start.clone();
+        let mut config = ServeConfig::default();
+        config.connection.drain_timeout = Duration::from_millis(50);
+        let (monitor, mut events) = Monitor::with_events(8);
+        config.monitor = monitor.clone();
+        let serve = serve_requests(listener, rt.spawner(), config, stop.clone(), move |tcp| {
+            let io = fixture.lock().unwrap().take().map_or_else(|| ReplayIo::Network(tcp), |wire| {
+                let gate = gate.clone();
+                ReplayIo::Fixture(wire, Some(Box::pin(async move { gate.cancelled().await })))
+            });
+            async move { Ok((io, Protocol::H2)) }
+        }, |mut x| async move {
+            if x.request().path() == "/probe" {
+                x.respond(Response::text(Status::OK, "healthy")).await
+            } else {
+                std::future::pending::<Result<(), HttpError>>().await
+            }
+        });
+        let (report, ()) = within(join(serve, async {
+            let _fixture_seat = TcpStream::connect(addr).await.unwrap();
+            until("fixture accepted", || monitor.stats().total_connections == 1).await;
+            let mut healthy = connect(addr, &executor).await;
+            start.cancel();
+            let p99 = probe_neighbour(&mut healthy).await;
+            eprintln!("{case} fixture transport: 32/32, p99={p99:?}");
+            if case == "DecoderLimit" {
+                assert!(matches!(events.recv().await, Some(Event::HeaderRejected { stream: 1, .. })));
+            }
+            assert!(matches!(events.recv().await, Some(Event::Failed {
+                stage: Stage::Protocol, error: HttpError::Http2(Error::EnhanceYourCalm), ..
+            })), "{case}");
+            stop.cancel();
+        }));
+        let report = report.unwrap();
+        assert_eq!((report.accepted, report.failed), (2, 1), "{case}");
+        assert!(report.running_handlers.is_empty(), "{report:?}");
+    }
 }
 
 // A real socket can become writable again even if the peer never reads.

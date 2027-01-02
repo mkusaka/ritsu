@@ -575,14 +575,17 @@ fn window_scopes_and_settings_in_order() {
 
 #[test]
 fn continuation_limits_and_deadlines() {
+    #[allow(dead_code)]
+    mod fixtures {
+        include!("../../../tests/common/field_budget_inputs.rs");
+    }
+    let pieces = fixtures::CONTINUATION_PIECES;
+    let data = [0; 16384];
     let mut s = Streams::new(0);
     for id in [1, 3] {
-        s.feed(id, 0, Payload::Headers(&[0; 16384])).unwrap();
-        for _ in 0..3 {
-            s.feed(id, 0, Payload::Continuation(&[0; 16384])).unwrap();
-        }
-        for _ in 0..12 {
-            s.feed(id, 0, Payload::Continuation(&[])).unwrap();
+        s.feed(id, 0, Payload::Headers(&data[..pieces[0]])).unwrap();
+        for &len in &pieces[1..16] {
+            s.feed(id, 0, Payload::Continuation(&data[..len])).unwrap();
         }
         assert!(matches!(
             s.feed(id, 4, Payload::Continuation(&[])),
@@ -592,14 +595,9 @@ fn continuation_limits_and_deadlines() {
     for (count, bytes, age) in [(17, 0, 0), (16, 1, 0), (16, 0, 10_000)] {
         let mut s = Streams::new(0);
         s.tick(1).unwrap();
-        s.feed(1, 0, Payload::Headers(&[0; 16384])).unwrap();
-        for i in 1..count {
-            s.feed(
-                1,
-                0,
-                Payload::Continuation(if i <= 3 { &[0; 16384] } else { &[] }),
-            )
-            .unwrap();
+        s.feed(1, 0, Payload::Headers(&data[..pieces[0]])).unwrap();
+        for &len in &pieces[1..count] {
+            s.feed(1, 0, Payload::Continuation(&data[..len])).unwrap();
         }
         s.tick(10_000).unwrap();
         let a = if age > 0 {

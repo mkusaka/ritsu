@@ -318,7 +318,11 @@ fn trailer_overhead_is_reserved_before_reading_the_value() {
 fn budget_boundaries() {
     let mut decoder = Decoder::default();
     assert_eq!(decoder.decode(Head, &[130; 100]).unwrap().len(), 100);
-    rejects(&[130; 101], Limit);
+    #[allow(dead_code)]
+    mod fixtures {
+        include!("../../../tests/common/field_budget_inputs.rs");
+    }
+    rejects(&fixtures::TOO_MANY_DECODED, Limit);
     rejects(&[0; 65537], Limit);
     for (block, count) in [(Head, 8), (Trailers, 1)] {
         let mut fields = vec![field(b"x", &vec![0; 8159]); count];

@@ -239,6 +239,7 @@ jobs:
             .tools/ci-out
             target/autobahn
             target/h2spec.xml
+            target/h2spec-public.xml
             fuzz/artifacts
           include-hidden-files: true
           if-no-files-found: ignore

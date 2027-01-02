@@ -5466,3 +5466,7 @@ These checks trust the OS, scheduler and protocol dependencies, and are not
 end-to-end proofs or performance results. Next: decide the receive-window
 policy, strengthen the H2 child-cleanup boundary, and repeat the adoption
 screen on the replacement core before stabilizing the entry point.
+
+## 2027-01-02 — One listener: handlers, header limits and replays
+
+The unstable listener reports unfinished handlers by connection and stream, applies configured head limits to HTTP/2 and has a [compiled TLS example](serve-both.md). Tests through the public entry cover the grace cut, a vanished peer, a panicking handler and a handler that blocks its poll, on both versions. Six flood and field-budget fixtures run on a test transport and five peer replays on loopback, each beside a healthy loopback neighbour that must answer 32 of 32 requests with p99 at most 500 ms. These are tests on one shared host, not proofs or timings. A replay first sent its SETTINGS acknowledgement before reading the server's SETTINGS and was refused as it should be; it now waits for them. Open: the [adoption gate](http2-design.md#is-it-worth-maintaining) and the [receive window](http2-window-sharing.md).
