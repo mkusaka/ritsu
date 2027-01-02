@@ -6096,3 +6096,52 @@ fixture kept identical symbols and instructions. These are tests, not proofs
 or performance bounds. Ledger identity and the existing process sampler's
 quiet-window assumption are unchanged. The next step is Linux native replay
 of the optional copy hook; do not publish or infer unobserved copies or wakes.
+
+## 2027-01-02 — No new crate from the development tools
+
+The [reuse survey](reusable-crates.md) recommends existing crates for ordinary
+counts and collections and records which live branch files rule out a cut now.
+On Python 3.13, `python3 -B` on `perf/test_http1_screen.py`,
+`perf/test_ws_screen.py`, `perf/test_readiness.py`,
+`perf/multicore/test_measure.py`, and `scripts/test-atomics.py` passed all 49
+fixtures (each exit 0). The three standalone capacity-analysis fixtures also
+passed (0). The full capacity fixture could not run its loopback cases without
+the debug client binary (1). These are fixture checks and source comparisons,
+not timings or proof results. Next: check whether the live judges can share
+validity and verdict logic without sharing experiment thresholds.
+
+## 2027-01-02 — Trial the paired verdict as a standalone crate
+
+The [quality bar and calibration](paired-screen.md) fixed matched rounds and
+same-binary repeats before testing. The new `hostpair` crate passed its
+single-package tests on stable 1.101.0, with 199/200 planted 3% losses and
+200/200 planted 15% losses detected under the narrow noise model. The wide
+noise case was inconclusive. The original Attempt 1 judge still exits 1 on
+its downloaded artifacts; the new judge refuses to pass any of their 44
+comparisons because the necessary unchanged repeat was not collected. Tests
+and archival replay trust the supplied build and host provenance, and are
+not claims about new runner timing or proofs. The first affected check refused
+an unlisted `forbid(unsafe_code)` declaration (exit 1); list the declarations
+without changing the source check. The first full run then refused three
+constant `chunks_exact_mut` calls in the calibration test (Clippy exit 101);
+the test now uses fixed-size chunks without changing the fixtures or bar.
+The [same run's reference jobs](paired-screen.md#reference-tool-probes) passed
+and expose the gaps in multi-host evidence and late-client detection. Next:
+collect true repeated controls before considering migration or building B.
+
+## 2027-01-02 — Remove the standalone verdict trial
+
+The [consumer replay](paired-screen.md#consumer-replay-no-safe-replacement)
+ran 726 archived comparisons through the Rust CLI and its existing controls;
+`cargo +stable test --locked -p hostpair` passed before removal (four tests,
+exit 0). All 500 final HTTP and WebSocket host artifacts recorded different
+binary digests for the two control builds. The genuine repeats in the early
+HTTP and promotion rehearsals had only three hosts per architecture. Even
+pretending rebuilt controls had identical provenance would turn a recorded
+WebSocket miss into inconclusive. The replay trusts archive identities and
+workload checks; it is not new timing or a proof. The trial crate and its
+reference-tool runner were removed, and the original judges are unchanged.
+HTTP, WebSocket, readiness, and the archived promotion judge passed their
+26 targeted Python fixtures (exit 0). The [assertion-family survey](reusable-crates.md#one-small-test-crate-not-seven)
+recommends sharing a test-report contract before extracting a small scoped
+assertion crate; next establish independent consumers and backend limits.
