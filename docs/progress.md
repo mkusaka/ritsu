@@ -5551,3 +5551,16 @@ hyper --test requests -- --test-threads=1` passed all 18 tests on macOS arm64.
 This exercises the public facade and trusts the scheduler and loopback; it is
 not a proof or a timing comparison. The moving-core [diagnostics](task-core-swap-checks.md)
 land as documentation, not a core replacement.
+
+## 2027-01-02 — No new crate from the development tools
+
+The [reuse survey](reusable-crates.md) recommends existing crates for ordinary
+counts and collections and records which live branch files rule out a cut now.
+On Python 3.13, `python3 -B` on `perf/test_http1_screen.py`,
+`perf/test_ws_screen.py`, `perf/test_readiness.py`,
+`perf/multicore/test_measure.py`, and `scripts/test-atomics.py` passed all 49
+fixtures (each exit 0). The three standalone capacity-analysis fixtures also
+passed (0). The full capacity fixture could not run its loopback cases without
+the debug client binary (1). These are fixture checks and source comparisons,
+not timings or proof results. Next: check whether the live judges can share
+validity and verdict logic without sharing experiment thresholds.

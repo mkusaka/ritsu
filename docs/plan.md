@@ -190,7 +190,7 @@ expected benefit.
 | 1 | Who waits for I/O | A parked Tokio worker drives the reactor. async-io lets block_on callers drive it, with a helper thread as backup | Each worker waits on its own queue, and the reactor thread relieves a stuck owner | None | Done |
 | 2 | Where a woken task runs, see the [recorded experiment](../perf/wake-order.md) | Tokio puts a task woken by a worker into that worker's LIFO slot, limited to 3 consecutive polls | The task returns to the FIFO of its owner | FIFO stays. The slot is a second variant of the prototype, see the [decision](decisions/0007-wake-order.md) | Open |
 | 3 | Moving started tasks | Both let another worker run a task after it has started | Only unstarted jobs move, so a busy owner delays its tasks | Skew is measured. A prototype decides, see the [decision](decisions/0001-pinned-tasks.md) | Open |
-| 4 | Timers | Tokio keeps a hierarchical wheel in the runtime driver | One BTreeMap for each worker, which fires its own timers. The timer thread serves the rest. The verus-memory wheel now supports next-deadline lookup and opt-in overflow storage. The original bounded API is unchanged, see [time](time.md) | Keep the tree. The wheel is rejected for now, see the [decision](decisions/0018-timing-wheel.md) | Done |
+| 4 | Timers | Tokio keeps a hierarchical wheel in the runtime driver | One BTreeMap for each worker, which fires its own timers. The timer thread serves the rest; see [time](time.md) | Keep the tree. The [rejected wheel](decisions/0018-timing-wheel.md) was removed (decision 0188). | Done |
 | 5 | Admission | Tokio and smol spawn never report Full | Bounded per worker, with spawn_wait and pinned waiting forms | The bound moves from the worker to a scope, see [task core](task-core.md#limits-for-clients). Unlimited is an explicit choice for trusted work | Changed with the task core |
 | 6 | Blocking work | Pools grow on demand, up to 512 threads in Tokio and 500 in blocking. Tokio also has block_in_place | A shared pool grows to 512 threads and exits when idle. block_in_place is not feasible while started tasks stay put | Tune the limits | Done |
 | 7 | Task layout | Tokio uses one allocation and boxes futures above 16 KiB. async-task also uses one allocation | Two allocations for a remote job, see [worker storage](runtime.md) | One allocation for small futures, behind the same inbox. Measure first. The deleted embedded backend used less memory per task but more CPU, with longer tails, see [defaults](defaults.md) | Open |
@@ -302,7 +302,8 @@ None of these milestones establishes production readiness.
 Ritsu aims to provide independently usable async components built on Rust
 Future, Waker and Pin. Keep the current workspace while contracts evolve.
 Names below describe logical modules. Extract a crate when at least two
-clients need a stable interface and its dependency direction is clear.
+clients need a stable interface and its dependency direction is clear. The
+[reuse survey](reusable-crates.md) recommends no new tooling crates yet.
 
 | Phase | Scope and current state | Exit evidence |
 | --- | --- | --- |
