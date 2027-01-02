@@ -6,17 +6,12 @@ on:
       seconds:
         description: Time for each of the six cases
         default: '360'
-      ws_replay:
-        description: Replay the WebSocket stress hang instead of the duplex cases
-        type: boolean
-        default: false
   schedule:
     - cron: '53 1 * * *'
 permissions:
   contents: read
 jobs:
   alternate:
-    if: '!inputs.ws_replay'
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 75
     steps:
@@ -34,52 +29,3 @@ jobs:
           path: .tools/ci-out
           include-hidden-files: true
           retention-days: 14
-  ws-replay:
-    if: inputs.ws_replay
-    runs-on: ${{ matrix.loaded && 'ubuntu-24.04' || vars.LONG_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        loaded: [false, true]
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      RITSU_STRESS_IO: worker
-      RITSU_STRESS_TCP: '0'
-      RITSU_STRESS_SECS: '5'
-      RITSU_STRESS_BASE: '53268546187'
-      LOADED: ${{ matrix.loaded }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal
-      - name: Repeat the TLS ending test
-        shell: bash
-        run: |
-          cargo +stable test --locked -p ritsu-tls --test websocket --no-run 2>&1 | tee build.log
-          bin=$(sed -n 's/.*Executable .*(\(.*\))/\1/p' build.log)
-          printf 'runner CPUs: %s\n' "$(nproc)"
-          if [[ $LOADED == true ]]; then
-            load=()
-            trap 'kill "${load[@]}" 2>/dev/null || true' EXIT
-            for ((i=0; i<2*$(nproc); i++)); do
-              yes >/dev/null & load+=("$!")
-            done
-          fi
-          jobs=$((4*$(nproc)))
-          for ((i=1; SECONDS<600; i++)); do
-            runs=()
-            for ((j=0; j<jobs; j++)); do
-              "$bin" every_end_of_a_websocket_ends_tls_properly --exact --nocapture >"end-$j.log" 2>&1 & runs+=("$!")
-            done
-            failed=
-            for ((j=0; j<jobs; j++)); do
-              wait "${runs[$j]}" || { failed=1; cat "end-$j.log"; }
-            done
-            [[ -z $failed ]] || exit 1
-            cat end-*.log | grep TIME >>times.txt || true
-          done
-          echo "passed $((jobs*(i-1))) runs"
-          awk '{k=$2" "$3" "$5; v=$(NF-1); n[k]++; if (v>m[k]) m[k]=v; if (v>20000) a[k]++; if (v>40000) b[k]++} END {for (k in n) print k, "n="n[k], "max_us="m[k], "over20ms="a[k]+0, "over40ms="b[k]+0}' times.txt

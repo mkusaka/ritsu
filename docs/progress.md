@@ -5917,7 +5917,7 @@ ran only five cases and did not reach the failing seed; a separate 15-second
 replay reached 59 and passed. Neither result reproduces the Linux failure.
 The Linux replay runs the original four-test binary and base seed in fresh
 processes, then repeats the exact seed; a second job adds CPU contention.
-Reproduce with `gh workflow run duplex.yml --ref fix/ws-tls-hang -f ws_replay=true`. The host, clock, short reads and cancellation cuts can change the
+The replay was a temporary `ws_replay` input of `duplex.yml` at `312a3a57`. The host, clock, short reads and cancellation cuts can change the
 schedule even with the seed fixed.
 
 The first [Linux replay](https://github.com/mkusaka/ritsu/actions/runs/53278967767/job/164997027607)
@@ -5976,3 +5976,21 @@ undivided and the split case. Both failed on their five-second limit before the
 change and pass after it. The [service clients](websocket-proof.md#suspension-boundaries)
 did not see it: they prove cuts of one step and assume that the loops around
 them end. No loop termination proof was added.
+
+With the change, [both replay jobs](https://github.com/mkusaka/ritsu/actions/runs/53283606971),
+idle and under CPU load, passed the 20 sequences and 5,000 repetitions of the seed.
+
+## 2027-01-02 — The TLS ending test ran against the delayed acknowledgment
+
+`every_end_of_a_websocket_ends_tls_properly` failed once in full Checks and
+[again under repetition](https://github.com/mkusaka/ritsu/actions/runs/53291301433):
+`Client, PeerCloses, divided true: Err(IdleTimeout)`. It is not the flush above.
+The test limits silence to 50 ms. In its client cases the peer is a TLS server
+which has just sent its session tickets, and Nagle's algorithm held its close
+frame until they were acknowledged. On Linux x86-64 the exchange, which includes
+a 20 ms wait for the server to close, took more than 40 ms in all 704 client
+runs, and at most 18 ms in the server cases. With `TCP_NODELAY` on both test
+sockets the client cases that were printed took 20.3 to 21.3 ms, in
+[a run](https://github.com/mkusaka/ritsu/actions/runs/53294773970) that then ran
+out of local ports. The test sets the option; its limits and assertions are
+unchanged, and its failures now name the case and the error.

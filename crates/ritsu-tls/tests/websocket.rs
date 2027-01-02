@@ -222,7 +222,6 @@ fn every_end_of_a_websocket_ends_tls_properly() {
                     config.idle_timeout = Some(Duration::from_millis(50));
                     config.close_timeout = Duration::from_millis(50);
                     config.server_close_timeout = Duration::from_millis(20);
-                    let start = std::time::Instant::now();
                     let socket = WebSocket::new(stream, role, config, vec![]).unwrap();
                     let close: &[u8] = match role {
                         Role::Server => b"\x88\x80\0\0\0\0",
@@ -253,9 +252,6 @@ fn every_end_of_a_websocket_ends_tls_properly() {
                         }
                     };
                     let (bytes, ()) = join(other, this).await;
-                    if end == End::PeerCloses {
-                        eprintln!("TIME {case}: {} us", start.elapsed().as_micros());
-                    }
                     let bytes = bytes.unwrap_or_else(|error| panic!("{case}: {error}"));
                     // Silence has no close frame.
                     assert_eq!(bytes.is_empty(), end == End::Silence, "{case}");
