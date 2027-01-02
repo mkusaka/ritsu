@@ -86,6 +86,9 @@ refill can come from another task. What finds a recurrence:
 - For a new loop in protocol code, a row in the
   [sweep of such loops](security-protocols.md#loops-that-peer-input-keeps-busy)
   with its bound, then a measure, or a test whose peer never stops.
+- A time limit is the same trap when peer input restarts it. For the HTTP
+  client's write limit the guard is `a_trickled_head_does_not_extend_a_stalled_upload`
+  in [duplex.rs](../crates/ritsu-http/tests/duplex.rs).
 
 ## State
 
