@@ -5818,7 +5818,7 @@ this evidence. The Xeon tail and ARM64 burst CPU remain separate questions.
 
 Merged `9ff4d30d`: the [Xeon trace](single-tail.md) locates most slow time
 before the waiter became runnable and reproduces the tail with present.
-[Decision 0496](task-core-swap-checks.md#single-arrival-p99-votes-for-attempt-2)
+[Decision 0497](task-core-swap-checks.md#single-arrival-p99-votes-for-attempt-2)
 keeps 1.10 and prepares symmetric duplicates, nine votes and a twenty-host
 cap without filtering CPU. Untimed plants exercise a pass, a stable-host
 miss, an excluded-stratum false pass and no verdict with too few votes.
@@ -5829,7 +5829,7 @@ idle-protocol lane before measuring attempt 2. No runtime behavior changed.
 
 ## 2027-01-02 — Add the non-voter restart confirmation
 
-[Decision 0497](task-core-swap-checks.md#restart-confirmation-for-non-voting-cpu-models)
+[Decision 0498](task-core-swap-checks.md#restart-confirmation-for-non-voting-cpu-models)
 compares three hosts of each excluded CPU model in the affected cell.
 The planted 15% median and doubled-share losses are both rejected; a
 weak or unidentified receipt cannot pass. Disagreeing controls print a
@@ -6110,6 +6110,32 @@ native tests including two previously failing controls. These and the duty
 source checks are not a refinement proof of self wait. After merging
 `d792c9bf`, the next question is whether detached cancellation alone saves
 CPU under the original protocol without disturbing echo or foreign timers.
+
+## 2027-01-02 — Refuse writes after interrupted HTTP output
+
+A scripted HEAD response wrote two head bytes before `start` was dropped.
+A subsequent body write incorrectly succeeded: HEAD selected the discard
+path before consulting the broken transport. The new regression returned
+`Other` from its unexpected-success branch on the old code (exit 101).
+Checking the transport before any response body action returns `InvalidState`
+instead, without sending more. Stable macOS `cargo test --locked -p ritsu-http
+--test server_cuts` passed four cases, and `--test server` passed 40 with one
+ignored. These are output cut tests, not a new proof of scheduling or Drop.
+
+The follow-up replaces the separate write and finish checks with one framing
+accessor, also used by buffered responses. The same test commands passed
+again, with the fixed-write case now checking both explicit and automatic
+finish. The initial source projection could not distinguish the public and
+core `write` signatures; it now anchors the core method. The linked server
+check verified 52 items and refused both removal of the gate and bypassing
+it at finish. The streamed and buffered call sites are source checks, not
+proofs of their I/O. Native transport effects and arbitrary cancellation
+histories remain outside this evidence.
+
+The [first full branch run](https://github.com/mkusaka/ritsu/actions/runs/53272231088)
+confirmed the hosted Creusot install-prefix failure. The merge uses the
+upstream `hosted` input and its separate Creusot cache instead of the branch's
+own runner override.
 
 ## 2027-01-02 — Small public conveniences
 
