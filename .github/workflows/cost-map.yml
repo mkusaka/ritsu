@@ -85,9 +85,13 @@ jobs:
             python3 perf/costgate.py sample --operation echo-script --operation notify --repeats 2 --out "$dest/sample.json"
             objdump -dw --no-show-raw-insn --demangle=rust target/costgate/release/plain/cost-work |
               awk '/^[[:xdigit:]]+ </ { keep = /with_budget|gate_window|TestClock.*enter|Owner.*run|Notified|VacantEntry|OccupiedEntry|poll_credit|grant_steps|wait_steps/ } keep' > "$dest/linked.asm"
-            python3 scripts/ir-debug.py --costgate --view facts --json -- \
-              'ritsu::coop::with_budget' 'ritsu::primitives::signals::Notified' \
-              'crates/ritsu/src/io/time/test_clock.rs:1-240' > "$dest/ir-facts.json"
+            ir_status=0
+            python3 scripts/ir-debug.py --costgate --view ir --json -- \
+              'crates/ritsu/src/coop.rs:68-78' 'crates/ritsu/src/primitives/signals.rs:84-105' \
+              'crates/ritsu/src/io/test_clock.rs:344-367' 'perf/connmem/src/cost_gate.rs:188-200' \
+              > "$dest/ir-facts.json" || ir_status=$?
+            # An outlined body can have no attributed source rows in one revision.
+            [[ $ir_status == 0 || $ir_status == 3 ]]
           done
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
