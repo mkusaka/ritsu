@@ -260,7 +260,7 @@ impl Accept for TcpListener {
 /// Held by a connection task until it is destroyed.
 /// A connection task that lends its entry in the book to each poll of it.
 struct Supervised<'a, F> {
-    home: Option<ConnectionHandlers>,
+    home: &'a mut Option<ConnectionHandlers>,
     future: Pin<&'a mut F>,
 }
 
@@ -269,7 +269,7 @@ impl<F: Future> Future for Supervised<'_, F> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let this = &mut *self;
-        let _scope = Scope::enter(&mut this.home);
+        let _scope = Scope::enter(this.home);
         this.future.as_mut().poll(cx)
     }
 }
@@ -371,15 +371,16 @@ where
         let connection = Box::pin(async move {
             // Made here, so that the task has room for it only once.
             // Locals drop in reverse order: the future and its handler go before the entry.
-            // A named future: a closure would keep two more references in every task.
-            let mut supervised = Supervised {
-                home: Some(connection_handlers),
-                future: pin!(connect(stream, peer, closing)),
-            };
-            let result = (&mut supervised).await;
+            let mut home = Some(connection_handlers);
+            let future = pin!(connect(stream, peer, closing));
+            let result = Supervised {
+                home: &mut home,
+                future,
+            }
+            .await;
             seat.ended = true;
             if let Err((stage, error)) = result {
-                supervised.home.iter().for_each(ConnectionHandlers::failed);
+                home.iter().for_each(ConnectionHandlers::failed);
                 seat.monitor.report(Event::Failed { peer, stage, error });
             }
             drop(seat);
