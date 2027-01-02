@@ -139,7 +139,7 @@ jobs:
           python3 perf/test_costgate.py
           controls=()
           if [[ "$HOST" == 1 ]]; then controls=(--controls); fi
-          python3 perf/costgate.py sample --repeats 3 --validate 3 "${controls[@]}" --out results/sample.json
+          python3 perf/costgate.py sample --repeats 3 --validate 8 "${controls[@]}" --out results/sample.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: costgate-${{ matrix.os }}-${{ matrix.host }}

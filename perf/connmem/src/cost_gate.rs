@@ -1,4 +1,7 @@
 //! Fixed-turn workloads; costgate.py brackets native counts at the same window.
+#[cfg(costgate_clock)]
+#[path = "cost_gate_clock.rs"]
+mod fixed_clock;
 #[path = "../../../crates/ritsu-tls/tests/common/mod.rs"]
 mod tls_fixture;
 
@@ -234,6 +237,8 @@ impl Owner {
 }
 
 pub fn run(core: &str, name: &str, n: usize) {
+    #[cfg(costgate_clock)]
+    fixed_clock::install();
     let owner = match core {
         "ritsu" => Owner::Fixed(ritsu::LocalExecutor::new()),
         "proto-lazy" => Owner::Moving(ritsu_core_proto::LocalExecutor::new()),

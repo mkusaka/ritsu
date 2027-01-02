@@ -5989,3 +5989,17 @@ adds the runtime flag check, the minimal `fetch_add` loop and a symmetric
 or differing flags rather than reclassifying old burst data from symbols
 alone. The matrix defines the remaining native evidence; the previous
 Callgrind results neither time the loop nor cover other linkers or targets.
+
+## 2027-01-02 — Make the cost gate independent of wall time
+
+[Checks 53281963150](https://github.com/mkusaka/ritsu/actions/runs/53281963150)
+rejected an unchanged WebSocket count: 320,386 to 320,428, attributed to
+`Instant::add`. The old virtual clock did not reach direct standard-library
+clock reads, and its own base still came from the live clock. The counted
+Linux binaries now pin their monotonic and realtime inputs before creating
+fixtures and prove that `Instant` sees both planted boundary phases before
+pinning. Named libc and loader self instructions remain in the receipt but
+are not gated; their callers, heap calls and bytes are still counted. The
+[30-run minimum](zero-cost-checks.md#qualification-rule) requires both phases
+and matching executable digests. Local fixture and parser tests passed;
+Linux linker and hosted repetition evidence remain to be collected.

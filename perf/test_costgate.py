@@ -28,14 +28,27 @@ class CostGate(unittest.TestCase):
             runs = [{f"{op}/{core}": [{unit: 100 + i + j for unit in gate.UNITS}, {}]
                      for op in gate.OPERATIONS for core in gate.CORES} for j in range(gate.REPEATS)]
             hosts.append(dict(architecture="x86_64", compiler=gate.RUST, n=gate.N, revision="same",
-                              boot=str(i), github=True, callgrind="same", libc="same", rounds=runs,
+                              boot=str(i), github=True, callgrind="same", libc="same", digest="same", counted_digest="same",
+                              window=gate.WINDOW, rounds=runs,
                               calibration_rounds=gate.REPEATS))
         table, _ = gate.calibrate(hosts)
         k = "x86_64", gate.RUST, "join", "ritsu", "allocations"
-        self.assertEqual((table[k]["value"], table[k]["tolerance"], table[k]["level"]), (100, 5, "deny"))
+        self.assertEqual((table[k]["value"], table[k]["tolerance"], table[k]["level"]), (100, 5, "allow"))
+        self.assertTrue(gate.can_deny("join", "ritsu", "allocations", 0))
         self.assertEqual(table[(*k[:3], "proto-lazy", k[4])]["level"], "allow")
         with self.assertRaisesRegex(ValueError, "distinct runner"):
             gate.calibrate([hosts[0]] * gate.HOSTS)
+
+    def test_only_named_self_instructions_are_report_only(self):
+        profile = {"[libc.so.6] _int_free_maybe_consolidate.part.0": 44,
+                   "[libc.so.6] __memcmp_avx2_movbe": 10,
+                   "[ld-linux-aarch64.so.1] _dl_find_dso_for_object": 20,
+                   "[libc.so.6] syscall": 9, "runtime::malloc": 111,
+                   "<std::time::Instant>::checked_add": 30}
+        gated, report = gate.split_instructions(profile)
+        self.assertEqual(sum(report.values()), 74)
+        self.assertEqual(gated, {"[libc.so.6] syscall": 9, "runtime::malloc": 111,
+                                 "<std::time::Instant>::checked_add": 30})
 
     def test_arm_qualifies_exact_costs_without_waiving_noisy_ones(self):
         ops = {"h2-stream": (), "spawn": ()}

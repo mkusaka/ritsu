@@ -43,12 +43,12 @@ ready read/write turn, not the kernel, wait protocol or tail latency.
 ### Qualification rule
 
 Pin official Rust 1.101.0. On each architecture, use four distinct standard
-GitHub runner boots, three calibration launches per runner, then three more
+GitHub runner boots, three calibration launches per runner, then eight more
 held-out launches per runner. Count 16 completed operations per cell and use
 `32 - 16` for reused HTTP/1.1 so that connection setup cancels. The recorded
 value is the minimum observed total; tolerance is max minus min across all
-calibration launches, not a percentage. On x86-64 a gated spread must be
-smaller than one event per operation. On ARM64 a heap or syscall counter
+calibration launches, not a percentage. No enabled rule gets a nonzero
+spread. On ARM64 a heap or syscall counter
 must be identical in every launch; instructions and RMW must both repeat
 for the operation to gate either one. The recorder names fields left
 report-only and checks that the ARM64 allocation and syscall controls are
@@ -62,7 +62,8 @@ file's allocator counters still cover the complete window. TLS includes
 provider work and must repeat across the runner CPUs like any other path.
 A negative slope is inconclusive.
 
-Require at least ten silent held-out runs and denial of these single-change
+Require at least 30 silent held-out runs with distinct real launch times,
+using both planted clock phases, and denial of these single-change
 controls: one `Arc` clone on a channel turn, one allocation on `join`, one
 system call on scripted echo and one atomic RMW on `notify`. Do not widen a
 limit to accommodate a miss. The new Checks job has a four-minute total
@@ -82,6 +83,15 @@ Neither supplies this cross-runner calibration, paired syscall and linked-RMW
 attribution, or the repository's acceptance rule. Keep the existing collector
 and benchmark package. Levels (`allow`, `warn`, `deny`) and verdicts (`pass`,
 `over`, `inconclusive`, `not found`) follow the [profile assertion trial](https://github.com/mkusaka/ritsu/blob/61ee9248daef7fdbcf12922e05480ef3254923cef5584fc637db998f5f12aeb2/docs/prof-assert.md#rules-and-levels).
+
+### Environmental inputs to instruction counts
+
+| Input or sensitive functions | Treatment in the counted fixture |
+| --- | --- |
+| `Instant::{now,checked_add,duration_since,elapsed}`, `Instant::add` and comparisons; duration arithmetic, `Monotonic`, WebSocket deadlines and timer B-tree keys | Wrap Linux `clock_gettime` for the benchmark only, before constructing the executor or `TestClock`. Each process proves that `Instant` sees the planted phase just before or just after a second boundary, then uses the same fixed coordinate for all counted arithmetic. |
+| Alignment and libc heap state | Report separately only the matched libc allocation (`malloc`, `calloc`, `realloc`, `free`, `_int_*`, tcache and chunk helpers), copy/fill/compare, and loader address lookup self instructions. `split_instructions` names the exact symbols; the receipt retains the names and counts. Keep Rust calling instructions, allocation events, requested bytes and syscalls in the gate. |
+| Randomness and randomized hashing | TLS handshake and key setup run outside the window; record length and suite are fixed. No RNG, `RandomState`, `HashMap` or hash-table traversal was observed in the old counted profiles. The scripted HTTP fields and timer keys use fixed input and ordered storage; do not exempt new hash-table work by name alone. |
+| Thread scheduling, kernel responses and ARM64 atomic retries | The ready scripts have one owner and no live peer. Keep file-read instruction, RMW and syscall totals report-only by name; its helper can race to wake the caller. ARM64 keeps both CPU counts report-only unless they repeat; native syscall counts for exact paths are still checked. |
 
 ### What to do when a check fails
 
@@ -125,8 +135,11 @@ inventory; it cannot discover every feature-dependent re-export or trait impl.
 produced 576 rows from four boots per architecture (two AMD EPYC 9V74 and
 two Intel Xeon 6975P-C; one Neoverse-V3 and three Neoverse-N2). Each
 architecture used a byte-identical binary across its four hosts. On x86-64,
-all 141 deny counters had zero calibration spread and all 12 held-out runs
-were silent. The file's native syscall total varied by 31 per 16 operations
+the original 141 deny counters showed zero spread in that sample, including
+12 silent held-out runs. That did not establish determinism: an unchanged
+[Checks run](https://github.com/mkusaka/ritsu/actions/runs/53281963150) later
+counted 42 extra WebSocket instructions in `Instant::add` when the live clock
+carried across a second boundary. The file's native syscall total varied by 31 per 16 operations
 and is not gated. Controls failed at the following counts per 16 operations:
 
 | Planted work | Counter | Original | Control |

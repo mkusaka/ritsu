@@ -28,6 +28,12 @@ CORES = ("ritsu", "proto-lazy")
 UNITS = ("instructions", "rmw", "syscalls", "allocations", "reallocations", "bytes")
 REPEATS = 3
 HOSTS = 4
+HOLDOUTS = 30
+WINDOW = "fixed-clock-v1"
+# Only self cost: Rust call sites, Vec growth and executed atomics remain counted.
+HEAP_SELF = re.compile(r"(?:__libc_)?(?:malloc|calloc|realloc|free)|_int_(?:malloc|realloc|free(?:_create_chunk|_merge_chunk|_maybe_consolidate)?)|alloc_perturb|free_perturb|unlink_chunk|tcache_init|malloc_consolidate|sysmalloc|arena_get2|new_heap|munmap_chunk")
+MEMORY_SELF = re.compile(r"(?:__GI_)?(?:memcpy|memmove|memset|memcmp|bcmp)|__(?:memcpy|memmove|memset|memcmp)_(?:avx_unaligned_erms|avx2_unaligned_erms|avx2_movbe|sse2_unaligned_erms|generic|simd|sve|mops)")
+LOADER_SELF = {"_dl_find_dso_for_object", "_dl_addr_inside_object"}
 LEVELS = ("allow", "warn", "deny")
 OPERATIONS = {
     "spawn": ("ritsu::LocalExecutor::spawn_local",),
@@ -94,15 +100,31 @@ def syscall_window(lines):
     return calls
 
 
-def capture(binary, counted, code, scratch, op, core, control=False):
+def split_instructions(profile):
+    gated, report = {}, {}
+    for symbol, count in profile.items():
+        obj, _, name = symbol.partition("] ")
+        name = re.sub(r"\.(?:part|isra|constprop)\.\d+$", "", name.split("@", 1)[0])
+        addresses = obj == "[libc.so.6" and (HEAP_SELF.fullmatch(name) or MEMORY_SELF.fullmatch(name))
+        loader = obj.startswith("[ld-linux-") and name in LOADER_SELF
+        if addresses or loader:
+            report[symbol] = count
+        else:
+            gated[symbol] = count
+    return gated, report
+
+
+def capture(binary, counted, code, scratch, op, core, phase, control=False):
     cg, trace = scratch / "callgrind", scratch / "strace"
-    env = os.environ | {"COST_GATE_FILE": str(scratch / "input"), "COST_GATE_CONTROL": op if control else ""}
+    env = os.environ | {"COST_GATE_FILE": str(scratch / "input"), "COST_GATE_CONTROL": op if control else "",
+                        "COST_GATE_PHASE": phase}
 
     def once(command, program, size):
         result = text(*command, program, core, "gate-" + op, str(size), env=env, timeout=45)
-        if result.splitlines()[-1:] != [f"ok,{core},gate-{op},{size}"]:
-            raise ValueError(f"no completion receipt for {core}/{op}")
-        return result.splitlines()
+        lines = result.splitlines()
+        if lines[-1:] != [f"ok,{core},gate-{op},{size}"] or lines.count(f"clock,{phase},500000000") != 1:
+            raise ValueError(f"no completion or fixed-clock receipt for {core}/{op}")
+        return lines
 
     def counts(size):
         once(("valgrind", "-q", "--tool=callgrind", "--collect-atstart=no", "--toggle-collect=*gate_window*",
@@ -117,11 +139,12 @@ def capture(binary, counted, code, scratch, op, core, control=False):
                     name = code[index][0] if isinstance(index, int) else index
                     by_name[MAP["HASH"].sub("", name)] += count
             profiles[unit] = by_name
+        profiles["instructions"], profiles["report_only_ir"] = split_instructions(profiles["instructions"])
         once(("strace", "-fq", "-o", trace), binary, size)
         with trace.open() as lines:
             calls = syscall_window(lines)
         profiles["syscalls"] = calls
-        values = {unit: sum(parts.values()) for unit, parts in profiles.items()}
+        values = {unit: sum(parts.values()) for unit, parts in profiles.items() if unit in UNITS}
         for line in once((), counted, size):
             if line.startswith("count,"):
                 _, unit, amount = line.split(",")
@@ -136,7 +159,7 @@ def capture(binary, counted, code, scratch, op, core, control=False):
     after, new = counts(2 * N)
     return ({unit: after[unit] - before[unit] for unit in UNITS},
             {unit: {name: count for name in new[unit].keys() | old[unit].keys()
-                    if (count := new[unit][name] - old[unit][name])}
+                    if (count := new[unit].get(name, 0) - old[unit].get(name, 0))}
              for unit in new})
 
 
@@ -161,30 +184,33 @@ def sample(options):
         mode = states[0]
         print(f"ARM64 native outlined-atomic dispatch: {mode}")
     code = MAP["disassemble"](text("objdump", "-dw", "--no-show-raw-insn", "--demangle=rust", plain).splitlines())
-    with plain.open("rb") as file:
-        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    def digest(exe):
+        with exe.open("rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest()
     assert text("rustc", f"+{RUST}", "--version").split()[1] == RUST
     result = dict(architecture=arch, compiler=RUST, n=N, revision=text("git", "rev-parse", "HEAD"),
                   boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                   github=os.getenv("GITHUB_ACTIONS") == "true", host=text("lscpu"),
-                  digest=digest, atomic_mode=mode,
-                  callgrind=text("valgrind", "--version"), libc=text("getconf", "GNU_LIBC_VERSION"), rounds=[])
+                  digest=digest(plain), counted_digest=digest(counted_build), atomic_mode=mode, window=WINDOW,
+                  callgrind=text("valgrind", "--version"), libc=text("getconf", "GNU_LIBC_VERSION"), rounds=[], launches=[])
     ops = options.operation or list(OPERATIONS)
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         scratch = Path(tmp)
         (scratch / "input").write_bytes(b"test")
         for round_num in range(options.repeats + options.validate):
             round_start = time.monotonic()
+            phase = ("before", "after")[round_num % 2]
+            result["launches"].append(dict(started_ns=time.time_ns(), phase=phase))
             round_ = {}
             for op in ops:
                 for core in CORES:
-                    values, profiles = capture(plain, counted_build, code, scratch, op, core)
+                    values, profiles = capture(plain, counted_build, code, scratch, op, core, phase)
                     round_[f"{op}/{core}"] = [values, profiles]
             result["rounds"].append(round_)
             if round_num == 0:
                 result["cold_seconds"] = round(time.monotonic() - start, 2)
             print(f"counted round {round_num + 1} in {time.monotonic() - round_start:.1f}s", flush=True)
-        result["controls"] = {op: capture(plain, counted_build, code, scratch, op, CORES[0], True)
+        result["controls"] = {op: capture(plain, counted_build, code, scratch, op, CORES[0], "after", True)
                               for op in CONTROLS if options.controls and op in ops}
     result["calibration_rounds"] = options.repeats
     result["seconds"] = round(time.monotonic() - start, 2)
@@ -226,19 +252,17 @@ def profile_key(k):
     return "/".join(k)
 
 
-def can_deny(arch, op, core, unit, spread):
-    # A permitted spread must not conceal even one added event per operation.
+def can_deny(op, core, unit, spread):
     # The file helper can race with the root about whether to park.
-    return (core == CORES[0] and spread < N
-            and not (op == "file-read" and unit in ("instructions", "rmw", "syscalls"))
-            and (arch == "x86_64" or spread == 0))
+    return (core == CORES[0] and spread == 0
+            and not (op == "file-read" and unit in ("instructions", "rmw", "syscalls")))
 
 
 def calibrate(receipts):
     grouped = defaultdict(list)
     for item in receipts:
-        if not item["github"] or item["n"] != N or item["compiler"] != RUST:
-            raise ValueError("qualification needs pinned official Rust and hosted Linux receipts")
+        if not item["github"] or item["n"] != N or item["compiler"] != RUST or item.get("window") != WINDOW:
+            raise ValueError("qualification needs fixed-clock hosted Linux receipts from pinned official Rust")
         grouped[item["architecture"]].append(item)
     if "x86_64" not in grouped:
         raise ValueError("qualify x86-64 first")
@@ -251,7 +275,7 @@ def calibrate(receipts):
             mode = states[0]
         if len({h["boot"] for h in hosts}) < HOSTS or len({h["boot"] for h in hosts}) != len(hosts):
             raise ValueError(f"{arch}: need at least {HOSTS} distinct runner boots")
-        for field in ("revision", "compiler", "callgrind", "libc"):
+        for field in ("revision", "compiler", "callgrind", "libc", "digest", "counted_digest"):
             if len({h[field] for h in hosts}) != 1:
                 raise ValueError(f"{arch}: mixed {field} across runners")
         for host in hosts:
@@ -268,7 +292,7 @@ def calibrate(receipts):
                     if value < 0:
                         print(f"inconclusive [warn] {profile_key(k)}: negative window slope ({value}, spread {spread})")
                         continue
-                    level = "deny" if can_deny(arch, op, core, unit, spread) else "allow"
+                    level = "deny" if can_deny(op, core, unit, spread) else "allow"
                     table[k] = dict(zip(FIELDS, (*k, value, spread, level, mode), strict=True))
                     if unit in best[1] and core == CORES[0]:
                         profiles[profile_key(k)] = best[1][unit]
@@ -369,8 +393,11 @@ def verify(arch, hosts, table, profiles):
                 raise ValueError(f"control not caught: {op}/{unit} = {value}; {row}")
             print(f"{arch} control caught: {op}/{unit} = {value}")
     trials = [round_ for item in hosts for round_ in item["rounds"][item["calibration_rounds"]:]]
-    if len(trials) < 10:
-        raise ValueError(f"{arch}: need ten independent held-out runs")
+    launches = [entry for item in hosts for entry in item["launches"][item["calibration_rounds"]:]]
+    phases = Counter(entry["phase"] for entry in launches)
+    if (len(trials) != len(launches) or len({entry["started_ns"] for entry in launches}) < HOLDOUTS
+            or set(phases) != {"before", "after"} or min(phases.values()) < HOLDOUTS // 2):
+        raise ValueError(f"{arch}: need {HOLDOUTS} independently started held-outs across the two clock phases")
     misses = []
     for trial in trials:
         output = io.StringIO()
@@ -426,6 +453,10 @@ def record(options):
     profiles |= {k: v for k, v in load(ROOT / FUNCTIONS).items() if k.split("/", 1)[0] not in arches}
     gated = {profile_key(k[:-1]) for k, row in table.items() if row["level"] != "allow"}
     profiles = {k: v for k, v in profiles.items() if k.rsplit("/", 1)[0] in gated}
+    lost = [profile_key(k) for k, row in previous.items() if k[0] == "x86_64" and row["level"] == "deny"
+            and table.get(k, {}).get("level") != "deny"]
+    if lost:
+        raise ValueError(f"previously gated x86-64 costs failed to repeat: {', '.join(lost)}")
     raised = list(limits_reason(previous, table))
     if raised and not options.reason.strip():
         raise ValueError(f"need --reason and a Cost-Reason: commit trailer for {', '.join(raised)}")
@@ -527,9 +558,10 @@ def main():
         if not opts.quiet:
             print(f"\nOperation costs per {N} (present / moving, moving is report-only):")
             for op in opts.operation or OPERATIONS:
-                vectors = [measured[f"{op}/{core}"][0] for core in CORES]
-                print(op + ": " + ", ".join(f"{unit} {a}/{b}" for unit in UNITS
-                                            for a, b in [(vectors[0][unit], vectors[1][unit])]))
+                cases = [measured[f"{op}/{core}"] for core in CORES]
+                print(op + ": " + ", ".join(f"{unit} {cases[0][0][unit]}/{cases[1][0][unit]}" for unit in UNITS))
+                excluded = [sum(case[1]["report_only_ir"].values()) for case in cases]
+                print(f"  report-only self instructions {excluded[0]}/{excluded[1]}")
     if opts.update and not failed:
         for k, (row, profile) in lowered.items():
             table[k] = row

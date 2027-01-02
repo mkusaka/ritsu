@@ -273,7 +273,7 @@ def build(root, out, counted=False, gate=False):
         "--target-dir", out, "--no-default-features", "--features",
         ("cost-counts" if counted else "cost-map") + (",cost-gate" if gate else ""),
         "--bin", "cost-work", "--", "-C", "relocation-model=static", "-C", "link-arg=-no-pie",
-        env=env, stdout=2)
+        *(["--cfg", "costgate_clock", "-C", "link-arg=-Wl,--wrap=clock_gettime"] if gate else []), env=env, stdout=2)
     return out / "release/cost-work"
 
 
