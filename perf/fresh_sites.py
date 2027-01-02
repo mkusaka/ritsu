@@ -224,7 +224,7 @@ def summarize(lines, pid):
     counts, idle, wakes = Counter(), defaultdict(list), defaultdict(list)
     events = []
     for line in lines:
-        if line not in ('start', 'end'):
+        if line.strip() and line not in ('start', 'end'):
             kind, tick, tid, number, arg = line.split()
             events.append((int(tick), int(tid), kind, int(number), int(arg)))
     pending = {}
@@ -247,6 +247,9 @@ def summarize(lines, pid):
                 # The acceptor was already waiting when the trace attached.
                 if number == 242 and arg >= 0:
                     counts['accept4'] += 1
+                continue
+            if name == 'accept4' and arg < 0:
+                counts['accept_error'] += 1
                 continue
             counts[name] += 1
             if name == 'wake':
@@ -289,18 +292,21 @@ def main():
         home = prepare(tree)
         binaries = build(tree, home, out)
         with (out / 'timeline.jsonl').open('w', buffering=1) as log:
-            for arm, label in order(ARMS, args.host):
-                trace = Timeline(out / f'trace-{arm}-{label}', tuple(map(int, cpus[0].split(','))),
+            windows = [(case, arm, label) for case in ('external', 'serve', 'spawned')
+                       for arm, label in order(ARMS if case == 'external' else ARMS[:-1], args.host)]
+            for case, arm, label in windows:
+                trace = Timeline(out / f'trace-{case}-{arm}-{label}', tuple(map(int, cpus[0].split(','))),
                                  [int(cpus[1])], int(cpus[3]))
+                env = {'RITSU_FRESH_MARKS': str(trace.path / 'marks.tsv')} if case == 'external' else {'FRESH_LISTENER': case}
                 try:
-                    with settings(RITSU_FRESH_MARKS=str(trace.path / 'marks.tsv')):
+                    with settings(**env):
                         row = p.sample(binaries, arm, 'h1', 'fresh', 'paced', cpus, False, 2, observe=trace)
                     trace.finish()
                 except Failure as error:
-                    print(json.dumps(dict(arm=arm, label=label, tool_failure=str(error))), file=log)
+                    print(json.dumps(dict(case=case, arm=arm, label=label, tool_failure=str(error))), file=log)
                     break
                 calls = summarize((trace.path / 'kernel.txt').read_text().splitlines(), trace.pid)
-                print(json.dumps(dict(arm=arm, label=label, calls=calls, **row)), file=log)
+                print(json.dumps(dict(case=case, arm=arm, label=label, calls=calls, **row)), file=log)
         p.archive(p.ROOT, 'HEAD', tree, 'crates/ritsu-core-proto/src/net.rs')
         count(tree, home, out, cpus, args.host, binaries['tokio'])
 

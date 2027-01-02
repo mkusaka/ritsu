@@ -10,7 +10,7 @@ class FreshSpawnTests(unittest.TestCase):
     def test_futex_calls_are_not_delivered_wakes(self):
         events = ['start', 'X 2 7 242 9', 'C 3 7 98 129', 'W 4 7 8 0', 'X 5 7 98 1',
                   'B 12 7 0 0', 'C 6 8 98 129', 'X 7 8 98 0', 'C 8 8 98 137', 'X 9 8 98 0', 'end']
-        counts = summarize(events, 7)
+        counts = summarize(events + ['', ''], 7)
         self.assertEqual((counts['accept4'], counts['wait'], counts['wake']), (1, 1, 2))
         self.assertEqual((counts['kernel_targets'], counts['woken']), (1, 1))
         self.assertEqual(counts['acceptor_next_block_median_ns'], 7)
