@@ -6986,3 +6986,20 @@ only the morning train.
 The [paired CPU verdict](runtime-debug.md#paced-linux-verdict-at-105) retains all 24 valid task-only cells from `53306137001` and all 46 valid lock-era cells from `53316250077`. Full recording missed all four workload/architecture groups in both screens. One-in-ten passed the first screen; in the repeat, ARM64 HTTP recorded a valid 1.0525× miss and one sampled ARM64 echo host had 9.48% duplicate drift. Full recording plus locks cost 1.1651–1.1777× on ARM64 HTTP. Use the sampled recorder with locks off for targeted diagnosis and keep recording off when the 1.05× ceiling is required.
 
 Release IR located the separate event clocks and serialized ring writes. A local macOS `prof-assert` HTTP capture showed mutex-wait samples under the shared application suspension check, but is neither a paired attribution nor a Linux CPU percentage. The one repair skips that lookup when a task's upper bound on observed holds is zero. The stopped-clock test carries a hold across workers, clears a stale hint after a foreign release and proves an empty poll completes while the tracker is locked. The planted and clean runtime controls and Clippy passed. `bash scripts/same-code.sh 6a8bfff7 proto` matched 268,731 normalized instruction lines and 6,685 symbols. These tests cover the observer path and feature-off build, not Linux timing. Next: read the single paired rerun without changing its workload or acceptance rule.
+
+## 2027-01-04 — Calibrate protocol placements without the candidate
+
+`chore/qualification-main` starts at the morning integration `d0ff1837` and
+changes no product crates. The candidate-specific adoption judge and its
+layout fixtures stay on the candidate-based branch. The portable judge
+passed the equal-repeat, plant, missing-host and narrow-placement controls.
+The local H1 smoke checked 12 replies across three fresh processes, the
+HTTP/2 fixture verified the close barrier, and the local quick suites passed.
+These are fixture and replay checks, not hosted performance evidence.
+
+[Run 53340383167](https://github.com/mkusaka/ritsu/actions/runs/53340383167)
+uses `cc7f1631` and eight free jobs for the [39 control cells](trials/protocol-control-headroom.md).
+No full Checks or candidate measurement was dispatched. The replay trusts
+host topology and the executable receipts; a narrow placement cannot pass
+for a wide one. Next: review the completed artifacts once and leave any
+unfit or missing cell open.

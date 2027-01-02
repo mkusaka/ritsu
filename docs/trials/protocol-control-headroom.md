@@ -17,6 +17,10 @@ Use the morning-base plumbing branch without any replacement code. Rust 1.101.0 
 gh workflow run prototype.yml --ref chore/qualification-main -f protocol_work=calibrate -f 'groups=[]' -f checks=false -f rounds=10 -f arm_mode=qualifying
 ```
 
+Hosted sweep: [53340383167](https://github.com/mkusaka/ritsu/actions/runs/53340383167),
+checkout `cc7f1631`, dispatched once. The artifacts record the full checkout
+and both compiler and runner receipts. Results have not been inspected.
+
 ## Check
 
 | Measure and unit | Control | Trial | Duplicate spread | Verdict |
