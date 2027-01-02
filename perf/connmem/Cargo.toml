@@ -11,12 +11,12 @@ bytes = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"], optional = true }
+rcgen = { version = "0.14", default-features = false, optional = true }
 ritsu = { path = "../../crates/ritsu" }
 ritsu-core-proto = { path = "../../crates/ritsu-core-proto" }
 ritsu-http = { package = "ritsu-http-replay", path = "../h2-server", features = ["scripted-peer"] }
 ritsu-http-proto = { path = "../../crates/ritsu-http-proto", optional = true }
-ritsu-tls = { path = "../../crates/ritsu-tls", optional = true }
+ritsu-tls = { path = "../../crates/ritsu-tls", default-features = false, optional = true }
 ritsu-ws = { path = "../../crates/ritsu-ws" }
 tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"], optional = true }
@@ -26,10 +26,11 @@ ritsu-compat = { path = "../../crates/ritsu-compat", features = ["tokio-io"], op
 
 [features]
 default = ["census"]
-census = ["dep:rcgen", "dep:ritsu-tls", "dep:tokio-rustls"]
+census = ["rcgen/aws_lc_rs", "ritsu-tls/default", "dep:tokio-rustls"]
 cost-map = ["dep:ritsu-compat", "dep:ritsu-http-proto", "ritsu-core-proto/lazy-role", "tokio/sync"]
 echo-cost = ["cost-map", "ritsu-core-proto/own-event-queues"]
 cost-counts = ["cost-map", "ritsu-core-proto/counters"]
+cost-gate = ["cost-map", "rcgen/ring", "rcgen/pem", "ritsu-tls/ring", "dep:ritsu-http-proto", "ritsu-core-proto/test-clock"]
 
 [[bin]]
 name = "connmem"

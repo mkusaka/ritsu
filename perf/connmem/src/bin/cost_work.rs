@@ -24,6 +24,10 @@ use tokio_tungstenite::{
     WebSocketStream,
 };
 
+#[cfg(feature = "cost-gate")]
+#[path = "../cost_gate.rs"]
+mod gate;
+
 const FAR: Duration = Duration::from_secs(3600);
 const PAYLOAD: [u8; 64] = [42; 64];
 type Proto = ritsu_core_proto::runtime::Runtime;
@@ -456,14 +460,20 @@ mod counts {
     struct Counting;
     static ALLOCS: AtomicU64 = AtomicU64::new(0);
     static REALLOCS: AtomicU64 = AtomicU64::new(0);
+    #[cfg(feature = "cost-gate")]
+    pub static BYTES: AtomicU64 = AtomicU64::new(0);
     // SAFETY: all operations forward the original pointers and layouts to System.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, l: Layout) -> *mut u8 {
             ALLOCS.fetch_add(1, Relaxed);
+            #[cfg(feature = "cost-gate")]
+            BYTES.fetch_add(l.size() as u64, Relaxed);
             unsafe { System.alloc(l) }
         }
         unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
             ALLOCS.fetch_add(1, Relaxed);
+            #[cfg(feature = "cost-gate")]
+            BYTES.fetch_add(l.size() as u64, Relaxed);
             unsafe { System.alloc_zeroed(l) }
         }
         unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
@@ -471,6 +481,8 @@ mod counts {
         }
         unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
             REALLOCS.fetch_add(1, Relaxed);
+            #[cfg(feature = "cost-gate")]
+            BYTES.fetch_add(n as u64, Relaxed);
             unsafe { System.realloc(p, l, n) }
         }
     }
@@ -520,7 +532,7 @@ mod counts {
         events: BTreeMap<String, u64>,
         allocations: [u64; 2],
     }
-    fn allocations() -> [u64; 2] {
+    pub fn allocations() -> [u64; 2] {
         [ALLOCS.load(Relaxed), REALLOCS.load(Relaxed)]
     }
     pub fn snapshot() -> Snapshot {
@@ -569,6 +581,12 @@ fn main() {
     };
     let n: usize = n.parse().unwrap();
     assert!(n > 0);
+    #[cfg(feature = "cost-gate")]
+    if let Some(name) = op.strip_prefix("gate-") {
+        gate::run(core, name, n);
+        println!("ok,{core},{op},{n}");
+        return;
+    }
     let rt = Runtime::new(core);
     let setup_peers = |op, size| (0..size).map(|_| setup(&rt, op)).collect::<Vec<_>>();
     match op.as_str() {
