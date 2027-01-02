@@ -5685,3 +5685,15 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Keep the live-stream conformance check deterministic
+
+[Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53279044431) failed
+on the public listener's h2spec 6.1/2: its final event was WINDOW_UPDATE,
+an eighth difference, rather than a reset. Use the listener lane's isolated
+fixture repair (`cd00bbb0`) without bringing in its server changes. Like
+6.3/2, the case is replayed with the response blocked by zero stream credit,
+so STREAM_CLOSED is still required on the live stream. The seven exception
+entries and all 146 cases remain. `python3 -B scripts/h2spec.py` exited 0
+locally, checking both listeners, both live-stream reset codes and no skips.
+This is conformance evidence for the fixture, not an HTTP/2 promotion result.
