@@ -2,7 +2,7 @@
 
 - Board ID: `last-worker`; latest stage: Parked · not rebuilt.
 - Rounds: 2; latest result: 1.153× present ARM64 CPU.
-- Next: `queue-visits`; reopen only with a materially different safe handoff.
+- Next: Decision 0680 leaves A and A+B unbuilt; reopen only with a materially different safe handoff. The separate [queue-visit cuts](queue-visits.md) also missed CPU.
 
 ## Round 2, 2027-01-02
 

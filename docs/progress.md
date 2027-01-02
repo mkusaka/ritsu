@@ -7225,3 +7225,18 @@ The dry plan priced the six jobs at about $2.10, capped at $5.63 at the
 reference rates. No paid run, candidate measurement or full Checks was
 dispatched. Next: finish and review the free stages on one exact candidate
 before publishing any passing inventory.
+
+## 2027-01-05 — Assemble the first train after noon
+
+From noon `647cd1af`, integrate the adopted [fixed HTTP/1.1 fields](trials/h1-content-type.md)
+at `b26e773d` and the qualification harness and paid gate at `f83248b1`.
+The [repair calibration](https://github.com/mkusaka/ritsu/actions/runs/53349564188)
+has no verdict in this train; it does not authorize paid qualification by itself.
+
+Import [ARM64 burst rounds four and five](tokio-burst-gap.md#round-five-fewer-visits-still-over-budget)
+and [delayed rescue](trials/delayed-rescue.md) from `31f5c17a` as documentation
+only. The paired N2 screen rejected both visit cuts at the existing CPU limit;
+Shuttle checks support the recheck boundaries but do not measure CPU or
+prove OS service. Delayed rescue remains an archive-based prediction, not
+a built or timed arm. The collectors and patches stay at the pinned branch
+revision. Next: qualify the merged train and review calibration separately.
