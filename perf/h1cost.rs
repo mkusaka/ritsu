@@ -15,38 +15,21 @@ use ritsu_ws::{
 use std::{hint::black_box, sync::Arc};
 
 #[cfg(counts)]
+#[allow(dead_code)]
+#[path = "../../ritsu-check/tests/memory_support/process.rs"]
+mod process;
+#[cfg(counts)]
 mod meter {
-    use std::{
-        alloc::{GlobalAlloc, Layout, System},
-        sync::atomic::{AtomicUsize, Ordering::Relaxed},
-    };
-    static ALLOC: AtomicUsize = AtomicUsize::new(0);
-    static REALLOC: AtomicUsize = AtomicUsize::new(0);
-    struct Counter;
+    use super::process::{Counts, Process};
     #[global_allocator]
-    static GLOBAL: Counter = Counter;
-    // SAFETY: forward the original layout and pointer unchanged to System.
-    unsafe impl GlobalAlloc for Counter {
-        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-            ALLOC.fetch_add(1, Relaxed);
-            unsafe { System.alloc(l) }
-        }
-        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-            unsafe { System.dealloc(p, l) }
-        }
-        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-            REALLOC.fetch_add(1, Relaxed);
-            unsafe { System.realloc(p, l, n) }
-        }
+    static GLOBAL: Process = Process;
+    pub fn start() -> Counts {
+        Process::snapshot()
     }
-    pub fn start() -> usize {
-        ALLOC.store(0, Relaxed);
-        REALLOC.store(0, Relaxed);
-        0
-    }
-    pub fn finish(_: usize, n: usize, copies: usize) {
-        let a = ALLOC.load(Relaxed);
-        let r = REALLOC.load(Relaxed);
+    pub fn finish(begin: Counts, n: usize, copies: usize) {
+        let end = Process::snapshot();
+        let a = end.allocations - begin.allocations;
+        let r = end.reallocations - begin.reallocations;
         println!("{n} {a} {r} {copies}");
     }
 }
@@ -166,7 +149,7 @@ async fn tls(size: usize, n: usize) {
         .unwrap();
     let src = vec![42; size];
     let mut dst = vec![0; size];
-    let mut begin = 0;
+    let mut begin = Default::default();
     let mut copies = 0;
     for i in 0..=n {
         if i == 1 {
@@ -225,7 +208,7 @@ async fn roundtrip(case: &str, n: usize) {
     #[cfg(pipe_counts)]
     let mut warm_reads = 0;
     let mut copies = 0;
-    let mut begin = 0;
+    let mut begin = Default::default();
     for i in 0..=n {
         if i == 1 {
             #[cfg(pipe_counts)]

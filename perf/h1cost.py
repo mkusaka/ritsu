@@ -40,6 +40,9 @@ def build(root, rev, counts, idle_arm=None):
     args = ['--locked', '--release', '-p', 'ritsu-tls', '--example', 'h1cost', '--target-dir', target]
     flags = ['--', '--check-cfg=cfg(counts,pipe_counts)']
     if counts:
+        module = Path('crates/ritsu-check/tests/memory_support/process.rs')
+        (src / module).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(module, src / module)
         flags.append('--cfg=counts')
         # Older archives have no read counter on the pipe.
         if idle_arm:

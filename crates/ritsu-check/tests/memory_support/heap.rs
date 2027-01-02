@@ -146,6 +146,13 @@ fn ledger<T>(f: impl FnOnce(&mut Ledger, Context) -> T) -> Option<T> {
 }
 
 impl Ledger {
+    fn stop_process(&mut self, id: usize) {
+        if self.process == id {
+            self.process = 0;
+            PROCESS.store(false, Relaxed);
+        }
+    }
+
     fn remove(&mut self, ptr: usize) -> Option<Block> {
         let block = self.blocks.remove(&ptr)?;
         if let Some(run) = self.runs.get_mut(&block.id) {
@@ -314,6 +321,10 @@ impl Scope {
         Self::start(Limits::NONE, sites, true)
     }
 
+    pub fn stop_process(&self) {
+        ledger(|log, _| log.stop_process(self.id));
+    }
+
     fn start(limits: Limits, site_limit: usize, process: bool) -> Self {
         let id = NEXT.fetch_add(1, Relaxed);
         assert_ne!(id, 0, "memory scope IDs exhausted");
@@ -468,10 +479,7 @@ impl Scope {
 impl Drop for Scope {
     fn drop(&mut self) {
         ledger(|log, _| {
-            if log.process == self.id {
-                log.process = 0;
-                PROCESS.store(false, Relaxed);
-            }
+            log.stop_process(self.id);
             log.blocks.retain(|_, block| block.id != self.id);
             log.runs.remove(&self.id);
         });
