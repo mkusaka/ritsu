@@ -6704,3 +6704,36 @@ ambiguity in the supervisor example is avoided by explicitly summing `u32`.
 `e39a33af` fixes Stable's two verifier-mode guards; `3f249268` separately
 keeps unpublished diagnostics out of the publish dry run while making them
 available to the isolated reader workspace.
+
+## 2027-01-03 — Attribute the afternoon cost gate failures
+
+[Checks 53305729686](https://github.com/mkusaka/ritsu/actions/runs/53305729686)
+left the HTTP/1 first-connection cells, x86 spawn and x86 WebSocket over
+budget. Each HTTP/1 fixture constructs one `ServerConnection`, which
+creates a `Monitor` shared allocation. Client isolation adds exactly two
+8-byte counters to that allocation, `peer_limit_rejections` and
+`connection_limit_hits`. The synthetic transport never takes a listening
+socket seat. Each cell gained 256 requested bytes per 16 connections on
+both architectures, with no increase in allocation or reallocation count.
+`ir-debug.py --against origin/main` on the Mac confirms that `Monitor::new`
+makes the same allocation with size 112 instead of 96. The extra bytes pay
+for visibility into the connection limits, not for a socket permit allocation.
+
+The x86 spawn increase of 16 self instructions is entirely in
+`Output::poll` (`executor_output.rs:50`); no other function grew in that
+profile. The executor, cleanup and delivery source is unchanged from the
+recorded window and Cargo resolves only `internals` and `test-clock` on the
+fixture's `ritsu` dependency. The Mac release IR for the same monomorphization
+is unchanged against main; that does not identify the particular x86 machine
+instruction. A one-instruction increase on this compiled path does not
+justify changing the ordering of future destruction and result publication.
+
+The x86 WebSocket increase of 576 instructions splits into 480 in
+`Outbound::load_owed`, 80 in `WebSocket::flush` and 16 in `Whole::poll_flush`,
+with unchanged RMW and allocation counts. All are part of the bounded flush
+path. The archive-only [fast-exit trial](../perf/copy-trials/ws-flush-exit.patch)
+avoids reloading after a successful flush probe with no queued work. It
+preserves the two-chunk check. Both liveness regressions passed. The outbound
+proof verified 209 items with zero errors; the local negative-control suite
+timed out after it had rejected eight wrong rules. The extra exit is pinned
+to an empty outgoing queue. No limit moves until the hosted receipts qualify.

@@ -268,11 +268,6 @@ jobs:
               python3 perf/costgate.py sample --repeats 3 --operation ws-message --out ws-flush-base.json
               git apply perf/copy-trials/ws-flush-exit.patch
               python3 perf/costgate.py sample --repeats 3 --operation ws-message --out ws-flush-candidate.json
-              if [[ "$RUNNER_ARCH" == X64 ]]; then
-                python3 scripts/ir-debug.py --against origin/main --view asm \
-                  --manifest-path perf/connmem/Cargo.toml --bin cost-work --no-default-features --features cost-gate \
-                  crates/ritsu/src/executor_output.rs:50-61 > spawn-ir.txt 2>&1 || echo "IR inspection exit $?" >> spawn-ir.txt
-              fi
               exit 0
               ;;
             gate-event-receipts)
@@ -331,5 +326,4 @@ jobs:
             copy-costgate.tsv
             ws-flush-base.json
             ws-flush-candidate.json
-            spawn-ir.txt
             plain-sites.tsv
