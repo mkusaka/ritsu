@@ -18,10 +18,10 @@ message/ready/bytes,1
 message/waiting/allocations,0.1
 message/waiting/bytes,1
 http_request/1_field/allocations,5.1
-http_request/1_field/bytes,1395
+http_request/1_field/bytes,1403
 http_request/1_field/grown,0.1
 http_request/10_fields/allocations,5.1
-http_request/10_fields/bytes,1851
+http_request/10_fields/bytes,1857
 http_request/10_fields/grown,0.1
 http_connection/open/allocations,10.5
 http_connection/open/bytes,3123

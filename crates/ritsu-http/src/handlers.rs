@@ -289,6 +289,44 @@ impl Drop for Registered<'_> {
     }
 }
 
+#[cfg(feature = "unstable-h2")]
+impl Shared {
+    fn remove(&self, key: &(u64, HandlerStream)) {
+        let empty = {
+            let mut state = self.state.lock().unwrap();
+            state.active.remove(key);
+            state.awaited && state.active.is_empty()
+        };
+        if empty {
+            self.changed.notify_one();
+        }
+    }
+}
+
+#[cfg(feature = "unstable-h2")]
+pub(crate) struct ActiveHandler {
+    key: (u64, HandlerStream),
+    shared: Arc<Shared>,
+}
+
+#[cfg(feature = "unstable-h2")]
+impl ActiveHandler {
+    pub async fn cancelled(&self) {
+        self.shared.forced.cancelled().await;
+    }
+
+    pub fn panicked(&self) {
+        self.shared.panicked.fetch_add(1, Relaxed);
+    }
+}
+
+#[cfg(feature = "unstable-h2")]
+impl Drop for ActiveHandler {
+    fn drop(&mut self) {
+        self.shared.remove(&self.key);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,43 +367,5 @@ mod tests {
         assert_eq!(book.remaining(&entries), [b_id]);
         drop(active_b);
         assert!(book.remaining(&entries).is_empty());
-    }
-}
-
-#[cfg(feature = "unstable-h2")]
-impl Shared {
-    fn remove(&self, key: &(u64, HandlerStream)) {
-        let empty = {
-            let mut state = self.state.lock().unwrap();
-            state.active.remove(key);
-            state.awaited && state.active.is_empty()
-        };
-        if empty {
-            self.changed.notify_one();
-        }
-    }
-}
-
-#[cfg(feature = "unstable-h2")]
-pub(crate) struct ActiveHandler {
-    key: (u64, HandlerStream),
-    shared: Arc<Shared>,
-}
-
-#[cfg(feature = "unstable-h2")]
-impl ActiveHandler {
-    pub async fn cancelled(&self) {
-        self.shared.forced.cancelled().await;
-    }
-
-    pub fn panicked(&self) {
-        self.shared.panicked.fetch_add(1, Relaxed);
-    }
-}
-
-#[cfg(feature = "unstable-h2")]
-impl Drop for ActiveHandler {
-    fn drop(&mut self) {
-        self.shared.remove(&self.key);
     }
 }

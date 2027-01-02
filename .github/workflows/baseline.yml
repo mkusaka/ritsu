@@ -75,6 +75,19 @@ jobs:
           name: listener-census-${{ matrix.os }}
           path: results/
           if-no-files-found: error
+      - name: Check fixed operation limits including notify
+        shell: bash
+        env:
+          BASE: ${{ inputs.present }}
+          HEAD_SHA: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          tools=(valgrind strace binutils)
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then tools+=(gdb); fi
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends "${tools[@]}"
+          git checkout --detach "$HEAD_SHA"
+          python3 perf/costgate.py check --base "$BASE" --out results/fixed.json | tee results/fixed.log
       - name: Verify served request book lines separately
         shell: bash
         env:
@@ -123,4 +136,12 @@ jobs:
       - run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends valgrind strace
+      - run: python3 perf/test_adaptive_baseline.py
       - run: bash scripts/check.sh counts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: counts-suite-${{ matrix.os }}
+          path: .tools/ci-out/counts/counts.csv
+          include-hidden-files: true
+          if-no-files-found: ignore
