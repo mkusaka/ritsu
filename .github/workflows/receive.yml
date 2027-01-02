@@ -144,6 +144,7 @@ jobs:
           HOST: ${{ matrix.host }}
           SLOW_CANDIDATE: ${{ inputs.slow_candidate }}
         run: |
+          set -o pipefail
           mkdir -p results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } > results/environment.txt
           python3 -B perf/test_upload_reads.py

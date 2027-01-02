@@ -154,7 +154,7 @@ improvement. Passing a guard cannot independently adopt the product.
 | HTTP/1.1 and WS downloads | Not decidable (0/2 per protocol; client bound) | Not decidable (0/2 per protocol; client bound) |
 | Small GET / WS instruction work | Drop both (1/2, no counter on other host) | Drop both (2/2) |
 | Small steady allocations | Pass both (2/2, no excess over both controls) | Pass both (2/2, no excess over both controls) |
-| 32-peer idle/warmed heap | No growth beyond duplicate on most cuts; HTTP had +42 B/peer idle on one host, not a pass (2/2 receipts) | No growth beyond duplicate (2/2 receipts) |
+| 32-peer idle/warmed heap | Not decidable (2/2 receipts; individual H1 and WS cuts exceed both controls) | Not decidable (2/2 receipts; one WS idle/warmed cut exceeds both controls) |
 | Post-bulk held heap | H1 unchanged; WS not decidable per peer (2/2 receipts) | H1 unchanged; WS not decidable per peer (2/2 receipts) |
 
 Instructions per reply (main / duplicate / candidate): x64 host 2 GET
@@ -166,8 +166,14 @@ from 2.72–3.09 to 18.13–18.46 per upload: releasing each enlarged input
 allocation bounds the pending wire buffer but makes the next wide read
 allocate again. On ARM64 the WS held-heap increase against main was about
 96 KiB per process, close to the two workers' extra scratch ceiling;
-that total by itself does not establish no growth per peer. RSS is in the
-raw idle receipts, not a substitute for held Rust allocations. No cutoff
+that total by itself does not establish no growth per peer. In the 32-peer
+census, subtract each process's empty live heap before dividing by 32. Against
+the greater of the two controls, x64 host 2 exceeded it by 21 B/peer idle
+and 17 B/peer warm for H1 in cycle 1 (the excess did not repeat in cycle 2),
+and by 4 B/peer on both WS cuts in cycle 2. ARM64 host 2 exceeded both WS
+controls by 10 B/peer on both cuts in cycle 2. Do not interpret these cuts
+as proof of a retained buffer. RSS is in the raw idle receipts, not a
+substitute for held Rust allocations. No cutoff
 was changed after the run.
 
 ### Slow-reader check
@@ -179,4 +185,6 @@ all sockets open, no reply or error, and empty kernel receive queues. Record
 live Rust heap and RSS separately. The 500-to-1,000 Rust-heap slope removes
 constant worker scratch, and the test fails if candidate bytes per added
 slow peer exceed main. This focused check is separate from the pilot's
-32-peer idle/warmed and post-bulk checks.
+32-peer idle/warmed and post-bulk checks. See the
+[hosted memory check](https://github.com/mkusaka/ritsu/actions/runs/53288172134)
+for the receipts.
