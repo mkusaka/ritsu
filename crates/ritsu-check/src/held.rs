@@ -45,9 +45,9 @@ impl<T> Held<T> {
         poll_fn(|cx| self.poll_take(|| cx.waker().clone())).await
     }
 
-    fn poll_take(&self, prepare: impl FnOnce() -> Waker) -> Poll<T> {
+    fn poll_take(&self, make_waker: impl FnOnce() -> Waker) -> Poll<T> {
         // Cloning can call user code; also drop an unused clone after unlocking.
-        let waiter = prepare();
+        let waiter = make_waker();
         let mut shelf = self.0.lock().unwrap();
         if let Some(item) = shelf.items.pop_front() {
             return Poll::Ready(item);

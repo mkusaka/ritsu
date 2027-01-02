@@ -5572,7 +5572,10 @@ are separate full Checks jobs. The model shelf regression failed at its lock
 assertion before repair (101), then passed (0). The historical alarm predicate
 and idle-probe controls failed their Loom and Shuttle assertions (101) and
 the fixed controls passed (0). Those are bounded models, not native delivery
-or memory proofs. The source scanner trusts lexical scope and recognizable
-call shapes; it does not infer a scheduler role or a transport receipt.
+or memory proofs. The first affected run stopped at the shelf proof-gap
+inventory (1): the new `prepare()` callback name collided with a shared
+step. The inventory now tracks `poll_take` as the same unproved transition.
+The source scanner trusts lexical scope and recognizable call shapes; it
+does not infer a scheduler role or a transport receipt.
 Next: check the exact branch in full Checks and find a type-level boundary
 for callbacks and in-flight I/O rather than expanding the lexical rules.
