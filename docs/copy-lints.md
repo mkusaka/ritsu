@@ -219,9 +219,13 @@ link the test shim.
 The [costgate ledger](https://github.com/mkusaka/ritsu/blob/d11434cbfe7fcdf7071d1a6fc50ada0d95054b15f3a6da3334cb3cb4819a5e6c/docs/zero-cost-checks.md#fixed-window-operation-costs)
 qualifies per-window limits with separate runner boots and held-out controls.
 Its `bytes` unit means allocator-requested bytes, not linked copy bytes;
-`rmw` is not an Arc counter. Extend that ledger only after the new counters
-qualify on a deterministic workload. Do not set a zero limit from a missing
-probe or a limit from these planted fixtures.
+`rmw` is not an Arc counter. `trial=gate-event-receipts` reads `linked-copy-bytes`
+and `arc-increments` inside the pinned costgate window without using that
+instrumented executable to price instructions. It requires the existing
+channel control to add exactly one Arc increment per turn, and an explicit
+copy to add exactly 32 bytes in its window. Foreign work and inlined copies
+are still excluded. Extend the ledger only after exact repeats on deterministic
+cells and hosted qualification; do not set a zero limit from missing coverage.
 
 ## First x86-64 workload readout
 
@@ -307,8 +311,34 @@ two more physical frames for both halves of a pair. A missing frame is
 unresolved; an inlined or tail-elided frame cannot be recovered by unwinding.
 The trace keeps addresses and linked names, does not dereference allocation
 identities, and is not the instruction-count build. The control distinguishes
-calls through two additional frames. No measured caller split has been
-recorded yet. Keep the H2 sources with the upload lane.
+calls through two additional frames.
+
+### Handoff to the HTTP/2 upload lane
+
+[Run 53287600834, x86 job 165024519008](https://github.com/mkusaka/ritsu/actions/runs/53287600834/job/165024519008),
+`89b6703c`, same two-frame, 16,385-byte upload. Three 32/64 slopes gave
+50.72–52.03 increments, 64.91–66.91 drops and 16.50–17.69 candidate pairs per
+request. These are **not** the earlier 74/31 totals with better labels;
+adding unwinding and the more expensive recorder changed the poll schedule.
+Use this run to locate work, not subtract its totals from the first run.
+The artifact `arc-stacks.tsv` retains both sides and their two extra frames.
+
+| Source/physical caller | Increments/op | Representative matching pairs/op | Disposition |
+| --- | ---: | ---: | --- |
+| `ready::Next::poll` in `Driver::run`'s join select | 3.75 | 3.06 to `Next::drop` | Best wake lead. A discarded wait unregisters, so this is not three proven redundant clones; first check whether the join wait can survive unrelated driver turns. |
+| `WaitCancelled::poll` under `ActiveHandler::cancelled` | 3.25 | 2.25 within the same poll symbol | Inspect the exact register/recheck sites for unnecessary replacement or a clone on the ready return. Do not remove sticky recheck or clone a foreign waker under the lock. |
+| Readiness `Enrollment::poll` under socket `Attempt::poll` | 2.91 | 1.88 within `Enrollment::poll` | Compare repeated registration against actual socket progress; an outstanding readiness waiter still needs an owned observer. |
+| `Acquire::poll_grant` under body `Endpoint::send_piece` | 2.00 | 1.00 within that grant poll | Distinguish reuse of an equivalent observer from a live grant or retry; a cancelled grant must still refund. |
+| `Notify::notified` under the driver root | 3.94 | 1.50 to the driver polling closure | The owned future needs its handle across waits; a borrowed wait or fewer waits might save the short-lived traffic. |
+| `Notify::notified` under `Endpoint::send_piece` | 1.12 | Not isolated | Same lifetime question on the body channel. Preserve driver/future ownership after publication. |
+| `Command::piece` under `Endpoint::send_piece` | 3.00 | Not isolated | Each nonempty output command carries a budget charge. The tested response has headers and two data commands; do not drop those references unless charge ownership moves with the command. |
+| `State::install` under the driver poll | 2.00 | Not isolated | Input pages carry charges until consumed: `request_pages::read` observed two drops. Treat these as two page lifetimes, not transient state clones. |
+| `ConnectionHandlers::admit`, `share`; `Monitor::request`; `Mail::new` | 1.00 each | Not isolated | Once per request, not per DATA frame. The spawned handler can outlive the dispatch call; borrowing from an unrelated owner is not equivalent. |
+
+The 3.72 same-family `Signal::transition` increments and drops through the
+fixed executor are a separate scheduler lead; do not tune the retiring core
+on the strength of this report. Leave all of these H2 source changes to the
+upload lane.
 
 ## Paired interventions
 
@@ -347,11 +377,38 @@ fields and a small body. The variant borrows the shutdown token and mutably
 borrows the transport in the same poll; it does not change which branch wins.
 It predicts one fewer strong increment/drop for each empty-buffer probe.
 The scripted test passed after correcting a selector that had selected zero
-tests. Do not adopt if one counter rises, the other saves less than 1%, or
-the direction changes among the checked windows. The gate's standard
+tests. [Run 53287605376, x86 job 165024528998](https://github.com/mkusaka/ritsu/actions/runs/53287605376/job/165024528998)
+measured exactly −160 instructions and −32 RMWs per 16 requests in all
+18 pairs (three HTTP shapes, both owners, three rounds). That is −10
+instructions and −2 RMWs per request: 0.043–0.055% and 3.68–4.72%,
+respectively. No row raised the other counter. Leave the change as a trial
+until a second host or architecture repeats it; this is a CPU work count,
+not a throughput or tail result. Do not adopt if one counter rises, the
+other saves less than 1%, or the direction changes among the checked windows. The gate's standard
 `spawn` uses a local executor; it does not exercise the moving worker's
 borrowed-waker variant. Likewise the scripted H1 body cell calls `read`,
 not `read_to_end`, so it cannot price the prior collection patch.
+
+`trial=gate-copy-trials` tests each of these patches against an unchanged
+archive. They are independent variants, not a stacked optimization.
+
+| Patch | One predicted removal | Covered costgate path |
+| --- | --- | --- |
+| `h1-borrow-shutdown` | An Arc increment/drop while looking for a head | Reused requests; first x86 result above |
+| `h1-borrow-monitor` | The request guard's owned monitor reference on HTTP/1.1 | Reused requests; HTTP/2 keeps the owned guard |
+| `h1-inline-handler` | The boxed handler future move | Reused requests; larger parent storage is the adverse cost |
+| `h1-direct-parsed-head` | The large `Result` transfer for an already parsed head | Reused requests; partial reads still use the timed scan |
+| `ws-short-unmask` | The short receive's staged tail copy | Masked four-byte input; direct decode into the owned vector |
+| `ws-encode-four` | The slice-copy call on the short unmasked reply | Four-byte output; all other lengths and masking are unchanged |
+| `tls-cache-writer-waker` | A writer-waker clone/drop per busy poll | TLS record pump; retains an extra waker per live sender |
+| `tls-inline-write-future` | The constructor move before the TLS write is boxed | TLS record pump; may compile to the same code |
+| `tls-keep-equivalent-waker` | Replacing a sender observer that already wakes the same task | TLS record pump; misses pay an extra lock, with callbacks outside it |
+| `tls-defer-header-copy` | Moving the five-byte record header when no more header bytes are needed | TLS record pump; the optimizer may already sink this copy |
+
+For the moving-core lanes burstgap and sleepfloor: the separate
+[`proto-borrow-waker` patch](../perf/copy-trials/proto-borrow-waker.patch)
+is a worker-spawn/wake experiment, not the costgate local-executor spawn.
+It leaves the actual consuming and borrowed wake dispatch unchanged.
 
 ## Sites to triage, not a measured ranking
 
@@ -369,6 +426,6 @@ not `read_to_end`, so it cannot price the prior collection patch.
 | [Moving core `Header::schedule`](../crates/ritsu-core-proto/src/runtime.rs), core lane | Count the temporary home reference first; remove it only in a trial with an independently held owner across publication and concurrent task retirement. |
 | [Moving core `Task::run`](../crates/ritsu-core-proto/src/task.rs), core lane | `proto-borrow-waker` tests eliminating the poll's owned waker; keep escaped clones and check wake and protocol costs before drawing a verdict. |
 
-Four patches have functional smoke tests, not paired cost results. The
-copy-byte readout, remaining interventions, ranked verdicts and CI limits
-are open.
+The copy readout and H2 caller handoff are above. The ten fixed-window
+patches have one complete first-host comparison so far. The remaining
+paired verdicts and CI limits are open.

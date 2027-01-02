@@ -117,15 +117,18 @@ def build(work, mode, source=ROOT, arc_stacks=False):
     toolchain = "+" + MAP["toolchain"]()
     env = os.environ | {"CARGO_INCREMENTAL": "0", "CARGO_PROFILE_RELEASE_DEBUG": "line-tables-only"}
     flags = ("-C", "relocation-model=static", "-C", "link-arg=-no-pie")
+    arc_hooks = mode in ("arcs", "gate-events")
     if mode != "plain":
         hook = work / "copy_sites.o"
-        defines = ("-DRITSU_ARC_SITES",) if mode == "arcs" else ()
+        defines = ("-DRITSU_ARC_SITES",) if arc_hooks else ()
+        if mode == "gate-events":
+            defines += ("-DRITSU_COPY_GUARD",)
         if arc_stacks:
             defines += ("-DRITSU_ARC_STACKS", "-funwind-tables")
         run("cc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread", *defines, "-c",
             ROOT / "perf/copy_sites.c", "-o", hook)
         flags += ("-C", f"link-arg={hook}")
-    if mode == "arcs":
+    if arc_hooks:
         sysroot = Path(run("rustc", toolchain, "--print", "sysroot", stdout=subprocess.PIPE).stdout.strip())
         library = work / "library"
         shutil.copytree(sysroot / "lib/rustlib/src/rust/library", library)
@@ -142,11 +145,12 @@ def build(work, mode, source=ROOT, arc_stacks=False):
     else:
         target = source / "target/copy-sites"
         cargo_flags = ()
-        if mode == "copies":
-            flags += ("-C", "link-arg=-Wl,--wrap=memcpy", "-C", "link-arg=-Wl,--wrap=memmove")
         binary = target / "release/cost-work"
+    if mode in ("copies", "gate-events"):
+        flags += ("-C", "link-arg=-Wl,--wrap=memcpy", "-C", "link-arg=-Wl,--wrap=memmove")
+    feature = "cost-gate" if mode == "gate-events" else "cost-sites"
     run("cargo", toolchain, "rustc", "--locked", "--release", "--manifest-path", source / MAP["MANIFEST"],
-        "--target-dir", target, "--no-default-features", "--features", "cost-sites", "--bin", "cost-work",
+        "--target-dir", target, "--no-default-features", "--features", feature, "--bin", "cost-work",
         *cargo_flags, "--", *flags, env=env, stdout=2)
     return binary
 

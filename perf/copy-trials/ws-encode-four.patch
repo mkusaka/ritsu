@@ -1,0 +1,13 @@
+diff --git a/crates/ritsu-ws/src/frame.rs b/crates/ritsu-ws/src/frame.rs
+--- a/crates/ritsu-ws/src/frame.rs
++++ b/crates/ritsu-ws/src/frame.rs
+@@ -845,5 +845,8 @@
+         match key {
+             Some(key) => extend_masked(out, key, payload),
+-            None => out.extend_from_slice(payload),
++            None => match payload {
++                &[a, b, c, d] => out.extend([a, b, c, d]),
++                rest => out.extend_from_slice(rest),
++            },
+         }
+         #[cfg(verus_only)]

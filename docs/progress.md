@@ -5774,3 +5774,24 @@ collector for the HTTP/1.1 shutdown-token borrow. The first gate smoke
 selector ran zero tests (0); `gate::scripted_operations_complete_on_both_owners`
 then ran one and passed (0). These are diagnostics and correctness tests;
 no product optimization, proof or limit is claimed.
+
+## 2027-01-02 — Locate native H2 Arc traffic and price the first H1 change
+
+The [upload lane handoff](copy-lints.md#handoff-to-the-http2-upload-lane)
+locates candidate pairs in join, cancellation, readiness and body-room
+waits. Its unwind build measured 16.50–17.69 pairs per native H2 request,
+not the earlier 30.63-pair median; the instrumentation changed polling work.
+The [first fixed-window trial](copy-lints.md#fixed-window-trials) removed
+10 instructions and 2 RMWs per request in 18 x86 pairs by borrowing a
+shutdown token that the HTTP/1.1 connection already owns. No H2 source
+changed. Keep this as a one-host observation until it repeats. No new
+costgate limit is qualified.
+
+## 2027-01-02 — Set up independent fixed-window variants
+
+The [trial matrix](copy-lints.md#fixed-window-trials) applies ten single-change
+patches to archives and uses the costgate lane's collector from `e3da1d81`.
+The separate event-meter build keeps the existing costgate windows and runs
+two planted controls without pricing instrumentation as product work. It
+records candidate units but writes no ledger limits. A variant does not
+ship if an instruction or RMW counter rises, even if the other falls.
