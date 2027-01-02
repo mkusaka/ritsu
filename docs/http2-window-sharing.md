@@ -1,32 +1,46 @@
 # Sharing the HTTP/2 receive window
 
-**Open.** The driver keeps 1 MiB of connection credit. One unread stream
+**Decided.** The driver keeps 1 MiB of connection credit. One unread stream
 holds at most its window of 65,535 bytes and stops nobody; 16 full ones and 16
-bytes more do. One larger opening grant of 100 stream windows removes this. It
-was implemented and proved, and it missed its [adoption gate](#gate-result)
-under the rule fixed before the run, so it is not adopted.
+bytes more use up the connection. Then the oldest stream that keeps unread bytes
+and has not been read for `body_timeout` (30 s) is cancelled, so a sibling that
+waits for the credit goes on. A larger grant was [tried and
+dropped](#the-larger-grant-is-dropped).
 
-## What ends a stall today
+## What ends a stall
 
-It depends on whether the holders' uploads have arrived whole.
+The rule needs all of these. The connection's credit is all unread bytes; some of
+them belong to the stream, whole upload or partial; its handler has taken none
+for `body_timeout`, counted from the last read or from the first unread byte; and
+another stream of the connection could send if there were credit. One stream is
+cancelled, its bytes become credit again, and only if that is used up too is the
+next one due. No setting.
 
-**Unfinished uploads** are paced: a stream with no DATA for 30 s is cancelled
-(`body_timeout`), whether its handler does not read or the connection has no
-credit left for it. The streams that stopped first are cancelled first and their
-bytes become credit again. A sibling that last sent later survives. One that has
-sent nothing since the same instant, as a request opened together with the
-holders, is cancelled with them. The refund also has to reach the peer before
-the sibling's own deadline; that is not tested.
+- A handler that reads late keeps its body while the connection has credit left.
+- A handler that reads at least once in every `body_timeout` is never chosen,
+  whatever the peer does with the rest of the window.
+- A stream that waits for the connection has not stalled: its upload pace starts
+  again when the last credit goes and when a holder is cancelled. So it survives
+  also when it was opened at the same instant as the holders.
+- The restart is also a limit: a peer that keeps using up its own window renews
+  the pace of its own stalled uploads, up to the 300 s stream age.
+- The rule starts only with no byte of credit left. A peer that holds back a last
+  byte delays only its own connection.
 
-**Whole uploads** are not paced: END_STREAM ends the stall rule, so unread
-bodies keep their credit until the handler reads or answers, or until the 300 s
-stream age. The sibling that waits for the credit is unfinished and is cancelled
-at 30 s instead. This is the worse case.
+Other stalls are as before: an unfinished upload with no DATA for 30 s is
+cancelled, and a whole upload stays until read, answered or 300 s old.
 
-Both are [tested](../crates/ritsu-http-proto/src/h2/streams/tests.rs):
-`stalled_holders_are_reset_first_and_a_later_sibling_survives` and
-`unread_whole_uploads_keep_their_credit_and_the_sibling_is_cancelled`.
-A longer `body_timeout` lengthens the first case only.
+[Proved](../crates/ritsu-http-proto/proofs/h2_streams.rs) on the code that runs:
+free, held and pending credit always sum to 1 MiB (`valid`); a successful tick
+with a stream due by this rule cancels the oldest such stream before any stall
+rule (`cancels_unread`, `oldest_unread`). [Wrong edits](../scripts/streams-control.sh)
+to the choice (`victim`, `youngest`, `stalled`, `lone`, `waiter`, `credit`) are
+refused. [Tests](../crates/ritsu-http-proto/src/h2/streams/tests.rs):
+`unread_whole_uploads_give_way_to_the_waiting_sibling`,
+`stalled_holders_are_reset_and_the_waiting_sibling_survives`,
+`a_slow_handler_keeps_its_body_while_the_connection_has_credit` and
+`a_steadily_read_stream_is_not_cancelled_for_a_waiting_sibling`. That the refund
+reaches the peer in time depends on the peer reading and is not proved.
 
 ## Proposal
 
@@ -68,72 +82,32 @@ receipt would separate the windows too, but would change refund accounting.
   (at most 105% of control). Repeat if pair ratios straddle a limit;
   missing counters or inconsistent runs are inconclusive. Predict no speedup.
 
-## Gate result
+## The larger grant is dropped
 
-The grant of commit `e39e8ae2` (100 × 65,535, batching threshold and output cap
-unchanged) against its base `eb32edff`, on GitHub-hosted x86-64 and ARM64
-runners with Rust 1.101.0. [perf/h2_grant.py](../perf/h2_grant.py) fixed the
-rule before the first run: one plain TCP connection, 2,000 uploads of 1 MiB a
-sample, five alternating pairs on one host, and one repeat of the whole gate if
-the pairs lie on both sides of a limit, with both medians then required within.
-Runs 53217068380 and 53217513254, group `h2-grant` of the dissect workflow. All
-80 samples were valid and every upload completed with the right length.
+It lets 52 instead of about 111 connections fill the server's budget, and
+resistance to a hostile peer counts more here than progress beside unread bodies.
+There is no rerun of its gate.
 
-Median ratios candidate/control, first and second run:
-
-| Host, streams | p99, at most 1.05 | Throughput, at least 0.95 |
-| --- | --- | --- |
-| x86-64, 1 | 0.986, 1.003 | 1.006, 1.024 |
-| x86-64, 100 | 0.897, **1.064** | 1.136, 1.012 |
-| ARM64, 1 | 1.020, 1.014 | 0.972, 0.978 |
-| ARM64, 100 | 0.889, 0.901 | 1.061, 1.059 |
-
-The x86-64 p99 at 100 streams misses in the second run: a miss under the fixed
-rule. No slowdown is shown, as the first run had 0.897 for the same cell, and
-single pairs on the x86-64 hosts ranged from 0.56 to 1.89 in p99. Each arm was
-built once, although a build at another path has other bits. A new attempt
-needs duplicate builds and more hosts, both fixed before its run. Both arms of
-`h2-grant` are now 1 MiB, so it stops at its check of the opening credit: branch
-from main and cherry-pick `e39e8ae2` and `87dbb5bf` first.
-
-The grant passed its other conditions: 99 unread bodies left the hundredth
-stream a full window and one byte more, and the Verus invariant held with a
-receive total of its own. Commit `87dbb5bf` restores driver tests that
-`e39e8ae2` had cut off by mistake.
+What was measured: commit `e39e8ae2` (100 × 65,535, batching threshold and output
+cap unchanged) against `eb32edff` on hosted x86-64 and ARM64, runs 53217068380
+and 53217513254, five alternating pairs of 2,000 uploads of 1 MiB a host and run,
+at 1 and 100 streams (`perf/h2_grant.py` at `f56e7ccc`). All 80 samples were
+valid. Median p99 ratios ran from 0.889 to 1.020 and throughput from 0.972 to
+1.136, except x86-64 p99 at 100 streams: 0.897 in one run and 1.064 in the other,
+over the limit of 1.05. Each arm was built once. It shows neither a slowdown nor
+its absence. The grant's proof and tests are in `e39e8ae2` and `87dbb5bf`.
 
 ## When the server budget is full
 
-Held bytes are charged against 16 MiB per connection and 512 MiB per server. A
-connection of 100 admitted requests without a body costs 3,736,452 bytes
-(counted), so 143 of them fill the server. With 100 full stream windows it costs
-10,224,516 bytes (counted with the grant): 52 fit. The test
-`a_reader_keeps_its_window_beside_99_unread_bodies_and_their_pages_are_charged`
-at `87dbb5bf` pins the 400 pages and the bound of 52. At 1 MiB the parked bodies add
-65 pages, 4,801,412 bytes (calculated): 111 fit.
+Held bytes are charged against 16 MiB per connection and 512 MiB per server, and
+[what is refused then and what an operator can do](http2-api.md#held-streams-can-fill-the-servers-budget)
+is a known limit. A connection of 100 admitted requests without a body costs
+3,736,452 bytes (counted), so 143 of them fill the server. At 1 MiB the parked
+bodies add 65 pages, 4,801,412 bytes (calculated): 111 fit. With the grant, 100
+full stream windows cost 10,224,516 bytes (counted at `87dbb5bf`): 52 fit.
 
-While the budget is full:
-
-- new HTTP/1.1 and HTTP/2 connections are closed at setup;
-- new HTTP/2 streams are refused (REFUSED_STREAM, which a client may retry), and
-  before the peer has acknowledged SETTINGS the connection also sends GOAWAY;
-- an upload that needs a page has its stream reset, an honest one too;
-- a response that needs memory fails in its handler. Built-in replies still go.
-
-Nothing latches. The charges return when the holders' handlers read or answer,
-when their connections close, or at the 300 s stream age; new work is then
-admitted again. So **about a hundred connections can already starve the server
-for up to 300 s, and again after that**, if the application's handlers do not
-read or answer. The grant would have lowered the number to 52.
-
-Commit `b4371545` holds the counter-measure for the grant's share: a whole upload
-is also cancelled after `body_timeout` without a read while its connection holds
-more than 1 MiB of unread bytes. It needs no setting, leaves 1 MiB per
-connection as today, and passed its test and the proofs. A handler that first
-reads a whole upload more than 30 s after it arrived is then cancelled if its
-connection holds more than 1 MiB unread. The rule left the tree with the grant.
-It does nothing about requests whose handlers never answer. No rule
-without a setting covers those short of cancelling handlers that are merely
-slow; `protocol_budget` and `max_connections` are the existing controls.
+A pacing rule for the grant alone, unread whole uploads past 1 MiB, is in
+`b4371545`. It left the tree with the grant.
 
 ## Where the stall comes from
 

@@ -44,8 +44,7 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 
 | Problem | Effect | State |
 | --- | --- | --- |
-| Unread HTTP/2 bodies can exhaust the shared receive window | Siblings are cancelled after 30 s behind unread whole uploads, or stall until unfinished holders are | Open. The larger grant was proved and [did not pass its gate](http2-window-sharing.md#gate-result) |
-| About a hundred HTTP/2 connections of held streams fill the 512 MiB server budget | While handlers neither read nor answer, new connections and streams are refused for up to 300 s, again and again | Open, [what is refused](http2-window-sharing.md#when-the-server-budget-is-full) |
+| About a hundred HTTP/2 connections of held streams fill the 512 MiB server budget | While handlers neither read nor answer, new connections and streams are refused for up to 300 s, again and again | Known limit, with [advice for operators](http2-api.md#held-streams-can-fill-the-servers-budget) |
 | Connection age does not end active exchanges, upgraded sessions or detached work | HTTP/1.1 has phase limits but no whole-exchange deadline; private HTTP/2 has phase limits and a separate 300 s stream deadline | [Header, body, idle and write limits, and what stays unbounded](accept-scope.md#what-is-bounded-today) |
 | WebSockets leave the HTTP connection limit | After the handoff the HTTP server no longer counts them. A test holds five at a limit of two | Open. The proposal is a [permit of the application](task-core-swap-checks.md#websocket-handoff-limit) that moves with the socket |
 | Uses that need care, limits still to come | See the page | [Design review](security-design.md) |
@@ -54,7 +53,6 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 ## For the owner to decide
 
 - Six [first-program API choices](api-review.md#five-first-programs-ranked-proposals), especially file write names and timeout phases before 1.0.
-- Whether to run the [HTTP/2 grant gate](http2-window-sharing.md#gate-result) again with more hosts. It missed on x86-64 under the fixed rule without showing a slowdown, so 1 MiB stays.
 - ALPN `http/1.1` by default for HTTP servers in `ritsu-tls`, and optional limits for connections per address and for the total time of a client request in `ritsu-http`. See the [audit](security-protocols.md).
 - Whether to pursue [10 ms instead of 1 ms patrols](research-light-load.md#one-lookout-clock-for-sleeping-workers). The trial saved 29–31% CPU per reply on x64 at 5k singles but missed the blocked-worker p99 limit on both architectures. Four ARM64 scenarios need a three-host repeat. The [adaptive lookout](adaptive-lookout.md) is the open attempt to keep the saving.
 - What to do if only the second [replacement condition](task-core.md#conditions-for-replacing-the-present-core) is missed. If all pass, with the blocking [replacement checks](task-core-swap-checks.md) and approval of changed contracts and defaults, the replacement is already authorized.
