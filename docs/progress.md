@@ -5552,6 +5552,15 @@ This exercises the public facade and trusts the scheduler and loopback; it is
 not a proof or a timing comparison. The moving-core [diagnostics](task-core-swap-checks.md)
 land as documentation, not a core replacement.
 
+## 2027-01-02 — Consolidate performance diagnostics
+
+The [performance guide](performance-guide.md) links the diagnostic order,
+tool limits, rejected trials and open questions to their reports. Reproduce
+its local link validation with `python3 scripts/decisions.py`; external
+trial links pin GitHub commits and the measurements still depend on their
+original hosts, harnesses and validity checks. No new timing or proof claim.
+The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
 ## 2027-01-02 — Separate release decisions from rehearsal work
 
 Checked the release ledger against `706f4478`, its Checks and macOS runs,
