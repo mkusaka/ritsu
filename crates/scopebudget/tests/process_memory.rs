@@ -1,7 +1,4 @@
-#[path = "memory_support/process.rs"]
-mod meter;
-
-use meter::Process;
+use scopebudget::process::Process;
 use std::{
     alloc::{alloc_zeroed, dealloc, handle_alloc_error, realloc, Layout},
     hint::black_box,

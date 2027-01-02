@@ -556,6 +556,7 @@ row itself only when new evidence confirms or refines it.
 | 0522 | 2027-01-02 | Share packed fixed HTTP response fields | open | One literal header allocation and 49 bytes disappear, but the full screen must still qualify empty replies, idle memory and native timing. | [Trial](http1-allocations.md#local-results-and-disposition) |
 | 0523 | 2027-01-02 | Recycle the HTTP/1.1 target and packed fields on return | rejected | Releasing the peer's storage before idle waits still leaves 88 bytes of additional per-connection state. | [Trial](http1-allocations.md#local-results-and-disposition) |
 | 0524 | 2027-01-02 | Send static HTTP/1.1 response bodies as borrowed bytes | open | The 1 KiB train loses a copy and an allocation, but serial instructions and idle snapshots do not yet qualify the API. | [Trial](http1-allocations.md#local-results-and-disposition) |
+| 0525 | 2027-01-02 | Share in-process assertion budgets in one unpublished dev crate | open | Named policies and verdicts now serve five local questions in 904 implementation lines instead of 913, without linking native collectors into product builds or qualifying the copy backend. | [Scope and checks](scopebudget.md) |
 
 ## Core experiment decisions by branch
 

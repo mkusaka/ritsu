@@ -1,5 +1,5 @@
 //! Track allocation identity across threads; attribution is explicit at each entry/poll.
-use super::{enforce, Level, Metric, Verdict};
+use crate::{Metric, Scope, Verdict};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     backtrace::Backtrace,
@@ -297,16 +297,12 @@ fn record_alloc(ptr: *mut u8, bytes: usize) {
     }
 }
 
-pub struct Scope {
+pub struct Heap {
     id: usize,
     entered: AtomicBool,
 }
 
-impl Scope {
-    pub fn new() -> Self {
-        Self::checked(Limits::NONE)
-    }
-
+impl Heap {
     pub fn checked(limits: Limits) -> Self {
         Self::start(limits, 0, false)
     }
@@ -400,9 +396,9 @@ impl Scope {
     }
 
     #[track_caller]
-    pub fn check(&self, name: &str, level: Level) -> Verdict {
+    pub fn check(&self, scope: Scope<'_>) -> Verdict {
         let (verdict, failures) = self.verdict();
-        enforce(name, level, verdict, |out| {
+        scope.report(verdict, |out| {
             use std::fmt::Write;
             for (metric, site) in failures {
                 let _ = write!(out, "\n{metric}");
@@ -417,11 +413,13 @@ impl Scope {
                     }
                 }
             }
-        });
-        verdict
+        })
     }
 
     fn verdict(&self) -> (Verdict, Vec<(Metric, Option<Site>)>) {
+        if !self.entered.load(Relaxed) {
+            return (Verdict::NotFound, Vec::new());
+        }
         let failures = ledger(|log, _| {
             let run = &log.runs[&self.id];
             if run.overflow || !INSTALLED.load(Relaxed) {
@@ -448,35 +446,21 @@ impl Scope {
                 } else {
                     run.witnesses[i].clone()
                 };
-                (
-                    Metric {
-                        unit,
-                        observed,
-                        limit,
-                    },
-                    site,
-                )
+                (Metric(unit, observed, limit), site)
             })
             .collect::<Vec<_>>()
             .into()
         })
         .flatten();
         match failures {
-            _ if !self.entered.load(Relaxed) => (Verdict::NotFound, Vec::new()),
+            Some(f) if f.is_empty() => (Verdict::Pass, f),
+            Some(f) => (Verdict::Over, f),
             None => (Verdict::Inconclusive, Vec::new()),
-            Some(f) => (
-                if f.is_empty() {
-                    Verdict::Pass
-                } else {
-                    Verdict::Over
-                },
-                f,
-            ),
         }
     }
 }
 
-impl Drop for Scope {
+impl Drop for Heap {
     fn drop(&mut self) {
         ledger(|log, _| {
             log.stop_process(self.id);
@@ -497,14 +481,14 @@ pub fn owner(label: &'static str) {
 }
 
 #[track_caller]
-pub fn heap<T>(name: &str, level: Level, limits: Limits, f: impl FnOnce() -> T) -> (T, Verdict) {
-    let scope = Scope::checked(limits);
-    let value = scope.enter(f);
-    (value, scope.check(name, level))
+pub fn check<T>(scope: Scope<'_>, limits: Limits, f: impl FnOnce() -> T) -> (T, Verdict) {
+    let heap = Heap::checked(limits);
+    let value = heap.enter(f);
+    (value, heap.check(scope))
 }
 
 pub fn count<T>(f: impl FnOnce() -> T) -> (T, Counts) {
-    let scope = Scope::new();
+    let scope = Heap::checked(Limits::NONE);
     let value = scope.enter(f);
     (value, scope.counts())
 }

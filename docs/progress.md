@@ -5926,3 +5926,20 @@ view and compaction; it does not measure the allocator. The local ARM64
 instruction slopes are observations, not the two-architecture CPU/p99
 screen. The next question is whether the empty and text reply controls hold
 on the hosted screen at the exact candidate revision.
+
+## 2027-01-02 — One dev crate for scoped budgets
+
+The [shared crate trial](scopebudget.md) moves the heap and process meters,
+stack sampler and their controls, joins the observer and layout budgets, and
+retains an optional adapter for the external copy/Arc hook. The implementation
+shrinks from 913 to 904 nonblank, noncomment Rust lines, counting the source
+probes at `c530ee09`, `cab216b2` and `e4fe52bb` but excluding tests. The native
+runtime, TLS and channel fixtures stay with their products as test consumers.
+
+On macOS ARM64, the five doctests, moved heap/stack/process controls, scoped
+worker and channel regressions passed. Strict-provenance Miri ran the portable
+controls and checked the unsupported native fallback; the normal release
+fixture kept identical symbols and instructions. These are tests, not proofs
+or performance bounds. Ledger identity and the existing process sampler's
+quiet-window assumption are unchanged. The next step is Linux native replay
+of the optional copy hook; do not publish or infer unobserved copies or wakes.

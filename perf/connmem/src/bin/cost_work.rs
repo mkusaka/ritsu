@@ -400,7 +400,7 @@ fn burst(peers: &mut [TcpStream]) {
 
 #[cfg(feature = "cost-counts")]
 #[allow(dead_code)]
-#[path = "../../../../crates/ritsu-check/tests/memory_support/process.rs"]
+#[path = "../../../../crates/scopebudget/src/process.rs"]
 mod meter;
 
 #[cfg(feature = "cost-counts")]

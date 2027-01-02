@@ -27,6 +27,7 @@ ritsu = { version = "0.1.0", path = "../ritsu" }
 ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto" }
 
 [dev-dependencies]
+scopebudget = { path = "../scopebudget" }
 # Join the shared timeout thread after the in-memory Miri replay.
 ritsu = { version = "0.1.0", path = "../ritsu", features = ["internals"] }
 ritsu-http-replay = { package = "ritsu-http-replay", version = "0.1.0", path = "../../perf/h2-server", features = ["scripted-peer"] }

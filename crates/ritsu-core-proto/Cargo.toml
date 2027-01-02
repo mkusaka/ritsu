@@ -50,6 +50,7 @@ rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
 signal-hook = { version = "0.4", default-features = false }
 
 [dev-dependencies]
+scopebudget = { path = "../scopebudget" }
 ritsu-check = { path = "../ritsu-check" }
 ritsu-core-loom = { path = "models/loom" }
 ritsu-core-shuttle = { path = "models/shuttle" }

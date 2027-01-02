@@ -48,8 +48,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - run: bash scripts/memory-release.sh
-      - run: cargo +stable test --release --locked -p ritsu-check --test memory_assertions --test process_memory
-      - run: cargo +stable test --release --locked -p ritsu-check --test memory_assertions -- --ignored --nocapture
+      - run: cargo +stable test --release --locked -p scopebudget --all-features
+      - run: cargo +stable test --release --locked -p scopebudget --test memory_assertions -- --ignored --nocapture
       - run: cargo +stable test --locked -p ritsu-tls --features memory-check --test memory_cost -- --nocapture
       - run: cargo +stable test --release --locked -p ritsu-tls --features memory-check --test memory_cost -- --nocapture
       - if: matrix.runner == 'ubuntu-24.04'
@@ -57,7 +57,7 @@ jobs:
       - if: matrix.runner == 'ubuntu-24.04'
         run: |
           rustup toolchain install nightly --profile minimal --component miri
-          MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p ritsu-check --test memory_assertions --test process_memory
+          MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p scopebudget --all-features
 
   mini-redis:
     runs-on: ${{ (inputs.hosted || github.event_name == 'schedule' || inputs.audit || github.event.pull_request.head.repo.fork) && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}

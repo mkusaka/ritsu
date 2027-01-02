@@ -194,6 +194,7 @@ dependencies = [
  "ritsu-http-replay",
  "ritsu-tls",
  "ritsu-ws",
+ "scopebudget",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
@@ -870,6 +871,10 @@ dependencies = [
  "rustls-pki-types",
  "untrusted 0.9.0",
 ]
+
+[[package]]
+name = "scopebudget"
+version = "0.0.0"
 
 [[package]]
 name = "serde"
