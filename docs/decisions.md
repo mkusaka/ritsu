@@ -546,6 +546,7 @@ row itself only when new evidence confirms or refines it.
 | 0512 | 2027-01-02 | Let every contending queue peer retry independently | rejected | The shutdown/spawn test hit 20,000 Loom branches, stable timed out after 2,700 s and burst CPU was 1.119× present. Serialize slow retries after withdrawing. | [Unrestricted trial](tokio-burst-gap.md#unrestricted-retry-pilot) |
 | 0513 | 2027-01-02 | Scope listener connections to the model-replay clock | adopted | Backport the fixed clock from `5d320a88` after the reset fixture missed its disposition despite 32 healthy responses, retaining all seven budgets. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
 | 0514 | 2027-01-02 | Release the fixture's SETTINGS acknowledgment only after complete server output | adopted | Backport the sequencing and partial-write test from `4297a1fc` so a 1-byte-short frame still cannot release the acknowledgment. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
+| 0515 | 2027-01-02 | Promote the visible owner queue, idle cuts and borrowed waker together | rejected | RMWs fell 36.62 to 26.97 per reply, but ARM64 burst CPU was 1.050× Tokio and 1.115× present against 1.03 and a repeatable Xeon single tail cost 5.54× present. | [Paired pilot](tokio-burst-gap.md#serialized-retry-pilot) |
 
 ## Core experiment decisions by branch
 

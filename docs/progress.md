@@ -6098,3 +6098,28 @@ native regressions and negative controls. They do not prove the integrated
 runtime or bounded help. Next: isolate the surviving queue and gate costs
 without weakening pre-park publication or spanning callbacks, and repeat
 the Xeon tail before considering any edit separately.
+
+## 2027-01-02 — Owner queue, idle cuts and scoped poll waker
+
+**Reject the package.** [Eight-host pilot](tokio-burst-gap.md#serialized-retry-pilot)
+at `81d7255a`: ARM64 burst CPU was 1.050× Tokio and 1.115× present,
+restarts 1.047× and 1.111×. One Xeon gave a 5.54× single p99 vote,
+with an already high Before. No architecture had nine votes. Held p99
+stayed below 2 ms with zero losses in 4,800 blocks. All 960 paced windows
+counted 50,000 sends, samples and replies by the same launch cohort.
+Replay `prototype.yml` with `groups=[]`, `checks=false` and `replacement_pilot`
+`tokio-sum` or `tokio-lines`. The separate [source counts](tokio-burst-gap.md#round-three-counts)
+exclude two bad launch triplets. RMW attempts fell 36.617 to 26.967,
+but the adapter executed 3.976 SC fences and exclusive entries hardly moved.
+
+[Checks and counterexamples](tokio-burst-gap.md#guard-and-progress-checks):
+Miri rejected the earlier reference guard. The unrestricted retry model
+hit its branch limit. Borrow on dereference and serialize only retries;
+the unchanged shutdown race then passed on stable and Ohm. Verus checks
+queue operations, duty, count conservation and conditional view transfer;
+GenMC checks the concrete fence cut, not progress or pointer provenance.
+Trust the fence projection, histories, owner identity, standard Arc waker
+conversion and compiler. Review the unsafe adapters before any adoption.
+The later compatibility backport scopes the test clock and sequences
+SETTINGS; it is not part of the measurements. Next: can fewer exclusive
+visits preserve helper visibility, and what explains the Xeon stratum?

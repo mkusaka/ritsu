@@ -1196,6 +1196,12 @@ burst CPU was still 1.044× Tokio and 1.090× present. Held p99 reached at
 most 2.008 ms. The Xeon single tail worsened on both restarts and no x64
 host supplied a repeatable single-tail vote. Not a stage 1 result.
 
+The [owner queue pilot](tokio-burst-gap.md#serialized-retry-pilot) at
+`81d7255a` took 1.050× Tokio and 1.115× present ARM64 burst CPU despite
+9.65 fewer RMWs per reply than `46a7227d`. Both duplicate ratios missed.
+One Xeon supplied a 5.54× single-tail vote versus present; the other
+could not vote. Neither architecture has nine votes. No promotion.
+
 For x86-64 singles, five of ten host medians missed (all four sampled Xeon
 6975P-C hosts and one EPYC 9V45); p50 was within 2% on those five. The count
 hosts had almost no moves or extra switches and did not include that Xeon.

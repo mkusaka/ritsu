@@ -1,11 +1,16 @@
 # ARM64 burst CPU with two work-sharing runtimes
 
-**Do not promote the five changes as a repair.** The shared candidate ran
-about **41** atomic read-modify-writes per reply, not 50–80. Tokio ran
-about **28**. The changes removed roughly five but left ARM64 burst CPU at
-**1.044× Tokio** against 1.03. All five hosts missed. One Xeon also had a
-much worse single-arrival tail on both starts. Keep the present core,
+**Keep the present core.** The [owner queue, idle and waker trial](#serialized-retry-pilot)
+cut RMW attempts from **36.62 to 26.97** per reply, below Tokio's 28.10.
+Yet ARM64 burst CPU was **1.050× Tokio and 1.115× present**, above both
+1.03 limits. Neither start passed both controls on any ARM host. A Xeon
+also supplied a repeatable 5.54× single-arrival p99 against present. Keep
 portable targeting, immediate rings and the 3 ms help requirement.
+
+Round two had already rejected the five portable edits as a repair. The
+starting count was about 41 RMWs, not the predicted 50–80. The edits cut
+that to 36 but left burst CPU at 1.044× Tokio. Round three kept those
+edits on both candidate builds.
 
 The [original comparison](#paired-results) found a 6.78% CPU gap, mostly
 user cycles. Disabling regular help removed the switch excess but left
@@ -13,6 +18,69 @@ user cycles. Disabling regular help removed the switch excess but left
 [equal builds](#equal-arm64-targeting), [sampled functions](#where-user-cycles-land)
 and a [portable pilot](#portable-pilot-results).
 They use new hosts, not one additive breakdown.
+
+## Serialized retry pilot
+
+[Run 53301577387](https://github.com/mkusaka/ritsu/actions/runs/53301577387)
+measured `81d7255a` against `46a7227d` (Before), present Ritsu and Tokio
+1.55.0 on GitHub-hosted Linux, official stable 1.101.0. This predates the
+separate HTTP test-clock backport. `prototype.yml`: `groups=[]`,
+`checks=false`, `replacement_pilot=tokio-sum`. Ten rotated rounds per host,
+two server CPUs separate from the client, shared layout, portable builds.
+All 1,352 records were valid, including 960 paced windows with 50,000
+launches, replies and samples each (worst launch p99 91.9 µs). Use
+[host medians then median of ratios](task-core-swap-checks.md#rule-of-the-free-runners).
+The repeat uses fresh processes of After and present against the same Tokio
+samples. The independent [operation counts](#round-three-counts) are not
+from these binaries or hosts.
+
+| Burst CPU | Hosts | Before / Tokio | Before / present | After / Tokio | After / present | Repeat / Tokio | Repeat / present | After / Before |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **ARM64** | 5 | 1.0534 | 1.1325 | **1.0502** | **1.1153** | 1.0466 | 1.1113 | 0.9849 |
+| Neoverse N2 | 4 | 1.0459 | 1.1180 | 1.0569 | 1.1149 | 1.0600 | 1.1003 | 0.9973 |
+| Neoverse V3 | 1 | 1.0736 | 1.1977 | 1.0223 | 1.1405 | 1.0220 | 1.1358 | 0.9522 |
+| **x86-64** | 3 | 1.0262 | 0.9408 | **1.0327** | **0.9413** | 1.0386 | 0.9437 | 1.0052 |
+| Xeon 6975P-C | 2 | 1.0325 | 0.9150 | 1.0361 | 0.9181 | 1.0437 | 0.9410 | 1.0035 |
+| EPYC 9V45 | 1 | 0.9923 | 0.9845 | 0.9974 | 0.9896 | 0.9935 | 0.9824 | 1.0052 |
+
+The ARM64 saving versus Before was 1.51% at the median but ranged from a
+5.34% loss to a 10.44% saving. The biggest saving was on N2 host 1,
+where restarting After alone cost 6.76% more. Do not infer a uniform gain
+or a price per RMW. First starts missed Tokio on three ARM hosts and
+present on four. Repeats missed on four and five. This is a pilot, not a
+stage vote.
+
+**Other workloads.** All ratios below use first starts except for the
+single-tail vote. The extra controls are not grounds for excluding CPU.
+
+- Single CPU versus Before / Tokio / present: ARM64 0.996 / 1.021 / 0.950,
+  x64 0.992 / 1.029 / 0.969. Burst p99 versus Before: ARM64 0.998,
+  x64 1.000. EPYC burst p99 was 28.75 µs Before, 32.35 After and 28.65
+  on repeat. No reproducible EPYC increase from those two starts.
+- `replacement_judge.single_votes` kept four ARM64 votes (0.962–0.977×
+  present); host 1's present pair disagreed. Only x64 host 3 voted. That
+  Xeon's single p99 was **151.55 / 162.30 µs** After vs **28.20 / 28.45**
+  present: 5.540× by the duplicate rule. Before was already 154.65 and
+  Tokio 129.70. On the other Xeon both pairs disagreed (92.90 / 158.20 vs
+  34.30 / 30.85); the EPYC present pair disagreed too. A serious host
+  warning, not evidence that this change caused it. Neither architecture
+  supplied nine votes. Do not combine these with the [earlier pilot](#unrestricted-retry-pilot).
+- HTTP/1.1, serial 64-byte up/down, 320 × 4,000 requests, zero errors.
+  CPU / p99 / rate relative to Before: ARM64 0.963 / 0.982 / 1.010,
+  x64 0.999 / 1.000 / 1.001. Relative to present: 0.933 / 1.011 / 0.990
+  and 0.933 / 1.005 / 1.002. One ARM host reached 1.034× Before CPU;
+  worst p99 and rate versus present were 1.098 and 0.957. Host outliers
+  are not a veto, but these pilots cannot certify non-regression.
+- Held p99, worst two / one / half CPU in ms: ARM64 1.9994 / 1.9953 /
+  1.9984; x64 1.9933 / 1.9884 / 1.6162. No loss in 4,800 After blocks.
+  Half quotas throttled; every disabled-help After control reached at least
+  46.03 ms median. This tests help behind callbacks, not a scheduling bound
+  for a preempted queue visitor.
+
+**Next question:** can we reduce the number of exclusive visits rather
+than substitute fences for RMWs, without delaying visible work across a
+callback? The results do not isolate the fence, the idle edit or the
+borrowed waker. Do not adopt the unsafe paths on these results.
 
 ## Round three: breaking schedules and screen
 

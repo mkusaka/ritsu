@@ -133,6 +133,10 @@ retry gate and abandoned claims separately from completed batch visits.
 1.119× present ARM64 burst CPU despite beating the operation prediction.
 [Serializing retries](tokio-burst-gap.md#round-three-counts) took only
 0.016 extra mutex acquisitions per reply but left 3.976 SC fences.
+Reject the [combined trial](tokio-burst-gap.md#serialized-retry-pilot):
+26.97 RMWs versus Tokio's 28.10 did not buy CPU parity (1.050× Tokio,
+1.115× present on ARM64). Check the number of exclusive visits and the
+Xeon tail separately; one Xeon voted 5.54× present and another could not vote.
 
 ## Open questions
 
