@@ -160,7 +160,10 @@ windows** (H1 reuse uses a 32-minus-16 slope).
   as spare client CPU in a closed rate comparison. Even with that separation,
   reference spread ruled out otherwise complete ten-round hosts. Apply
   [0677](task-core-swap-checks.md#split-protocol-decision) per placement,
-  not to a fleet median that can hide those hosts.
+  not to a fleet median that can hide those hosts. The [longer-window repair](trials/protocol-control-headroom.md#round-3-2027-01-04)
+  still lost every fresh HTTPS capacity round on one ARM64 host to the
+  **Tokio** client. Check the busiest peer on every arm before attributing
+  a rate difference to the server.
 
 ## Keep this page true
 

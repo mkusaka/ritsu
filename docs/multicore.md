@@ -248,9 +248,38 @@ Against `proto-lazy`, surplus cut p99 to 0.49 / 0.46 even beside a blocked worke
 
 | Paid jobs | Work in each reservation | Nominal minutes per job | Hard minutes per job | Nominal / ceiling at reference rates |
 | --- | --- | ---: | ---: | ---: |
-| ARM64 slots 1–3 | Spread and set at 8 and 12 workers, then the four capacity representatives | 30 | 60 | $1.69 / $3.38 |
-| x64 slots 1–3 | The same four capacity representatives | 7 | 25 | $0.39 / $2.25 (premium ceiling) |
-| **Combined** | **Six jobs; no replacement host or rerun** | **111 machine-minutes** | **255 machine-minutes** | **about $2.10 / $5.63** |
+| ARM64 slots 1–3 | Spread and set at 8 and 12 workers, then capacity: H1 upload and fresh HTTPS | 59 | 60 | $3.32 / $3.38 |
+| x64 slots 1–3 | Capacity: small H2, H1 upload, WSS download and fresh HTTPS | 24 | 25 | $1.35 / $2.25 (premium ceiling) |
+| **Combined** | **Six jobs; no replacement host or rerun** | **249 machine-minutes** | **255 machine-minutes** | **about $4.67 / $5.63** |
+
+[Decision 0684](decisions.md#decisions) keeps ARM64 H2 and WSS capacity
+on free hosts. `python3 perf/replacement_judge.py paid-plan` prices the
+remaining jobs. The earlier 111-minute estimate is superseded, not the
+approval cap. Each capacity cell takes up to 70 starts: ten rounds of
+three controls, then ten of four arms only if calibration passes. Allow
+five minutes per job for setup/builds and teardown. For ARM64 add 19
+minutes for spread (historical 55 across three hosts), 20 for set and
+15 for capacity. The latter uses the [repair](trials/protocol-control-headroom.md#round-3-2027-01-04)
+windows: twice the three arms' elapsed totals plus present once as a proxy
+for candidate gives 8.7–15.1 minutes per host for upload and fresh combined.
+For x64 allow 19 minutes for 280 starts at an assumed four seconds each,
+not a measured bound. Only one nominal minute of slack remains per job.
+Different CPUs, a slower candidate or setup can exhaust it; no top-ups.
+
+**New fixed-load scope, not authorized or in the paid matrix:**
+
+| Proposed addition to each reservation | Extra minutes/job | Extra machine-minutes | Standard / premium x64 cost |
+| --- | ---: | ---: | ---: |
+| ARM64 slots 1–3: fixed H2 small | 10 | 30 | $0.56 / $0.56 |
+| x64 slots 1–3: fixed H2 small and H1 upload | 20 | 60 | $1.13 / $1.80 |
+| **Increment only** | | **90** | **$1.69 / $2.36** |
+
+Assume the same reservations and builds, eight seconds × 70 starts plus
+40 seconds per cell for the separate stall control and overhead. If approved,
+that would be 339 nominal machine-minutes ($6.36 standard) with proposed
+70/45-minute job ceilings (345 total, up to $7.99 with premium x64). It
+requires new approval and harness changes. Neither unused minutes nor the
+original price range authorizes the addition. Do not start a partial gate.
 
 The free plan job prints the list and estimate before releasing the paid
 matrix. The ceilings include setup, builds and artifact upload. They use

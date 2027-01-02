@@ -9,8 +9,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from qualification import FREE, main, plan, verify
+from qualification import CAPACITY, FREE, main, plan, verify
 from qualified_run import CAPACITY_ARMS
+from protocells import REPRESENTATIVES
 from replacement_judge import paid_capacity_vote as capacity_vote
 
 SHA = 'a' * 64
@@ -97,6 +98,14 @@ class Qualification(unittest.TestCase):
         self.runs[self.groups['stage1'][0]][1].pop()
         with self.assertRaisesRegex(ValueError, 'missing a free Linux judge architecture'):
             self.verify()
+
+    def test_repair_routes_only_unqualified_capacity_to_paid_hosts(self):
+        self.assertEqual(set(CAPACITY['x64']), set(REPRESENTATIVES))
+        self.assertEqual(set(CAPACITY['arm64']), {('h1', 'upload'), ('h1-tls', 'fresh')})
+        with redirect_stdout(io.StringIO()) as output:
+            main(['plan'])
+        self.assertIn('about $4.67, capped plan $5.63', output.getvalue())
+        self.assertIn('proposal only: +90 minutes, +$1.69', output.getvalue())
 
     def test_bounded_matrix(self):
         matrix, _, cap = plan(6, 255)

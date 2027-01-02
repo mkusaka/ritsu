@@ -1,8 +1,8 @@
 # Protocol control headroom on free Linux runners
 
-- Board ID: `protocol-control-headroom`; latest stage: running.
-- Rounds: one of 39 placements cleared Round 1. Only ARM64 WSS download capacity cleared Round 2. Round 3 retries the other eleven measured cells once.
-- Next: calibrate unresolved placements on larger machines before a candidate can vote.
+- Board ID: `protocol-control-headroom`; latest stage: adopted (placement only).
+- Rounds: one of 39 original placements cleared Round 1. ARM64 WSS capacity cleared Round 2. Six of eleven repairs cleared Round 3.
+- Next: seven free votes, nine larger-host measurements; three of the latter need new approval. No candidate verdict.
 
 ## Round 3, 2027-01-04
 
@@ -39,17 +39,61 @@ gh workflow run prototype.yml --ref chore/qualification-main -f protocol_work=ca
 
 ### Check
 
+**No job failures.** All eight jobs succeeded and all 1,320 measured rows
+reconciled. All eight stopped peers returned 4,000 replies and failed the
+lag check (p99 130.63–131.89 ms). Six of eleven cells met every cut on all
+four hosts. The other five have **no verdict**, not a server regression.
 Replay the three Round 2 commands with `--repair` and the repair SHA and
-artifacts. The judge refuses Round 2 windows or an extra capacity cell.
+artifacts. Each invocation exits 2 because each group has an open cell.
 
-| Cell and unit | Control | Trial | Duplicate spread | Verdict |
-| --- | --- | --- | --- | --- |
-| Eight fixed CPU ns/reply and p99 ns; three ARM64 rates | present, Tokio | not recorded | not recorded | undecided |
+Host order is 1–4. `Common` counts paired valid rounds before reference
+spread. `Valid` lists hosts also clearing spread, duplicate and all plants.
+Repeat is duplicate/present on common rounds, diagnostic on invalid hosts;
+fixed pairs are CPU ns/reply and deadline p99 ns, capacity is replies/s
+(the same ratio for byte and applicable connection rates). No ratio for
+zero pairs. Peak p99 launch lag in µs, maximum client CPU and server CPU
+range include invalid samples. Closed loops have no scheduled launch.
+
+| Architecture / load | Workload | Common | Valid | Repeat by host | Lag µs | Client % | Server % | Route |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- |
+| x64 fixed | H2 small | 10,10,9,10 | 2,3 | .988/.960, .995/1.091, 1.016/1.024, 1.017/1.032 | 515 | 51.1 | 4.5–11.1 | Larger |
+| x64 fixed | H1 upload | 10,10,10,10 | 1,2,3 | .993/1.032, 1.002/.999, 1.002/1.012, .975/1.023 | 53 | 5.7 | 4.8–10.0 | Larger |
+| x64 fixed | WSS download | 10,10,10,10 | all | .993/.967, 1.001/1.058, .999/.978, .979/.984 | 91 | 13.0 | 5.3–10.0 | Free |
+| x64 fixed | HTTPS fresh | 10,10,9,10 | all | 1.029/.987, .993/.991, .989/.960, 1.003/1.006 | 294 | 36.0 | 9.7–17.1 | Free |
+| ARM64 fixed | H2 small | 10,10,9,10 | 1,2,3 | 1.001/1.008, 1.028/.997, 1.001/.992, .958/.963 | 276 | 35.3 | 2.9–8.7 | Larger |
+| ARM64 fixed | H1 upload | 10,10,10,10 | all | 1.004/1.008, 1.000/1.011, 1.002/1.013, .995/.996 | 39 | 3.2 | 4.1–8.8 | Free |
+| ARM64 fixed | WSS download | 10,10,10,10 | all | .999/1.003, .985/.994, .997/1.020, 1.009/1.010 | 54 | 12.1 | 4.5–8.4 | Free |
+| ARM64 fixed | HTTPS fresh | 10,10,10,10 | all | .998/.983, 1.004/1.003, .990/.997, 1.006/1.001 | 50 | 30.2 | 6.0–16.4 | Free |
+| ARM64 capacity | H2 small | 10,10,10,10 | all | 1.000, .978, 1.009, 1.024 | — | 67.7 | 99.7–100 | Free |
+| ARM64 capacity | H1 upload | 10,10,10,10 | 3,4 | .996, 1.057, .976, 1.007 | — | 13.8 | 99.9–100 | Larger |
+| ARM64 capacity | HTTPS fresh | 10,0,10,7 | 1,3 | 1.000, —, .994, 1.012 | — | 91.9 | 97.6–99.5 | Larger |
+
+- Three fixed samples exceeded 100 µs. Every host still had enough rounds.
+  x64 H2 failed present p99 IQR on host 1 (12.44%) and CPU IQR on host 4
+  (present 12.93%, Tokio 22.87%). Host 4 also missed Tokio p99 IQR for
+  x64 upload (10.94%) and present p99 IQR for ARM64 H2 (11.68%).
+- ARM64 upload saturated the server but present rate IQR reached 13.23%
+  and 11.21% on hosts 1 and 2. For HTTPS fresh, Tokio's peer exceeded 90%
+  in all ten rounds on host 2 and three on host 4. No pooling or exemptions.
+- Eligible hosts rejected all 84 single-column plants: 56 cost/tail and
+  28 rate losses. Skipped tests on ineligible hosts confer no credit.
+
+**Calibration only, not candidate evidence.** Present/Tokio median of
+host ratios for fixed CPU/p99: x64 WSS 1.072/1.044, HTTPS 1.081/1.016;
+ARM64 upload 1.329/1.274, WSS 1.075/1.013, HTTPS 1.019/.962. ARM64 H2
+capacity was .824× Tokio. Retain Round 2's .920× WSS capacity separately.
 
 ### Act
 
-No second free retry. Apply the [larger-host budget](#combined-run-budget)
-to every unresolved cell. An uncalibrated placement cannot vote.
+[Decision 0684](../task-core-swap-checks.md#split-protocol-decision) ends
+free calibration. Use the six passing profiles here and Round 2's original
+ARM64 WSS capacity profile on free hosts. Send the five unresolved repairs
+and four previously excluded x64 rates to the [revised combined plan](../multicore.md#paid-replacement-qualification).
+Only the six capacity measurements and 8/12-worker work have conditional
+spending approval. Fixed H2 on both architectures and fixed x64 upload
+add 90 machine-minutes (about $1.69 at standard rates) outside it.
+No larger placement has been shown incapable of qualifying, so none of
+these sixteen loses its veto. No dispatch or further free repair.
 
 ## Round 2, 2027-01-04
 
@@ -223,6 +267,9 @@ open measured cells, not the passing profile or the four x64 rates. No
 replacement verdict follows from this calibration.
 
 #### Combined run budget
+
+Historical Round 2 estimate only. The [current reservation](../multicore.md#paid-replacement-qualification)
+prices both the controls and candidate phases and separates new work.
 
 Use [screened hosts and reference prices](../multicore.md#runs-and-cost).
 Three m8i.8xlarge (16 physical cores) take the four x64 rates. On the three
