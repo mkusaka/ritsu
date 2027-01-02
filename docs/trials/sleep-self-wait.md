@@ -1,6 +1,6 @@
 # Combine a checked self-wait and in-poll offers
 
-- Board ID: `sleep-self-wait`; latest stage: Rejected.
+- Board ID: `sleep-self-wait`; latest stage: Rejected as a replacement; included in the candidate-3 base.
 - Rounds: 3; latest result: 2.108/2.104 serial calls per sleep; x86-64 100-sleeper CPU 1.152× base.
 - Next: `timer-service`; keep the accepted comparison base separate from replacement.
 
@@ -12,7 +12,7 @@
 
 **Check:** Serial calls 2.108/2.104 passed; x86 CPU at 100 was 1.152× base and one serial p99 window was 105 µs.
 
-**Act:** Reject promotion on this evidence; keep `39c8cbef` as comparison only.
+**Act:** Reject promotion on this evidence. The integrator selected `39c8cbef` as the [candidate-3 base only](https://github.com/mkusaka/ritsu/blob/3d75a01983efb711bb6a0f122e0f6d45fbe44b0f21d6711e5b6661fbe42e1337/docs/sleep-gate.md#candidate-base-only), with no change to the default or replacement criteria.
 
 ## Round 2, 2027-01-02
 

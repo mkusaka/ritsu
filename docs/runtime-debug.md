@@ -1,10 +1,10 @@
 # Runtime debug profiler
 
-**Recommended for diagnosis: `RITSU_DEBUG_EVERY=10`, `RITSU_DEBUG_LOCKS=0`.** Keep recording off when you need a reliable ≤5% CPU budget. Full task recording missed on both protocols and architectures. Sampling passed the first paced screen, but did not qualify across both workloads in the lock-era repeat even with locks off. Enable locks only for a targeted capture; neither lock profile has qualified.
+**Recommended for diagnosis: `RITSU_DEBUG_EVERY=10`, `RITSU_DEBUG_LOCKS=0`.** Keep recording off when you need a reliable ≤5% CPU budget. Full task recording missed on both protocols and architectures. Sampling passed the first paced screen, but ARM64 HTTP missed in both later screens even with locks off (1.0511× and 1.0655× on two hosts in the repair rerun). Enable locks only for a targeted capture; neither lock profile has qualified.
 
 ### Paced Linux verdict at 1.05×
 
-Each result is the range of **valid** paired recording/off CPU ratios, then hosts at or below 1.05× / valid hosts. A valid miss rejects the cell; if all valid hosts pass but there are fewer than three, the cell is inconclusive. Duplicate spreads are percentages for hosts 1/2/3. The first screen had 24/24 valid cells; the second had 46/48. Its one invalid host, ARM64 echo host 2 sampled, was invalid both with and without locks: 9.48% duplicate spread, with raw ratios 1.0243×/1.0415×. All paced clients met the CPU and late-slot limits (highest 28.40% CPU, 0.17% late slots).
+Each result is the range of **valid** paired recording/off CPU ratios, then hosts at or below 1.05× / valid hosts. A valid miss rejects the cell; if all valid hosts pass but there are fewer than three, the cell is inconclusive. Duplicate spreads are percentages for hosts 1/2/3. The first screen had 24/24 valid cells; the second had 46/48. Its one invalid host, ARM64 echo host 2 sampled, was invalid both with and without locks: 9.48% duplicate spread, with raw ratios 1.0243×/1.0415×. The repair rerun had 48/48 valid cells (peak client CPU 26.20%, peak late slots 0.03%). Across all three screens, the highest client CPU and late-slot shares were 28.40% and 0.17%; both were within the limits.
 
 | Screen / workload | Full | 1 in 10 | Full + locks | 1 in 10 + locks | Duplicate spread: full; sampled (%) |
 | --- | --- | --- | --- | --- | --- |
@@ -16,9 +16,14 @@ Each result is the range of **valid** paired recording/off CPU ratios, then host
 | [Lock-era][locks-screen], x86-64 HTTP | 1.0335–1.0959, 2/3 | 0.9617–1.0193, 3/3 | 1.0509–1.1714, 0/3 | 1.0174–1.0557, 2/3 | 2.01/0.69/0.56; 3.19/0.55/0.68 |
 | [Lock-era][locks-screen], ARM64 echo | 1.0599–1.0801, 0/3 | 1.0098–1.0156, 2/2 | 1.0693–1.0933, 0/3 | 1.0123–1.0165, 2/2 | 1.08/1.26/2.28; 1.26/9.48/0.88 |
 | [Lock-era][locks-screen], ARM64 HTTP | 1.0959–1.1099, 0/3 | 1.0405–1.0525, 2/3 | 1.1651–1.1777, 0/3 | 1.0518–1.0661, 0/3 | 0.73/1.15/0.91; 1.47/1.24/1.98 |
+| [Repair rerun][repair-screen], x86-64 echo | 1.0312–1.0345, 3/3 | 1.0112–1.0261, 3/3 | 1.0325–1.0401, 3/3 | 1.0144–1.0287, 3/3 | 1.49/1.63/1.37; 1.08/0.72/1.55 |
+| [Repair rerun][repair-screen], x86-64 HTTP | 1.0403–1.0515, 2/3 | 1.0120–1.0319, 3/3 | 1.0613–1.0860, 0/3 | 1.0148–1.0331, 3/3 | 0.41/0.78/1.85; 0.93/0.94/0.93 |
+| [Repair rerun][repair-screen], ARM64 echo | 1.0386–1.0631, 1/3 | 1.0119–1.0176, 3/3 | 1.0463–1.0610, 1/3 | 1.0091–1.0251, 3/3 | 2.00/1.69/2.03; 1.58/2.30/1.27 |
+| [Repair rerun][repair-screen], ARM64 HTTP | 1.0824–1.1236, 0/3 | 1.0290–1.0655, 1/3 | 1.1269–1.1531, 0/3 | 1.0341–1.0880, 1/3 | 1.87/1.23/1.85; 1.31/0.94/1.78 |
 
 [tasks-screen]: https://github.com/mkusaka/ritsu/actions/runs/53306137001
 [locks-screen]: https://github.com/mkusaka/ritsu/actions/runs/53316250077
+[repair-screen]: https://github.com/mkusaka/ritsu/actions/runs/53324240996
 
 The lock-era HTTP fixture adds one application mutex acquisition per reply to **every** arm; do not pool these HTTP results with the first screen. Within the second screen, locks added 2.2–6.7% over the full recorder on x86-64 HTTP and 5.2–7.3% on ARM64 HTTP. Echo has no injected application lock and its incremental full-lock price was 0.3–0.7% on x86-64 and 0.3–1.8% on ARM64. The gate compares each arm with feature-off, not the incremental ratio.
 
@@ -27,7 +32,7 @@ The lock-era HTTP fixture adds one application mutex acquisition per reply to **
 - **Task recording:** release IR shows separate clock calls for [wake, poll entry and poll return](https://github.com/mkusaka/ritsu/blob/e9347325/crates/ritsu-debug/src/lib.rs#L491-L547) ([return clock](https://github.com/mkusaka/ritsu/blob/e9347325/crates/ritsu-debug/src/lib.rs#L655-L676)), plus driver stamps. Those timestamps distinguish running, ready and suspended time; merging them would change the measurement. The task slot is locked around the transition, and [`Recorder::event`](https://github.com/mkusaka/ritsu/blob/e9347325/crates/ritsu-debug/src/lib.rs#L410-L429) serializes the ring write, eviction and loss count. The shared free list is a spawn/retire cost, not a per-poll cost. These sites are unchanged by the repair.
 - **Lock recording:** in the measured build the application tracker took the same shared mutex to stamp [a queued wait and a successful acquisition](https://github.com/mkusaka/ritsu/blob/e9347325/crates/ritsu-debug/src/locks.rs#L135-L221), [release a hold](https://github.com/mkusaka/ritsu/blob/e9347325/crates/ritsu-debug/src/locks.rs#L230-L247), and [check suspension](https://github.com/mkusaka/ritsu/blob/e9347325/crates/ritsu-debug/src/locks.rs#L288-L312), even when a pending task held no observed locks. The acquisition path also updates the site and live-hold indexes. Worker counters use separate lane storage, not this mutex.
 - **Observed locally, not Linux attribution:** Samply 0.13.1 via `prof-assert run` on the pre-repair, locks-on macOS HTTP fixture validated 112,000 replies. Clock stacks included poll, wake and return; 96 worker samples included the recorder writer and 19 `__psynch_mutexwait` leaves included the suspension check. The capture had 0.05% unresolved leaves but no user/kernel split, no matched profile duplicate, and 2,404 late slots. It locates work and contention; it does not divide the Linux CPU delta by line.
-- **Repair:** carry a task-local upper bound on outstanding observed holds across polls. A zero bound skips the shared application lookup on `Pending` and the empty nesting scan on acquisition. A release from another task or thread can leave the count conservatively high; the next pending poll reconciles it under the tracker. The repair changes no clock, ring, sampling or admission rule. Keep the recommendation above while the rerun is unqualified.
+- **Repair:** carry a task-local upper bound on outstanding observed holds across polls. A zero bound skips the shared application lookup on `Pending` and the empty nesting scan on acquisition. A release from another task or thread can leave the count conservatively high; the next pending poll reconciles it under the tracker. The repair changes no clock, ring, sampling or admission rule. No profile qualified across both protocols and architectures in the rerun. Sampled ARM64 HTTP passed only one of three hosts with or without locks; with locks it reached 1.0880×. Keep the recommendation above.
 
 ### Earlier saturated screen
 
