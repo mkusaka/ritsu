@@ -6228,3 +6228,14 @@ extra candidate data calls versus present in the closed upload cells.
 These are diagnostic observations, with the raw artifact and remaining
 questions listed in the [readout](stage2-attribution.md#readout); neither
 correctness tests nor a timing control is a replacement verdict.
+
+## 2027-01-02 — Fresh-spawn placement trial
+
+The [schedule model](fresh-spawn-trial.md#deferred-local-spawn-rejected-before-timing)
+rejects a local spawn that defers all calls to the next poll or the existing
+lookout: with a sleeper and a blocked parent, the next sample alone can take
+10 ms. The [pilot](fresh-spawn-trial.md#criteria-before-timing) therefore
+retains the immediate-call path and compares only an opt-in awake-home hint
+and worker pinning. The external acceptor is not a runtime worker. The
+linked receipt will distinguish Linux thread migrations from wake, first
+run and child poll. The discrete schedule is not an OS latency measurement.

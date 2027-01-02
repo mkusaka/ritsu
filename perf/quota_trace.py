@@ -79,6 +79,9 @@ class Trace:
         tids = self.threads('before', pid)
         source = self.path / 'kernel.bt'
         source.write_text(probes(self.server, port, tids) + self.extra_probes(tids))
+        self.launch(source)
+
+    def launch(self, source):
         with (self.path / 'kernel.txt').open('w') as out, (self.path / 'kernel.err').open('w') as err:
             self.process = subprocess.Popen(['sudo', '-n', 'taskset', '-c', str(self.tracer), 'env',
                                              'BPFTRACE_PERF_RB_PAGES=256', 'bpftrace', '-q', '-B', 'line', str(source)],
@@ -239,6 +242,9 @@ def analyze(path, expected, *, cpus=None, replay=None, diagnostic=None):
         if line in ('start', 'end'):
             continue
         kind, *fields = line.split()
+        if diagnostic is not None and kind == 'N':
+            diagnostic.task_identity(*line.split(maxsplit=4)[1:])
+            continue
         if diagnostic is not None and kind in ('D', 'E'):
             diagnostic.record(kind, *map(int, fields))
             continue

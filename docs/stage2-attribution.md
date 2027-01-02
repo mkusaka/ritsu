@@ -18,8 +18,7 @@ Phase-level ARM64 CPU and wake attribution remains open.
 
 Raw Linux receipts: [free-host run 53265816523](https://github.com/mkusaka/ritsu/actions/runs/53265816523),
 checkout `7115da8f` with an unchanged product tree. Both x86-64 jobs and
-one of two ARM64 jobs had receipts at this readout; the second ARM64 job
-was still queued. `A` and `B` are the same executable with separate starts. The reduction applies the existing
+both ARM64 jobs finished. `A` and `B` are the same executable with separate starts. The reduction applies the existing
 `load_ok` checks to the raw tail rows: the client checks identity and drains
 outstanding replies itself. The original diagnostic flag also compared
 in-window reply count with the drained latency cohort; these are different
@@ -127,6 +126,14 @@ cycles or allocation charge for accept, spawn, registration, first read,
 reply, close or retirement. Nor is there a task-identity migration count.
 These gaps prevent naming and confirming individual dominant phases.
 
+The later Neoverse-N2 receipt replicated the one-worker result: native
+candidate/present ratios 1.153 / 1.162 / 1.180 / 1.192 fell to 0.992 /
+0.991 / 0.989 / 0.989, in the same protocol order. On N2 the candidate
+thread migration counts were 1.96–1.99 per fresh lifecycle versus
+0.01–0.03 present; Tokio was also near two except HTTPS (0.018).
+Sampling again failed. The [external-spawn pilot](fresh-spawn-trial.md)
+separates the accepting thread and first worker turn from this aggregate.
+
 ### Closed uploads on ARM64
 
 Neoverse-V3, traced TCP data per checked reply (present / candidate / Tokio).
@@ -143,6 +150,10 @@ The big plaintext read-call gap is shared by present and candidate. It
 cannot be booked as replacement-only extra syscalls; TLS changes the call
 pattern. The next discriminating plaintext diagnostic is a histogram of
 successful read sizes and their scheduling turns, not another total count.
+On N2 the same three cells returned the same byte totals and one write per
+reply; read attempts were 131.47 / 131.00 / 3.00 (HTTP/1.1), 60.66 /
+60.04 / 74.01 (HTTPS), and 67.97 / 66.62 / 9.24 (WebSocket), in present /
+candidate / Tokio order.
 
 ## What the other branches already change
 

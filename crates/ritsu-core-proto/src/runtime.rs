@@ -1550,6 +1550,45 @@ impl Spawner {
             return Handle::refused(refusal);
         }
         let (home, here) = self.home_near(current.as_deref());
+        self.spawn_at(future, home, here, limit)
+    }
+
+    // Trial only: change the external admission destination, not publication or notification.
+    #[cfg(all(feature = "replacement-candidate", not(ritsu_model)))]
+    #[doc(hidden)]
+    pub fn spawn_awake_trial<F>(&self, future: F) -> Handle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let current = current();
+        let limit = limit_of(current.as_deref());
+        if let Some(refusal) = limit.as_ref().and_then(|limit| limit.refuses()) {
+            return Handle::refused(refusal);
+        }
+        let (home, here) = self.home_near(current.as_deref());
+        let home = if here {
+            home
+        } else {
+            let asleep = self.shared().driver.duty.sleepers();
+            distribution(home.worker, self.0.len())
+                .find(|worker| asleep & (1 << worker) == 0)
+                .map_or(home, |worker| &self.0[worker])
+        };
+        self.spawn_at(future, home, here, limit)
+    }
+
+    fn spawn_at<F>(
+        &self,
+        future: F,
+        home: &Arc<Home>,
+        here: bool,
+        limit: Option<std::sync::Arc<Limit>>,
+    ) -> Handle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
         match self.admit(home, limit.as_deref()) {
             Ok(seated) => self.start(future, home, here, limit, seated, Kind::Task),
             Err(refusal) => Handle::refused(refusal),

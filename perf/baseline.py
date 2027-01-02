@@ -600,6 +600,7 @@ def socket_sample(case, runtime, cpus, quota=None, *, trace=None, settings=(), s
         children.append(client)
         client.expect("connected")
         if trace is not None:
+            trace.client_pid = client.process.pid
             trace.start(server.process.pid, int(address[0].rpartition(":")[2]))
             if counted:
                 server.send("worker-counts")

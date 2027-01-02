@@ -1,0 +1,52 @@
+name: Fresh spawn placement (diagnostic pilots)
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  measure:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: fresh
+            host: 1
+          - mode: fresh
+            host: 2
+          - mode: tail-controls
+            host: 1
+    runs-on: ${{ matrix.mode == 'fresh' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    env:
+      BASELINE_RUST: 1.101.0
+      HOST: ${{ matrix.host }}
+      MODE: ${{ matrix.mode }}
+      PROTO_CANDIDATE_LAYOUT: shared
+      RUNNER_LABEL: ${{ matrix.mode == 'fresh' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy bpftrace
+          if [[ "$MODE" == fresh ]]; then
+            sudo apt-get install -qy "linux-tools-$(uname -r)" || sudo apt-get install -qy linux-tools-generic
+          fi
+          sudo sysctl -qw kernel.perf_event_paranoid=-1
+      - env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          mkdir -p results
+          { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; printf '%s\n' "$RUNNER_LABEL" "$RUNNER_KIND"; } > results/environment.txt
+          if [[ "$MODE" == fresh ]]; then
+            cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --test fresh_spawn_schedule
+          fi
+          python3 perf/fresh_spawn_trial.py "$MODE" --host "$HOST" --out results
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fresh-spawn-${{ matrix.mode }}-${{ matrix.host }}
+          path: results
+          if-no-files-found: error

@@ -362,7 +362,34 @@ fn tokio_runtime(workers: usize) -> Result<tokio::runtime::Runtime> {
         .enable_all()
         .build()?)
 }
+#[cfg(target_os = "linux")]
+static FRESH_MARKS: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> =
+    std::sync::OnceLock::new();
+
+fn fresh_mark(stage: char, id: u64) {
+    #[cfg(target_os = "linux")]
+    if let Some(file) = FRESH_MARKS.get() {
+        let at = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        writeln!(
+            file.lock().unwrap(),
+            "{stage} {id} {} {} {}",
+            at.tv_sec * 1_000_000_000 + at.tv_nsec,
+            rustix::thread::gettid().as_raw_pid(),
+            rustix::thread::sched_getcpu()
+        )
+        .unwrap();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (stage, id);
+}
+
 fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: bool) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = std::env::var_os("RITSU_FRESH_MARKS") {
+        FRESH_MARKS
+            .set(std::sync::Mutex::new(std::fs::File::create(path)?))
+            .unwrap();
+    }
     assert!(!overload || (!cell.tls && !cell.h2 && !cell.ws));
     let config = if cell.tls {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
@@ -395,8 +422,9 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
             }
             s.set_nonblocking(true)?;
             s.set_nodelay(true)?;
-            counts.accepted.fetch_add(1, Relaxed);
-            return Ok((s, config.clone(), counts.clone()));
+            let id = counts.accepted.fetch_add(1, Relaxed);
+            fresh_mark('A', id);
+            return Ok((s, config.clone(), counts.clone(), id));
         }
     };
     if ARM == "tokio" {
@@ -408,7 +436,7 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
         });
         line(port);
         loop {
-            let (s, cfg, counts) = accept()?;
+            let (s, cfg, counts, id) = accept()?;
             if overload {
                 rt.spawn(census::serve_overload(
                     move || tokio::net::TcpStream::from_std(s),
@@ -418,7 +446,9 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
                 ));
                 continue;
             }
+            fresh_mark('S', id);
             rt.spawn(async move {
+                fresh_mark('P', id);
                 let result = async {
                     let s = tokio::net::TcpStream::from_std(s)?;
                     if let Some(cfg) = cfg {
@@ -449,9 +479,10 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
             meter.inventory().tasks
         });
         let exec = CellExecutor::Candidate(sp.clone());
+        let awake = std::env::var_os("RITSU_FRESH_AWAKE_TRIAL").is_some();
         line(port);
         loop {
-            let (s, cfg, counts) = accept()?;
+            let (s, cfg, counts, id) = accept()?;
             if overload {
                 sp.spawn(census::serve_overload(
                     move || TcpStream::from_std(s).map(Compat::new),
@@ -462,7 +493,8 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
                 .detach();
             } else {
                 let exec = exec.clone();
-                sp.spawn(async move {
+                let connection = async move {
+                    fresh_mark('P', id);
                     let result = async {
                         ritsu_connection(
                             TcpStream::from_std(s)?,
@@ -476,7 +508,13 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
                     }
                     .await;
                     finished(&counts, result);
-                })
+                };
+                fresh_mark('S', id);
+                if awake {
+                    sp.spawn_awake_trial(connection)
+                } else {
+                    sp.spawn(connection)
+                }
                 .detach();
             }
         }
@@ -528,7 +566,7 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
     let exec = CellExecutor::Present(HyperExecutor::new(sp.clone()));
     line(port);
     loop {
-        let (s, cfg, counts) = accept()?;
+        let (s, cfg, counts, id) = accept()?;
         if overload {
             sp.spawn(census::serve_overload(
                 move || ritsu::io::TcpStream::from_std(s).map(Compat::new),
@@ -541,7 +579,9 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
             continue;
         }
         let exec = exec.clone();
+        fresh_mark('S', id);
         sp.spawn(async move {
+            fresh_mark('P', id);
             let result = async {
                 ritsu_connection(
                     ritsu::io::TcpStream::from_std(s)?,
