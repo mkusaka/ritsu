@@ -10,7 +10,7 @@ proto = ROOT / "crates/ritsu-http-proto/src"
 # The item loops themselves are now checked in proofs/framing.rs. Guard the
 # version, field source and special responses outside the fold as well.
 EXPECTED = {
-    "fn raw(": "Entries(&self.text[..self.end])",
+    "fn raw(": "Entries(self.bytes())",
     "fn reserve(": "self.headers.text.reserve_exact(size);",
     "pub(super) fn parse(": """
         if let Some(size) = self.reservation(input) {
@@ -25,7 +25,8 @@ EXPECTED = {
     "fn write_head(": """
         super::outgoing::write_head(
             out, start, headers.raw(), length, connection.map(str::as_bytes),
-            connection == Some("Upgrade"), (dated && !headers.contains("date")).then_some(write_date),
+            connection == Some("Upgrade"),
+            (dated && (headers.is_empty() || !headers.contains("date"))).then_some(write_date),
         )
     """,
     "fn declared_framing(": "super::declared::declared(headers.raw(), version == Version::Http10)",
@@ -49,7 +50,8 @@ def check(source):
 source = compact("\n".join((proto / name).read_text() for name in ("parse.rs", "incoming.rs", "scan.rs", "encode.rs")))
 check(source)
 for old, new in [
-    ('Entries(&self.text[..self.end])', 'Entries(&self.text[..0])'),
+    ('Entries(self.bytes())', 'Entries(&[])'),
+    ('(headers.is_empty()||!headers.contains("date"))', 'true'),
     ('headers.raw()', 'Entries(&[])'),
     ('reserve_exact(size)', 'reserve_exact(size+1)'),
     ('self.feed(input,start)', 'self.feed(&input[1..],start)'),
@@ -66,7 +68,7 @@ for old, new in [
     except ValueError:
         continue
     raise ValueError(f"accepted HTTP field mutation at {old}")
-print("Checked HTTP framing calls and rejected eleven mutations.")
+print("Checked HTTP framing calls and rejected twelve mutations.")
 
 
 def check_chunk(src):

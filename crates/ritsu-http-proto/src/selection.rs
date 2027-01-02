@@ -110,8 +110,8 @@ impl Headers {
                 assert(owned@ =~= bytes@);
                 assert(valid(owned@));
             }
+            self.end = owned.len();
             self.text = owned;
-            self.end = self.text.len();
             #[cfg(verus_only)]
             proof! {
                 assert(self.text@ =~= self.raw_bytes());
