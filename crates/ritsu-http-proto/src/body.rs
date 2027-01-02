@@ -258,7 +258,7 @@ impl ChunkedDecoder {
             Err(e) => final(self).failed() == Some(e),
             Ok((n,event)) => n <= input.len() && final(self).wf() && match event {
                 BodyEvent::End => final(self).done(),
-                BodyEvent::NeedInput => n == input.len(),
+                BodyEvent::NeedInput => n == input.len() && !final(self).done(),
                 BodyEvent::Data(d) => 0 < d.len() <= max && d.len() <= n && d@ == input@.subrange(n-d.len(), n as int),
             }
           },
@@ -557,7 +557,7 @@ impl BodyDecoder {
             match event { BodyEvent::Data(d) => d.len() as int, _ => 0int }) && match event {
             BodyEvent::Data(d) => 0 < d.len() <= max && d.len() <= n && d@ == input@.subrange(n-d.len(),n as int),
             BodyEvent::End => final(self).done() && (old(self).chunked() || n == 0),
-            BodyEvent::NeedInput => n == input.len(),
+            BodyEvent::NeedInput => n == input.len() && !final(self).done(),
          }
        },
     ))]
