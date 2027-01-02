@@ -5967,3 +5967,14 @@ read is preserved and that small requests do not re-grow the receive page.
 These are executable results on a synthetic socket, not live timing or RSS.
 The next question is whether the CPU and residency gains survive matched live
 pilots without a loss above 3% in another cell.
+
+## 2027-01-02 — The combined HTTP/2 repair misses the parked-stream guard
+
+The [six-host pilot](http2-repair.md#six-host-pilot-verdict) confirms 17 ready
+replay wakes and signals per MiB, lower clear and TLS upload CPU, and lower
+idle RSS. Cleartext incremental parked-stream RSS regresses 4.0–5.1% across
+host medians with stable duplicates. Burst has no valid hosts, and the pilot
+has no Hyper/Tokio arm. Drop the bundle for this train; leave the three
+interventions undecided in isolation. Full Checks found a missing borrowed
+`PollRead` forwarding assertion. The Arc follow-up has two additional Check
+failures and needs standalone cost and residency evidence before merging.

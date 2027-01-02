@@ -123,8 +123,8 @@ default; a pilot on it is not a result on released Ritsu.
 | [Decision 0522](decisions.md#decisions) | Keep the 1 MiB grant. Test frame subdivision, stream-grant cadence and copying separately; hand driver delivery coalescing to the listener lane. [Handoff](http2-attribution.md#repairs-to-consider-in-order). |
 | [Decision 0523](decisions.md#decisions) | Reject the H2 packet counts that did not reconcile with verified bytes. Successful socket prefixes reconciled all three retry hosts before interpreting frame sizes or grants. |
 | [Decision 0525](decisions.md#decisions), [Decision 0526](decisions.md#decisions), [Decision 0527](decisions.md#decisions) | Don't force stream credit or halve DATA subdivisions to fix native upload CPU. Both amplified frame/receive work on complete pairs. An added whole copy cost 2.6–3.9%, not the full gap. [Counts and exclusions](http2-attribution.md#upload-retry-settings-credit-and-subdivision). |
-| [Decision 0528](decisions.md#decisions) | Try a bounded ready-only DATA batch with paired grants; count single-page and window-full replays separately before treating fewer wake calls as a CPU win. [Repair pilot](http2-repair.md). |
-| [Decision 0529](decisions.md#decisions) | Compare quiet 256 B receive buffers and the demand-grown stream table with unchanged admission charges; keep the allocation/site census independent of timed samples. [Repair pilot](http2-repair.md). |
+| [Decision 0528](decisions.md#decisions) | The ready upload replay reached 17 wakes/signals per MiB and the bundle saved upload CPU; do not infer standalone gains or pass other-cell p99 with noisy duplicates and no valid burst hosts. [Six-host pilot](http2-repair.md#six-host-pilot-verdict). |
+| [Decision 0529](decisions.md#decisions) | The idle receive and table sites shrink, but the bundle misses the incremental parked-stream RSS guard; report both incremental and total held memory, and isolate the changes. [Six-host pilot](http2-repair.md#resident-memory-and-the-parked-stream-guard). |
 
 ## Open questions
 
