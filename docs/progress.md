@@ -7150,3 +7150,27 @@ keeps the original limits. [Run 53343721506](https://github.com/mkusaka/ritsu/ac
 was dispatched once with four free ARM64 jobs and no candidate. Next: check
 whether it preserves the isolated pacer path without repeating the unfit
 placements.
+
+## 2027-01-04 — Keep the HTTP listener below its open-allocation ceiling
+
+The [paired listener census](trials/handler-peer-row.md#round-8-2027-01-04) on
+hosted x86-64 and ARM64 measured 10.325 allocations per open against the
+unchanged 10.5 limit, 3,106.960 requested bytes per open, and 8 fewer idle
+bytes. Direct submission shares the runtime's existing task box; the seat
+keeps one driver handle while the listener still owns its reference to the
+peer row. The served book line tables agree after excluding the controller's
+changing PID. The focused proof linked both owners to the same row and
+rejected the planted wrong transitions; it still trusts Rust drop order and
+atomic ordering, not timing.
+
+[Full Checks 53344237065](https://github.com/mkusaka/ritsu/actions/runs/53344237065)
+denied the open allocation count and two served reply-byte totals, reported
+an items-after-test-module lint, and denied x86-64 `notify` at 15,519
+instructions per window. Record only the two accepted reply-byte totals;
+leave the open and idle limits alone. Move the handler test module to the
+end of its file. Inlining the unchanged credit transition returned x86-64
+`notify` to 14,025 instructions with 264 RMWs, one allocation and 368 bytes,
+without raising a fixed-window limit. Both hosted counts suites and
+fixed-window checks passed in [run 53346056699](https://github.com/mkusaka/ritsu/actions/runs/53346056699).
+The four legacy instruction ceilings remain x86-64-only; ARM64 reports those
+counts separately. Next: qualify the combined train with full Checks.

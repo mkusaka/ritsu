@@ -394,8 +394,20 @@ first/reuse windows used 128 fewer requested bytes per 16 replies on each
 architecture, with unchanged allocations, reallocations, RMWs and syscalls.
 The exact H1 ledger check passed all three capture rounds on each hosted
 architecture without a recorded value change. The separate listener census
-still shows the +16 B per reply and one allocation per open described above.
-These are exact counts and compiler allocation sites, not a new timing verdict.
+at that revision still showed the +16 B per reply and one allocation per open
+reported above.
+
+The [open-path repair](trials/handler-peer-row.md#round-8-2027-01-04) keeps the
+peer row but removes the redundant box before `spawn_wait`: the runtime
+already allocates and pins a `Submitted` job. The seat holds the driver's
+`ConnectionHandlers` instead of owning a second pointer to the same row.
+[Run 53346056699](https://github.com/mkusaka/ritsu/actions/runs/53346056699)
+recorded 10.325 allocations per open on both Linux architectures, under the
+unchanged 10.5 limit. Both idle readings fell by 8 bytes from pre-repair noon.
+The two served reply-byte limits now match the accepted 1,403 B and 1,857 B
+census totals. Standalone fixed-window limits and the open and idle limits
+are unchanged. These are exact counts and compiler allocation sites, not a
+new timing verdict.
 
 ## Decisions before stabilization
 

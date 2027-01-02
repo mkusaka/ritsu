@@ -1,8 +1,28 @@
 # Track H1 handler lifetime in the listener peer row
 
 - Board ID: `handler-peer-row`; latest stage: Adopted · decision 0644.
-- Rounds: 6; latest result: standalone H1 exact gates pass on x86-64 and ARM64; the listener keeps its separately attributed book cost.
-- Next: Keep the ledger unchanged; retime listener changes against the paired CPU and p99 limits.
+- Rounds: 8; latest result: 10.325 allocations per open against the unchanged 10.5 ceiling, and 8 fewer idle bytes on both hosted Linux architectures.
+- Next: Qualify the combined train without changing the open or idle limits.
+
+## Round 8, 2027-01-04
+
+**Plan:** Keep direct submission into the runtime's job box. Let the driver's seat own its `ConnectionHandlers` instead of retaining both that handle and a second `Arc<ConnectionEntry>`. Keep the listener's separate owner, the forced snapshot, and the handler publication and retirement code. Require one fewer allocation than `fd508458`, no higher idle bytes, and no additional request RMWs or locks.
+
+**Do:** [Run 53346056699](https://github.com/mkusaka/ritsu/actions/runs/53346056699) compared `a4b9627d` against `fd508458`, with three fresh censuses on one free host per architecture using Rust 1.101.0. Book and listener projections checked locally, with the planted wrong rules rejected.
+
+**Check:** Each Linux capture measured 10.325 allocations and 3,106.960 requested bytes per open, versus 11.325 and 3,114.960. Idle live bytes dropped 8, with or without a prior request. Served requests retained the same five allocations and the accepted 16 extra requested bytes versus pre-book morning. The driver's seat and the listener still keep separate references to the row. Both counts suites passed. The x86-64 and ARM64 Callgrind book-line tables were identical after excluding the changing controller PID; the job's raw text diff failed only on those PID lines. Release IR on macOS shows the listener's submission suspension layout grow from 1,888 to 3,728 B: one pending submission holds the connection future inline before the runtime boxes it. That growth is per listener, not per idle peer.
+
+**Act:** Keep the compact seat and single job box. Retain the 10.5 open-allocation ceiling and record only the two accepted served reply-byte totals. Do not treat the allocation comparison as listener timing.
+
+## Round 7, 2027-01-04
+
+**Plan:** Keep the independently owned peer row. Unlike [the rejected socket-seat placement](accepted-socket-seat-placement.md), put nothing in `TcpStream` or its permit. Submit the connection directly into the runtime's existing job box without a separate pin box. Require at least one fewer allocation per open, ≤10.5 allocations per open, and no increase in idle bytes or request RMWs/locks.
+
+**Do:** [Run 53344800370](https://github.com/mkusaka/ritsu/actions/runs/53344800370) compared `246a0805` against `fd508458` on hosted x86-64 and ARM64.
+
+**Check:** 11.325 → 10.325 allocations per open, but open bytes and both idle readings rose by 8 on each architecture. The counts suite also flagged the two served reply-byte limits, which were still below the owner-accepted guard cost.
+
+**Act:** Do not take the box removal alone. Remove the second peer-row handle from the driver's seat while keeping the listener's owner and the task's independent row.
 
 ## Round 6, 2027-01-04
 
