@@ -5657,3 +5657,14 @@ without a library (1). These are source/fixture observations and tests,
 not proofs or release measurements.
 No runtime code or unsafe sites changed. Next: calibrate copy length and
 strong-reference meters on Linux before ranking the hot-path candidates.
+
+## 2027-01-02 — Linked copy-call pilot
+
+The [copy probe](copy-lints.md#linked-copy-pilot) passed three local controls
+with `python3 perf/test_copy_sites.py` (0); the existing four cost-map tests
+also passed (0). It counts the length argument at linker-visible calls only.
+The macOS test calls the wrappers explicitly and does not check the GNU
+linker's redirection, so the Linux pilot and the Ritsu workload data remain
+open. The diagnostic build does not change runtime sources or add a cost
+limit. Next: validate the calls on both Linux architectures and add the
+body and record operations before pricing copy or Arc interventions.

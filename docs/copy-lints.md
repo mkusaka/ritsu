@@ -126,6 +126,33 @@ ownership, cancellation, byte validation, peer isolation or progress.
   Check the runtime unsafe inventory and run Miri where supported. The heap
   meter cannot count copies or clones; extension and agreement are still open.
 
+## Linked copy pilot
+
+Run `python3 perf/test_copy_sites.py` and `python3 perf/copy-sites.py --n 200`
+with Linux binutils and a GNU-compatible linker, or dispatch the
+[function cost map](../.github/workflows/cost-map.yml) with `copies=true`.
+This reuses the checked spawn, wake, H1, Hyper H2 and WS operations for the
+fixed and moving cores. This first pilot has no TLS and does not exercise
+upload copies, the native H2 driver or large WebSocket messages.
+
+The diagnostic executable links `--wrap=memcpy` and `--wrap=memmove`, so it
+counts calls to those symbols resolved by the executable's linker, including
+compiler-generated calls. It does not see inlined byte copies, compiler
+helpers with other names or private copies within libraries. Third argument
+bytes are requested bytes, not hardware traffic. A known return address is
+credited to a function only if it follows a direct call to that wrapper in
+this image. Other rows (including tail transfers) stay unresolved. `main`
+includes the peer and coordinator; `other` includes workers and helpers.
+Retain signed N/2N slopes; excess noise needs a new run, not a clamp. Do not
+use this synchronized probe for timing or to count its own RMW instructions.
+
+The optimized control checks a 96-byte copy, a 31-byte overlapping move,
+a 24-byte copy from another thread and code with no wrapped calls. The
+macOS SDK's fortified macros first collided with the control's macro
+bindings (1); the corrected portable control, trace reader and return-PC
+fixture passed (0). macOS explicitly calls the shim in the control; it does
+not validate Linux linking, nor have the real workloads been measured.
+
 ## Sites to triage, not a measured ranking
 
 | Site | One-change screen |
