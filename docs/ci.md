@@ -150,6 +150,18 @@ used three hosts and ten valid pairs per cell for closed connections, not this
 short burst/single fixture. Neither that comparison nor one pilot host estimates
 between-host spread for this fixture. No timing threshold changes with the pilot.
 
+The [first pilot](https://github.com/mkusaka/ritsu/actions/runs/53271335339)
+used a Neoverse-N1 VM (4 cores, 1 thread per core, `arch_sys_counter`), with
+server CPUs 0–1 and client CPUs 2–3. It used 3.12 machine minutes by Actions
+job timestamps (2.93 between the workflow's recorder steps). Five of five
+same-binary pairs were valid. B/A min / median / max was 0.672 / 0.934 / 1.344
+for burst-last p99, 0.950 / 1.101 / 2.007 for single p99, and 0.952 / 1.033 /
+1.336 for single CPU/reply. This much spread on identical inputs is not a
+candidate effect. The first tool probe missed the installed `perf` symlink
+and counted a zero-event bpftrace output as success; neither claim counts.
+The probe now requires numeric hardware counts and a nonzero traced event
+from the intended child.
+
 ## Hosted minutes moved in January 2027
 
 The latest successful runs with matching jobs give the gross hosted minutes

@@ -89,15 +89,21 @@ jobs:
             uname -srmo
             lscpu
             cat /sys/devices/system/clocksource/clocksource0/current_clocksource
-            tool=$(find /usr/lib/linux-tools -type f -name perf | sort -V | tail -1)
-            if [[ -n "$tool" ]] && { sudo "$tool" stat -e cycles,instructions -- true; } > results/perf.txt 2>&1 &&
-              ! grep -Eq '<not (supported|counted)>' results/perf.txt; then
-              echo 'Hardware perf counters: available'
+            tool=$(find -L /usr/lib/linux-tools -type f -name perf | sort -V | tail -1)
+            if [[ -n "$tool" ]]; then
+              if { sudo "$tool" stat -x ';' -e cycles,instructions -- sha256sum /usr/bin/python3; } > results/perf.txt 2>&1 &&
+                grep -Eq '^[1-9][0-9]*;[^;]*;cycles;' results/perf.txt &&
+                grep -Eq '^[1-9][0-9]*;[^;]*;instructions;' results/perf.txt; then
+                echo 'Hardware perf counters: available'
+              else
+                echo 'Hardware perf counters: unavailable (see perf.txt)'
+              fi
             else
-              echo 'Hardware perf counters: unavailable'
+              echo 'Hardware perf counters: not tested (perf executable not found)'
             fi
-            if { sudo timeout 15 bpftrace -e 'tracepoint:syscalls:sys_enter_getpid { @seen = count(); }' \
-              -c 'python3 -c "import os; os.getpid()"'; } > results/bpftrace.txt 2>&1 && grep -q '@seen:' results/bpftrace.txt; then
+            printf 'import os\nos.getpid()\n' > results/getpid.py
+            if { sudo timeout 15 bpftrace -e 'tracepoint:syscalls:sys_enter_getpid /pid == cpid/ { @seen = count(); }' \
+              -c 'python3 results/getpid.py'; } > results/bpftrace.txt 2>&1 && grep -Eq '^@seen: [1-9][0-9]*$' results/bpftrace.txt; then
               echo 'bpftrace syscall tracepoint: available'
             else
               echo 'bpftrace syscall tracepoint: unavailable'
