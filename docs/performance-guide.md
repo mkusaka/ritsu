@@ -82,6 +82,10 @@ planned user-only catalog did not qualify. These are descriptive ranks,
 not a causal attribution to locks or switches, or a cross-host speed claim.
 In a VM, [interrupt re-enable can concentrate CPU-clock samples](prof-assert.md)
 at the unlock site; do not count that share as lock contention.
+[Advisory function budgets](zero-cost-checks.md#function-budgets-in-the-same-window)
+reuse these windows when the operation total might hide movement between
+functions. They are not a replacement gate or a source-level bound.
+
 The pinned [costgate CSV](https://github.com/mkusaka/ritsu/blob/e3da1d8125df037ea75bf113491922a29f5cfaed70c0b7da01c11bd04c64a76a/perf/baseline/costgate.csv)
 contains x86-64 Rust 1.101.0 minima from **different, instrumented 16-operation
 windows** (H1 reuse uses a 32-minus-16 slope).

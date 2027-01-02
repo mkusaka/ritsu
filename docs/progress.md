@@ -6813,3 +6813,45 @@ fixture future. The linked book proof and nested manual-connection regression
 cover that boundary; socket-seat ownership is unchanged. Do not raise a ceiling
 for this padding or tighten a ceiling from these diagnostic changes. Next: check the repaired
 revision in full Checks, including the Linux budgets.
+
+## 2027-01-03 — Advisory function budgets from operation windows
+
+The [function-budget table](zero-cost-checks.md#function-budgets-in-the-same-window)
+records five promises at warn. Ten launches on each architecture from the
+[fixed-clock qualification](https://github.com/mkusaka/ritsu/actions/runs/53290798414)
+replayed the five seed observations without a miss (50 verdicts per
+architecture). Those are historical self counts or zero whole-window bounds,
+not fresh call-arc qualification. The operation limits did not change.
+
+The local Python tests cover masked costs and uncertainty in measure/check,
+crossing and disappearing generic matches, compressed Callgrind arcs and
+incomplete syscall stacks. `python3 scripts/test-ir-debug.py` independently
+finds the inlined allocator under the surviving owner. These are executable
+controls and compiler-artifact tests, not a runtime proof. The first
+[hosted probe](https://github.com/mkusaka/ritsu/actions/runs/53307015276)
+showed that the installed ARM64 strace lacks stack support. The collector now
+keeps the original syscall trace there and uses whole-window bounds rather
+than guessing a caller. Both release control binaries also completed on the
+local ARM64 Mac with exactly 16 allocations and 128 requested bytes, but
+that run cannot attribute Linux counts. Fresh Linux control and preparation
+cost evidence comes from the two-runner `function_budgets` dispatch; the
+historical replay does not establish it. Next: check that evidence and look
+for a real escaped regression before proposing deny.
+
+The [first native qualification](https://github.com/mkusaka/ritsu/actions/runs/53309511333)
+failed the masked allocation control on both Linux architectures. Its window
+had 16 native allocations but the analyzer could not reconcile Callgrind
+`calls=` with the meter: the arc counter can include calls made with
+collection off. ARM64 also returned `inconclusive` on three advisory rows
+in all ten repeats when they used the inclusive graph. The old prep maxima
+were 1.868 s on x86-64 and 0.133 s on ARM64. These are timing observations,
+not a passing qualification.
+
+The repair uses collected instructions at identified Rust allocator call
+sites and reconciles them with the existing meter. It removes inclusive
+splitting, per-function bytes and syscall stacks. All 50 narrow-policy
+verdicts on each archived host now pass using only the recorded self costs
+and whole-window zero bounds. The fresh dispatch adds a pre-window call at
+the planted allocator site and requires all ten rounds to pass on both
+architectures with at most 20 s of preparation plus evaluation per round.
+The five limits stay advisory and unchanged in value.

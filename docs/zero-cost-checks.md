@@ -205,6 +205,71 @@ machine-code witnesses without source annotations. It did not qualify as a
 replacement for these gates: indirect edges and absent stack metadata remain
 unknown, and counting code sites is not counting executed work.
 
+## Function budgets in the same window
+
+The [reviewed table](../perf/baseline/costgate-budgets.csv) is an advisory
+experiment, not a replacement for the operation ledger. One row is one
+promise: operation, core, exact linked symbol or full-match regexp, `exact`,
+`each` or `sum` instances, unit, `self` or `window`, integer ceiling per
+completed operation, level and reason. The generated instance roster prevents
+an inlined, renamed, unexercised or disappeared instance from passing as zero.
+A new matched instance needs review too. The ceiling applies to the whole
+16-operation count, not the maximum of 16 individually measured turns.
+
+`check` uses the same Callgrind, strace and native heap-meter runs that
+already price the operation; it does not run another workload or build. Only
+cells with a function policy retain call sites and arcs. The evaluator can say `pass`,
+`over`, `inconclusive` or `not found`. `allow` reports; `warn` reports without
+failing; `deny` fails on anything but `pass`. For reused HTTP/1.1, subtract the
+16-request window from the 32-request window; a negative or ambiguous slope
+cannot pass. Inspect the reported caller and run the printed `ir-debug`
+command. The caller delta is executed call-arc **instructions**, not a
+second measurement of the budget's unit. Without a recorded reference it is
+labeled as an observed caller, not growth. For missing
+bodies, `ir-debug` can name surviving owners and inline chains from optimized
+LLVM debug locations. Rename candidates are leads, not identity proofs.
+
+| Unit | What a verdict trusts |
+| --- | --- |
+| Instructions | Callgrind Ir in the linked body only. |
+| RMW | Executed RMW instructions in the linked body; outlined helpers have their own bodies. |
+| Heap calls | Executions of a call site whose observed targets are Rust allocator entry shims. Use instruction hits inside the window, not the arc's `calls=` counter. The sum must reconcile with the native meter's successful Rust allocations and reallocations; a mismatch is inconclusive. No byte or foreign-allocator attribution. |
+| System calls | The native strace count for the entire window. The named symbol must execute, but is not identified as the syscall owner. |
+
+Inlining into a caller changes physical ownership; a surviving out-of-line
+body does not account for separately inlined copies. Optimizer debug locations
+are an on-demand explanation, not part of the dynamic count. This neither
+proves a source-level promise on untested paths nor prices time or contention.
+For example, TLS `Sender::poll_idle` can clone a waker in its busy branch;
+the table does not claim that every call to it is Arc-free.
+
+```sh
+# Linux, or download the two function-budgets-* artifacts from the run below.
+python3 perf/costgate.py sample --operation wake --function-windows --out target/costgate/sample.json
+python3 perf/costgate.py budget-propose target/costgate/sample.json --core ritsu > proposals.csv
+# Keep only reviewed rows; --function and --cost also propose named zero-cost promises.
+python3 perf/costgate.py budget-record target/costgate/sample.json --proposals proposals.csv --reason 'why this count is a promise'
+python3 perf/costgate.py budget-check target/costgate/sample.json --operation wake
+# Controls and ten unchanged process starts per architecture, outside normal Checks:
+gh workflow run cost-map.yml --ref "$(git branch --show-current)" -f function_budgets=true
+```
+
+The qualification job requires all five rows to pass in each of ten fresh
+rounds per architecture. It charges the entire instrumented Callgrind parse,
+function receipt construction and policy evaluation against the 20 s extra
+budget, even though Checks already pays for the original parse. The native
+control warms the same allocator site before counting, then moves one
+allocation per turn between two bodies without changing the operation total.
+
+`budget-record` refuses a deny policy without ten passing hosted windows on
+each architecture from the same unchanged revision. Raising or dropping a
+reviewed limit requires a `Cost-Reason:` trailer, as for operation limits. The existing
+copy interventions have [216 paired windows](copy-lints.md#fixed-window-trials)
+with operation totals but not paired per-function event evidence; none
+establishes a masked regression of a reviewed function promise. That does
+not estimate its frequency. Keep these rows at warn rather than adopt a new
+gate unless a real escaped regression or a demonstrated promise justifies it.
+
 ## The trial
 
 Of 2026-12-29 in a throwaway copy, on an arm64 Mac.
