@@ -7691,3 +7691,17 @@ an unused initial attendance obligation in the new test (stable and
 features, exit 101). The fixture now checks that no sleeper was present and
 the first obligation was consumed. Targeted Clippy with warnings denied and
 both test targets passed again, exit 0.
+
+## 2027-01-03 — Drive the H2 response while testing head release
+
+In [Checks 53331847028](https://github.com/mkusaka/ritsu/actions/runs/53331847028)
+at `853ea328`, the H2 head-release test timed out after the expected
+handler panic. It joined a responding handler while the in-memory driver
+was stopped. The handler cannot return until its terminal response is
+flushed. The fixture now samples its five head charges before releasing
+handlers, and pumps the wire while polling the response join. Holding the
+response until after the prior driver's turn deterministically reproduced
+`Elapsed` with the blocking join under Ohm; the repaired acceptance suite
+passed all 83 tests. No production scheduling or protocol rule changed.
+The separate TLS instruction denial was +0.16%, below the owner's planned
+2% margin; this branch does not change the gate.
