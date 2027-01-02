@@ -15,6 +15,7 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"], 
 ritsu = { path = "../../crates/ritsu" }
 ritsu-core-proto = { path = "../../crates/ritsu-core-proto" }
 ritsu-http = { package = "ritsu-http-replay", path = "../h2-server", features = ["scripted-peer"] }
+ritsu-http-proto = { path = "../../crates/ritsu-http-proto", optional = true }
 ritsu-tls = { path = "../../crates/ritsu-tls", optional = true }
 ritsu-ws = { path = "../../crates/ritsu-ws" }
 tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "time"] }
@@ -26,7 +27,7 @@ ritsu-compat = { path = "../../crates/ritsu-compat", features = ["tokio-io"], op
 [features]
 default = ["census"]
 census = ["dep:rcgen", "dep:ritsu-tls", "dep:tokio-rustls"]
-cost-map = ["dep:ritsu-compat", "ritsu-core-proto/lazy-role", "tokio/sync"]
+cost-map = ["dep:ritsu-compat", "dep:ritsu-http-proto", "ritsu-core-proto/lazy-role", "tokio/sync"]
 echo-cost = ["cost-map", "ritsu-core-proto/own-event-queues"]
 cost-counts = ["cost-map", "ritsu-core-proto/counters"]
 

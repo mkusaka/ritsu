@@ -962,11 +962,11 @@ in an application [has the same effect](../crates/ritsu-compat/README.md#limits-
 
 A missing sample or failed assertion keeps its row open. Neither a local smoke nor these rehearsal builds qualifies the exact public replacement.
 
-**D. Paid, only if A–C give a credible route to passing.** Paid whole-core runners for the busy 8/12-worker verdicts and single-arrival CPU; x64 stops at 8 for lack of isolated client cores. `spread` is the 8/12 measurement; `set` alone does not exercise 12. `second` is historical (hard-coded arms) and must not be taken for candidate single-arrival evidence. Confirm the selected candidate setup and sample validity before paying for the full set. The full overload command needs a 32-core host; the short recovery gate is on free runners.
+**D. Many-core evidence.** Paid ARM64 runs may look for an effect, but cannot establish an 8/12-worker or stage verdict. The hosted rehearsal cannot provide that placement, so qualification needs an eligible hosted machine. `spread` exercises 8/12 workers; `set` does not exercise 12. `second` is historical (hard-coded arms) and is not candidate single-arrival evidence. The full overload command needs a 32-core host; the short recovery gate is on free runners.
 
 ```sh
-gh workflow run multicore.yml --ref "$REF" -f work=spread -f machines=arm64 -f commit="$SHA"
-gh workflow run multicore.yml --ref "$REF" -f work=set -f machines=both -f commit="$SHA"
+gh workflow run multicore.yml --ref "$REF" -f work=spread -f arm_mode=pilot -f commit="$SHA"
+gh workflow run multicore.yml --ref "$REF" -f work=set -f machines=x64 -f commit="$SHA"
 # Optional full overload needs a multicore workflow job running this command on the 32-core Actions host:
 python3 perf/multicore/overload.py --workers 8 --full --out overload.jsonl
 ```

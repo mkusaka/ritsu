@@ -1,6 +1,6 @@
 name: Long soak of the task core
 # By hand only, before the task core is replaced and after larger changes of the scheduler.
-# See docs/core-soak.md. A job on GitHub's runners ends after six hours.
+# See docs/core-soak.md. The GitHub-hosted fallback has a six-hour job limit.
 on:
   workflow_dispatch:
     inputs:
@@ -14,7 +14,7 @@ permissions:
   contents: read
 jobs:
   soak:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 330
     strategy:
       fail-fast: false
