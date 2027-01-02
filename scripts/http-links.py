@@ -401,8 +401,7 @@ def server():
     cut(serve, "_keep: keep, };", ("_keep: keep", "_keep: ()"), "the connection task holds the place too")
     cut(body("serve.rs", "fn give_back(seats: &Seats)"), "let permit = seats.lock().unwrap().pop(); drop(permit);",
         ("drop(permit)", "std::mem::forget(permit)"), "a closed socket returns one place")
-    cut(body("serve.rs", "fn join( self: &Arc<Self>, peer: IpAddr, limit: NonZeroUsize, seats: &Seats, ) "
-             "-> Option<Release>"),
+    cut(body("serve.rs", "fn join(self: &Arc<Self>, peer: IpAddr, limit: NonZeroUsize, seats: &Seats) -> Option<Release>"),
         "count_in(count, limit.get()).then(|| release.clone())", ("limit.get()", "usize::MAX"),
         "an address is counted under the limit and the lock")
     cut(body("serve.rs", "fn leave(&self, key: IpAddr)"),

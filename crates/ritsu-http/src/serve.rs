@@ -1059,22 +1059,30 @@ mod tests {
         let runtime = Runtime::new(1, 8).unwrap();
         let stop = CancellationToken::new();
         let token = stop.clone();
+        let mut config = config();
+        config.max_connections = 1;
+        let (monitor, mut events) = Monitor::with_events(8);
+        config.monitor = monitor.clone();
+        let hits = monitor.clone();
         let connect = move |n: u32, _, _| {
-            let token = token.clone();
+            let (token, hits) = (token.clone(), hits.clone());
             async move {
-                if n == 2 {
+                if n == 0 {
+                    // Until the second client waits for this place.
+                    while hits.stats().connection_limit_hits == 0 {
+                        ritsu::time::sleep(Duration::from_millis(1)).await;
+                    }
+                } else {
+                    // Long enough for the server to find itself full again.
+                    ritsu::time::sleep(Duration::from_millis(20)).await;
                     token.cancel();
                 }
                 Ok(())
             }
         };
-        let mut config = config();
-        config.max_connections = 1;
-        let (monitor, mut events) = Monitor::with_events(8);
-        config.monitor = monitor.clone();
-        let listener = Fake::new((0..3).map(Ok));
+        let listener = Fake::new((0..2).map(Ok));
         let serving = accept_loop(listener, runtime.spawner(), config, stop, connect);
-        assert_eq!(within(serving).unwrap().accepted, 3);
+        assert_eq!(within(serving).unwrap().accepted, 2);
         assert!(matches!(
             events.try_recv(),
             Some(Event::ConnectionLimit { limit: 1 })
