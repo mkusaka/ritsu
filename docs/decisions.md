@@ -529,6 +529,8 @@ row itself only when new evidence confirms or refines it.
 | 0495 | 2027-01-02 | Gate on clone spelling or source layout as a copy limit | rejected | The 1,252 ref-pointer spelling hits report the same operation and four large test futures give no evidence of an avoidable release move. | [Source screen](copy-lints.md#source-screen) |
 | 0496 | 2027-01-02 | Count copy bytes and strong-reference traffic per hot operation | open | Three copy sites and one planted Arc pair pass their probes, but no real workload or intervention has been measured against the 1% bar. | [Measurement plan](copy-lints.md#work-the-source-screen-cannot-price), [copy pilot](copy-lints.md#linked-copy-pilot), [Arc pilot](copy-lints.md#arc-site-pilot) |
 | 0497 | 2027-01-02 | Drop the wide local check from working-branch pushes | adopted | The shared Mac became the bottleneck, so working branches get quick local checks and each candidate revision needs green full Checks on CI before landing. | [Push and landing rule](ci.md#before-pushing-and-landing) |
+| 0498 | 2027-01-02 | Collect HTTP/1.1 bodies without a scratch-to-vector copy | open | The archive-only trial replaces each copy with a read into a zeroed result tail, so test the cost of that initialization against the 1% bar before changing the server. | [Paired interventions](copy-lints.md#paired-interventions) |
+| 0499 | 2027-01-02 | Collect native HTTP/2 bodies without a scratch-to-vector copy | open | The isolated trial removes the second copy but not the page read, and no paired instruction or RMW result establishes a win. | [Paired interventions](copy-lints.md#paired-interventions) |
 
 ## Core experiment decisions by branch
 

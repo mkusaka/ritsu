@@ -5709,3 +5709,14 @@ request, checked full replies and replenished connection credit. This is
 native H2 on the fixed public core only. Hyper H2 remains the matched
 comparison between existing cores until the native driver also runs
 against the moving public spawner.
+
+## 2027-01-02 — Prepare one-change collect trials
+
+The [paired trial runner](copy-lints.md#paired-interventions) accepts one
+H1 or native H2 collection patch and keeps the original tree unchanged.
+Its archive control verified that only the named file changed (0). The
+same-image duplicate mode alternates process order as well. The same
+payload smoke test passed once with each patch applied (0, 0) on macOS
+arm64. These checks validate trial setup and the successful replies, not a
+saving; compare the extra initialization, copy traffic and ordinary-release
+counts on the Linux runners.

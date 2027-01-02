@@ -63,6 +63,21 @@ int main(void) {
 
 
 class CopySites(unittest.TestCase):
+    def test_trial_changes_only_the_intended_file_in_an_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for trial, file in (("h1-collect", "server.rs"), ("h2-collect", "h2/api.rs")):
+                work = Path(directory) / trial
+                work.mkdir()
+                source = PROBE["trial_source"](work, trial)
+                inner = Path("crates/ritsu-http/src") / file
+                original = (PROBE["ROOT"] / inner).read_text()
+                instrument = (source / inner).read_text()
+                self.assertNotIn("body.resize(start + 4096, 0);", original)
+                self.assertIn("body.resize(start + 4096, 0);", instrument)
+                with (PROBE["ROOT"] / "perf/copy-trials" / f"{trial}.patch").open() as patch:
+                    self.assertEqual([line for line in patch if line.startswith("diff --git ")],
+                                     [f"diff --git a/{inner} b/{inner}\n"])
+
     def test_compiled_controls(self):
         system = platform.system()
         if system not in ("Linux", "Darwin"):

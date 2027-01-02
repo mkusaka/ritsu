@@ -186,18 +186,33 @@ standalone Rust test under the patched stable sysroot passed on macOS arm64
 libtest traffic included. No Ritsu operation was measured with this mode.
 The diagnostic sysroot and C hook are not dependencies of a normal release.
 
+## Paired interventions
+
+`python3 perf/copy-sites.py --duplicate --plain` labels independent starts
+of the same executable. `--trial h1-collect` and `--trial h2-collect` each
+apply one [patch](../perf/copy-trials/) to a disposable HEAD archive while
+measuring the unchanged working branch as the control. Select the same
+`--trial` for the plain, copy and Arc modes, or use the workflow's `trial`
+input. Neither patch is product code. Both trade a scratch-to-vector copy
+for extending and zeroing the result before a read. The prediction is one
+less payload copy per successful collected body; the refcount prediction is
+no meaningful change. Extra writes or vector growth can erase the benefit.
+Use the same-host plain instruction and RMW deltas to judge the 1% bar, not
+the diagnostic probe's elapsed time. Patches apply to the intended single
+file in the archive; no performance result is available yet.
+
 ## Sites to triage, not a measured ranking
 
 | Site | One-change screen |
 | --- | --- |
 | [H1 `Core::read_piece`](../crates/ritsu-http/src/server.rs), upload lane | Compare a known-length refill into the caller slice with the buffered path; keep already-buffered bytes and the next request intact. |
-| [H1 `Exchange::read_to_end`](../crates/ritsu-http/src/server.rs), upload lane | Compare collecting with a bounded direct append into the output vector rather than a scratch piece, including partial reads and cancelled refills. |
+| [H1 `Exchange::read_to_end`](../crates/ritsu-http/src/server.rs), upload lane | `h1-collect` compares collecting directly into a sized output vector rather than a scratch piece; check short reads and cancellation before adopting anything. |
 | [H2 page push/read](../crates/ritsu-http/src/h2/request_pages.rs), HTTP lane | Trial taking ownership of a complete data page instead of copying into the queue; count retention and keep flow-control refunds unchanged. |
-| [H2 `RequestExchange::read_to_end`](../crates/ritsu-http/src/h2/api.rs), HTTP lane | Compare draining whole readable pages into the result with the intermediate read buffer on multi-page requests. |
+| [H2 `RequestExchange::read_to_end`](../crates/ritsu-http/src/h2/api.rs), HTTP lane | `h2-collect` tries removing the scratch copy on multi-page requests first; the queued page-to-output-buffer copy is unchanged. |
 | [TLS `Reading::ingest`](../crates/ritsu-tls/src/stream.rs) | Repeat the direct-socket receive control with copy-byte and syscall counts; record work limits and one-read progress separately. |
 | [WebSocket `queue_checked`](../crates/ritsu-ws/src/session.rs) | Trial sending an owned server payload with a separate frame header, then verify partial writes and control-frame ordering. |
 | [WebSocket decoder `payload`](../crates/ritsu-ws/src/frame.rs) | Trial loaning a complete binary receive window to the message, checking fragmented input and retained backing storage against the copy. |
-| [Fixed core `Next::poll`](../crates/ritsu/src/runtime/ready.rs) | Detect a ready key before cloning the waker, while rechecking before installing an observer and executing no foreign callbacks under the lock. |
+| [Fixed core `Next::poll`](../crates/ritsu/src/runtime/ready.rs) | `ReadySet::join_next` already takes a ready key before it reaches `Next`. A second pre-clone check is interesting only in the race with publication after that initial miss; price its extra lock on the ordinary Pending path. |
 | [Moving core `run_limited`](../crates/ritsu-core-proto/src/runtime.rs), core lane | Compare a per-poll scope handoff that does not increment and drop the same strong reference; require nested spawn and unwind coverage. |
 | [Moving core `Header::schedule`](../crates/ritsu-core-proto/src/runtime.rs), core lane | Count the temporary home reference first; remove it only in a trial with an independently held owner across publication and concurrent task retirement. |
 

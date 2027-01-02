@@ -15,6 +15,7 @@ MAP = runpy.run_path(str(Path(__file__).with_name("cost-map.py")))
 ROOT = MAP["ROOT"]
 OPS = ("spawn", "wake", "h1", "h1-body", "h1-chunked", "h2", "h2-native", "tls", "ws", "ws-body")
 CORES = ("ritsu", "proto-lazy")
+TRIALS = {"h1-collect": ("h1-body", "h1-chunked"), "h2-collect": ("h2-native",)}
 WRAPPER = re.compile(r"<__wrap_(memcpy|memmove)>")
 COPY = ("memcpy", "memmove")
 ARC = ("arc-clone", "arc-drop", "arc-pair")
@@ -87,7 +88,20 @@ def patch_arc(text):
         if old_size != 1 {""") + ARC_NOTE)
 
 
-def build(work, mode):
+def trial_source(work, change):
+    dest = work / "trial"
+    dest.mkdir()
+    with tempfile.TemporaryFile() as tar:
+        run("git", "archive", "HEAD", stdout=tar)
+        tar.seek(0)
+        run("tar", "-xf", "-", "-C", dest, stdin=tar)
+    subprocess.run(["git", "apply", ROOT / "perf/copy-trials" / f"{change}.patch"],
+                   cwd=dest, check=True)
+    return dest
+
+
+def build(work, mode, source=ROOT):
+    work.mkdir(parents=True, exist_ok=True)
     toolchain = "+" + MAP["toolchain"]()
     env = os.environ | {"CARGO_INCREMENTAL": "0", "CARGO_PROFILE_RELEASE_DEBUG": "line-tables-only"}
     flags = ("-C", "relocation-model=static", "-C", "link-arg=-no-pie")
@@ -110,12 +124,12 @@ def build(work, mode):
         cargo_flags = ("--target", triple, "-Zbuild-std=std,panic_unwind")
         binary = target / triple / "release/cost-work"
     else:
-        target = ROOT / "target/copy-sites"
+        target = source / "target/copy-sites"
         cargo_flags = ()
         if mode == "copies":
             flags += ("-C", "link-arg=-Wl,--wrap=memcpy", "-C", "link-arg=-Wl,--wrap=memmove")
         binary = target / "release/cost-work"
-    run("cargo", toolchain, "rustc", "--locked", "--release", "--manifest-path", MAP["MANIFEST"],
+    run("cargo", toolchain, "rustc", "--locked", "--release", "--manifest-path", source / MAP["MANIFEST"],
         "--target-dir", target, "--no-default-features", "--features", "cost-sites", "--bin", "cost-work",
         *cargo_flags, "--", *flags, env=env, stdout=2)
     return binary
@@ -147,6 +161,9 @@ def main():
     parser.add_argument("--core", choices=CORES, action="append")
     parser.add_argument("--n", type=int, default=200)
     parser.add_argument("--rounds", type=int, default=3)
+    arms = parser.add_mutually_exclusive_group()
+    arms.add_argument("--trial", choices=TRIALS, help="compare one patch to its baseline in a disposable source archive")
+    arms.add_argument("--duplicate", action="store_true", help="collect both labels from the same executable")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--arcs", action="store_true", help="build a disposable sysroot and count Arc events instead")
     modes.add_argument("--plain", action="store_true", help="count instructions and RMWs with uninstrumented Rust")
@@ -155,43 +172,61 @@ def main():
         parser.error("requires Linux x86-64 or ARM64 with a GNU-compatible linker and objdump")
     if min(opts.n, opts.rounds) < 1:
         parser.error("N and rounds must be positive")
-    if set(opts.operation or OPS) == {"h2-native"} and set(opts.core or CORES) == {"proto-lazy"}:
+    operations = opts.operation or TRIALS.get(opts.trial, OPS)
+    if set(operations) == {"h2-native"} and set(opts.core or CORES) == {"proto-lazy"}:
         parser.error("native H2 needs the public runtime spawner")
     with tempfile.TemporaryDirectory(prefix="copy-sites-") as directory:
         work = Path(directory)
         mode = "plain" if opts.plain else "arcs" if opts.arcs else "copies"
-        binary = build(work, mode)
-        asm = run("objdump", "-dw", "--no-show-raw-insn", "--demangle=rust", binary,
-                  stdout=subprocess.PIPE).stdout.splitlines()
-        code = MAP["disassemble"](asm) if opts.plain else None
-        direct = None if opts.plain else callers(asm)
-        if not (code or direct):
-            raise ValueError("no linked bodies for this diagnostic mode")
-        with binary.open("rb") as image:
-            print(f'# mode={mode} sha256={hashlib.file_digest(image, "sha256").hexdigest()} n={opts.n}')
+        if opts.trial and run("git", "status", "--porcelain", "--untracked-files=no",
+                              stdout=subprocess.PIPE).stdout:
+            parser.error("a patch trial needs tracked sources matching its HEAD archive")
+        binaries = {"base": build(work / "base", mode)}
+        if opts.trial:
+            binaries[opts.trial] = build(work / "candidate", mode, trial_source(work, opts.trial))
+        if opts.duplicate:
+            binaries["duplicate"] = binaries["base"]
+        images = {}
+        for label, binary in binaries.items():
+            asm = run("objdump", "-dw", "--no-show-raw-insn", "--demangle=rust", binary,
+                      stdout=subprocess.PIPE).stdout.splitlines()
+            code = MAP["disassemble"](asm) if opts.plain else None
+            direct = None if opts.plain else callers(asm)
+            if not (code or direct):
+                raise ValueError(f"no linked bodies for {label}")
+            images[label] = binary, code, direct
+            with binary.open("rb") as image:
+                print(f'# mode={mode} arm={label} sha256={hashlib.file_digest(image, "sha256").hexdigest()} n={opts.n}')
         if opts.plain:
-            print("round\tcore\top\tfunction\tinstructions/op\trmw/op")
+            print("round\tcore\top\tarm\tfunction\tinstructions/op\trmw/op")
         else:
-            print("round\tcore\top\tfunction\tthread\tevent\treturn-pc\tcall-pc\tclone-site\tclone-return-pc\tcalls/op\tbytes/op")
+            print("round\tcore\top\tarm\tfunction\tthread\tevent\treturn-pc\tcall-pc\tclone-site\tclone-return-pc\tcalls/op\tbytes/op")
         for repeat in range(opts.rounds):
             for core in opts.core or CORES:
-                for op in opts.operation or OPS:
+                for op in operations:
                     if op == "h2-native" and core == "proto-lazy":
                         continue
-                    # Alternate the order of process starts, retaining signed deltas.
+                    # Alternate process sizes and arm order, retaining signed deltas.
+                    labels = reversed(images) if repeat % 2 else iter(images)
                     sizes = (2 * opts.n, opts.n) if repeat % 2 else (opts.n, 2 * opts.n)
-                    samples = {n: capture(binary, work / "events", core, op, n, code) for n in sizes}
-                    for key, first, second in slopes(samples[opts.n], samples[2 * opts.n], opts.n):
-                        if code is not None:
-                            name = code[key][0] if isinstance(key, int) else key
-                            print(repeat + 1, core, op, name, first, second, sep="\t")
-                            continue
-                        symbol, thread, addr, clone = key
-                        name, call = direct.get((symbol, addr), ("unresolved", 0))
-                        clone_name, _ = direct.get(("arc-clone", clone), ("unresolved" if clone else "-", 0))
-                        print(repeat + 1, core, op, name, thread, symbol, hex(addr), hex(call) if call else "?",
-                              clone_name, hex(clone) if clone else "-", first, second, sep="\t")
-                    print(f"# complete: {repeat + 1} {core}/{op} {opts.n}/{2 * opts.n}", flush=True)
+                    for label in labels:
+                        measure(images[label], work / "events", repeat + 1, core, op, label, sizes, opts.n)
+
+
+def measure(image, path, repeat, core, op, label, sizes, n):
+    binary, code, direct = image
+    samples = {size: capture(binary, path, core, op, size, code) for size in sizes}
+    for key, first, second in slopes(samples[n], samples[2 * n], n):
+        if code is not None:
+            name = code[key][0] if isinstance(key, int) else key
+            print(repeat, core, op, label, name, first, second, sep="\t")
+            continue
+        symbol, thread, addr, clone = key
+        name, call = direct.get((symbol, addr), ("unresolved", 0))
+        clone_name, _ = direct.get(("arc-clone", clone), ("unresolved" if clone else "-", 0))
+        print(repeat, core, op, label, name, thread, symbol, hex(addr), hex(call) if call else "?",
+              clone_name, hex(clone) if clone else "-", first, second, sep="\t")
+    print(f"# complete: {repeat} {label} {core}/{op} {n}/{2 * n}", flush=True)
 
 
 if __name__ == "__main__":
