@@ -5665,3 +5665,14 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Profile follow-up after the small conveniences
+
+The [native round](prof-assert.md#follow-up-results) did not qualify a
+Linux spawn unwind method or a sampled rule. The larger DWARF dump reduced
+the bad fraction from 23.68% to 22.54%, still over 5%. Frame pointers with
+shipped std missed, and LBR could not open. Two hosts recorded task-clock
+instead of the requested cycles; the third cycle profile missed quality.
+On hosted ARM64, counting worked while CPU-clock sampling did not. The
+Ubicloud pilot reported timing only. These observations do not qualify any
+sampled threshold; keep the exact counts and leave the profiler screen manual.

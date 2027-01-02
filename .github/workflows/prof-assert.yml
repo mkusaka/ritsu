@@ -1,7 +1,5 @@
 name: Profile qualification
 on:
-  push:
-    branches: [exp/prof-assert]
   workflow_dispatch:
 permissions:
   contents: read

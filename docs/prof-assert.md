@@ -64,8 +64,10 @@ python3 scripts/prof-assert.py report target/profile-spawn
   hardware cycles first. Before launching the workload, the collector tries
   the requested event with both modes then as user-only; if cycles are
   unavailable it tries CPU-clock alone and records **nanoseconds, not cycles**.
-  It retains every failed probe's stderr in `perf-probes.txt`. Without an
-  open event there is no result. Linux self shares use physical symbols, not
+  It checks `perf evlist` before accepting each probe: some perf versions
+  return success after substituting `task-clock` for `cycles`. That is not
+  a cycle sample or a CPU-clock event. It retains failed probe messages in
+  `perf-probes.txt`. Without a matching open event there is no result. Linux self shares use physical symbols, not
   compiler inline frames (which remain available in the native viewer).
   `--call-graph dwarf-wide` doubles the default 16 KiB dump; `fp` builds the
   chosen Cargo binary and its source-built dependencies with frame pointers
@@ -217,6 +219,34 @@ pointers against the same 200,000-spawn operation count. Record capture
 plus decode time and sample loss separately from Cargo build time. Probe
 cycles and CPU-clock independently on ARM64, record the kernel, perf build,
 paranoid level and caps, and treat the Ubicloud port as a pilot. Do not
-infer a PMU or permissions cause from a generic exit code. No native
-three-host spread, smallest caught dose or reusable deny margin is claimed
-until there are qualifying receipts. Keep sampled findings advisory.
+infer a PMU or permissions cause from a generic exit code.
+
+### Follow-up results
+
+[Run 53278968750](https://github.com/mkusaka/ritsu/actions/runs/53278968750)
+ran all four methods on the same x86-64 host and 200,000 spawns. The times
+include capture and decode, excluding Cargo; they do not estimate incremental
+profiler overhead relative to an untraced run.
+
+| Method | Bad samples | Capture and decode | Result |
+| --- | ---: | ---: | --- |
+| DWARF 16 KiB | 794/3,353 (23.68%) | 8.55 s | Refused |
+| DWARF 32 KiB | 750/3,328 (22.54%) | 8.57 s | Refused |
+| LBR | No samples | — | CPU-clock does not support branch-stack sampling on this host |
+| Frame pointers with shipped std | 3,251/3,251 (100%) | 8.12 s | Refused; no rebuilt-std claim |
+
+No method passed 5%, so keep the default and do not add a Ritsu warn rule.
+Hosted ARM64 used perf 7.0.14, paranoid 4 and a private copy with
+`cap_perfmon` and `cap_syslog`. `perf stat` counted cycles and CPU-clock;
+cycle sampling opened but refused 1,388/1,398 bad samples (99.28%).
+`perf record` rejected the software CPU-clock event at both privilege
+scopes, reporting no sampling/overflow interrupts. This is not evidence
+of a wholly missing PMU or blanket permission denial. A perf version vs
+kernel/guest interaction was not isolated. The Ubicloud pilot completed
+5/5 timing pairs but did not try event acquisition.
+
+Two x86-64 runners silently substituted `task-clock` for `cycles`; the
+original decoder correctly refused the mismatch, and the probe now checks
+for it before launching the workload. The third host's physical-symbol
+cycle baseline had 89.49% bad samples. No three-host spread, smallest
+caught dose, or deny margin is qualified. Keep sampled findings advisory.

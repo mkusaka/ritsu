@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from prof_decode import InstrumentsExport, perf_samples, samply_samples, xctrace_samples, xctrace_scheduler
 
@@ -49,6 +50,18 @@ class Corpus(unittest.TestCase):
         self.assertEqual(calls, [["-e", "cycles"], ["-e", "cycles:u"], ["-e", "cpu-clock"]])
         self.assertEqual(len(errors), 2)
         self.assertEqual(P["choose_event"](lambda _: (False, "denied"), "cpu-clock")[:2], (None, None))
+
+    def test_perf_substitution_cannot_be_labelled_cycles(self):
+        def run(command, **_):
+            output = "task-clock\n" if command[1] == "evlist" else ""
+            return subprocess.CompletedProcess(command, 0, output, "")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, "run", side_effect=run) as mock:
+            out = Path(tmp)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, "cannot open"):
+                P["linux_capture"](out, ["must-not-run"], "cycles", False, "dwarf")
+            self.assertIn("perf did not record cycles (evlist: task-clock)", (out / "perf-probes.txt").read_text())
+            self.assertFalse(any("must-not-run" in call.args[0] for call in mock.call_args_list))
 
     def test_cycle_share_is_weighted_and_not_inclusive(self):
         rule = dict(kind="share", symbol="probe::extra*", max=5, margin=1)

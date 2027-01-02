@@ -77,8 +77,15 @@ def linux_capture(out, cmd, event, scheduler, graph):
     env = dict(os.environ, LC_ALL="C")
 
     def probe(opts):
-        result = subprocess.run([*capture, *opts, "-o", str(out / "probe.data"), "--", "/usr/bin/true"],
+        scratch = out / "probe.data"
+        result = subprocess.run([*capture, *opts, "-o", str(scratch), "--", "/usr/bin/true"],
                                 env=env, capture_output=True, text=True)
+        if result.returncode == 0 and len(opts) == 2:
+            # perf record can silently substitute task-clock even on a successful open.
+            listing = subprocess.run([perf, "evlist", "-i", str(scratch)], env=env, capture_output=True, text=True)
+            events = listing.stdout.split()
+            if listing.returncode or opts[1] not in events:
+                return False, f"perf did not record {opts[1]} (evlist: {listing.stdout.strip() or listing.stderr.strip()})"
         return result.returncode == 0, result.stderr
 
     requested = event
