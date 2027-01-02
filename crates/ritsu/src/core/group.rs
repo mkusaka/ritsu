@@ -54,6 +54,7 @@ impl<T: Send + 'static> JoinSet<T> {
     }
 
     /// Start a child. Its key never names another one, also after it was joined.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn spawn<F>(&mut self, future: F) -> JoinKey
     where
         F: Future<Output = T> + Send + 'static,
@@ -146,6 +147,7 @@ impl<T: Send + 'static> TaskGroup<T> {
     }
 
     /// Start a child.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn spawn<F>(&mut self, future: F)
     where
         F: Future<Output = T> + Send + 'static,

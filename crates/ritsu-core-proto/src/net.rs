@@ -36,9 +36,20 @@ impl TcpListener {
     }
 
     /// Wait for the next connection. Any number of tasks can do so at once. It joins the driver at its first use.
+    #[cfg(not(feature = "runtime-debug"))]
     pub async fn accept(&self) -> io::Result<TcpStream> {
         let stream = self.0.read_with(accept).await?;
         Ok(TcpStream(Async::own(stream)))
+    }
+
+    /// Wait for the next connection and retain this call site in the task history.
+    #[cfg(feature = "runtime-debug")]
+    #[track_caller]
+    pub fn accept(&self) -> impl Future<Output = io::Result<TcpStream>> + '_ {
+        crate::debug::at(async {
+            let stream = self.0.read_with(accept).await?;
+            Ok(TcpStream(Async::own(stream)))
+        })
     }
 
     /// Admit before registering; the registration and its `Keep` share one seat.
@@ -110,19 +121,27 @@ impl TcpStream {
 
     /// Read what is there, at least one byte unless the stream has ended or the buffer is
     /// empty. Dropping this loses nothing.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn read<'a>(
         &'a mut self,
         buffer: &'a mut [u8],
     ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
-        split::read(self, buffer)
+        let read = split::read(self, buffer);
+        #[cfg(feature = "runtime-debug")]
+        let read = crate::debug::at(read);
+        read
     }
 
     /// Fill the buffer. An earlier end is an error.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn read_exact<'a>(
         &'a mut self,
         buffer: &'a mut [u8],
     ) -> impl Future<Output = io::Result<()>> + Send + 'a {
-        split::read_exact(self, buffer)
+        let read = split::read_exact(self, buffer);
+        #[cfg(feature = "runtime-debug")]
+        let read = crate::debug::at(read);
+        read
     }
 
     /// Write some bytes from the front. Dropping this while it waits has written nothing.

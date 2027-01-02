@@ -18,6 +18,7 @@ ritsu-tls = { path = "../ritsu-tls" }
 ritsu-ws = { path = "../ritsu-ws" }
 
 [features]
+runtime-debug = ["ritsu/runtime-debug"]
 # Kept apart, because workspace builds would otherwise enable it for every
 # crate that uses ritsu.
 test-clock = ["ritsu/test-clock"]

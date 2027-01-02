@@ -20,6 +20,14 @@ impl Async<TcpListener> {
     }
     /// See [`TcpListener::accept`](super::TcpListener::accept).
     pub async fn accept(&self) -> io::Result<(Async<TcpStream>, SocketAddr)> {
+        let (stream, addr) = self.accept_held(|_| Some(None)).await?;
+        Ok((stream.expect("admitted"), addr))
+    }
+    /// [accept](Self::accept), closing the socket if `admit` says None.
+    pub(super) async fn accept_held(
+        &self,
+        admit: impl FnOnce(SocketAddr) -> Option<Option<Held>>,
+    ) -> io::Result<(Option<Async<TcpStream>>, SocketAddr)> {
         #[cfg(target_os = "linux")]
         {
             let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
@@ -27,12 +35,20 @@ impl Async<TcpListener> {
                 .read_with(|listener| Ok(net::acceptfrom_with(listener, flags)?))
                 .await?;
             let addr = peer.ok_or(io::ErrorKind::InvalidData)?.try_into()?;
-            Ok((Async::from_nonblocking(fd.into())?, addr))
+            let stream = match admit(addr) {
+                Some(held) => Some(Async::from_nonblocking(fd.into(), held)?),
+                None => None,
+            };
+            Ok((stream, addr))
         }
         #[cfg(not(target_os = "linux"))]
         {
             let (s, a) = self.read_with(TcpListener::accept).await?;
-            Ok((Async::new(s)?, a))
+            let stream = match admit(a) {
+                Some(held) => Some(Async::new_held(s, held)?),
+                None => None,
+            };
+            Ok((stream, a))
         }
     }
 }

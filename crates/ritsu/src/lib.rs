@@ -75,6 +75,11 @@ mod mailbox;
 mod primitives;
 #[cfg(all(unix, feature = "process"))]
 pub mod process;
+#[cfg(feature = "runtime-debug")]
+#[doc(hidden)]
+pub use ritsu_debug as runtime_debug;
+#[cfg(feature = "runtime-debug")]
+pub(crate) use ritsu_debug as debug;
 #[cfg(all(unix, feature = "signal"))]
 pub mod signal;
 pub mod stdio;

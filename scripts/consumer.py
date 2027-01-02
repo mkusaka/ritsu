@@ -13,7 +13,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 USERS = sys.argv[1:]
-PACKAGES = USERS + ['ritsu-macros', 'verus-memory', 'verus-async', 'ritsu-core-proto']
+# The reader workspace resolves optional dependencies of its members, even when off.
+PRIVATE = {'ritsu-core-proto', 'ritsu-debug'}
+PACKAGES = USERS + ['ritsu-macros', 'verus-memory', 'verus-async'] + sorted(PRIVATE)
 CARGO = ['cargo', '+stable', '--offline', '--quiet']
 RAN = set()
 
@@ -72,7 +74,7 @@ def dry_run(root):
     patches = []
     options = {'ritsu': '"macros"', 'ritsu-ws': '"http"', 'ritsu-tls': '"http", "webpki-roots"',
                'ritsu-compat': '"hyper", "tokio-io", "futures-io"'}
-    published = set(PACKAGES) - {'ritsu-core-proto'}
+    published = set(PACKAGES) - PRIVATE
     for name in sorted(published):
         patches.append(f'{name} = {{ path = "../crates/{name}" }}')
         if name in USERS:
@@ -93,7 +95,7 @@ edition = "2021"
     locked = tomllib.loads((project / 'Cargo.lock').read_text())['package']
     assert {p['name'] for p in locked if 'source' not in p} == published | {'publish-dry-run'}
     assert not any(p['name'] in published and 'source' in p for p in locked)
-    assert not {'ritsu-check', 'ritsu-core-proto', 'ritsu-http-replay'} & {p['name'] for p in locked}
+    assert not (PRIVATE | {'ritsu-check', 'ritsu-http-replay'}) & {p['name'] for p in locked}
     print(f'{len(USERS)} extracted user crates passed the publish dry run', flush=True)
 
 

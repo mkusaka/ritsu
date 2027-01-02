@@ -940,7 +940,8 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
     /// possible, nothing is sent and dropping this exchange answers with 400.
     /// Dropping the future after that point closes the connection.
     ///
-    /// The connection still counts as active until the handler returns. It
+    /// The connection still counts as active until the handler returns, and its
+    /// socket keeps its place in a listening server until it is closed. It
     /// is not closed by a graceful shutdown, so observe
     /// [shutdown_token](Self::shutdown_token), obtained beforehand.
     pub async fn upgrade(mut self, headers: Headers) -> Result<Upgraded<S>, Error> {

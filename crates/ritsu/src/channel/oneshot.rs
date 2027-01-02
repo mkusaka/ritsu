@@ -78,6 +78,8 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
 
 fn deliver(observer: Option<Waker>) {
     if let Some(observer) = observer {
+        #[cfg(feature = "runtime-debug")]
+        let _source = crate::runtime_debug::from(crate::runtime_debug::Event::Channel, 0);
         // A hostile callback must not turn abandonment during unwind
         // into a double panic or kill a shared worker.
         wake_committed(observer);
@@ -113,6 +115,10 @@ impl<T> Future for Receiver<T> {
     type Output = Result<T, Closed>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let result = self.poll_with(cx, true, Waker::clone);
+        #[cfg(feature = "runtime-debug")]
+        if result.is_pending() {
+            crate::runtime_debug::waiting(crate::runtime_debug::Wait::Channel);
+        }
         if result.is_ready() {
             crate::coop::spend();
         }

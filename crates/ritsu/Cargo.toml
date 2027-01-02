@@ -12,6 +12,7 @@ categories = ["asynchronous", "network-programming"]
 keywords = ["async", "runtime", "executor"]
 
 [dependencies]
+ritsu-debug = { version = "0.1.0", path = "../ritsu-debug", optional = true }
 pin-project-lite = "0.2"
 ritsu-macros = { version = "0.1.0", path = "../ritsu-macros", optional = true }
 verus-async = { version = "0.1.0", path = "../verus-async" }
@@ -26,6 +27,8 @@ name = "supervise"
 required-features = ["process"]
 
 [features]
+# Experimental, process-local task and scheduler observer.
+runtime-debug = ["dep:ritsu-debug"]
 macros = ["dep:ritsu-macros"]
 diagnostics = []
 inline-readiness = []

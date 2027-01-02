@@ -313,6 +313,7 @@ impl Scope {
 
     /// Start a task, or return the future if the scope or the runtime is full or closed, or if
     /// others wait for room that is not there yet.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn try_spawn<F>(&self, future: F) -> Result<Handle<F::Output>, Rejected<F>>
     where
         F: Future + Send + 'static,
@@ -489,6 +490,7 @@ pub struct Permit(Option<(Scope, Seat)>);
 
 impl Permit {
     /// Start the task. This cannot fail. After the end of the runtime the task is cancelled.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn spawn<F>(mut self, future: F) -> Handle<F::Output>
     where
         F: Future + Send + 'static,

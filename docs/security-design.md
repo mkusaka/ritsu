@@ -118,6 +118,8 @@ not a planned default. The following rules still apply to limits a server adds.
 
 - **A key must be an authenticated identity.** An address is not one: it is shared behind
   NAT, an IPv6 client owns a /64, and over UDP it can be forged before validation.
+  The optional [limit for each address](fair-admission.md#a-limit-for-each-address)
+  of the TCP server is a coarse guard, not a limit for a tenant.
 - **Bound the number of keys.** A map from a key that the peer chooses is itself unbounded
   state. It needs a limit, and a seeded hasher or an ordered map.
 - **Reserve before authentication.** Otherwise clients that never log in take every

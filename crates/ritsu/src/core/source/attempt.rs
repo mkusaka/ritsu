@@ -100,6 +100,11 @@ impl<S: Watch> Io<S> {
                     }
                 }
                 if wait(readiness, waker) {
+                    #[cfg(feature = "runtime-debug")]
+                    crate::debug::waiting(match side {
+                        Side::Read => crate::debug::Wait::Readable,
+                        Side::Write => crate::debug::Wait::Writable,
+                    });
                     #[cfg(verus_only)]
                     proof! {
                         if side is Read && self.marked {

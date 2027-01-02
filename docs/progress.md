@@ -7329,6 +7329,261 @@ was the selector pulling the stable build into two unrelated measurement
 edits, already addressed by running the IR corpus in quick. Noon may submit
 its hosted runs only after the morning candidate's full Checks are green.
 
+## 2027-01-02 — Debug a task without waiting for its worker
+
+The [runtime debug pilot](runtime-debug.md) identified the suspended channel,
+lock acquirer and blocked poll in three executable fixtures. It checked
+ring overwrite/stale slots and compared 268,160 normalized echo-server
+instructions with the feature off (identical). The local stable arm64 CPU
+pilot measured 0.964× median CPU per validated reply with recording active;
+this is evidence on one host, not a throughput or fairness proof. The seeded
+TLS/WebSocket control passed 20 times off and 20 times on, so it supplies a
+trace of a passing path, not an explanation of the reported hang. Linux
+kernel stack access is opportunistic and user stacks are not captured.
+Next: see a failing TLS schedule under observation and repeat the cost/stack
+screen on the supported Linux runner shapes before considering adoption.
+
+## 2027-01-02 — Where a task's time went
+
+The [debug crate and tracing bridge](runtime-debug.md) split a stopped-clock
+190 µs lifetime into 90 running, 60 ready and 40 suspended (test), and found
+three planted delays in a real loopback HTTP/1.1 server but none in its
+clean control. The published Perfetto processor, with networking denied,
+imported the faulty capture as 134 slices and six flow arrows. The normalized
+feature-off echo executable matched 268,161 instruction lines on stable.
+The tracing tests exercised both cores, actual migration, cancellation and a
+planted entered guard across await. The 1.95 library check passed; the active
+application bridge costs six allocations per span in the local microprobe,
+so it is not default telemetry. These are tests and local observations, not
+scheduler proofs or Linux throughput evidence. Next: read the six paired
+Linux hosts, including the sampled fallback if necessary; do not infer that
+an active bridge meets the runtime-only CPU target.
+
+## 2027-01-02 — Recheck the debugger's proof cuts
+
+The [first Checks failure and six repairs](runtime-debug.md#first-checks-repair)
+separate gate/inventory drift from actual model execution. The channel, duty
+and gap-close proof/control drivers passed locally, and the FIFO and
+observer source controls still reject their negative cases. The relaxed mutex
+owner annotation is a recorded proof gap, with an explicit atomic review and
+a feature-on Miri test; no runtime proof row was removed. Native herd7 and
+GenMC results are left to CI; local checks compiled the herd inputs and
+generated the GenMC cuts.
+
+The local IR probe located a 128-byte Arc at each application boundary.
+Using inline storage in the subscriber-only feature removed all warmed
+allocations in nine release starts. CPU was 0.81 µs median (0.35–1.35 µs),
+above the 0.5 µs threshold. This is a span microprobe; the runtime-only
+Linux screen still uses the prior compact record and remains applicable.
+
+## 2027-01-03 — Check the afternoon seat and diagnostic boundaries
+
+The per-address admission merge preserves one `Held` release per accepted
+socket. Its registration is shared with the serving task; cancellation or
+panic drops that task's share, and a handed-out WebSocket (including split
+halves) keeps the socket's share until it closes. The semaphore permit stays
+in the seat pool until the single release returns both counts. The seat
+proof verified 16 items, and the HTTP link controls rejected a double return
+and an over-limit admission. The proof assumes the registration ownership;
+11 listener tests and five WebSocket tests exercised the adapter behavior.
+
+`bash scripts/same-code.sh 6304bc56 proto` compared the feature-off echo
+build immediately before and after the runtime diagnostics merge: 268,731
+normalized instruction lines and 6,685 symbol lines matched. Recorder,
+tracing, timer/join and cancellation tests passed, and the Linux target build
+checked with recording enabled. The diagnostic re-exports remain gated by
+the feature, not by a verifier-only condition. This is evidence for the
+selected builds and probes, not Linux recording-cost qualification.
+
+The package reader initially could not resolve the unpublished, optional
+`ritsu-debug` dependency from its extracted workspace. It now supplies that
+private archive only for the reader. The independent feature-off publish dry
+run still rejects the debug crate in its lockfile and passed with all six
+user crates; 23 packaged examples passed. All six quick suites and the
+observer, FIFO, duty, wake and channel controls passed locally.
+
+The TLS waker experiment remains [rejected](performance-guide.md#tls-borrowed-waker-rejection);
+its patch is linked but not part of the train. No full Checks are dispatched
+for this candidate yet.
+
+
+
+## 2027-01-02 — Trace the undivided WebSocket stress hang
+
+No root cause has been established. A fresh run now retains the client and
+server phases of `questions_with_and_without_tls`, and an optional trace
+records socket and TLS I/O boundaries. The watchdog adds Linux wait channels,
+registered epoll events and timerfd settings where available. These are
+observations, not proof that an edge was delivered or a timer was serviced.
+
+[The failure](https://github.com/mkusaka/ritsu/actions/runs/53268546187/job/164963686594)
+was at `61ee9248`, at case 6 from base `53268546187`. Seed
+`10003283729034557508` uses TLS and requests TCP, but the suite's TCP budget is
+zero, so it uses a Unix socket pair. Both endpoints are futures joined on a
+libtest thread with the harness's `block_on`. This case does not spawn a
+runtime worker or acquire an admission permit; the shared reactor and timer
+thread drive its waits. The worker suite setting does apply to the concurrent
+split chat test. The watchdog, not a reported WebSocket deadline, ended the
+case 124 seconds after the test binary started its tests.
+
+The previous nightly full Checks [passed at e27fb6f3](https://github.com/mkusaka/ritsu/actions/runs/53179207488).
+`22983cfe` changes documentation only; `61ee9248` adds workflow and profiling
+files. The merge at `d792c9bf` changes HTTP output and adds proof and test
+coverage, but does not change the TLS stream, WebSocket connection, readiness
+or timer implementation used here. Between `e27fb6f3` and `61ee9248` the direct
+TLS and WebSocket source changes are an example/doc export and an opt-in HTTP
+upgrade; neither is used by this test. No native readiness or timer source
+used by the case changed in that range. `ritsu-core-proto` uses different
+readiness and timer implementations. The protocol adapters are unchanged in
+this investigation and would still run above a replacement core.
+
+On macOS ARM64, stable 1.101.0, the unmodified code passed 1,000 repetitions of
+that seed under existing CPU contention. The 5-second base-sequence replay
+ran only five cases and did not reach the failing seed; a separate 15-second
+replay reached 59 and passed. Neither result reproduces the Linux failure.
+The Linux replay runs the original four-test binary and base seed in fresh
+processes, then repeats the exact seed; a second job adds CPU contention.
+The replay was a temporary `ws_replay` input of `duplex.yml` at `312a3a57`. The host, clock, short reads and cancellation cuts can change the
+schedule even with the seed fixed.
+
+The first [Linux replay](https://github.com/mkusaka/ritsu/actions/runs/53278967767/job/164997027607)
+passed the 20 fresh sequences, then reproduced the exact-seed hang (exit 101).
+It did not stop polling for 120 seconds: the timestamp of the last wire
+operation is within a few milliseconds of the watchdog report. Both socket
+interests were registered. The last 38 ms repeatedly show the client writing
+six plaintext bytes and the server receiving them, with four-byte server
+writes reaching the client and successful flushes. At the last cut both sides
+were waiting for more input, not waiting on a blocked flush or driving close.
+The timer and reactor were servicing the connection during this interval;
+worker admission, machine starvation and a permanently lost wake are not an
+explanation for this final state. This does not yet locate the missing data
+or rule out a transient wait earlier. Wire traffic displaced all application
+phases in that replay; keep the two traces separately for the next one.
+
+The [WebSocket service clients](websocket-proof.md#shutdown-and-peer-waits) assume
+serviced cuts, and the [TLS adapter links](tls-proof.md#production-adapter-links)
+check byte and ownership transitions without proving native wake delivery.
+The local TLS cancellation (9) and WebSocket write-order (2) controls pass;
+neither exercises this two-peer exchange schedule.
+
+## 2027-01-02 — A WebSocket send that never returned
+
+The [second replay](https://github.com/mkusaka/ritsu/actions/runs/53280133825/job/165000719928),
+with separate tails for the phases and the wire, located the hang. The server
+never returned from sending its fifth answer. The client had the whole answer,
+had queued its next question and waited in `recv`, pinging every 3.178 ms. Each
+ping reached the server, which queued a pong. The earlier reading that data
+was missing somewhere was wrong: the question could not be answered because the
+server's `send` still ran.
+
+`flush` ran until nothing was left to write. A write that stays blocked for
+20 ms makes an undivided `send` read between its write attempts, and it keeps
+doing so while input arrives within 20 ms. Each step writes or flushes once, and
+the read after a completed flush takes the next ping before the loop looks for
+more work. So there was always a pong to write. `send_timeout` did not fire,
+because the writes made progress. The sender of a split connection has the same
+loop: pongs that the receiver queues during a write or flush kept it running.
+
+A flush now stops after two chunks have been flushed. What was queued at the
+call is in the chunk of that moment or in the next one, which takes everything
+queued; `Frames::load` has that contract. Later pongs stay queued for the next
+`recv`, `send` or `flush`, as a pong that arrives just after a return does.
+
+Any peer could cause this, with Ritsu or not: delay reading for 20 ms while a
+send is in progress, then ping more often than every 20 ms. An undivided
+connection with `read_ahead` of zero does not read in a send. A split
+connection needs a receiver that answers pings faster than the sender finishes
+a write and its flush. The loops date from `ca460e80` (2026-12-27); the crate
+has not been published. The core under the adapter does not matter, so a
+replacement core would run the same code.
+
+Two tests in [liveness.rs](../crates/ritsu-ws/tests/liveness.rs) script the
+undivided and the split case. Both failed on their five-second limit before the
+change and pass after it. The [service clients](websocket-proof.md#suspension-boundaries)
+did not see it: they prove cuts of one step and assume that the loops around
+them end. No loop termination proof was added.
+
+With the change, [both replay jobs](https://github.com/mkusaka/ritsu/actions/runs/53283606971),
+idle and under CPU load, passed the 20 sequences and 5,000 repetitions of the seed.
+
+## 2027-01-02 — The TLS ending test ran against the delayed acknowledgment
+
+`every_end_of_a_websocket_ends_tls_properly` failed once in full Checks and
+[again under repetition](https://github.com/mkusaka/ritsu/actions/runs/53291301433):
+`Client, PeerCloses, divided true: Err(IdleTimeout)`. It is not the flush above.
+The test limits silence to 50 ms. In its client cases the peer is a TLS server
+which has just sent its session tickets, and Nagle's algorithm held its close
+frame until they were acknowledged. On Linux x86-64 the exchange, which includes
+a 20 ms wait for the server to close, took more than 40 ms in all 704 client
+runs, and at most 18 ms in the server cases. With `TCP_NODELAY` on both test
+sockets the client cases that were printed took 20.3 to 21.3 ms, in
+[a run](https://github.com/mkusaka/ritsu/actions/runs/53294773970) that then ran
+out of local ports. The test sets the option; its limits and assertions are
+unchanged, and its failures now name the case and the error.
+
+## 2027-01-03 — Bound WebSocket flush and repair debug build combinations
+
+The WebSocket merge keeps the bounded flush, both liveness regressions and
+the outbound proof. The TLS ending test keeps `TCP_NODELAY` and its original
+deadlines. Neither temporary timing output nor its workflow remains.
+
+[Runtime-debug Checks](https://github.com/mkusaka/ritsu/actions/runs/53301895838)
+failed `features` and `ohm` because `serde_json` adds another `PartialEq`
+candidate for the untyped empty HTTP/2 expectations. `b53406f1` checks
+emptiness directly and accounts for the one caller-location pointer in the
+opt-in timer test, retaining the 56-byte feature-off bound. The same type
+ambiguity in the supervisor example is avoided by explicitly summing `u32`.
+`e39a33af` fixes Stable's two verifier-mode guards; `3f249268` separately
+keeps unpublished diagnostics out of the publish dry run while making them
+available to the isolated reader workspace.
+
+## 2027-01-03 — Attribute the afternoon cost gate failures
+
+[Checks 53305729686](https://github.com/mkusaka/ritsu/actions/runs/53305729686)
+left the HTTP/1 first-connection cells, x86 spawn and x86 WebSocket over
+budget. Each HTTP/1 fixture constructs one `ServerConnection`, which
+creates a `Monitor` shared allocation. Client isolation adds exactly two
+8-byte counters to that allocation, `peer_limit_rejections` and
+`connection_limit_hits`. The synthetic transport never takes a listening
+socket seat. Each cell gained 256 requested bytes per 16 connections on
+both architectures, with no increase in allocation or reallocation count.
+`ir-debug.py --against origin/main` on the Mac confirms that `Monitor::new`
+makes the same allocation with size 112 instead of 96. The extra bytes pay
+for visibility into the connection limits, not for a socket permit allocation.
+
+The x86 spawn increase of 16 self instructions is entirely in
+`Output::poll` (`executor_output.rs:50`); no other function grew in that
+profile. The executor, cleanup and delivery source is unchanged from the
+recorded window and Cargo resolves only `internals` and `test-clock` on the
+fixture's `ritsu` dependency. The Mac release IR for the same monomorphization
+is unchanged against main; that does not identify the particular x86 machine
+instruction. A one-instruction increase on this compiled path does not
+justify changing the ordering of future destruction and result publication.
+
+The x86 WebSocket increase of 576 instructions splits into 480 in
+`Outbound::load_owed`, 80 in `WebSocket::flush` and 16 in `Whole::poll_flush`,
+with unchanged RMW and allocation counts. All are part of the bounded flush
+path. The [fast-exit trial](https://github.com/mkusaka/ritsu/actions/runs/53309008029)
+avoids reloading after a successful flush probe with no queued work. In
+three x86 windows it changed 49,682 to 48,978 instructions, below the old
+49,106 limit, without changing any other unit. On ARM64 the range was
+50,253–50,257 instructions versus 50,813, and 109–110 RMWs versus 109, inside
+the recorded report-only RMW band. The stalled and split paths retain the
+two-chunk guard. Both liveness regressions passed and the outbound proof
+verified 209 items with zero errors; the local negative-control suite timed
+out after rejecting eight wrong rules. The extra exit is pinned to an empty
+outgoing queue. Adopt the fast exit without raising the WebSocket limit.
+
+[Qualification 53308419455](https://github.com/mkusaka/ritsu/actions/runs/53308419455)
+recorded the pre-fast-exit revision on four distinct boots per architecture.
+The local `record --update --reason` calls caught the planted controls and
+passed 32 held-out suite runs per architecture. Only the six HTTP/1
+byte rows and the x86-64 spawn instruction row were copied from those
+qualified results, in separate commits with reasons and unchanged zero
+tolerances. The WebSocket exit has its own paired screen and retains its
+existing ceiling. The final integrated revision still needs full Checks.
+
+
 ## 2027-01-03 — Select the sleep floor for candidate 3
 
 Candidate 3 takes the fixed-clock cost gate and related source and memory

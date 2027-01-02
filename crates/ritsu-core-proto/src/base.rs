@@ -3,6 +3,8 @@
 /// Names in the interface of this crate.
 #[cfg(feature = "diagnostics")]
 pub(crate) use ritsu::internal::Labels;
+#[cfg(all(feature = "runtime-debug", not(ritsu_model)))]
+pub use ritsu::runtime_debug;
 #[cfg(feature = "test-clock")]
 pub use ritsu::time::{AutoAdvanceHold, TestClock};
 pub use ritsu::{

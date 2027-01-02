@@ -1,9 +1,11 @@
 //! Edge-triggered macOS readiness. Each descriptor is registered once, so
 //! an event costs the same however many idle descriptors share the queue.
 //! The table never owns a user descriptor.
+pub(super) use super::readiness::Kept;
 use super::readiness::{
     directions, is_stop, lookup, may_stop, next_token, publish, reserve_fd, retire_filter, Interest,
 };
+use super::Held;
 use super::{
     parker::Occupancy,
     worker::{Home, Store, Watch},
@@ -415,8 +417,12 @@ impl<T: AsFd> Async<T> {
     /// Set nonblocking mode before registration. Do not concurrently
     /// change status flags through another alias of the open file.
     pub fn new(fd: T) -> io::Result<Self> {
+        Self::new_held(fd, None)
+    }
+
+    pub(super) fn new_held(fd: T, held: Option<Held>) -> io::Result<Self> {
         nonblocking(&fd)?;
-        let interest = Arc::new(Interest::default());
+        let interest = Arc::new(Interest::holding(held));
         let home = Home::nearest(fd.as_fd(), &interest)?;
         Ok(Self {
             fd: Some(fd),
@@ -467,6 +473,11 @@ impl<T: AsFd> Async<T> {
 
     pub(super) fn shared_interest(&self) -> &Arc<Interest> {
         &self.interest
+    }
+
+    /// The registration, which holds what the socket was accepted with.
+    pub(super) fn keep(&self) -> Kept {
+        self.interest.clone()
     }
 
     pub(super) fn home(&self) -> &Home {

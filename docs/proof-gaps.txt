@@ -16,6 +16,17 @@ direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs registration
 direct  crates/ritsu-core-proto/src/source.rs expose
 direct  crates/ritsu-core-proto/src/sys/kqueue.rs delete
+direct  crates/ritsu-core-proto/src/task.rs join
+direct  crates/ritsu-core-proto/src/term.rs end
+direct  crates/ritsu-core-proto/src/term.rs portion
+direct  crates/ritsu-core-proto/src/timers.rs write
+direct  crates/ritsu-debug-tracing/src/lib.rs emit_runtime
+direct  crates/ritsu-debug/src/lib.rs from_env
+direct  crates/ritsu-debug/src/lib.rs poll
+direct  crates/ritsu-debug/src/lib.rs read
+direct  crates/ritsu-debug/src/lib.rs retire
+direct  crates/ritsu-debug/src/lib.rs spawn
+direct  crates/ritsu-debug/src/lib.rs worker
 direct  crates/ritsu-demo/src/log.rs event
 direct  crates/ritsu-demo/src/log.rs run
 direct  crates/ritsu-demo/src/metrics.rs add
@@ -67,6 +78,7 @@ direct  crates/ritsu/src/core/term.rs portion
 direct  crates/ritsu/src/core/timers.rs write
 direct  crates/ritsu/src/process.rs launch
 direct  crates/ritsu/src/supervisor.rs submit
+direct  crates/ritsu/src/sync/locks.rs debug_owner
 direct  crates/ritsu/src/timed/condvar.rs wait_timeout
 direct  crates/ritsu/src/uring/wake.rs arm
 direct  crates/ritsu/src/uring/wake.rs take

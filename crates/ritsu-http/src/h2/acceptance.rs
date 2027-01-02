@@ -2297,7 +2297,7 @@ fn an_old_connection_serves_what_crossed_its_notice_and_then_closes() {
     peer.send(4, 1, 0, &[]);
     clock.advance(AGE - 1);
     turns();
-    assert_eq!(peer.cuts(), []);
+    assert!(peer.cuts().is_empty());
     clock.advance(1);
     turns();
     assert_eq!(peer.cuts(), [0x7fff_ffff]);
@@ -2355,7 +2355,7 @@ fn a_client_cannot_postpone_the_end_of_an_old_connection() {
         }
         let cuts = peer.cuts();
         if now < AGE {
-            assert_eq!(cuts, [], "at {now}");
+            assert!(cuts.is_empty(), "at {now}: {cuts:?}");
         } else if now < AGE + 10_000 {
             assert_eq!(cuts, [0x7fff_ffff], "at {now}");
         } else {

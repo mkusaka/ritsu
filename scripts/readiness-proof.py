@@ -139,6 +139,19 @@ def accepted_seat_cut():
                 raise SystemExit(f"review accepted seat link in {name}: {cut}")
 
 
+    for name, expected in {
+        "core/source.rs": ("io.enter_with(readiness.clone(), |place| io.place.set(place).is_ok())?;",
+                           "let registration = self.unregister(); drop(self.source.take()); drop(registration);",
+                           'self.place.get().expect("admitted source").readiness.clone()'),
+        "io/driver.rs": ("return Io::own_held(source, held).map(Self);", "self.0.keep()"),
+        "io.rs": ("let keep = Keep(stream.keep());", "admit(peer).map(|release| Some(Held(release)))"),
+    }.items():
+        source = "".join((CRATE.parent / "ritsu/src" / name).read_text().split())
+        for cut in expected:
+            if source.count("".join(cut.split())) != 1:
+                raise SystemExit(f"review public accepted seat link in {name}: {cut}")
+
+
 def main(only_empty=False):
     check_locks((CRATE.parent / "ritsu/src/core/readiness.rs").read_text())
     accepted_seat_cut()

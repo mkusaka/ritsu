@@ -10,14 +10,14 @@ use ritsu::io::{AsyncRead, AsyncWrite, TcpStream, UnixStream};
 use ritsu::Runtime;
 use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe};
-use ritsu_stress::harness::enough;
+use ritsu_stress::harness::{enough, note_wire, stress_traced};
 use ritsu_stress::socket::{allow_tcp, tcp_pair, Socket};
 use ritsu_stress::{note, stress, Rng};
 use ritsu_ws::{
     handshake::{ClientRequest, ServerOptions},
     CloseCode, CloseFrame, Config, Error, Message, Receiver, Sender, WebSocket,
 };
-use std::{future::Future, io::ErrorKind, num::NonZeroUsize, time::Duration};
+use std::{future::Future, io, io::ErrorKind, num::NonZeroUsize, time::Duration};
 use wire::{name, tls, Choppy};
 
 fn go<F>(runtime: &Runtime, future: F) -> Handle<F::Output>
@@ -204,6 +204,78 @@ fn reversed(message: &Message) -> Message {
     }
 }
 
+// Track operations at the socket and TLS boundaries without recording payloads.
+struct TraceIo<S>(S, Option<&'static str>);
+
+async fn trace_io<T: std::fmt::Debug>(
+    label: Option<&str>,
+    operation: &str,
+    offered: usize,
+    future: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    if let Some(label) = label {
+        note_wire(|| format!("{label} {operation} start ({offered})"));
+    }
+    let result = future.await;
+    if let Some(label) = label {
+        note_wire(|| {
+            format!(
+                "{label} {operation} end {:?}",
+                result.as_ref().map_err(io::Error::kind)
+            )
+        });
+    }
+    result
+}
+
+impl<S: AsyncRead> AsyncRead for TraceIo<S> {
+    async fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        trace_io(self.1, "read", dst.len(), self.0.read(dst)).await
+    }
+
+    async fn read_append(&mut self, dst: &mut Vec<u8>, limit: usize) -> io::Result<usize> {
+        trace_io(self.1, "read_append", limit, self.0.read_append(dst, limit)).await
+    }
+}
+
+impl<S: AsyncWrite> AsyncWrite for TraceIo<S> {
+    async fn write(&mut self, src: &[u8]) -> io::Result<usize> {
+        trace_io(self.1, "write", src.len(), self.0.write(src)).await
+    }
+
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [io::IoSlice<'a>]) -> io::Result<usize> {
+        trace_io(
+            self.1,
+            "write_vectored",
+            parts.len(),
+            self.0.write_vectored(parts),
+        )
+        .await
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.0.is_write_vectored()
+    }
+
+    async fn flush(&mut self) -> io::Result<()> {
+        trace_io(self.1, "flush", 0, self.0.flush()).await
+    }
+
+    async fn close_write(&mut self) -> io::Result<()> {
+        trace_io(self.1, "close_write", 0, self.0.close_write()).await
+    }
+}
+
+impl<S: ritsu_tls::Transport> ritsu_tls::Transport for TraceIo<S> {
+    type Reader = TraceIo<S::Reader>;
+    type Writer = TraceIo<S::Writer>;
+
+    fn into_halves(self) -> (Self::Reader, Self::Writer) {
+        let (read, write) = self.0.into_halves();
+        (TraceIo(read, self.1), TraceIo(write, self.1))
+    }
+}
+
 /// An undivided connection answers one message after another.
 async fn questions<S: AsyncRead + AsyncWrite>(
     mut rng: Rng,
@@ -215,37 +287,57 @@ async fn questions<S: AsyncRead + AsyncWrite>(
         let mut socket = client;
         for number in 0..rng.range(1, 20) {
             let message = message(&mut rng);
-            note(|| format!("question {number}"));
             let before = socket.accepted();
+            note(|| {
+                format!(
+                    "client send question {number} ({} bytes), previously accepted {before}",
+                    ritsu_ws::Payload::from(&message).as_bytes().len()
+                )
+            });
             let sent = maybe(&mut rng, socket.send(&message)).await;
+            let accepted = socket.accepted();
+            note(|| {
+                format!(
+                    "client send ended: question {number}, complete {}, accepted {accepted}",
+                    sent.is_some()
+                )
+            });
             if let Some(result) = sent {
                 result.unwrap();
-            } else if socket.accepted() == before {
+            } else if accepted == before {
                 continue;
             }
+            note(|| format!("client wait for answer {number}"));
             let answer = loop {
                 if let Some(answer) = maybe(&mut rng, socket.recv()).await {
                     break answer.unwrap().expect("the server does not close");
                 }
             };
             assert!(answer == reversed(&message), "the answer to {number}");
+            note(|| format!("client got answer {number}"));
         }
+        note(|| "client start WebSocket close".into());
         while maybe(&mut rng, socket.close(None))
             .await
             .map(Result::unwrap)
             .is_none()
         {}
         assert!(matches!(socket.send("late").await, Err(Error::Closed)));
+        note(|| "client done".into());
     };
     let reply = async {
         let mut socket = server;
         loop {
-            let Some(next) = maybe(&mut dice, socket.recv()).await else {
-                continue;
-            };
-            let Some(message) = next.unwrap() else { break };
-            let answer = reversed(&message);
             let before = socket.accepted();
+            note(|| format!("server wait for question or close, accepted {before}"));
+            let message = loop {
+                if let Some(next) = maybe(&mut dice, socket.recv()).await {
+                    break next.unwrap();
+                }
+            };
+            let Some(message) = message else { break };
+            let answer = reversed(&message);
+            note(|| format!("server send answer {before}"));
             while maybe(&mut dice, socket.send(&answer))
                 .await
                 .map(Result::unwrap)
@@ -253,23 +345,26 @@ async fn questions<S: AsyncRead + AsyncWrite>(
             {
                 if socket.accepted() > before {
                     // The next receive sends the rest.
+                    note(|| format!("server send cancelled with answer {before} accepted"));
                     break;
                 }
             }
         }
+        note(|| "server start transport close_write".into());
         // TLS may still hold the close frame.
         if let Err(error) = socket.into_inner().close_write().await {
             // The client got it and has gone.
             let gone = [ErrorKind::BrokenPipe, ErrorKind::ConnectionReset];
             assert!(gone.contains(&error.kind()), "{error}");
         }
+        note(|| "server done".into());
     };
     ritsu::future::join(ask, reply).await;
 }
 
 #[test]
 fn questions_with_and_without_tls() {
-    stress("questions_with_and_without_tls", |rng| {
+    stress_traced("questions_with_and_without_tls", |rng| {
         let secure = rng.chance(50);
         let configs = (config(rng), config(rng));
         note(|| format!("secure {secure}, {configs:?}"));
@@ -281,16 +376,29 @@ fn questions_with_and_without_tls() {
                 let (a, b) = UnixStream::pair().unwrap();
                 (Socket::Unix(a), Socket::Unix(b))
             };
-            let (a, b) = (Choppy::new(a, rng), Choppy::new(b, rng));
+            let wire = std::env::var_os("RITSU_STRESS_WS_WIRE").is_some();
+            note(|| format!("socket pair: {a:?}, {b:?}"));
+            let a = TraceIo(Choppy::new(a, rng), wire.then_some("client socket"));
+            let b = TraceIo(Choppy::new(b, rng), wire.then_some("server socket"));
             if secure {
+                note(|| "start TLS handshake".into());
                 let (connector, acceptor) = tls();
                 let (a, b) =
                     ritsu::future::try_join(connector.connect(name(), a), acceptor.accept(b))
                         .await
                         .unwrap();
+                note(|| {
+                    format!(
+                        "start WebSocket upgrade after {:?} TLS handshake",
+                        a.handshake_kind()
+                    )
+                });
+                let a = TraceIo(a, wire.then_some("client TLS"));
+                let b = TraceIo(b, wire.then_some("server TLS"));
                 let (client, server) = open(a, b, configs).await;
                 questions(rng.fork(), client, server).await;
             } else {
+                note(|| "start WebSocket upgrade without TLS".into());
                 let (client, server) = open(a, b, configs).await;
                 questions(rng.fork(), client, server).await;
             }

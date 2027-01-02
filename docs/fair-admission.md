@@ -7,7 +7,108 @@ tenant under a server ceiling. In this two-client CPU test that served 1,000
 of 1,000 probes instead of 3, at 0.27% lower flood goodput. It needs no
 new scheduler queue. The prototype is not today's HTTP runtime. Whether to
 expose a key and budget in HTTP, and what to reserve before authentication,
-are owner decisions. No API or default changes here.
+are owner decisions. The measurement below changed no API. Since then
+`ritsu-http` has [an optional limit for each address](#a-limit-for-each-address),
+off by default.
+
+## A limit for each address
+
+Two things let one client take every connection place. Nothing counted the
+connections of an address, and a socket left `max_connections` once its
+handler handed it on, so upgrades were free. What has to hold now, each as a
+test: a client over its limit is refused while a neighbour is served, every end
+of a connection gives the count back, and a handed-out WebSocket, split or
+taken back as a stream, keeps its place until it is dropped.
+
+**The count moves with the socket.** Accept registers the socket with the
+server's release, and the connection task keeps that registration. The place
+goes back when both the socket and the task are gone. A TLS stream, a WebSocket
+and split halves own the `TcpStream`, so no handler has to carry a permit.
+`into_std` leaves the count. This changes what `max_connections` counts also
+where no new setting is used: a program that keeps more than 1,024 sockets has to
+raise it. The server says so with `Event::ConnectionLimit`, once each time it
+fills up.
+
+The seam is `TcpListener::accept_held` of `ritsu`, hidden and outside the stable
+promise. The release is one thin pointer inside the registration, shared by all
+sockets of a server (of one address with that limit), so a connection allocates
+nothing more and `TcpStream` keeps its size. With the limit for each address
+set, the first socket of an address allocates its map entry and release. That
+case is not measured.
+
+**`max_connections_per_peer`, default `None`.** The key is the address of the TCP
+peer, IPv6 cut to /64 and an IPv4-mapped address read as IPv4. An excess
+connection is closed right after accept, without a wait and without a reply, and
+counted in `Stats::peer_limit_rejections`. The map of addresses holds no entry
+without an open connection, so it is no larger than `max_connections`.
+
+| Server | Connections of one address | Default | After an upgrade |
+| --- | --- | --- | --- |
+| nginx 1.28.0 | [`limit_conn`](https://github.com/nginx/nginx/blob/release-1.28.0/src/http/modules/ngx_http_limit_conn_module.c), by a configured key, from the first request head on | Off | Counted until the request that became the tunnel ends (read, not run) |
+| HAProxy 3.2.0 | [`conn_cur`](https://github.com/haproxy/haproxy/blob/v3.2.0/doc/configuration.txt) of a stick table, by `src`, IPv6 by prefix with `ipmask` | Off | Counted while the session is tracked |
+| Envoy 1.36.0 | The [connection limit filter](https://github.com/envoyproxy/envoy/blob/v1.36.0/source/extensions/filters/network/connection_limit/connection_limit.cc) counts a filter chain, not an address | Off | Counted until the connection closes |
+| Go 1.25.0 | No limit; [`netutil.LimitListener`](https://github.com/golang/net/blob/v0.43.0/netutil/listen.go) (x/net 0.43.0) counts all | None | The server [stops tracking a hijacked connection](https://github.com/golang/go/blob/go1.25.0/src/net/http/server.go), the listener wrapper counts until `Close` |
+| hyper 1.13.1 | No accept loop, so no limit | None | [`Upgraded`](https://github.com/hyperium/hyper/blob/v1.13.1/src/upgrade.rs) goes to the caller, and so does its accounting |
+
+No server compared turns on a limit for each address by itself, and an address
+is no identity: one NAT or proxy stands for many users. So the default stays off.
+
+**Input of a peer.** The TCP handshake has validated the address before it is
+counted. The map uses the standard library's seeded hasher and has at most
+`max_connections` entries. A refusal closes and never waits. No counter shows
+how many places handed-out sockets hold: `Stats::connections` counts tasks.
+
+**What it does not do.**
+
+* Behind a reverse proxy every client has the address of the proxy. Ritsu reads
+  no forwarding header and no PROXY protocol, so limit at the proxy.
+* A client with many IPv4 addresses, or more than one /64, gets a limit for each.
+* It counts connections. The shared `protocol_budget` is bounded only through
+  them: one HTTP/2 connection may charge 16 MiB, so to keep one address from
+  using up 512 MiB the limit has to stay below 32. Handlers, their tasks,
+  WebSocket buffers and the rate of new connections are not counted.
+
+**What it costs.** [Checks of
+`bd52a907`](https://github.com/mkusaka/ritsu/actions/runs/53281158444) on Linux
+x64, with the limit for each address unset, against a run of `45a486bc`
+[without the change](https://github.com/mkusaka/ritsu/actions/runs/53262524113).
+All are within [their limits](../perf/baseline/limits.csv).
+
+| Count per connection or future | Without | With |
+| --- | ---: | ---: |
+| `http_connection/open/allocations` | 10.32 | 10.32 |
+| `http_connection/open/bytes` | 3,115 | 3,115 |
+| `http_connection/idle_new/bytes` | 2,834 | 2,818 |
+| `http_connection/idle_used/bytes` | 3,354 | 3,338 |
+| `websocket_connection/idle/bytes` | 2,492 | 2,508 |
+| `future/echo/bytes` | 576 | 576 |
+
+The registration of a socket grew by 16 bytes, from 272 to 288 on Linux. The
+connection task now holds the peer address once, not twice, which is 32 bytes.
+Accepting, serving one request and closing took 39,667 instructions against
+40,230 without the change (callgrind on arm64, median of five
+[runs](https://github.com/mkusaka/ritsu/actions/runs/53272025119); ranges
+39,620 to 39,738 and 40,132 to 40,352). It is a count, not a time.
+
+A first form held the place in a field of `TcpStream`, as a shared allocation
+for each connection. That added 16 bytes to the stream, 32 to the echo future
+(which holds the stream twice) and one allocation, and broke seven limits.
+
+**The counting is proved.** [proofs/seats.rs](../crates/ritsu-http/proofs/seats.rs)
+composes the [production steps](../crates/ritsu-http/src/seat_steps.rs) with the
+pool's `reserve` and `release`: the count of an address never passes its limit,
+each admitted socket has one serial and one permit, a release retires the serial
+so that it cannot give back twice, and a refused connection changes nothing.
+[Planted faults](../scripts/http-links.py) that give back twice, forget a place or
+admit one over the limit are rejected, and source cuts pin the calls.
+
+Assumed, not proved: the release runs once, after the last owner of the
+registration (the stream wherever it moved, and the task) is gone, also after a
+panic, a cancellation or a hand-over to a WebSocket. That is Rust ownership; the
+cuts pin who holds the registration and the tests named in the proof run it. The
+locks serialize the steps, the `Semaphore` of `max_connections` has
+[conserved permits](../crates/ritsu/proofs/permits.rs), and the atomic counter of
+refusals adds the value it is given.
 
 ## Where the probe disappears
 

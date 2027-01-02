@@ -54,6 +54,14 @@ pub enum IoDriver {
     Worker,
 }
 
+pub(crate) use crate::moving_core::readiness::Held;
+#[doc(hidden)]
+pub use crate::moving_core::readiness::Release;
+
+/// A share in the release of an accepted socket, for the task that serves it.
+#[doc(hidden)]
+pub struct Keep(#[allow(dead_code)] driver::Kept);
+
 /// A TCP socket that accepts connections. Dropping it closes the socket.
 /// Connections that were not accepted yet are then reset.
 ///
@@ -120,6 +128,26 @@ impl TcpListener {
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
         let (stream, addr) = self.0.accept().await?;
         Ok((TcpStream(stream), addr))
+    }
+}
+impl TcpListener {
+    /// [accept](Self::accept) for a server that counts its sockets. `admit` sees
+    /// the peer before the socket is registered, and None closes it at once.
+    /// Otherwise the release runs once, after the stream (wherever it moved:
+    /// TLS, WebSocket, split halves) and the [Keep] are gone, or when
+    /// [into_std](TcpStream::into_std) takes the socket out of Ritsu.
+    #[doc(hidden)]
+    pub async fn accept_held(
+        &self,
+        admit: impl FnOnce(SocketAddr) -> Option<Release>,
+    ) -> io::Result<(Option<(TcpStream, Keep)>, SocketAddr)> {
+        let admit = |peer| admit(peer).map(|release| Some(Held(release)));
+        let (stream, addr) = self.0.accept_held(admit).await?;
+        let kept = stream.map(|stream| {
+            let keep = Keep(stream.keep());
+            (TcpStream(stream), keep)
+        });
+        Ok((kept, addr))
     }
 }
 impl TcpStream {

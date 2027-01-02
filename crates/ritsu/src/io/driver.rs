@@ -1,6 +1,6 @@
 //! The public descriptor API uses the same registrations as the scheduler.
-use super::PollState;
-use crate::moving_core::source::Io;
+use super::{Held, PollState};
+use crate::moving_core::source::{Io, Readiness};
 #[cfg(target_os = "linux")]
 use rustix::net::SocketFlags;
 use rustix::{
@@ -19,9 +19,14 @@ use std::{
 
 /// A nonblocking descriptor. The caller must keep its descriptor identity stable.
 pub struct Async<T: AsFd>(Io<T>);
+pub(super) type Kept = std::sync::Arc<Readiness>;
 impl<T: AsFd> Async<T> {
     /// Set nonblocking mode and register in the current driver, if any.
     pub fn new(source: T) -> io::Result<Self> {
+        Self::new_held(source, None)
+    }
+
+    fn new_held(source: T, held: Option<Held>) -> io::Result<Self> {
         #[cfg(not(miri))]
         rustix::io::ioctl_fionbio(&source, true)?;
         #[cfg(miri)]
@@ -30,14 +35,21 @@ impl<T: AsFd> Async<T> {
             // Miri's ioctl shim rejects rustix's erased variadic pointer.
             fcntl_setfl(&source, fcntl_getfl(&source)? | OFlags::NONBLOCK)?;
         }
-        Self::from_nonblocking(source)
+        Self::from_nonblocking(source, held)
     }
 
-    fn from_nonblocking(source: T) -> io::Result<Self> {
+    fn from_nonblocking(source: T, held: Option<Held>) -> io::Result<Self> {
+        if let Some(held) = held {
+            return Io::own_held(source, held).map(Self);
+        }
         let io = Io::new(source);
         io.watch_if_possible()?;
         Ok(Self(io))
     }
+    pub(super) fn keep(&self) -> Kept {
+        self.0.keep()
+    }
+
     /// Borrow the nonblocking descriptor.
     pub fn get_ref(&self) -> &T {
         self.0.get_ref()

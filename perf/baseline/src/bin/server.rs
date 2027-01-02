@@ -369,6 +369,8 @@ mod on_proto {
     }
 
     pub fn run(workers: usize, payload: usize, mode: &str) {
+        #[cfg(feature = "proto-runtime-debug")]
+        ritsu_core_proto::debug::start();
         let every = std::env::var("PROTO_WATCH_US").ok();
         let every = every.map_or(1000, |text| text.parse().unwrap());
         let every = Some(Duration::from_micros(every));

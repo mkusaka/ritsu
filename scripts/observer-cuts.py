@@ -123,6 +123,8 @@ def check_guarded(source, readiness, polling, edge):
     event = body(source.partition("pubstructEvent(")[2], "impl Event")
     exact(event, "fn notify_guarded(", "EventQueue::notify_guarded(&self.0)")
     exact(body(readiness, "impl Direction"), "fn notify_guarded(", """
+        #[cfg(feature = "runtime-debug")]
+        let _source = crate::runtime_debug::from(crate::runtime_debug::Event::Readiness, 0);
         #[cfg(feature = "retained-readiness")]
         self.reports.update(Ordering::AcqRel, Ordering::Acquire, advance_report);
         self.futures.notify_guarded();

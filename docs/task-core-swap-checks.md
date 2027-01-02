@@ -1214,20 +1214,15 @@ gh workflow run recovery-soak.yml --ref "$REF"
 
 ### WebSocket handoff limit
 
-`cargo +stable test --locked -p ritsu-ws --test http handed_out_websockets_outlive_the_http_admission_seat -- --nocapture`
-checks the present behavior: with `max_connections = 2`, five upgrades remain
-open and carry frames after the handlers return, while the HTTP monitor counts
-zero current HTTP connections. Five is a demonstrated lower bound, not a
-limit on the number of handed-out sockets. Handlers that keep running instead
-of handing off a socket still occupy their HTTP seats.
-
-Proposed application limit (no public contract change): acquire a separate
-bounded WebSocket permit before sending 101, decline the upgrade (for example,
-with 503) if no permit is available, and move the permit with the socket to
-its new owner. Release it on drop and leave file-descriptor headroom for both
-limits. If the owner wants one combined HTTP-plus-upgrades limit, review a
-transferable admission permit at the handoff boundary separately; the current
-HTTP shutdown and reporting behavior must not change implicitly.
+`cargo +stable test --locked -p ritsu-ws --test http a_handed_out_websocket_holds_its_place_until_it_is_dropped`
+checks that a socket handed on by its handler keeps its place in
+`max_connections`, and of its address, until it is dropped, split or not. The
+place [moves with the socket](fair-admission.md#a-limit-for-each-address). HTTP
+shutdown and `ServeReport` still cover connection tasks only. The stream of the
+new core has no `accept_held` yet. The swap has to add it to its listener: run a
+release once, after the accepted stream (wherever it moved) and the `Keep` of
+its task are both gone, without an allocation for each connection, and keep this
+test passing.
 
 ## Public switch counts and coverage
 
