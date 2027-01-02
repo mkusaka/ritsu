@@ -6573,3 +6573,118 @@ observer, FIFO, duty, wake and channel controls passed locally.
 The TLS waker experiment remains [rejected](performance-guide.md#tls-borrowed-waker-rejection);
 its patch is linked but not part of the train. No full Checks are dispatched
 for this candidate yet.
+
+
+
+## 2027-01-02 — Trace the undivided WebSocket stress hang
+
+No root cause has been established. A fresh run now retains the client and
+server phases of `questions_with_and_without_tls`, and an optional trace
+records socket and TLS I/O boundaries. The watchdog adds Linux wait channels,
+registered epoll events and timerfd settings where available. These are
+observations, not proof that an edge was delivered or a timer was serviced.
+
+[The failure](https://github.com/mkusaka/ritsu/actions/runs/53268546187/job/164963686594)
+was at `61ee9248`, at case 6 from base `53268546187`. Seed
+`10003283729034557508` uses TLS and requests TCP, but the suite's TCP budget is
+zero, so it uses a Unix socket pair. Both endpoints are futures joined on a
+libtest thread with the harness's `block_on`. This case does not spawn a
+runtime worker or acquire an admission permit; the shared reactor and timer
+thread drive its waits. The worker suite setting does apply to the concurrent
+split chat test. The watchdog, not a reported WebSocket deadline, ended the
+case 124 seconds after the test binary started its tests.
+
+The previous nightly full Checks [passed at e27fb6f3](https://github.com/mkusaka/ritsu/actions/runs/53179207488).
+`22983cfe` changes documentation only; `61ee9248` adds workflow and profiling
+files. The merge at `d792c9bf` changes HTTP output and adds proof and test
+coverage, but does not change the TLS stream, WebSocket connection, readiness
+or timer implementation used here. Between `e27fb6f3` and `61ee9248` the direct
+TLS and WebSocket source changes are an example/doc export and an opt-in HTTP
+upgrade; neither is used by this test. No native readiness or timer source
+used by the case changed in that range. `ritsu-core-proto` uses different
+readiness and timer implementations. The protocol adapters are unchanged in
+this investigation and would still run above a replacement core.
+
+On macOS ARM64, stable 1.101.0, the unmodified code passed 1,000 repetitions of
+that seed under existing CPU contention. The 5-second base-sequence replay
+ran only five cases and did not reach the failing seed; a separate 15-second
+replay reached 59 and passed. Neither result reproduces the Linux failure.
+The Linux replay runs the original four-test binary and base seed in fresh
+processes, then repeats the exact seed; a second job adds CPU contention.
+The replay was a temporary `ws_replay` input of `duplex.yml` at `312a3a57`. The host, clock, short reads and cancellation cuts can change the
+schedule even with the seed fixed.
+
+The first [Linux replay](https://github.com/mkusaka/ritsu/actions/runs/53278967767/job/164997027607)
+passed the 20 fresh sequences, then reproduced the exact-seed hang (exit 101).
+It did not stop polling for 120 seconds: the timestamp of the last wire
+operation is within a few milliseconds of the watchdog report. Both socket
+interests were registered. The last 38 ms repeatedly show the client writing
+six plaintext bytes and the server receiving them, with four-byte server
+writes reaching the client and successful flushes. At the last cut both sides
+were waiting for more input, not waiting on a blocked flush or driving close.
+The timer and reactor were servicing the connection during this interval;
+worker admission, machine starvation and a permanently lost wake are not an
+explanation for this final state. This does not yet locate the missing data
+or rule out a transient wait earlier. Wire traffic displaced all application
+phases in that replay; keep the two traces separately for the next one.
+
+The [WebSocket service clients](websocket-proof.md#shutdown-and-peer-waits) assume
+serviced cuts, and the [TLS adapter links](tls-proof.md#production-adapter-links)
+check byte and ownership transitions without proving native wake delivery.
+The local TLS cancellation (9) and WebSocket write-order (2) controls pass;
+neither exercises this two-peer exchange schedule.
+
+## 2027-01-02 — A WebSocket send that never returned
+
+The [second replay](https://github.com/mkusaka/ritsu/actions/runs/53280133825/job/165000719928),
+with separate tails for the phases and the wire, located the hang. The server
+never returned from sending its fifth answer. The client had the whole answer,
+had queued its next question and waited in `recv`, pinging every 3.178 ms. Each
+ping reached the server, which queued a pong. The earlier reading that data
+was missing somewhere was wrong: the question could not be answered because the
+server's `send` still ran.
+
+`flush` ran until nothing was left to write. A write that stays blocked for
+20 ms makes an undivided `send` read between its write attempts, and it keeps
+doing so while input arrives within 20 ms. Each step writes or flushes once, and
+the read after a completed flush takes the next ping before the loop looks for
+more work. So there was always a pong to write. `send_timeout` did not fire,
+because the writes made progress. The sender of a split connection has the same
+loop: pongs that the receiver queues during a write or flush kept it running.
+
+A flush now stops after two chunks have been flushed. What was queued at the
+call is in the chunk of that moment or in the next one, which takes everything
+queued; `Frames::load` has that contract. Later pongs stay queued for the next
+`recv`, `send` or `flush`, as a pong that arrives just after a return does.
+
+Any peer could cause this, with Ritsu or not: delay reading for 20 ms while a
+send is in progress, then ping more often than every 20 ms. An undivided
+connection with `read_ahead` of zero does not read in a send. A split
+connection needs a receiver that answers pings faster than the sender finishes
+a write and its flush. The loops date from `ca460e80` (2026-12-27); the crate
+has not been published. The core under the adapter does not matter, so a
+replacement core would run the same code.
+
+Two tests in [liveness.rs](../crates/ritsu-ws/tests/liveness.rs) script the
+undivided and the split case. Both failed on their five-second limit before the
+change and pass after it. The [service clients](websocket-proof.md#suspension-boundaries)
+did not see it: they prove cuts of one step and assume that the loops around
+them end. No loop termination proof was added.
+
+With the change, [both replay jobs](https://github.com/mkusaka/ritsu/actions/runs/53283606971),
+idle and under CPU load, passed the 20 sequences and 5,000 repetitions of the seed.
+
+## 2027-01-02 — The TLS ending test ran against the delayed acknowledgment
+
+`every_end_of_a_websocket_ends_tls_properly` failed once in full Checks and
+[again under repetition](https://github.com/mkusaka/ritsu/actions/runs/53291301433):
+`Client, PeerCloses, divided true: Err(IdleTimeout)`. It is not the flush above.
+The test limits silence to 50 ms. In its client cases the peer is a TLS server
+which has just sent its session tickets, and Nagle's algorithm held its close
+frame until they were acknowledged. On Linux x86-64 the exchange, which includes
+a 20 ms wait for the server to close, took more than 40 ms in all 704 client
+runs, and at most 18 ms in the server cases. With `TCP_NODELAY` on both test
+sockets the client cases that were printed took 20.3 to 21.3 ms, in
+[a run](https://github.com/mkusaka/ritsu/actions/runs/53294773970) that then ran
+out of local ports. The test sets the option; its limits and assertions are
+unchanged, and its failures now name the case and the error.

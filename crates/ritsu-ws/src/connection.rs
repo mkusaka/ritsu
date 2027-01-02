@@ -263,11 +263,16 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
     /// are stored as described for [`WebSocket`]. Dropping the future keeps the
     /// rest queued.
     ///
+    /// This covers the frames queued at the call. Answers to pings that arrive
+    /// meanwhile may stay queued for the next `recv`, `send` or `flush`, so a
+    /// peer that keeps pinging cannot keep this call from returning.
+    ///
     /// An error means that at least one accepted message was not handed over
     /// completely. If the connection ended after the last one was, this succeeds.
     pub async fn flush(&mut self) -> Result<(), Error> {
         let mut probed = false;
-        while self.link.load()? {
+        let start = self.link.out.flushes;
+        while self.link.load_owed(start)? {
             ritsu::coop::checkpoint().await;
             // Look once before building the timed wait, if no other wait needs service.
             if self.link.chunk.flush_pending()
@@ -321,7 +326,7 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
                     // The deadline has passed, so this is a single attempt.
                     if let Ok(result) = timeout_at(now, self.link.step()).await {
                         result?;
-                        if !self.link.load()? {
+                        if !self.link.load_owed(start)? {
                             break;
                         }
                     }
@@ -454,6 +459,10 @@ impl<S> WebSocket<S> {
 impl<S: AsyncRead + AsyncWrite> Whole<S> {
     fn load(&mut self) -> Result<bool, Error> {
         self.out.load(&mut self.chunk)
+    }
+
+    fn load_owed(&mut self, start: u64) -> Result<bool, Error> {
+        self.out.load_owed(&mut self.chunk, start)
     }
 
     // Commit inside the outer wait, before dropping its timer can run a waker destructor.

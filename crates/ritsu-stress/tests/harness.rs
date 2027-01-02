@@ -1,6 +1,10 @@
 //! The harness must notice the faults it is made for.
 
-use ritsu_stress::{explore, model, stress, Ledger, Probe, Probes, Rng, World};
+use ritsu_stress::{
+    explore,
+    harness::{note_wire, stress_traced},
+    model, note, Ledger, Probe, Probes, Rng, World,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -167,9 +171,27 @@ fn failures_report_a_seed_that_replays() {
 
 #[test]
 fn watchdog_ends_a_hang() {
-    let (passed, text) = fixture("fixture_hang", &[("RITSU_STRESS_HANG_SECS", "1")]);
+    let (passed, text) = fixture(
+        "fixture_hang",
+        &[
+            ("RITSU_STRESS_HANG_SECS", "1"),
+            ("RITSU_STRESS_IO", "worker"),
+            ("RITSU_STRESS_TCP", "0"),
+        ],
+    );
     assert!(!passed);
     assert!(text.contains("HANG in fixture_hang"), "{text}");
+    assert!(
+        text.contains("RITSU_STRESS_IO=worker RITSU_STRESS_TCP=0"),
+        "{text}"
+    );
+    assert_eq!(
+        text.contains("--features test-clock"),
+        cfg!(feature = "test-clock")
+    );
+    assert!(!text.contains("first operation"), "{text}");
+    assert_eq!(text.matches("waiting for the peer").count(), 300);
+    assert_eq!(text.matches("wire progress").count(), 300);
     seed(&text).parse::<u64>().unwrap();
 }
 
@@ -188,7 +210,16 @@ fn fixture_model() {
 #[test]
 #[ignore = "fixture that hangs on purpose"]
 fn fixture_hang() {
-    stress("fixture_hang", |_| loop {
-        std::thread::park();
+    stress_traced("fixture_hang", |_| {
+        note(|| "first operation".into());
+        for _ in 0..300 {
+            note(|| "waiting for the peer".into());
+        }
+        for _ in 0..301 {
+            note_wire(|| "wire progress".into());
+        }
+        loop {
+            std::thread::park();
+        }
     });
 }
