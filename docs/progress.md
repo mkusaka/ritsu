@@ -6717,3 +6717,16 @@ available to the isolated reader workspace.
 ## 2027-01-02 — The handler book misses the CPU rule for plain serve
 
 Under the rule fixed before the first run, at most 1.01 in CPU per request in every cell, the [request-cost screen](one-server.md#cost-of-the-handler-book-for-plain-serve) puts the listener's handler book over it: up to 1.024 on ARM64 and, after removing an unneeded signal, still 1.017 on x86-64. p99 stayed within 1.05. Registration under a listener-wide lock for each HTTP/1.1 request is the likely cost (inferred, not counted in `serve` mode: the workflow's instruction counts run the single-connection server). The open question is whether to accept it or to redesign the registration.
+
+## 2027-01-02 — The recorder's client, not its qualification, hit a limit
+
+[Screen 53299809911](runtime-debug.md) reported nine raw ratios above 1.05×
+but no valid host/profile/workload cell: all 24 client CPU peaks exceeded
+85%, and one ARM64 sampled echo duplicate also exceeded 5% drift. This
+cannot distinguish clock costs from other recorder costs. Release IR shows
+the clock dispatch and lock paths, not a sampled Linux attribution. The
+follow-up keeps the recorder unchanged, paces eight validated replies per
+2 ms slot and rejects runs with at least 1% late slots. A stopped-clock
+pacing test checks lost slots and no catch-up; local socket smokes exercise
+both transports, not a performance result. Next: read the one paced Linux
+screen before changing recorder timing or reporting a qualified price.
