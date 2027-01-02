@@ -34,7 +34,7 @@ not a production recommendation.
 | Limits | One token bucket per address for requests and another for chat messages. IPv6 clients share one per /64. `--rate 0` disables them; the maximum rate is 1,000,000,000 per second (one token per nanosecond) |
 | Command | `--hook` runs once per stored paste, without a shell, with an empty environment except PATH, PASTE_NAME and PASTE_SIZE. After the timeout, SIGKILL for the command and all descendants in its process group. A background process that keeps stderr open counts as running. The first 512 bytes of stderr are logged. A full queue delays uploads |
 | Cleanup | A supervised task deletes files of abandoned uploads and expired pastes |
-| Log | JSON lines on stderr. A task local adds the request id, also to the command it caused. A full queue drops lines and counts them |
+| Log | JSON lines on stderr. A task local adds the request id, also to the command it caused. A full queue drops lines and counts them; a batch whose write fails also counts. A slow write stays pending during service, and the server's existing shutdown deadline bounds draining |
 
 The first SIGTERM or SIGINT starts the shutdown. `--drain-ms` bounds it. Requests
 get 70 percent, then 10 for those that are cut off to be destroyed. Commands may
