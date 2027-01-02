@@ -5818,6 +5818,12 @@ and passed 56 spawn/shutdown tests. Both builds passed the public lifecycle
 probe. The differences were the `Full` wording and the inability to take an
 already-reserved seat; see the [migration guide](task-core-stage2.md#what-changes-for-a-program).
 The rollback job lost artifact upload, not the tests. The [mixed hour run](https://github.com/mkusaka/ritsu/actions/runs/53213787130)
-uses the public demo, real loopback Redis, checked file traffic and the
-demo's subprocess hooks, with a worker held periodically in the file load.
-The exact final scheduler still needs its candidate performance replay.
+completed its workload step: the demo test ran for 3,616 seconds, including
+subprocess hooks, alongside 75,023 checked loopback Redis SET/GET pairs and
+753,581 file rounds with periodic blocked workers. File descriptors went
+from 10 to 7 across shutdown. The job failed only at artifact upload; the
+same upload path subsequently passed in the rollback rerun. This is hosted
+functional evidence, not a timing or leak proof. The
+[second Full Checks run](https://github.com/mkusaka/ritsu/actions/runs/53214575782)
+passed 27 jobs and failed only the same two syscall cells. The exact final
+scheduler still needs its candidate performance replay.
