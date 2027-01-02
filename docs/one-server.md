@@ -238,6 +238,26 @@ build differs from the first by more than 1% in CPU cannot answer the question
 and is repeated. The screen's own 3% limit does not apply here. A miss in CPU
 means the thread-local exchange is repaired and timed again.
 
+**First run: missed in CPU.** [Run 53247282782](https://github.com/mkusaka/ritsu/actions/runs/53247282782),
+median of candidate to control over hosts:
+
+| Cell | CPU x86-64 | CPU ARM64 | p99 x86-64 | p99 ARM64 |
+| --- | --- | --- | --- | --- |
+| `get1-window` | 1.007 | **1.024** | 1.009 | 1.027 |
+| `get1-paced` | **1.011** | **1.013** | 1.002 | 1.004 |
+| `get1-serial` | **1.011** | 1.005 | 1.001 | 1.000 |
+| `get1-train` | 1.009 | **1.018** | 1.009 | 1.019 |
+
+The second control build was within 0.6% of the first in every cell's CPU, and
+p99 was within its limit everywhere. A run of the control against itself was
+cancelled with 32 of 50 jobs done: the rule does not use it, and other work
+waited for the runners. The larger misses are where a poll carries many
+requests, which points at the work per request and not at the exchange per
+poll (inferred). Each HTTP/1.1 request took the book's lock to enter, again to
+leave, and then the signal's lock to wake a supervisor that was not waiting. The
+removal now signals only once a supervisor waits. Whether that is enough is for
+the second run, under the same rule.
+
 ## Decisions before stabilization
 
 Accepted by the integrator for the unstable listener. These do not certify
