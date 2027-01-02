@@ -249,7 +249,7 @@ where
                 .peer(handlers.peer())
                 .shutdown(closing)
                 .monitor(config.monitor.clone())
-                .run_supervised(handler, Some(&handlers))
+                .run_supervised(handler, || handlers.enter())
                 .await
         }
     };

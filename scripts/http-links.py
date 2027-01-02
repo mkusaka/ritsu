@@ -389,7 +389,7 @@ def server():
     text = flat((HTTP / "src" / source).read_text().split("#[test]")[0])
     for name in ["self.received = ", "self.waited = "]:
         cut(text, name, (name, name.replace("self", "other")), f"one reset of {name.split()[0]}")
-    run = body(source, "fn run_supervised<H, F>( self, handler: &H, handlers: Option<&ConnectionHandlers>, ) "
+    run = body(source, "fn run_supervised<H, F, G>( self, handler: &H, register: impl Fn() -> Option<G> + Copy, ) "
                "-> Result<(), (Stage, Error)> where H: Fn(Exchange<S>) -> F, F: Future<Output = Result<(), Error>>,")
     cut(run, "core.prepare(&head);", ("&head", "&previous"), "every request is prepared")
     cut(run, "let Some(next) = core.conclude(Some(clean)).await? else { return Ok(()); }; permit = next;",
@@ -829,14 +829,13 @@ def handler_book():
         ("h2/api.rs", "let active = handlers .admit(peer, HandlerStream::Http2(x.stream_id)) .ok_or(())?; "
          "let request = guarded_inline(", ("let active =", "let _ ="),
          "an HTTP/2 handler is declared after its entry"),
-        ("server.rs", "let _registered = match handlers { Some(handlers) => match handlers.enter() { "
-         "Some(registered) => Some(registered), None => return Ok(()), }, None => None, }; handler(exchange).await",
+        ("server.rs", "let Some(_registered) = register() else { return Ok(()); }; handler(exchange).await",
          ("_registered", "_"), "an HTTP/1.1 handler runs while its own entry is held"),
-        ("server.rs", "self.run_supervised(handler, None).await", ("None", "ambient"),
+        ("server.rs", "self.run_supervised(handler, || Some(())).await", ("|| Some(())", "ambient"),
          "a hand-served connection cannot use the surrounding entry"),
-        ("serve.rs", ".run_supervised(handler, Some(&handlers))", ("Some(&handlers)", "None"),
+        ("serve.rs", ".run_supervised(handler, || handlers.enter())", ("|| handlers.enter()", "|| Some(())"),
          "the H1 listener passes its own row"),
-        ("h2/api.rs", "}, Some(&handlers), ) .await", ("Some(&handlers)", "None"),
+        ("h2/api.rs", "}, || handlers.enter(), ) .await", ("|| handlers.enter()", "|| Some(())"),
          "the mixed listener passes its own H1 row"),
         (source, "state.sealed = true; self.0.sealed.store(true, SeqCst); for entry in entries { entry.capture(&mut state.cut); }",
          ("entry.capture(&mut state.cut);", ""), "the seal captures each driver row by identity"),

@@ -84,6 +84,9 @@ jobs:
           for op in h1-first-{1,10,body} h1-reuse-{1,10,body}; do args+=(--operation "$op"); done
           python3 perf/costgate.py compare "$BASE" "$HEAD_SHA" "${args[@]}" --repeats 3 --out results/windows.json \
             | tee results/windows.log
+          git checkout --detach "$HEAD_SHA"
+          python3 perf/costgate.py check --base "$BASE" "${args[@]}" --repeats 3 --out results/ledger.json \
+            | tee results/ledger.log
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
