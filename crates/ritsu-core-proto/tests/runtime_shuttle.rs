@@ -907,16 +907,21 @@ simulate!(
         let (socket, peer) = world.pair(1);
         socket.try_write(b"a").unwrap();
         let socket = Io::new(socket);
-        let mut old = PollState::new();
-        first.block_on(poll_fn(|cx| {
-            assert!(socket
-                .poll_read_with(&mut old, cx, |s| s.try_read(&mut [0]))
-                .is_pending());
-            assert!(socket
-                .poll_write_with(&mut old, cx, |s| s.try_write(b"b"))
-                .is_pending());
-            Poll::Ready(())
-        }));
+        let (socket, old) = block_on(first.spawn(async move {
+            let mut old = PollState::new();
+            poll_fn(|cx| {
+                assert!(socket
+                    .poll_read_with(&mut old, cx, |s| s.try_read(&mut [0]))
+                    .is_pending());
+                assert!(socket
+                    .poll_write_with(&mut old, cx, |s| s.try_write(b"b"))
+                    .is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            (socket, old)
+        }))
+        .unwrap();
         let edge = thread::spawn(move || {
             assert_eq!(peer.try_read(&mut [0]).unwrap(), 1);
             peer.try_write(b"c").unwrap();
@@ -931,7 +936,7 @@ simulate!(
         close.join().unwrap();
         let cancel = thread::spawn(move || drop(old));
         let next = Builder::new(1).watch(None).build().unwrap();
-        next.block_on(async {
+        block_on(next.spawn(async move {
             let mut state = PollState::new();
             let mut byte = [0];
             assert_eq!(
@@ -947,7 +952,8 @@ simulate!(
                     .unwrap(),
                 1
             );
-        });
+        }))
+        .unwrap();
         let peer = edge.join().unwrap();
         let mut byte = [0];
         assert_eq!(peer.try_read(&mut byte).unwrap(), 1);

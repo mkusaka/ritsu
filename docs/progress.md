@@ -8267,3 +8267,26 @@ projection's direct lock spelling; the adapter still guards the same timer
 store and the linked proof rejected all eight planted wrong rules. The
 liveness suite itself had passed. The next open question is the exact
 post-noon Linux result, including the public fixed-window cost gates.
+
+
+## 2027-01-04 — Check native handoff and worker reaping on main
+
+[GenMC smoke 53352578466](https://github.com/mkusaka/ritsu/actions/runs/53352578466)
+passed two upstream tests and the `park` and `seat` IR cuts, rejecting both relaxed
+controls under RC11 and IMM. The orphan CTest registration is removed before
+configuration; the unresolved `spin-fmutex` count remains in the full suite.
+
+The [handoff and lifecycle ledger](core-model-gaps.md) records 20 and 21 distinct
+TLC states, Apalache safety checks through 12 steps, and one rejected fault per
+history. Native, Loom and Shuttle checks exercise corresponding code, not a
+refinement proof. Progress assumes delivery and worker/OS steps finish; there
+is no elapsed-time or whole-runtime proof. Next: recheck the Linux queue and
+attendance mappings on `exp/replacement-candidate-3` before transferring evidence.
+
+### Replacement branch replay
+
+With `8acbd124` and `c09f6356` merged, the replacement feature on stable
+macOS passed the five native system-model cases (including the deliberately
+misrouted descriptor), partial startup unwind, the Loom first-park shutdown
+race and the Shuttle migration history. These are bounded replays, not a
+whole-runtime proof. The Linux queue paths and full suite remain for Checks.

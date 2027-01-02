@@ -4,7 +4,7 @@ use crate::{
     task::JoinError,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     future::{pending, Future},
     io,
     pin::pin,
@@ -16,6 +16,11 @@ use std::{
 thread_local! {
     static LEFT: Cell<Option<usize>> = const { Cell::new(None) };
     static LIVE: Arc<()> = Arc::new(());
+    static BEFORE: RefCell<Option<Box<dyn FnOnce() + Send>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn before_next_spawn(before: impl FnOnce() + Send + 'static) {
+    BEFORE.with(|slot| assert!(slot.borrow_mut().replace(Box::new(before)).is_none()));
 }
 
 pub(crate) struct Builder(std::thread::Builder);
@@ -29,6 +34,13 @@ impl Builder {
     }
 
     pub(crate) fn spawn(self, run: impl FnOnce() + Send + 'static) -> io::Result<JoinHandle<()>> {
+        let before = BEFORE.with(|slot| slot.borrow_mut().take());
+        let run = move || {
+            if let Some(before) = before {
+                before();
+            }
+            run();
+        };
         if let Some(left) = LEFT.get() {
             LEFT.set(left.checked_sub(1));
             if left == 0 {
