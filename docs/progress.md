@@ -7056,3 +7056,12 @@ smaller table adds 160–176 instructions per recorded stream window. Remove
 all three production trials and keep the morning ledger untouched. These
 are Callgrind and counted-allocator observations, not a proof or a site
 attribution. Next: localize the duplex growth before retrying batching.
+
+The narrow retry traces that growth to `Input::collect`: two connection and
+stream updates leave an eight-byte DATA header prefix in the 34-byte read.
+The 16,393 B scratch allocation occurred in window one only, in both the
+two- and four-window replays on one connection. Completing the prefix in the
+wire page passes [exact run 53335934805](https://github.com/mkusaka/ritsu/actions/runs/53335934805)
+on x86-64 and ARM64, with 123 local stable HTTP tests. Keep batching as
+counts-pass, timing-open; the [vectored receive experiment](http2-upload-2.md#next-upload-experiment-after-the-new-core-lands)
+waits for the new core and a stronger tail instrument.

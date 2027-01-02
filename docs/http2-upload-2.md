@@ -224,8 +224,17 @@ that it removed WINDOW_UPDATEs.
 
 Defer upload timing and new I/O changes until the new core lands: wake,
 readiness and scheduling costs must be measured on the runtime we would
-ship. The narrow batching repair is separate and must pass exact counts on
-both architectures before it can stay on this branch. It is not adoption.
+ship. The separate batching repair (`18be0870`) stays on the branch as
+**counts pass, timing open**, not adoption. [Exact run 53335934805](https://github.com/mkusaka/ritsu/actions/runs/53335934805)
+passed three captures per arm on one free host per architecture. Both cores'
+`h2-stream` windows, native duplex and native mixed had no growth in
+allocations, reallocations, bytes, RMWs or syscalls. Duplex stayed at 34
+allocations, zero reallocations and 524,848 B on both architectures. x86-64
+instructions/RMWs fell by 35,172/95 in duplex and 92,853/82 in mixed;
+ARM64 ranges were disjoint in the same direction. x86-64 `h2-stream`
+instructions retained the base's warnings against the recorded values;
+ARM64 `h2-stream` instructions are report-only. One host per architecture
+is a paired screen, not ledger recalibration. No limits changed.
 
 **Measured** cleartext medians per MiB from the ten archived hosts
 (`53326911689`, amortized setup). Opening grants are excluded from the last row.
