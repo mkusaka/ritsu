@@ -1,0 +1,31 @@
+diff --git a/crates/ritsu-tls/src/stream/wakers.rs b/crates/ritsu-tls/src/stream/wakers.rs
+--- a/crates/ritsu-tls/src/stream/wakers.rs
++++ b/crates/ritsu-tls/src/stream/wakers.rs
+@@ -29,10 +29,20 @@
+     pub(super) fn register(&self, side: Side, waker: &Waker) {
+-        let waker = waker.clone();
+-        #[expect(
+-            clippy::unwrap_used,
+-            reason = "register holds a private mutex only for fanout bookkeeping and cannot call a peer"
+-        )]
+-        let old = fanout::register(&mut self.sides.lock().unwrap(), side, waker);
+-        drop(old);
++        let same = {
++            let pair = self.sides.lock().unwrap();
++            let slot = match side {
++                Side::Read => &pair.0,
++                Side::Write => &pair.1,
++            };
++            slot.as_ref().is_some_and(|old| old.will_wake(waker))
++        };
++        if !same {
++            let waker = waker.clone();
++            #[expect(
++                clippy::unwrap_used,
++                reason = "register holds a private mutex only for fanout bookkeeping and cannot call a peer"
++            )]
++            let old = fanout::register(&mut self.sides.lock().unwrap(), side, waker);
++            drop(old);
++        }
+         self.woken.store(false, Ordering::Release);
+     }

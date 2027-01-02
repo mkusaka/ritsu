@@ -30,17 +30,29 @@ impl Wakers {
 
     pub(super) fn register(&self, side: Side, waker: &Waker) {
         let waker = waker.clone();
+        #[expect(
+            clippy::unwrap_used,
+            reason = "register holds a private mutex only for fanout bookkeeping and cannot call a peer"
+        )]
         let old = fanout::register(&mut self.sides.lock().unwrap(), side, waker);
         drop(old);
         self.woken.store(false, Ordering::Release);
     }
 
     /// This side is running but the other one may wait for completion too.
+    #[expect(
+        clippy::unwrap_used,
+        reason = "finish detaches under the private mutex before any foreign waker runs"
+    )]
     pub(super) fn finish(&self, side: Side) {
         let sides = fanout::detach(&mut self.sides.lock().unwrap());
         fanout::deliver(sides, Some(side), &mut Callback);
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "wake_all detaches under the private mutex before any foreign waker runs"
+    )]
     pub(crate) fn wake_all(&self) {
         let sides = fanout::detach(&mut self.sides.lock().unwrap());
         fanout::deliver(sides, None, &mut Callback);

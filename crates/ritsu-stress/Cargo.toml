@@ -28,3 +28,6 @@ required-features = ["test-clock"]
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[lints.clippy]
+redundant_clone = "warn"

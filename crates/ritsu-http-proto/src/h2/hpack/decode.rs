@@ -155,7 +155,7 @@ impl Decoder {
         let mut wire = updates(&mut self.entries, &mut self.used, &mut self.limit, input)
             .ok_or(Error::Compression)?;
         let mut fields = Arena::new();
-        std::mem::swap(&mut fields, &mut self.scratch);
+        core::mem::swap(&mut fields, &mut self.scratch);
         fields.clear();
         let mut used = 0;
         let mut scratch = [0; 8192];

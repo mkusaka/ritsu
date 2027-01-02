@@ -35,10 +35,10 @@ def delta(after, before):
 
 
 @contextlib.contextmanager
-def process(binary, cpus, *args):
+def process(binary, cpus, *args, env=None):
     cmd = ['taskset', '-c', cpus] if cpus else []
     with subprocess.Popen([*cmd, binary, *args], text=True, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE) as proc:
+                          stdout=subprocess.PIPE, env=env) as proc:
         try:
             yield proc
         finally:
@@ -47,9 +47,11 @@ def process(binary, cpus, *args):
             proc.wait()
 
 
-def barrier(proc, label, server, smoke, profile=None):
+def barrier(proc, label, server, smoke, profile=None, on_ready=None):
     if proc.stdout.readline().strip() != label:
         raise RuntimeError('missing ' + label)
+    if on_ready and label == 'ready':
+        on_ready(proc.pid)
     if profile and label == 'ready':
         profile.start(server.pid)
     counts = None if smoke else (snapshot(server), snapshot(proc))

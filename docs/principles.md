@@ -20,6 +20,12 @@ to measure something. Each of them costs more than it gains in some load, see [w
 
 Words for the evidence: **shown** by a test or a measurement in Ritsu, **read** in the source of another system, **idea** without evidence here.
 
+**Calibrate both directions.** A [same-binary duplicate](http2-measure.md#two-runs-without-a-sound-verdict)
+can show runner drift, but not the effect of building at a different path.
+A known loss also checks that the test can distinguish a slowdown from that
+noise; the [public HTTP/2 rehearsal](http2-gate.md#rehearsal-contract-fixed-before-timing)
+plants a large one. Detecting it would not establish sensitivity near 3%.
+
 ## 1. Let go of work before code of the user runs
 
 A waker, a destructor and a poll can stop for any time. Whatever the thread still holds then stops as well.
@@ -309,6 +315,13 @@ executes. Conversely, an erased call can keep code small: in the
 [stdio trial](static-cost-checks.md#source-and-dynamic-dispatch), specializing
 one producer shrank text, while specializing two output callbacks duplicated
 channel and future code. Check both the call site and the whole artifact.
+
+**Name both the work and the resource.** The [memory assertion trials](memory-assertions.md)
+show why a thread's allocation delta does not own the blocks another thread
+may free. Track identity after attribution; do not subtract an unrelated free
+from a measured allocation. Check a cold branch both taken and skipped. A
+runtime stack watermark is evidence of bytes written, not a bound on paths
+that did not run or on space the compiler reserved without writing it.
 
 ## Where they fail
 

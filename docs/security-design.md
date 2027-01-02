@@ -132,7 +132,7 @@ In addition to the [driver tests](http2-design.md#driver-acceptance-tests):
 | Work after a reset | Cancel the driver-owned stream handler. Detached tasks and already-running blocking jobs can outlive it, so applications must bound and track them explicitly |
 | TLS | A helper that offers `h2` and `http/1.1` together, and a decision on ALPN by default |
 | Compression of responses | Off by default, and never for a response with a credential, since the length of a body with secrets and input of a peer leaks (BREACH) |
-| Fuzzing | A target for the driver, with inputs up to a whole field block |
+| Fuzzing | The [driver target](ci.md#current-fuzz-targets) accepts a whole field block; rerun on the release driver and retain public-listener replays |
 | The public module | `h2` of `ritsu-http-proto` needs the feature `unstable-h2` until the driver ships. Do not build a server on it: the state machine does not enforce the driver tests |
 | A client, later | Refuse PUSH_PROMISE, bound what a server may set, check the certificate before a connection serves a second origin |
 

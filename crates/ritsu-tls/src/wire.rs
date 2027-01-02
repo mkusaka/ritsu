@@ -1,4 +1,17 @@
 //! Ciphertext transport. Independent of the TLS state machine.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
 use crate::stream::window::{Input, Window, INPUT};
 use ritsu::{
     coop::unconstrained,

@@ -1,0 +1,9 @@
+diff --git a/crates/ritsu-tls/src/wire.rs b/crates/ritsu-tls/src/wire.rs
+--- a/crates/ritsu-tls/src/wire.rs
++++ b/crates/ritsu-tls/src/wire.rs
+@@ -106,4 +106,5 @@
+ /// Own the writer and the bytes for the whole operation. A write that made
+ /// unreported progress before suspending can then always be resumed.
++#[inline(always)]
+ async fn perform<W: AsyncWrite>(mut io: W, buffer: Vec<u8>, task: Task) -> Done<W, io::Error> {
+     let result = match task {

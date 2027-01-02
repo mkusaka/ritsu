@@ -8,13 +8,16 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = Path("perf/connmem/Cargo.toml")
-HARNESS = (MANIFEST, MANIFEST.with_name("Cargo.lock"), MANIFEST.parent / "src/bin/cost_work.rs")
+HARNESS = (MANIFEST, MANIFEST.with_name("Cargo.lock"), MANIFEST.parent / "src/bin/cost_work.rs",
+           *(path.relative_to(ROOT) for path in sorted((ROOT / "crates/scopebudget/src").glob("*.rs"))),
+           Path("crates/scopebudget/Cargo.toml"), Path("perf/lse-probe.rs"))
 CORES = ("ritsu", "proto-lazy", "tokio")
 OPS = ("spawn", "wake", "channel", "timer", "echo", "h1", "ws", "h2")
 SYSCALLS = re.compile(r"^(?:__libc_|__)?(?:futex\w*|epoll_\w+|eventfd2?|readv?|writev?|close|accept4?|recv\w*|send\w*|mmap64?|munmap|mprotect|madvise|[gs]etsockopt|socket|connect|bind|listen|shutdown|fcntl64?|ioctl|clock_\w+|nanosleep|sched_\w+|getrandom|syscall|pipe2?|poll|ppoll|clone3?)$")
@@ -184,7 +187,7 @@ def callgrind(lines, code):
     strings = {tag: {} for tag in ("ob", "fn")}
     obj = function = "?"
     self_cost, callee_cost, atomics, fences = (Counter() for _ in range(4))
-    address = summary = 0
+    address = summary = totals = 0
     arc = False
     positions = None
     for line in lines:
@@ -196,6 +199,8 @@ def callgrind(lines, code):
             raise ValueError("expected only Callgrind's Ir event")
         elif line.startswith("summary:"):
             summary += int(line.split()[1])
+        elif line.startswith("totals:"):
+            totals += int(line.split()[1])
         elif line.startswith(("ob=", "fn=", "cob=", "cfn=")):
             tag, _, name = line.rstrip().partition("=")
             if name.startswith("("):
@@ -232,6 +237,7 @@ def callgrind(lines, code):
                 if inst is not None:
                     atomics[label] += cost * inst.rmw
                     fences[label] += cost * inst.fence
+    summary = summary or totals
     if not summary or abs(summary - self_cost.total()) > max(100, summary * .001):
         raise ValueError(f"incomplete Callgrind data: {self_cost.total()} self Ir, summary {summary}")
     if code and not any(isinstance(key, int) and value for key, value in self_cost.items()):
@@ -260,14 +266,15 @@ def toolchain():
     return os.environ.get("COST_TOOLCHAIN", "stable")
 
 
-def build(root, out, counted=False):
+def build(root, out, counted=False, gate=False):
     env = os.environ | {"CARGO_INCREMENTAL": "0", "RUSTFLAGS": "-C force-unwind-tables=yes",
                         "CARGO_PROFILE_RELEASE_DEBUG": "0"}
     # Non-PIE applies only to the executable, not to proc macros (shared libraries).
     run("cargo", "+" + toolchain(), "rustc", "--locked", "--release", "--manifest-path", root / MANIFEST,
-        "--target-dir", out, "--no-default-features", "--features", "cost-counts" if counted else "cost-map",
+        "--target-dir", out, "--no-default-features", "--features",
+        ("cost-counts" if counted else "cost-map") + (",cost-gate" if gate else ""),
         "--bin", "cost-work", "--", "-C", "relocation-model=static", "-C", "link-arg=-no-pie",
-        env=env, stdout=2)
+        *(["--cfg", "costgate_clock", "-C", "link-arg=-Wl,--wrap=clock_gettime"] if gate else []), env=env, stdout=2)
     return out / "release/cost-work"
 
 
@@ -433,6 +440,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cost-map-") as tmp:
         work = Path(tmp)
         results = []
+        states = []
+        lse = runpy.run_path(str(ROOT / 'perf/lse-receipt.py')) if platform.machine() == 'aarch64' else None
         for i, ref in enumerate(args.compare or [None]):
             source = work / "source" if ref else ROOT
             sha = archived(ref, source) if ref else run("git", "-C", ROOT, "rev-parse", "HEAD", stdout=subprocess.PIPE).stdout.strip() + "+worktree"
@@ -447,6 +456,12 @@ def main():
                             env=os.environ | {"COST_PATROL_MS": str(args.patrol_ms)})
             else:
                 binary = build(source, work / f"target-{i}")
+                if lse is not None:
+                    state = lse['receipt'](binary)
+                    print(f'# outlined-atomic LSE: {state}', flush=True)
+                    states.append(state)
+                    if args.compare:
+                        lse['require_match'](states)
                 # Keep the uninstrumented executable while reusing the dependency artifacts.
                 saved = work / "cost-work"
                 shutil.copyfile(binary, saved)

@@ -4,6 +4,8 @@ use super::{
     bounds::{cost, size},
     decode::{bounded, budget},
 };
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 

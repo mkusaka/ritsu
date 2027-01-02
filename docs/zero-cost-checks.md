@@ -1,16 +1,19 @@
 # Can CI check that an abstraction is free?
 
-**Decided on 2026-12-29:** the `counts` suite has [limits](../perf/baseline/limits.csv) for the instructions of four
-operations, 1% above the value of a pinned compiler. ir-assert and pairs of machine code were tried and
-refused as a gate. Pairs stay useful by hand while writing a wrapper.
+Checks keeps the [legacy limits](../perf/baseline/limits.csv) unchanged and
+runs a separate [fixed-window cost suite](#fixed-window-operation-costs).
 
-| Operation, one worker | Instructions | Limit | Spread | New core, no limit |
-| --- | ---: | ---: | ---: | ---: |
-| Spawn and join | 3,280 | 3,312.9 | 0.02% | 1,906 |
-| A turn after a wake | 648 | 654.6 | 0.08% | 380 |
-| Lock and release a `Mutex` that nobody else wants | 154.8 | 156.3 | 0.06% | 151 |
-| A message through a channel | 299.7 | 302.7 | 0.03% | 294 |
-| A reply of the echo server | 3,203 to 3,298 | None | 3.0% | 4,743 to 5,192 |
+| Legacy operation, one worker | Recent instructions | Current limit | Moving core, no limit |
+| --- | ---: | ---: | ---: |
+| Spawn and join | 3,248 | 3,312.9 | 1,878 |
+| A turn after a wake | 628 | 634.3 | 352 |
+| Uncontended `Mutex` lock and release | 154 | 156.3 | 150 |
+| A channel message | 299 | 302.7 | 295 |
+
+Recent counts are rounded from the successful `counts` job in
+[Checks 53268546187](https://github.com/mkusaka/ritsu/actions/runs/53268546187).
+The original four limits were set at about 1% above their pinned-compiler
+counts. ir-assert and machine-code equality were refused as gates.
 
 callgrind counts what the program executes outside of the kernel. Each value is the difference between 10,000 and
 20,000 operations. The spread is over [twelve counts](https://github.com/mkusaka/ritsu/actions/runs/52349752294) on four runners, two with
@@ -23,6 +26,168 @@ The echo server is no use as a limit, because how often its workers sleep and lo
 - With a new pinned compiler all four can move. In the trial below they moved by less than 2%.
 - It does not see what an atomic, a cache miss or a system call costs.
 - An image of the runner with another libc can change it, because its functions count too.
+
+## Fixed-window operation costs
+
+[The workload](../perf/connmem/src/cost_gate.rs) checks successful completion
+on one local owner. It measures first and subsequent HTTP/1.1 requests (one
+and ten fields, plus a four-byte body), the HTTP/2 codec and stream state
+without the asynchronous service driver, WebSocket and scripted echo
+messages, TLS application records after handshake, timer arm/fire/cancel on a
+virtual clock, combinators, file read, semaphore, notify, broadcast, and the
+four original operation families. It does not exercise worker migration.
+Native TCP echo stays report-only for instructions: the original window
+varied from 3,203 to 3,298 instructions (3.0%). Scripted echo measures a
+ready read/write turn, not the kernel, wait protocol or tail latency.
+
+### Qualification rule
+
+Pin official Rust 1.101.0. On each architecture, use four distinct standard
+GitHub runner boots, three calibration launches per runner, then eight more
+held-out launches per runner. Count 16 completed operations per cell and use
+`32 - 16` for reused HTTP/1.1 so that connection setup cancels. The recorded
+value is the minimum observed total; tolerance is max minus min across all
+calibration launches, not a percentage. No enabled rule gets a nonzero
+spread. On ARM64 a heap or syscall counter
+must be identical in every launch; instructions and RMW must both repeat
+for the operation to gate either one. The recorder names fields left
+report-only and checks that the ARM64 allocation and syscall controls are
+denied. ARM64 records native outlined-atomic dispatch with the
+[GDB receipt](rust-version.md#which-burst-runs-to-revisit) for the plain and
+counted binaries; recording and checking refuse unequal modes. This native
+receipt does not measure the dispatch byte inside Valgrind. Moving-core
+results stay report-only. File instruction, RMW and syscall totals are
+diagnostic: the helper-thread race can change which work is counted. The
+file's allocator counters still cover the complete window. TLS includes
+provider work and must repeat across the runner CPUs like any other path.
+A negative slope is inconclusive.
+
+Require at least 30 silent held-out runs with distinct real launch times,
+using both planted clock phases, and denial of these single-change
+controls: one `Arc` clone on a channel turn, one allocation on `join`, one
+system call on scripted echo and one atomic RMW on `notify`. Do not widen a
+limit to accommodate a miss. The new Checks job has a four-minute total
+budget including the cold build and tool setup, independently of the
+legacy Tokio/smol/Go comparison. Neither Callgrind nor RMW counts price
+atomics, and RMW only includes instructions identified in the linked
+executable. The [shared process meter](memory-assertions.md#which-counters-to-use)
+counts successful Rust allocation and reallocation calls and requested
+bytes, not RSS or every library allocation. Site checks cover different
+fixtures and do not provide a second ledger for these windows.
+
+[Gungraun 0.20.2](https://github.com/gungraun/gungraun/blob/v0.20.2/docs/src/regressions.md)
+and [iai-callgrind 0.16.2](https://github.com/gungraun/gungraun/blob/v0.16.2/docs/src/regressions.md)
+provide static baselines and percentage or absolute per-event limits;
+[Gungraun is the renamed successor](https://github.com/gungraun/gungraun/blob/v0.20.2/docs/src/migration/iai-callgrind-to-gungraun.md).
+Neither supplies this cross-runner calibration, paired syscall and linked-RMW
+attribution, or the repository's acceptance rule. Keep the existing collector
+and benchmark package. Levels (`allow`, `warn`, `deny`) and verdicts (`pass`,
+`over`, `inconclusive`, `not found`) follow the [profile assertion trial](https://github.com/mkusaka/ritsu/blob/61ee9248daef7fdbcf12922e05480ef3254923cef5584fc637db998f5f12aeb2/docs/prof-assert.md#rules-and-levels).
+
+### Environmental inputs to instruction counts
+
+| Input or sensitive functions | Treatment in the counted fixture |
+| --- | --- |
+| `Instant::{now,checked_add,duration_since,elapsed}`, `Instant::add` and comparisons; duration arithmetic, `Monotonic`, WebSocket deadlines and timer B-tree keys | Wrap Linux `clock_gettime` for the benchmark only, before constructing the executor or `TestClock`. Each process proves that `Instant` sees the planted phase just before or just after a second boundary, then uses the same fixed coordinate for all counted arithmetic. |
+| Alignment and libc heap state | Report separately only the matched libc allocation (`malloc`, `calloc`, `realloc`, `free`, `_int_*`, tcache and chunk helpers), copy/fill/compare, and loader address lookup self instructions. `split_instructions` names the exact symbols; the receipt retains the names and counts. Keep Rust calling instructions, allocation events, requested bytes and syscalls in the gate. |
+| Randomness and randomized hashing | TLS handshake and key setup run outside the window; record length and suite are fixed. No RNG, `RandomState`, `HashMap` or hash-table traversal was observed in the old counted profiles. The scripted HTTP fields and timer keys use fixed input and ordered storage; do not exempt new hash-table work by name alone. |
+| Thread scheduling, kernel responses and ARM64 atomic retries | The ready scripts have one owner and no live peer. Keep file-read instruction, RMW and syscall totals report-only by name; its helper can race to wake the caller. ARM64 keeps both CPU counts report-only unless they repeat; native syscall counts for exact paths are still checked. |
+| File-read input path length | Match the qualified runner's checkout-path length for local comparisons. The workload allocates the input path once per read: a 77-byte longer path requests 1,232 extra bytes in a 16-read window, without changing allocation calls. Keep the byte limit; match the input before treating a difference as product growth. |
+
+### What to do when a check fails
+
+1. Read the operation, core, unit, old and new counts, and the functions or
+   syscalls that grew. A missing or inconclusive count is not a regression
+   verdict; check the workload and runner first.
+2. Reproduce on the reported Linux architecture with the pinned tools:
+   `python3 perf/costgate.py check --operation OP --base origin/main`. Use the
+   run's `operation-costs-*` artifact to compare the exact CI measurements.
+3. Fix unintended work. For a repeatable improvement, run `check --update`
+   without the operation filter and review the lowered rows. For a necessary
+   increase, qualify again on the hosted runners, run the acceptance command
+   printed by the check, and explain each raise in the ledger commit under
+   `Cost-Reason:`. Do not widen tolerance to make an unchanged miss pass.
+
+### Reproduce and update
+
+```sh
+python3 perf/costgate.py check --base origin/main
+python3 perf/costgate.py check --update  # lower improvements only
+# One hosted command measures, qualifies and produces the costgate-ledger artifact:
+gh workflow run cost-map.yml --ref "$(git branch --show-current)" -f qualify=true
+# To reproduce CSV generation from the raw receipts:
+gh run download RUN --pattern 'costgate-ubuntu-*' --dir target/costgate/receipts
+python3 perf/costgate.py record target/costgate/receipts --update
+```
+
+The [ledger](../perf/baseline/costgate.csv) stores values and tolerances in
+integer units per 16 operations. The [function map](../perf/baseline/costgate-functions.json)
+attributes each instruction or atomic regression to changes in function self
+cost; syscall diagnostics name the calls. A raise or a disabled rule requires
+`record --update --reason 'explain the extra work'` and a `Cost-Reason:`
+trailer in the commit that changes the ledger. `check --base` verifies the
+trailer; review still judges whether the reason is sound. The informational
+public API job lists unmeasured operations from the existing stable rustdoc
+inventory; it cannot discover every feature-dependent re-export or trait impl.
+
+### Hosted qualification
+
+[Run 53278925095](https://github.com/mkusaka/ritsu/actions/runs/53278925095)
+produced 576 rows from four boots per architecture (two AMD EPYC 9V74 and
+two Intel Xeon 6975P-C; one Neoverse-V3 and three Neoverse-N2). Each
+architecture used a byte-identical binary across its four hosts. On x86-64,
+the original 141 deny counters showed zero spread in that sample, including
+12 silent held-out runs. That did not establish determinism: an unchanged
+[Checks run](https://github.com/mkusaka/ritsu/actions/runs/53281963150) later
+counted 42 extra WebSocket instructions in `Instant::add` when the live clock
+carried across a second boundary. The file's native syscall total varied by 31 per 16 operations
+and is not gated. Controls failed at the following counts per 16 operations:
+
+| Planted work | Counter | Original | Control |
+| --- | --- | ---: | ---: |
+| One `Arc` clone and drop per channel turn | Linked RMW | 72 | 104 |
+| One `Box` per join | Allocations | 0 | 16 |
+| One stat per scripted echo | Syscalls | 0 | 16 |
+| One atomic addition per notify | Linked RMW | 264 | 280 |
+
+The original whole-architecture ARM64 gate **did not qualify**: two unchanged held-out runs exceeded the HTTP/2
+stream's zero-spread calibration by 4 and 9 instructions, and by 1 and 2
+linked RMW. The additional work was in outlined atomic helpers. This does not
+show a regression or establish the cause of the retries. The original ledger
+kept ARM64 report-only; that miss does not rule out independently repeatable
+counters. A new qualification is required before enabling them in CI.
+
+The initial [full Checks](https://github.com/mkusaka/ritsu/actions/runs/53278921483)
+took 122 seconds for the dedicated job, including setup and checkout (71
+seconds for cold build and capture). The four x86-64 qualification jobs took
+73–76 seconds each for cold build and one round. That original qualification
+repeated the round six times and is not the normal CI budget.
+
+### Fixed-clock requalification
+
+[Run 53290798414](https://github.com/mkusaka/ritsu/actions/runs/53290798414)
+re-recorded the merged train. Four hosts per architecture used identical
+plain and counted binaries within their architecture. All 32 held-outs per
+architecture were silent, with 16 starts per planted boundary phase. All four
+x86-64 controls and both ARM64 heap/syscall controls were denied. The cold
+build and first round took 60–99 seconds on x86-64 and 50–77 on ARM64,
+excluding tool installation.
+
+No x86-64 ceiling rose: 118 stayed the same and 23 instruction ceilings
+fell because their measurement boundary changed, not because the product
+became faster. In particular, the WebSocket window now records 49,106 gated
+and 272,136 report-only instructions per 16 messages, with the same heap,
+RMW and syscall counts. These are not directly comparable to the old
+whole-window instruction total.
+
+ARM64's native LSE receipt was `off` on all four hosts. It denies 72 exact
+heap counters and 23 exact syscall counters. File-read syscalls are
+report-only. Instructions and RMW are report-only for `spawn`, `wake`,
+`lock`, `channel`, `h1-first-1`, `h1-first-10`, `h1-first-body`,
+`h1-reuse-1`, `h1-reuse-10`, `h1-reuse-body`, `h2-stream`, `ws-message`,
+`tls-record`, `timer-arm`, `timer-cancel`, `timer-fire`, `select`, `join`,
+`timeout`, `file-read`, `semaphore`, `notify`, `broadcast`, and `echo-script`.
+No enabled ARM64 rule uses a nonzero tolerance.
 
 The [external artifact follow-up](static-cost-checks.md) can report concrete
 machine-code witnesses without source annotations. It did not qualify as a

@@ -1,4 +1,5 @@
 use super::{codes::CODES, encode::prefix, Block::*, Error::*, *};
+use alloc::{format, vec};
 
 fn field(name: &[u8], value: &[u8]) -> Field {
     Field {

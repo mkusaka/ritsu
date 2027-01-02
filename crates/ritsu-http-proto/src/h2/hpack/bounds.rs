@@ -1,4 +1,6 @@
 //! Shared with proofs/hpack.rs. All sizes include the RFC 7541 §4.1 overhead.
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -134,6 +136,10 @@ impl Arena {
     fn store(&mut self, name: &[u8], value: &[u8], sensitive: bool, front: bool) {
         let start = self.text.len();
         let len = 12 + name.len() + value.len();
+        #[expect(
+            clippy::unwrap_used,
+            reason = "Arena::store's verified limit fits the packed entry prefix"
+        )]
         let prefix = super::packed::prefix(len, name.len(), value.len()).unwrap();
         self.text.reserve(len);
         self.text.extend_from_slice(&prefix);
@@ -381,6 +387,10 @@ pub(super) fn evict(entries: &mut Arena, used: &mut usize, room: usize) {
         }
         #[cfg(verus_only)]
         proof_decl! { let ghost prior = *entries; }
+        #[expect(
+            clippy::unwrap_used,
+            reason = "the eviction invariant equates positive used bytes with nonempty spans"
+        )]
         let last = entries.spans.pop().unwrap();
         #[cfg(verus_only)]
         proof! {
@@ -418,7 +428,7 @@ fn repack(entries: &mut Arena, spare: &mut Arena) {
     }
     #[cfg(verus_only)]
     proof! { assert(spare@ =~= entries@); }
-    std::mem::swap(entries, spare);
+    core::mem::swap(entries, spare);
 }
 
 #[cfg_attr(verus_only, verus_spec(

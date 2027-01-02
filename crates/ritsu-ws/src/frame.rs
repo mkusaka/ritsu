@@ -3,6 +3,17 @@
 //! [`Decoder`] accepts input in arbitrary pieces, joins fragments and returns
 //! whole messages and control frames. [`Encoder`] writes single frames and
 //! refuses sequences that a peer would have to reject.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
 #[cfg(verus_only)]
 use crate::stream::{self, State};
 use crate::{utf8::Utf8, CloseFrame, Message};
@@ -15,10 +26,18 @@ mod kani_frame;
 #[cfg(verus_only)]
 use vstd::{prelude::*, utf8::*};
 #[path = "frame/mask.rs"]
+#[cfg_attr(
+    not(test),
+    deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 mod mask;
 pub use mask::apply_mask;
 use mask::{extend_masked, turned};
 #[path = "frame/rules.rs"]
+#[cfg_attr(
+    not(test),
+    deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 pub(crate) mod rules;
 use rules::Frame;
 pub use rules::{EncodeError, Encoder, Opcode, ProtocolError, Role, MAX_CONTROL_PAYLOAD};
@@ -805,6 +824,10 @@ impl Encoder {
             &&& r.is_ok() ==> final(out)@ == old(out)@ + wire(fin, opcode, payload@, key)
         })
     ))]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the encode proof checks the selected length header byte by byte"
+    )]
     pub fn encode(
         &mut self,
         fin: bool,

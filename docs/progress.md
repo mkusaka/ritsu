@@ -5829,6 +5829,30 @@ Linux architectures (0); this checked availability, not hosted execution.
 Next: retain the narrow audit and decide whether to make the
 transport/framing pair produce a typed receipt in a separate change.
 
+## 2027-01-02 — Finding guard replays
+
+The [inventory](finding-guards.md) maps the 50 historical obligations and
+performance mechanisms to their checks and records 48 raw lint screens.
+On stable 1.101.0, the scoped Clippy arithmetic rule reported both restored
+operations and no fixed-scope report. The wide 314-report trial and the
+first function-level WebSocket scope were too broad. The existing WebSocket
+maximum-buffer test still passes. The Tree-sitter empty-read pilot found the
+historical file cut but confirmed no action in five of 17 present reports;
+the pilot is not an enforcement rule.
+
+`cargo +stable test --locked -p ritsu --test native_sync
+without_waking_an_overtaken_peer` passed both fixed cuts (0) and rejected
+both restored forwarding cuts (101), after correcting an obsolete ticket
+lookup in the first replay (compile failure, 101). The harmless next-seat
+release still wakes its observer exactly once. Strict Clippy on that test and
+both linted libraries passed (0), as did the unsafe inventory (31 unchanged
+sites; 0). The wake counts trust the fixture, not native scheduling or actual
+syscalls. Next: measure a real worker or timer boundary only when its event
+can be separated from setup, normal handoff and unrelated scheduling.
+
+The restored arithmetic operations also fail at `deny` (101 each), and the
+two fixed wake tests pass in an optimized test build (0).
+
 ## 2027-01-02 — Keep the listener's budget replay on the test clock
 
 [Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53279144418/job/164997863187)
@@ -5843,6 +5867,11 @@ native::network::public_entry_refuses_existing_budget_fixtures_beside_a_healthy_
 healthy loopback replies and real-time watchdog are unchanged. This is a
 fixture repair, not a change to supported production clocks or a proof of
 wall-clock timing.
+
+The [first finding-guard Checks](https://github.com/mkusaka/ritsu/actions/runs/53281311792/job/165004714801)
+failed the same replay at `FloodSettings` (stable suite exit 100), after
+passing the wake assertions. Integrate the stopped-clock repair before
+redispatching; do not loosen the expected protocol result.
 
 The follow-up CI exposed a separate scheduling dependency: the second
 [branch received `Protocol`](https://github.com/mkusaka/ritsu/actions/runs/53281282509/job/165004650584)
@@ -5879,3 +5908,462 @@ and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
 passed again (exit 0), including the replacement test that withholds the ACK
 through a partial SETTINGS write. Full Checks on the repaired candidate decide
 whether it can land; ARM64 timing pilots are outside that qualification.
+
+## 2027-01-02 — Fixed-window cost qualification
+
+The [workload and runner rules](zero-cost-checks.md#qualification-rule) separate
+scripted costs from native timing. `python3 perf/test_costgate.py` and
+`python3 perf/test_cost_map.py` exercise the calibration and parsing rules,
+not the runtime. A stable macOS arm64 test completed the scripted workloads
+on both local owners. The first HTTP/2 fixture tried to overwrite pending
+server SETTINGS; it now finishes both SETTINGS directions before opening
+a stream. The first compile also caught obsolete polling and transfer APIs.
+The trial trusts the compiler, Callgrind's executed instructions, objdump's
+linked RMW classification, strace and the Rust allocator shim. Next: qualify
+four free runner boots per architecture, run all four planted costs and
+hold out at least ten unchanged launches before recording limits.
+
+[Qualification 53278925095](zero-cost-checks.md#hosted-qualification) caught
+all four controls and kept all 12 x86-64 held-out runs silent. Two ARM64
+held-out runs missed the HTTP/2 limits in outlined atomics; record ARM64
+as report-only, not as a pass. `python3 perf/costgate.py record RECEIPTS
+--update` generated 576 rows, with 141 x86-64 deny rules. These are counts
+for named fixtures, not proofs or timings of runtime operations. The new
+hosted job took 122 seconds in its first full Checks. Next: diagnose ARM64
+atomic variability before trying another held-out screen.
+
+## 2027-01-02 — Compile HTTP wire rules without an allocator
+
+The [inventory and build recipe](no-alloc-protocol.md) distinguish the
+core-only HTTP compilation from owned codecs and from the source audit of
+WebSocket, TLS and the prototype task core. Rust 1.95 on
+`thumbv7em-none-eabi` accepts the clean feature-off check and rejects the
+planted `vec!` in `is_token` (0 / 101 / 0 with restoration). This is a
+compiler check, not a target execution, a performance result or a check of
+explicit allocator imports/FFI. The `alloc`-only bare-metal build also passes.
+
+Official stable on macOS passed 98 HTTP proto unit tests. Verus checked
+HTTP/1 framing (291), HTTP/2 frames (99) and HTTP/3 frames (60) with zero
+errors. Kani 0.69 checked the HTTP/3 length harness and rejected the planted
+limit defect. The first Kani control failed with a generic assertion instead
+of the named check: importing Kani's `std` macros restores its diagnostic
+without changing the assertions. The first bare-metal warning-denied build
+also found two private H3 stream helpers whose caller disappeared, and
+host test compilation found three unimported stderr macro calls. In the
+[first full Checks](https://github.com/mkusaka/ritsu/actions/runs/53281297947),
+the trusted-boundary scan refused `verus_only` on feature-gated executable
+items (1). A host build script now selects the core-only items without a
+verifier condition; the unchanged source scan passes. The
+[second full Checks](https://github.com/mkusaka/ritsu/actions/runs/53282241318)
+found that a top-level build script made Cargo Shear scan the standalone
+proofs as Cargo targets (1). Put the build entry point in its own directory
+rather than exempting any files from the check.
+
+The optimized [allocator link trial](no-alloc-protocol.md#link-refusal-trial)
+failed both refusal links, even the empty cut, and a vtable branch hid the
+allocating wake from a direct-call inspection. No refusal ships in the std
+crates. Next: check dynamic instructions and worst-case stack for the bounded
+WebSocket close payload before replacing its temporary buffer.
+
+## 2027-01-02 — Measure Rust heap use in named test windows
+
+The [memory assertions trial](memory-assertions.md) adds a zero-allocation
+macro, separate budgets for requested/live/peak bytes, and a future-size
+check. The readiness and task-cost controls pass on stable macOS ARM64; a
+lazy test barrier was found and moved out of the measured window. These are
+executed paths, not proof of the absence of other allocations. The next cuts
+are optimized protocol poll stacks and the allocation-site inventory.
+
+## 2027-01-02 — Record warmed heap sites and native poll watermarks
+
+The [memory diagnostics](memory-assertions.md#heap-sites-on-hot-paths) found
+five HTTP/1.1 sites and five worker-spawn sites on macOS ARM64, including two
+lazy pthread mutexes. Optimized HTTP/1.1, HTTP/2 handler, TLS and WebSocket
+polls wrote no deeper than 37,056 bytes from the worker stack top in this
+fixture; debug TLS reached 158,688. These are observations, not stack bounds.
+Debug and release fixtures passed (0), as did six strict-provenance Miri heap
+controls (0). The first normalized spawn inventory missed the name of the
+signal mutex (101); its allocation stack identified the transition that
+initialized it. The original retained-size limits are unchanged. The next
+question is whether the recorded sites and controls transfer to both Linux
+runner architectures.
+
+The first [full Checks dispatch](https://github.com/mkusaka/ritsu/actions/runs/53281742867)
+failed selection (1): it treated the manual whole-program code comparison as
+a CI gate and omitted the macOS trigger for the painter. Keep the whole-program
+comparison manual. Test release erasure with a small binary using the actual
+macro, and include the two macOS inputs. The narrow binary comparison and
+its positive optimized-test control passed locally (0); the process counter's
+aligned allocate/grow/free control passed in stable and Miri (0 each).
+The same public replay passed on Linux in the [second full run](https://github.com/mkusaka/ritsu/actions/runs/53281857219),
+which was cancelled before an overall verdict. The first run's Rust 1.95
+library job passed.
+
+## 2027-01-02 — Spawn/join compiler attribution
+
+The hosted [release sweep](https://github.com/mkusaka/ritsu/actions/runs/53279049296)
+found the ARM64 instruction jump on both cores at Rust 1.101.0. Linked
+assembly and executed helper counts isolate the load-exclusive/store-exclusive
+path of the outlined atomics; instruction totals are not elapsed time. The
+[reproducer and guarded diagnostic](rust-version.md#spawnjoin-attribution)
+keep the CPU baseline and runtime code intact. The diagnostic was queued when
+GitHub API polling hit its rate limit; no private ABI workaround ships.
+
+## 2027-01-02 — Native ARM64 LSE verification
+
+The public Rust tracker already records the affected initialization path.
+The [native matrix](rust-version.md#scope-supported-builds-and-the-ci-receipt)
+adds the runtime flag check, the minimal `fetch_add` loop and a symmetric
+`+lse` comparison without private startup calls. The guard rejects unknown
+or differing flags rather than reclassifying old burst data from symbols
+alone. The matrix defines the remaining native evidence; the previous
+Callgrind results neither time the loop nor cover other linkers or targets.
+
+## 2027-01-02 — Make the cost gate independent of wall time
+
+[Checks 53281963150](https://github.com/mkusaka/ritsu/actions/runs/53281963150)
+rejected an unchanged WebSocket count: 320,386 to 320,428, attributed to
+`Instant::add`. The old virtual clock did not reach direct standard-library
+clock reads, and its own base still came from the live clock. The counted
+Linux binaries now pin their monotonic and realtime inputs before creating
+fixtures and prove that `Instant` sees both planted boundary phases before
+pinning. Named libc and loader self instructions remain in the receipt but
+are not gated; their callers, heap calls and bytes are still counted. The
+[30-run minimum](zero-cost-checks.md#qualification-rule) requires both phases
+and matching executable digests. Local fixture and parser tests passed.
+[Run 53290798414](zero-cost-checks.md#fixed-clock-requalification) then
+validated the Linux shim and matching executable digests on four hosts per
+architecture. `python3 perf/costgate.py record RECEIPTS --update` exited 0:
+all 32 held-outs per architecture stayed silent; all four x86-64 controls
+and both ARM64 heap/syscall controls failed their bounds as intended. No
+x86-64 ceiling rose; 23 instruction ceilings fell with the boundary change.
+ARM64 adds 95 exact limits, with native LSE off; CPU counts remain diagnostic.
+This verifies executed fixtures on those images, not a proof of CPU cost or
+latency on other hosts. Next: see whether ARM64 outlined atomic variability
+can be separated without changing the portable build.
+
+## 2027-01-02 — Typed peer guards and wake budgets
+
+The [typed screen](finding-guards.md#typed-screen) replaces the 48 raw
+probes. Clippy 0.1.101 collected deduplicated all-target reports; the full
+Send audit hit the demo's trait recursion limit (101), while all other crates
+and the demo without that one lint completed (0). Narrow production scopes
+now deny the reviewed operations, with no changes to executable peer-path
+expressions. Broad arithmetic, slicing and async policy were not promoted.
+The compile-only unchecked control emitted all eight intended diagnostics
+(1); the checked twin passed (0). Strict all-target/all-feature Clippy passed
+(0). The failed first strict run exposed the H2 test replay's `include!`;
+apply its attributes where the production module is declared instead.
+The framing projection first rejected the new attribute (1); it now accepts
+only that optional lint expectation, with the same matched body. The HTTP
+server, HTTP links and WebSocket codec roots passed (3/3, 0), and the final
+WebSocket rule/mask root verified 68 items (0). The targeted mask and Loom
+fixture tests passed (0). The lint-only production diff restores the exact
+prior source when its added attributes are stripped.
+
+The [wake budgets](finding-guards.md#observer-wake-budget) cover two channel
+cuts, cancellation redelivery in `Notify`, two virtual timer properties and
+H2 page delivery; all six tests passed (0). The helper is only available
+through the off-by-default internal feature. The unsafe inventory is still
+31 sites (0), and nine existing test blocks have local safety reasons.
+No Linux costgate numbers were measured locally. Next: use recorded counts
+or history tests for bounds that are not source lints.
+
+The first typed [Checks run](https://github.com/mkusaka/ritsu/actions/runs/53289524217)
+matched all four [default-core instruction counts](https://github.com/mkusaka/ritsu/actions/runs/53289524217/job/165030704058)
+against the [preceding counts job](https://github.com/mkusaka/ritsu/actions/runs/53284718350/job/165015573265)
+(3,248; 628; 154; 299; exit 0). The ungated prototype lock moved from 150 to
+151 displayed instructions across separate runs; neither run isolates why.
+The test assertion now has its own opt-in feature, absent from the normal
+prototype dependency graph. Both versions of the H2 upload test and the
+channel tests passed with that feature (0). This does not qualify the
+separate costgate ledger or establish a paired prototype count.
+
+The stable suite failed (1) at h2spec 6.1/2, observing a connection grant
+rather than the expected reset. Bring in the [live-stream repair](http2-design.md#h2spec-differences)
+already on main instead of adding a standing exception or rerunning the same
+input. All four exact live reset controls passed against both local listener
+modes (0). The protocol implementation and seven standing differences did
+not change.
+## 2027-01-02 — One dev crate for scoped budgets
+
+The [shared crate trial](scopebudget.md) moves the heap and process meters,
+stack sampler and their controls, joins the observer and layout budgets, and
+retains an optional adapter for the external copy/Arc hook. The implementation
+shrinks from 913 to 904 nonblank, noncomment Rust lines, counting the source
+probes at `c530ee09`, `cab216b2` and `e4fe52bb` but excluding tests. The native
+runtime, TLS and channel fixtures stay with their products as test consumers.
+
+On macOS ARM64, the five doctests, moved heap/stack/process controls, scoped
+worker and channel regressions passed. Strict-provenance Miri ran the portable
+controls and checked the unsupported native fallback; the normal release
+fixture kept identical symbols and instructions. These are tests, not proofs
+or performance bounds. Ledger identity and the existing process sampler's
+quiet-window assumption are unchanged. The next step is Linux native replay
+of the optional copy hook; do not publish or infer unobserved copies or wakes.
+
+## 2027-01-02 — No new crate from the development tools
+
+The [reuse survey](reusable-crates.md) recommends existing crates for ordinary
+counts and collections and records which live branch files rule out a cut now.
+On Python 3.13, `python3 -B` on `perf/test_http1_screen.py`,
+`perf/test_ws_screen.py`, `perf/test_readiness.py`,
+`perf/multicore/test_measure.py`, and `scripts/test-atomics.py` passed all 49
+fixtures (each exit 0). The three standalone capacity-analysis fixtures also
+passed (0). The full capacity fixture could not run its loopback cases without
+the debug client binary (1). These are fixture checks and source comparisons,
+not timings or proof results. Next: check whether the live judges can share
+validity and verdict logic without sharing experiment thresholds.
+
+## 2027-01-02 — Trial the paired verdict as a standalone crate
+
+The [quality bar and calibration](paired-screen.md) fixed matched rounds and
+same-binary repeats before testing. The new `hostpair` crate passed its
+single-package tests on stable 1.101.0, with 199/200 planted 3% losses and
+200/200 planted 15% losses detected under the narrow noise model. The wide
+noise case was inconclusive. The original Attempt 1 judge still exits 1 on
+its downloaded artifacts; the new judge refuses to pass any of their 44
+comparisons because the necessary unchanged repeat was not collected. Tests
+and archival replay trust the supplied build and host provenance, and are
+not claims about new runner timing or proofs. The first affected check refused
+an unlisted `forbid(unsafe_code)` declaration (exit 1); list the declarations
+without changing the source check. The first full run then refused three
+constant `chunks_exact_mut` calls in the calibration test (Clippy exit 101);
+the test now uses fixed-size chunks without changing the fixtures or bar.
+The [same run's reference jobs](paired-screen.md#reference-tool-probes) passed
+and expose the gaps in multi-host evidence and late-client detection. Next:
+collect true repeated controls before considering migration or building B.
+
+## 2027-01-02 — Remove the standalone verdict trial
+
+The [consumer replay](paired-screen.md#consumer-replay-no-safe-replacement)
+ran 726 archived comparisons through the Rust CLI and its existing controls;
+`cargo +stable test --locked -p hostpair` passed before removal (four tests,
+exit 0). All 500 final HTTP and WebSocket host artifacts recorded different
+binary digests for the two control builds. The genuine repeats in the early
+HTTP and promotion rehearsals had only three hosts per architecture. Even
+pretending rebuilt controls had identical provenance would turn a recorded
+WebSocket miss into inconclusive. The replay trusts archive identities and
+workload checks; it is not new timing or a proof. The trial crate and its
+reference-tool runner were removed, and the original judges are unchanged.
+HTTP, WebSocket, readiness, and the archived promotion judge passed their
+26 targeted Python fixtures (exit 0). The [assertion-family survey](reusable-crates.md#one-small-test-crate-not-seven)
+recommends sharing a test-report contract before extracting a small scoped
+assertion crate; next establish independent consumers and backend limits.
+
+## 2027-01-02 — Path-scoped artifact cost follow-up
+
+The [two rounds](static-cost-checks.md#two-path-sensitive-rounds) separated
+Rust ELF landing pads, named panic exits and marked cold boundaries from
+ordinary returns. The two Linux targets passed the planted scope and
+simple-path RMW controls, including a two-branch maximum of two rather than
+three. Exact-site assumptions are tied to a release-image digest and refused
+when stale or unused. One of ten real roots resolved on each architecture;
+the two planned task-dispatch exclusions were unused, not passing results.
+This is evidence about decoded artifacts and compiler unwind metadata, not
+about poll frequencies, contention, or atomics per reply. Keep the checker
+on demand. The source-hint families remain refused after the shared MIR trial
+below; the run-time heap and stack meter is a separate experiment.
+
+## 2027-01-02 — Read the native ARM64 LSE matrix
+
+[Run 53287610908](https://github.com/mkusaka/ritsu/actions/runs/53287610908)
+completed on Neoverse N2. Default musl timed 4.18 ns per atomic with LSE on
+in 1.100.0 and 4.75 ns with it off in 1.101.0; the tested distributed beta
+and nightly recovered. GNU receipts reported `on` even for the slow
+constructor-less cells, so use the [linker split and qualification note](rust-version.md#native-matrix-results),
+not the raw receipt alone. The native spawn, echo and notify measurements
+are a wall-time diagnostic, not the burst CPU gate. The open question is
+how much the executed dispatch changes server CPU in a matched burst run.
+
+## 2027-01-02 — Trace the ARM64 receipt from its call site
+
+Qualification pins portable official Rust 1.100.0 on both ARM64 arms and
+reports a confirmation on then-current stable under unchanged limits.
+The receipt now traces the actual linked add, CAS and swap probes and
+checks each loaded dispatch byte against the taken branch. The new native
+controls distinguish outlined on/off and inline LSE; an unrecognized or
+mixed trace cannot qualify a comparison.
+
+## 2027-01-02 — Freeze the public-listener HTTP/2 rehearsal
+
+The [adoption gate](http2-gate.md) inventories the existing conditions and
+separates a free-runner rehearsal from dedicated qualification. Its fixture
+uses the public Cargo package, not the scripted-peer manifest. The first
+fixture sent an explicit `Trailer` response field through the H1 exchange and
+received 500; it now uses the public `finish_with_trailers` contract and still
+checks the final trailer. The older request-cost harness stays on its separate
+manifest so pre-listener commits remain buildable. The first workflow edit
+failed the runner-selection check; a separate six-job matrix now pins the two
+free hosted Linux labels without changing the existing paid-runner rules.
+
+`cargo +stable test --locked --manifest-path perf/h2-gate/Cargo.toml --test smoke`
+passed the plain and TLS workloads on macOS ARM64. The Python judge unit tests
+check whole pairing, invalid and missing rows, same-binary ordering and a
+synthetic loss. These are test results, not timings or proofs. The Linux
+measurement trusts the OS counters and the peer's timing and ALPN checks; the
+next question is which paired cells qualify and whether the live 1 ms plant
+is detected on both architectures.
+
+## 2027-01-02 — Pin the 1.0 HTTP/2 client and the upload attribution
+
+The owner chose Hyper through `ritsu-compat` for the supported 1.0 client;
+a native client remains a feature candidate. No server feature is promoted.
+The [attribution plan](http2-attribution.md) records the three x86-64
+rehearsals, paced exclusions, separate counting windows, and diagnostic
+interventions with the existing 1 MiB grant. The repaired fixture reuses the
+core's isolated pacer; the first compile needed an explicit `Instant` channel
+item type. The public-listener smoke passed on macOS ARM64 and the diagnostic
+parser, profile and judge checks passed. These are fixture tests, not Linux
+performance or proof evidence. Next: inspect the Linux artifacts for credit,
+copy and frame-size sensitivity and send any delivery change to the listener
+lane.
+
+The [first Linux readout](http2-attribution.md#first-linux-readout) retained
+all three artifacts. DHAT located TLS live allocations; the isolated pacer
+cleared most mixed samples but not the burst. Packet capture did not reconcile
+with the verified upload and the one-worker peer invalidated the untraced
+upload pairs. The retry reconstructs successful syscall prefixes instead and
+uses the original two-worker upload peer. A native upload unit replay on the
+merged tree also passed, with 131 read polls, 33 grants and 65 handler wakes;
+it is not a live kernel count.
+
+## 2027-01-02 — Reconcile the HTTP/2 upload wire counts
+
+The [three-host upload retry](http2-attribution.md#upload-retry-settings-credit-and-subdivision)
+passed on free x86-64. Counting only successful socket prefixes reconciled
+all upload bytes. Native took 96 DATA and 33 WINDOW_UPDATE frames per MiB
+versus 81 and about 19 for Hyper. Smaller peer pieces raised read pressure;
+forcing stream grants amplified one-byte frames. Both intervention pairs
+were incomplete on one host under the original 80% peer cut. Adding a whole
+copy cost 2.6–3.9%, which did not account for the native–Hyper CPU gap.
+These are diagnostic counts and paired observations on stable 1.101.0, not
+an adoption result. Socket tracing perturbs batching; the untraced CPU data
+are separate. Next: measure whether coalescing already-ready deliveries can
+reduce wakes and total CPU without putting the live credit paths at risk.
+
+## 2027-01-03 — Morning integration train
+
+### Paired lock replay
+
+The guard merge (`5c9b15f9`) and the integrated measurement code (`bd87fb82`)
+were compared with the night train (`92242e46`) in the same Linux ARM64 VM
+using official Rust 1.101.0, Callgrind 3.24.0 and glibc 2.41. On each revision:
+
+```sh
+python3 perf/costgate.py sample --operation lock --repeats 2 --validate 2 --out lock.json
+```
+
+All twelve default-runtime observations matched at **5,354 instructions per
+16 lock operations**, including the gated per-symbol profile, with the same
+105 RMWs and zero allocations or syscalls. Both fixed clock phases ran twice
+per revision and all ARM64 receipts reported `off`. Moving-core observations
+were 5,801–5,810 before the guards, 5,801–5,806 after the guards and 5,801 on
+the integrated run; the spread came from outlined atomic helpers. The
+present-core comparison found no repeatable product cost to repair on this
+host. This is neither an x86-64 replay of the earlier unpaired +1 reading
+nor hosted ledger qualification. No tolerance, baseline or gate was changed.
+
+The scoped assertions erased from the ordinary release fixture; the native
+Linux copy control ran once and detected both copy and balanced-Arc faults.
+The Rust wake tests, public HTTP/2 harness smoke, strict Clippy and attribution
+unit tests passed locally. HTTP adapter proof projections also verified and
+rejected their planted wrong versions; those checks do not measure runtime
+costs. The upload intervention, source path checker, and unselected product
+branches are not part of the train. Next, accept a later night-train head
+when available and dispatch full Checks only after the current night-train
+head passes or reaches `main`.
+
+## 2027-01-02 — Control the HTTP/1 duplex expiry cuts
+
+The [deadline replay](http-deadlines.md#http1-client-deadline-replay) reproduced
+the failed pending assertion on ARM64 macOS with an injected in-poll delay
+(101), but not in 160 original replays under CPU load (0 failures). The stopped
+clock tests now distinguish a reply that completes on the expiry poll, one
+that needs another turn, and input that is still absent at expiry. They also
+showed that client write inactivity and its wait slices used different clocks
+under `TestClock`; two write regressions failed before unifying them (101).
+`cargo +stable test --locked -p ritsu-http --test duplex` passed (17, exit 0);
+with `--all-features --test duplex --test age --test recovery --test client`,
+69 passed (exit 0). No wall-clock limits or response settlement rules changed.
+These are executable
+client/transport replays, not proof of scheduling or timer delivery; the
+hosted Checks and macOS workflow check the branch separately.
+
+## 2027-01-02 — Copy and clone source screen
+
+The [screen](copy-lints.md) found 14 removable clones in 15 nursery lint
+sites and one extra owned-buffer copy on stable 1.101.0, macOS arm64. It
+turned on package-local warnings for the cleaned scopes. Strict local
+Clippy on those packages, `ritsu` Clippy for `x86_64-unknown-linux-gnu`,
+and eleven selected tests passed (exit 0). The HTTP echo selector first
+failed without `hyper` (101), then exercised connection reuse and all
+four body sizes with it. The nightly move fixture warned twice during
+object generation but not metadata generation; Dylint refused to scan
+without a library (1). These are source/fixture observations and tests,
+not proofs or release measurements.
+No runtime code or unsafe sites changed. Next: calibrate copy length and
+strong-reference meters on Linux before ranking the hot-path candidates.
+
+## 2027-01-02 — Price eleven isolated copy changes
+
+The [fixed-window results](copy-lints.md#fixed-window-trials) include 108
+pairs per architecture for ten HTTP, WebSocket and TLS patches, plus three
+x86 pairs for the moving task waker without queue or parking work. Borrowing
+H1's shutdown token and monitor both saved RMWs with no instruction rise.
+Inlining the handler saved instructions but could raise RMWs on ARM64. The
+moving patch saved 35 instructions and four RMWs per checked spawn and join.
+The cached TLS writer waker saved 6.44–8.67% RMWs per established record, but
+its setup and extra retained waker are not priced. Smoke tests and these
+instruction/RMW observations are not latency measurements or proofs.
+
+The instrumented [costgate pilot](copy-lints.md#diagnostic-costgate-ledger)
+passed both planted controls and matched exactly in 16/16 cells on hosted
+and configured x86. ARM64 first failed to link: the C hook's `atexit`
+dependency needed a later libc search. After that repair the hosted job
+passed both controls and repeated exactly in 16/16 ARM64 cells, with
+architecture-specific linked copy totals. The data exclude inline copies
+and other threads. Keep both new units report-only and set no moving-core
+pair limit. Main's CI
+policy and proof guide supersede the branch copies.
+[Full Checks 53290347490](https://github.com/mkusaka/ritsu/actions/runs/53290347490)
+was dispatched at `f2fc193c`, before the diagnostic link repair.
+
+## 2027-01-03 — Qualify the night and morning trains together
+
+The combined branch supersedes separate dispatches: one full Checks and one
+macOS readiness run go to the same head. The night train's fixed clock and
+all existing performance limits remain unchanged. The ARM64 receipt follows
+the actual helper call; the latest published compiler lane was already
+included. Runtime-debug and the HTTP/2 upload intervention stay out.
+
+On macOS, the stopped-clock HTTP suite passed all 69 duplex, age, recovery
+and client tests. The copy harness passed its three workload tests with both
+cost build features enabled; nine probe tests and strict Clippy for the
+three affected packages passed. All diagnostic patches still apply without
+changing tracked product sources, including the TLS counterfactual updated
+for the typed lint attribute. Linked-copy byte and Arc increment columns
+remain report-only. Next: inspect the two hosted results at this exact head.
+
+## 2027-01-03 — Repair quick checks and carry the qualified ledger
+
+Combined run [53296799779](https://github.com/mkusaka/ritsu/actions/runs/53296799779)
+failed two quick checks. Moving the test meters under `scopebudget/src`
+made eight existing executable-only paths visible to proof coverage and
+surfaced two pairs in the similarity audit. The inventory now records those
+paths and the two exact pairs have reasons to stay separate. No checker
+threshold or proof claim changed.
+
+Ran `python3 scripts/ci-run.py --full selection coverage decisions shear
+similar deny` locally. Five suites passed on the first run; the installed
+Cargo Shear development build reported false positives. The CI-pinned
+1.14.1 passed the separate shear replay without source or allow-list changes.
+
+Night head `725e0d34` brings 141 x86-64 and 95 ARM64 limits backed by 32
+silent held-outs per architecture. The merge retains its ledger and
+per-function profiles byte-for-byte. A Linux ARM64 VM check matched 94 of
+95 rows directly; its longer file path added 1,232 requested bytes to the
+16-read window. At the hosted checkout-path length, the same counted binary
+matched 64 allocations, 2,608 requested bytes and zero reallocations in
+both fixed-clock phases. No ceiling was re-recorded. Full Checks still must
+verify the exact integrated head on hosted Linux; macOS readiness is separate.

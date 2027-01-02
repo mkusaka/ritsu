@@ -54,7 +54,7 @@ fn connect(address: SocketAddr) -> TcpStream {
 #[test]
 fn http_requests_reuse_their_connections() {
     async fn handle(mut exchange: Exchange<TcpStream>) -> Result<(), ritsu_http::Error> {
-        let body = exchange.read_to_end(1 << 20).await?.to_vec();
+        let body = exchange.read_to_end(1 << 20).await?;
         exchange.respond(Response::new(Status::OK).body(body)).await
     }
     run(async {

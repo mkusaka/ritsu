@@ -1,0 +1,43 @@
+diff --git a/crates/ritsu-http/src/monitor.rs b/crates/ritsu-http/src/monitor.rs
+--- a/crates/ritsu-http/src/monitor.rs
++++ b/crates/ritsu-http/src/monitor.rs
+@@ -176,6 +176,15 @@
+     /// Count a request until the guard is dropped.
+     pub(crate) fn request(&self) -> Request {
++        self.start_request();
++        Request(self.0.clone())
++    }
++
++    pub(crate) fn request_borrowed(&self) -> impl Drop + '_ {
++        self.start_request();
++        BorrowedRequest(&self.0.requests)
++    }
++
++    fn start_request(&self) {
+         self.0.requests.fetch_add(1, Relaxed);
+         self.0.total_requests.fetch_add(1, Relaxed);
+-        Request(self.0.clone())
+     }
+@@ -215,6 +224,13 @@
+ pub(crate) struct Request(Arc<Shared>);
++struct BorrowedRequest<'a>(&'a AtomicUsize);
++impl Drop for BorrowedRequest<'_> {
++    fn drop(&mut self) {
++        self.0.fetch_sub(1, Relaxed);
++    }
++}
++
+ impl Drop for Request {
+     fn drop(&mut self) {
+         self.0.requests.fetch_sub(1, Relaxed);
+     }
+ }
+diff --git a/crates/ritsu-http/src/server.rs b/crates/ritsu-http/src/server.rs
+--- a/crates/ritsu-http/src/server.rs
++++ b/crates/ritsu-http/src/server.rs
+@@ -1083,4 +1083,4 @@
+-            let request = monitor.request();
++            let request = monitor.request_borrowed();
+             let exchange = Exchange {
+                 core: Some(core),
+                 desk: desk.clone(),
