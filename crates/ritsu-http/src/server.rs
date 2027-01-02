@@ -1075,7 +1075,7 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             let failure = steps::failure(
                 guarded(|| async {
                     // Refused only once the listener has cut this connection off.
-                    let Some(_registered) = Registered::enter(peer) else {
+                    let Some(_registered) = Registered::enter(exchange.peer) else {
                         return Ok(());
                     };
                     handler(exchange).await
