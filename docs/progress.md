@@ -5844,6 +5844,19 @@ healthy loopback replies and real-time watchdog are unchanged. This is a
 fixture repair, not a change to supported production clocks or a proof of
 wall-clock timing.
 
+The follow-up CI exposed a separate scheduling dependency: the second
+[branch received `Protocol`](https://github.com/mkusaka/ritsu/actions/runs/53281282509/job/165004650584)
+before the budget refusal. The fixture supplied its buffered acknowledgment
+before any server SETTINGS had been accepted. A transport-only test refused
+that ordering (101) and passed after deferring the acknowledgment until the
+initial server output is complete and flushed (0); a partial output cut
+still withholds it. Both public listener replay tests passed (0). A
+[library-proofs job](https://github.com/mkusaka/ritsu/actions/runs/53281139853/job/165004199587)
+also caught the old textual seat-boundary check (1). The updated cuts pin
+both seat retirement and submission of the boxed connection; the targeted
+HTTP server link verified 51 items and rejected ten wrong edits (0). No
+protocol budget, wall-clock responsiveness limit or theorem was changed.
+
 ## 2027-01-02 — Evening integration candidate
 
 Combined the replay repairs without changing protocol limits: the input waits
@@ -5858,5 +5871,11 @@ These are tests and source checks, not protocol or scheduling proofs.
 The Rust 1.95 change retains the existing locked Linux job and no experimental
 production code. The ARM64 compiler attribution is an instruction count on
 the specified hosted setup; it does not establish a measured latency change.
-Full Checks on the candidate decide whether it can land; ARM64 timing pilots
-are not part of that qualification.
+The [first full Checks dispatch](https://github.com/mkusaka/ritsu/actions/runs/53283068085)
+passed stable and Ohm but rejected the stale connection-seat source cut in
+`library-proofs`. The follow-up pins retirement and boxed submission
+separately. The targeted HTTP server link verified 52 items with zero errors
+and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
+passed again (exit 0), including the replacement test that withholds the ACK
+through a partial SETTINGS write. Full Checks on the repaired candidate decide
+whether it can land; ARM64 timing pilots are outside that qualification.

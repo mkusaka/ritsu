@@ -175,8 +175,10 @@ and prove continued service on the same connection in the wire test. If
 replaying existing peer cases alongside a separate healthy connection, require
 exact content for 32/32 serial probes, p99 at most 500 ms, and a bounded replay
 that reaches each named disposition. The model-budget replay holds the
-connection clock at one instant through the existing test transport; the
-healthy neighbour's latency and the watchdog still use real time. This is a
+connection clock at one instant through the existing test transport and
+holds its peer acknowledgment until the complete initial server SETTINGS
+has been written and flushed. The healthy neighbour's latency and the
+watchdog still use real time. This is a
 responsiveness smoke gate, not an adoption benchmark; record the observed
 host and values separately.
 

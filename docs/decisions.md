@@ -549,6 +549,7 @@ row itself only when new evidence confirms or refines it.
 | 0515 | 2027-01-02 | Use a borrowed completion receipt for production HTTP output | open | One standalone behavior test and two compiler rejections support the boundary, but actual prefix and flush accounting have not been carried into the type. | [Trial](defect-lints-recall.md#typed-completion-receipt-trial) |
 | 0516 | 2027-01-02 | Gate foreign callback ordering with interprocedural MIR guard tracking | rejected | It caught 5/10 old failures against an 8/10 target, left the publication-role failures unresolved after two flat rounds and confirmed no actionable violation from 86 present-tree candidates. | [Recall trial](defect-lints-recall.md#callback-analysis-compiler-witnesses-are-not-a-role-model) |
 | 0517 | 2027-01-02 | Pin Python 3.13 for the shared Rust syntax frontend in Checks | adopted | Both Linux jobs passed but the ARM64 Mac image selected 3.15 and could not install the pinned wheel, so pin the interpreter without widening the timing bar. | [Hosted receipt](https://github.com/mkusaka/ritsu/actions/runs/53270039461/job/164968273137), [Checks](ci.md) |
+| 0518 | 2027-01-02 | Release the fixture's SETTINGS acknowledgment only after complete server output | adopted | The planted partial-write check failed before sequencing and passed after it, so the budget replay no longer depends on whether the scheduler writes SETTINGS before reading the peer input. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
 
 ## Core experiment decisions by branch
 
