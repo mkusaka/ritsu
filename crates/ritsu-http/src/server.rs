@@ -1,7 +1,7 @@
 //! One server connection. Requests are handled strictly in order.
 use crate::Phase;
 use crate::{
-    handlers::Registered,
+    handlers::ConnectionHandlers,
     monitor::{Monitor, Stage},
     proto::{
         encode_chunk, encode_interim, encode_last_chunk, encode_response, BodyDecoder, BodyLength,
@@ -40,9 +40,6 @@ use std::{
 pub struct ServerConfig {
     /// HTTP/1 parser limits. The HTTP/2 codec has separate fixed limits.
     pub limits: Limits,
-    // Set on the copy of the accept loop alone, so that its connections register
-    // their handlers. A flag of the connection would cost every connection bytes.
-    pub(crate) listed: bool,
     /// Longest wait for the first byte of a request.
     pub idle_timeout: Duration,
     /// Age from which the next response is the last, against clients that hold
@@ -147,7 +144,6 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             limits: Limits::default(),
-            listed: false,
             idle_timeout: Duration::from_secs(60),
             max_connection_age: Duration::from_secs(60 * 60),
             header_timeout: Duration::from_secs(10),
@@ -819,14 +815,6 @@ impl<S> Drop for Exchange<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite> Exchange<S> {
-    /// The peer of a connection that the accept loop serves. A connection that
-    /// a program serves by hand, inside a handler too, has no entry in the
-    /// listener's book and must not use the one of the connection around it.
-    fn listed_peer(&self) -> Option<SocketAddr> {
-        let core = self.core.as_ref()?;
-        self.peer.filter(|_| core.config.listed)
-    }
-
     fn core(&mut self) -> &mut Core<S> {
         self.core.as_mut().expect("present until drop")
     }
@@ -1046,6 +1034,18 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
         H: Fn(Exchange<S>) -> F,
         F: Future<Output = Result<(), Error>>,
     {
+        self.run_supervised(handler, None).await
+    }
+
+    pub(crate) async fn run_supervised<H, F>(
+        self,
+        handler: &H,
+        handlers: Option<&ConnectionHandlers>,
+    ) -> Result<(), (Stage, Error)>
+    where
+        H: Fn(Exchange<S>) -> F,
+        F: Future<Output = Result<(), Error>>,
+    {
         let Self {
             mut core,
             peer,
@@ -1108,9 +1108,12 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             // Before the next wait, so that the connection does not keep the outcome too.
             let failure = steps::failure(
                 guarded(|| async {
-                    // Refused only once the listener has cut this connection off.
-                    let Some(_registered) = Registered::enter(exchange.listed_peer()) else {
-                        return Ok(());
+                    let _registered = match handlers {
+                        Some(handlers) => match handlers.enter() {
+                            Some(registered) => Some(registered),
+                            None => return Ok(()),
+                        },
+                        None => None,
                     };
                     handler(exchange).await
                 })

@@ -6716,4 +6716,22 @@ available to the isolated reader workspace.
 
 ## 2027-01-02 — The handler book misses the CPU rule for plain serve
 
-Under the rule fixed before the first run, at most 1.01 in CPU per request in every cell, the [request-cost screen](one-server.md#cost-of-the-handler-book-for-plain-serve) puts the listener's handler book over it: up to 1.024 on ARM64 and, after removing an unneeded signal, still 1.017 on x86-64. p99 stayed within 1.05. Registration under a listener-wide lock for each HTTP/1.1 request is the likely cost (inferred, not counted in `serve` mode: the workflow's instruction counts run the single-connection server). The open question is whether to accept it or to redesign the registration.
+Under the rule fixed before the first run, at most 1.01 in CPU per request in every cell, the [request-cost screen](one-server.md#cost-of-the-handler-book-for-plain-serve) puts the listener's handler book over it: up to 1.024 on ARM64 and, after removing an unneeded signal, still 1.017 on x86-64. p99 stayed within 1.05. Registration under a listener-wide lock for each HTTP/1.1 request was the likely cost; the workflow's original counts ran the single-connection server.
+
+## 2027-01-02 — Give the H1 handler book the accept task's peer row
+
+The [count and design ledger](one-server.md#count-and-replace-the-h1-request-entries)
+separates request work from per-poll TLS exchanges and from the force cut.
+The release IR exposes two mutex sites and the tree operations in the old
+`serve`; in the new ordinary path only the per-row stores, fence and seal
+load remain for H1 accounting. In the Apple ARM64 release fixture the net
+requested storage falls by 24 B per live driver row, before allocator rounding.
+
+`cargo +stable test --locked -p ritsu-http --features unstable-h2 --lib
+--test serve` passed 130 tests, including the two-row cut and a guard destroyed
+on a different thread. The `ritsu-ws --test http` handed-out socket regression
+passed. The projected handler-book proof reports 12 verified items; seven
+planted faults were refused. The proof does not establish the memory model or
+the OS deadline. Next: read the two native instruction receipts and the one
+free paired `serve` run under the unchanged CPU and p99 rule; neither local
+layout nor the proof qualifies performance.

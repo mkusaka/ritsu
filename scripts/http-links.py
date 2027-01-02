@@ -804,56 +804,54 @@ def handler_book():
     for old, new in [("let mut state = self.state.lock().unwrap();", "let state = &mut self.state;"),
                      ("if empty { self.changed.notify_one(); }", "")]:
         remove = replace(remove, old, new)
-    after = "impl Drop for ConnectionHandlers"
-    connection = body(source, "fn drop(&mut self)", after=after)
-    for old, new in [
-        ("let first = (self.connection, HandlerStream::Http1(0)); "
-         "let last = (self.connection, HandlerStream::Http1(u64::MAX));", ""),
-        ("loop {", "let ghost start = self.shared.state.active.view@; "
-         "loop invariant self.connection == old(self).connection, "
-         "forall|k: Key| (k.0 != self.connection || !(k.1 is Http1)) ==> "
-         "(#[trigger] self.shared.state.active.view@.dom().contains(k) == start.dom().contains(k)), "
-         "ensures forall|n: u64| !self.shared.state.active.view@.dom().contains(own(self.connection, n)), {"),
-        ("let state = self.shared.state.lock().unwrap(); let next = state.active.range(first..=last).next()"
-         ".map(|(&key, _)| key); drop(state);", "let next = self.shared.state.active.first_http1(self.connection);"),
-    ]:
-        connection = replace(connection, old, new)
+    announce = body(source, "fn announce(&self) -> Option<u64>")
+    announce = replace(announce, "self.entry.phase.load(Relaxed)", "self.entry.phase")
+    announce = replace(announce, "self.entry.phase.store(phase, Relaxed);", "self.entry.phase = phase;")
+    capture = body(source, "fn capture(&self, cut: &mut BTreeMap<u64, u64>)")
+    capture = replace(capture, "let phase = self.phase.swap(CUT, SeqCst);",
+                      "let phase = self.phase; self.phase = CUT;")
+    unfinished = body(source, "fn unfinished(&self) -> bool")
+    unfinished = replace(unfinished, "self.phase.fetch_or(0, Relaxed)", "self.phase")
     registered = body(source, "fn drop(&mut self)", after="impl Drop for Registered")
-    for old, new in [
-        ("current(|h| { if std::thread::panicking() { h.shared.panicked.fetch_add(1, Relaxed); }",
-         "if let Some(h) = current {"),
-        ("h.shared .remove(&(h.connection, HandlerStream::Http1(self.0))); });",
-         "h.shared.remove(&(h.connection, HandlerStream::Http1(self.0))); }"),
-    ]:
-        registered = replace(registered, old, new)
+    registered = replace(registered,
+                         "if std::thread::panicking() { self.handlers.shared.panicked.fetch_add(1, Relaxed); }", "")
+    registered = replace(registered, "self.handlers.entry.phase.store(self.phase + 1, Relaxed);",
+                         "own.phase = self.phase + 1;")
     active = body(source, "fn drop(&mut self)", after="impl Drop for ActiveHandler")
 
-    # Nothing else takes an identity out, and each Drop runs after its handler is destroyed:
-    # Rust drops locals and what an await holds in the reverse order of their declaration.
+    # The projections treat atomics as single steps, not a proof of Rust memory ordering.
     book = flat((HTTP / "src" / source).read_text())
-    if book.count("active.remove(") != 1 or book.count("shared.remove(") + book.count("shared .remove(") != 3:
-        raise ValueError("review who takes an identity out of the handler book")
+    if book.count("active.remove(") != 1 or book.count("shared.remove(") != 1:
+        raise ValueError("review who takes an HTTP/2 identity out of the book")
     for path, expected, wrong, label in [
         ("h2/api.rs", "let active = handlers .admit(peer, HandlerStream::Http2(x.stream_id)) .ok_or(())?; "
          "let request = guarded_inline(", ("let active =", "let _ ="),
          "an HTTP/2 handler is declared after its entry"),
-        ("server.rs", "let Some(_registered) = Registered::enter(exchange.listed_peer()) else { return Ok(()); }; "
-         "handler(exchange).await", ("Some(_registered)", "Some(_)"),
-         "an HTTP/1.1 handler runs while its entry is held"),
-        ("serve.rs", "let mut home = Some(connection_handlers); let future = pin!(connect(stream, seat.peer, closing));",
-         ("home = Some", "late = Some"), "a connection's future is declared after its entry"),
-        ("server.rs", "self.peer.filter(|_| core.config.listed)", ("core.config.listed", "true"),
-         "only the listener's connections register"),
+        ("server.rs", "let _registered = match handlers { Some(handlers) => match handlers.enter() { "
+         "Some(registered) => Some(registered), None => return Ok(()), }, None => None, }; handler(exchange).await",
+         ("_registered", "_"), "an HTTP/1.1 handler runs while its own entry is held"),
+        ("server.rs", "self.run_supervised(handler, None).await", ("None", "ambient"),
+         "a hand-served connection cannot use the surrounding entry"),
+        (source, "state.sealed = true; self.0.sealed.store(true, SeqCst); for entry in entries { entry.capture(&mut state.cut); }",
+         ("entry.capture(&mut state.cut);", ""), "the seal captures each driver row by identity"),
+        (source, "let phase = self.announce()?; fence(SeqCst); if self.shared.sealed.load(SeqCst) && !self.captured(phase)",
+         ("fence(SeqCst);", ""), "announcement orders the phase before checking the seal"),
+        ("serve.rs", "handlers.seal(peers.values()); report.aborted = tasks.len(); tasks.abort_all();",
+         ("peers.values()", "[]"), "the force cut names the driver rows before abort"),
+        ("serve.rs", "report.running_handlers = handlers.remaining(peers.values());",
+         ("peers.values()", "[]"), "the deadline uses the remaining driver rows"),
     ]:
         cut(flat((HTTP / "src" / path).read_text()), expected, wrong, label)
 
-    verify("handler_book", {"INSERT": insert, "REMOVE": remove, "CONNECTION": connection,
-                            "REGISTERED": registered, "ACTIVE": active}, [
-        ("admit after the seal", "if state.sealed {", "if false {"),
+    verify("handler_book", {"INSERT": insert, "REMOVE": remove, "ANNOUNCE": announce, "CAPTURE": capture,
+                            "UNFINISHED": unfinished, "REGISTERED": registered, "ACTIVE": active}, [
+        ("admit an HTTP/2 stream after the seal", "if state.sealed {", "if false {"),
         ("remove nothing", "state.active.remove(key);", ""),
-        ("keep the entries that a dropped connection left", "self.shared.remove(&key);", "break;"),
-        ("remove the next request", "HandlerStream::Http1(self.0)", "HandlerStream::Http1((self.0 + 1) as u64)"),
-        ("leave the task's entry", "self.shared.remove(&self.key);", ""),
+        ("leave the HTTP/2 task's entry", "self.shared.remove(&self.key);", ""),
+        ("leave a stale HTTP/1 entry", "own.phase = self.phase + 1;", ""),
+        ("remove another connection's HTTP/1 entry", "own.phase = self.phase + 1;", "other.phase = self.phase + 1;"),
+        ("omit a running HTTP/1 handler at the cut", "cut.insert(self.connection, phase);", ""),
+        ("hide a captured HTTP/1 handler in the report", "        self.phase == CUT\n", "        false\n"),
     ])
 
 

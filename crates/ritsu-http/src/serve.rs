@@ -2,7 +2,7 @@
 use crate::seat_steps::{seat, unseat, vacant};
 use crate::Phase;
 use crate::{
-    handlers::{ConnectionHandlers, HandlerBook, Scope},
+    handlers::{ConnectionEntry, ConnectionHandlers, HandlerBook},
     monitor::{Event, Monitor, Stage},
     pool::{count_in, count_out},
     transport::{guarded_inline, now},
@@ -22,9 +22,7 @@ use std::{
     io,
     net::{IpAddr, Ipv6Addr, SocketAddr},
     num::NonZeroUsize,
-    pin::{pin, Pin},
     sync::{Arc, Mutex},
-    task::{Context, Poll},
     time::Duration,
 };
 
@@ -236,11 +234,11 @@ where
     H: Fn(Exchange<S>) -> F + Send + Sync + 'static,
     F: Future<Output = Result<(), Error>> + Send + 'static,
 {
-    let mut limits = config.connection.clone();
-    limits.listed = true;
-    let limits = Arc::new(limits);
+    let limits = Arc::new(config.connection.clone());
     let shared = Arc::new((setup, handler, config.clone()));
-    let connect = move |stream: TcpStream, peer, closing: CancellationToken| {
+    let connect = move |stream: TcpStream,
+                        handlers: ConnectionHandlers,
+                        closing: CancellationToken| {
         let (shared, limits) = (shared.clone(), limits.clone());
         async move {
             let (setup, handler, config) = &*shared;
@@ -248,10 +246,10 @@ where
                 return Ok(());
             };
             ServerConnection::shared(stream, limits)
-                .peer(peer)
+                .peer(handlers.peer())
                 .shutdown(closing)
                 .monitor(config.monitor.clone())
-                .run_staged(handler)
+                .run_supervised(handler, Some(&handlers))
                 .await
         }
     };
@@ -301,25 +299,9 @@ impl Accept for TcpListener {
     }
 }
 
-/// A connection task that lends its entry in the book to each poll of it.
-struct Supervised<'a, F> {
-    home: &'a mut Option<ConnectionHandlers>,
-    future: Pin<&'a mut F>,
-}
-
-impl<F: Future> Future for Supervised<'_, F> {
-    type Output = F::Output;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-        let this = &mut *self;
-        let _scope = Scope::enter(this.home);
-        this.future.as_mut().poll(cx)
-    }
-}
-
 struct Seat<K> {
     monitor: Monitor,
-    peer: SocketAddr,
+    entry: Arc<ConnectionEntry>,
     ended: bool,
     _keep: K,
 }
@@ -327,7 +309,9 @@ impl<K> Drop for Seat<K> {
     fn drop(&mut self) {
         self.monitor.disconnected();
         if !self.ended {
-            self.monitor.report(Event::Aborted { peer: self.peer });
+            self.monitor.report(Event::Aborted {
+                peer: self.entry.peer,
+            });
         }
     }
 }
@@ -424,7 +408,7 @@ pub(crate) async fn accept_loop<A: Accept, C, F>(
     connect: C,
 ) -> io::Result<ServeReport>
 where
-    C: Fn(A::Stream, SocketAddr, CancellationToken) -> F + Clone + Send + 'static,
+    C: Fn(A::Stream, ConnectionHandlers, CancellationToken) -> F + Clone + Send + 'static,
     F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,
 {
     if config.max_connections == 0 {
@@ -510,30 +494,22 @@ where
             break Err(io::Error::other("connection identities exhausted"));
         };
         report.accepted = id;
-        let connection_handlers = handlers.connection(id);
+        let entry = Arc::new(ConnectionEntry::new(id, peer));
+        let connection_handlers = handlers.connection(entry.clone());
         config.monitor.connected();
         let mut seat = Seat {
             monitor: config.monitor.clone(),
-            peer,
+            entry: entry.clone(),
             ended: false,
             _keep: keep,
         };
         let (connect, closing) = (connect.clone(), closing.clone());
         let connection = async move {
-            // Made here, so that the task has room for it only once.
-            // Locals drop in reverse order: the future and its handler go before the entry.
-            let mut home = Some(connection_handlers);
-            // The address comes from the seat, so that the task holds it once.
-            let future = pin!(connect(stream, seat.peer, closing));
-            let result = Supervised {
-                home: &mut home,
-                future,
-            }
-            .await;
+            let result = connect(stream, connection_handlers.clone(), closing).await;
             seat.ended = true;
             if let Err((stage, error)) = result {
-                home.iter().for_each(ConnectionHandlers::failed);
-                let peer = seat.peer;
+                connection_handlers.failed();
+                let peer = seat.entry.peer;
                 seat.monitor.report(Event::Failed { peer, stage, error });
             }
             drop(seat);
@@ -554,7 +530,7 @@ where
         match either(stop.requested(), tasks.spawn_wait(connection)).await {
             Either::Left(()) => break Ok(()),
             Either::Right(Ok(key)) => {
-                peers.insert(key, peer);
+                peers.insert(key, entry);
             }
             Either::Right(Err(_)) => break Err(io::Error::other("the runtime is closed")),
         }
@@ -576,7 +552,7 @@ where
         // must not move the deadline.
         let cut = ritsu::time::now();
         let cut = grace_end.map_or(cut, |end| end.min(cut));
-        handlers.seal();
+        handlers.seal(peers.values());
         report.aborted = tasks.len();
         tasks.abort_all();
         let destroyed = async {
@@ -586,9 +562,9 @@ where
             handlers.empty().await;
         };
         let _ = timeout_at(cut.checked_add(config.cleanup), destroyed).await;
-        report.running = peers.into_values().collect();
+        report.running = peers.values().map(|entry| entry.peer).collect();
     }
-    report.running_handlers = handlers.remaining();
+    report.running_handlers = handlers.remaining(peers.values());
     report.panicked_handlers = handlers.panicked();
     report.failed = handlers.failed();
     result.map(|()| report)

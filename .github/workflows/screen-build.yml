@@ -17,6 +17,9 @@ on:
       pilot:
         type: boolean
         default: false
+      historical_h1:
+        type: boolean
+        default: false
       rust:
         type: string
         required: true
@@ -33,7 +36,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(inputs.pilot && '["aarch64"]' || '["x86_64","aarch64"]') }}
-    runs-on: ${{ matrix.arch == 'aarch64' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.arch == 'aarch64' && (!inputs.historical_h1 && vars.ARM_RUNNER || 'ubuntu-24.04-arm') || (!inputs.historical_h1 && vars.LONG_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: ${{ inputs.pilot && 60 || 210 }}
     outputs:
       hosts: ${{ steps.build.outputs.hosts }}
@@ -51,6 +54,7 @@ jobs:
           HOSTS: ${{ inputs.hosts }}
           SCREEN_RUST: ${{ inputs.rust }}
           ARCH: ${{ matrix.arch }}
+          HISTORICAL_H1: ${{ inputs.historical_h1 }}
         shell: bash
         run: |
           rustup toolchain install "$SCREEN_RUST" --profile minimal

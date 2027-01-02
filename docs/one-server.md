@@ -138,14 +138,15 @@ local only, and streaming handlers must explicitly finish on both versions.
 
 ## Supervision and header-policy follow-up
 
-The accept loop is the lifetime owner. Keep handler identities in a listener
-book independent of protocol rows: a reset can retire a row while its task is
-still being destroyed. Seal the book before cancellation and never hold its
-mutex while polling, spawning, waking or destroying a user future. A clean
-return requires both the driver set and the handler book to be empty. At the
-existing bounded cleanup deadline, report the exact remaining identities;
-Rust cannot preempt a poll or destructor that never returns. Never call such
-a report clean. Explicitly independent tasks are not registered.
+The accept loop is the lifetime owner. H1 reuses the accept task's [driver
+peer row](../crates/ritsu-http/src/serve.rs); H2 keeps a listener entry per
+stream because a reset can retire its protocol row while the task is still
+being destroyed. Seal both before cancellation and never hold the book mutex
+while polling, spawning, waking or destroying a user future. A clean return
+requires both the driver set and the H2 book to be empty. At the existing
+bounded cleanup deadline, report the remaining handler identities; Rust cannot
+preempt a poll or destructor that never returns. Explicitly independent tasks
+are not registered.
 
 HTTP/1.1 retains inline handlers and its admission order. A half-close can
 be a legal end of request input, not a signal that the peer cannot receive a
@@ -187,26 +188,24 @@ host and values separately.
 
 ### What is proved about the book
 
-`python3 scripts/http-links.py` puts the production bodies of the book's insert,
-removal and three `Drop` implementations in front of Verus: after the seal
-nothing enters; a removal takes out the identity it is given; the `Drop` of an
-HTTP/1.1 handler, of an HTTP/2 task and of a connection take out only their own,
-never one of another handler. With a count of the only calls of the removal,
-an identity leaves the book only through the `Drop` of the value that holds it.
-Each of five wrong versions is refused.
+`python3 scripts/http-links.py` projects the production [handler book
+bodies](../crates/ritsu-http/src/handlers.rs) into [Verus](../crates/ritsu-http/proofs/support/link_handler_book.rs).
+For H1 it checks publication of the next identity, capture of the active
+sequence, the report predicate and retirement of exactly the guard's row.
+The controls reject leaving a stale H1 entry, clearing another connection's
+entry, forgetting to capture a running handler and hiding a captured one.
+H2 still checks that the sealed map refuses an insertion, and that `Drop`
+removes exactly the stream key it owns.
 
-That no handler leaves before it is destroyed then rests on Rust's order of
-destruction, which Verus does not see: locals and what an `await` holds go in
-the reverse order of their declaration. The script pins the three
-declarations that give that order. The map is a model, and the mutex an
-exclusive reference.
-
-The proof needs that a `Drop` runs under the connection that registered. A
-connection that a program serves by hand inside a handler broke that: its
-requests registered under the surrounding connection, and one moved elsewhere
-between polls would have removed another connection's handler of the same
-number. Only the accept loop's connections register now
-(`a_connection_served_inside_a_handler_takes_no_entry_of_the_one_around_it`).
+The projection treats atomics as indivisible steps and the H2 mutex as an
+exclusive reference. It does not prove Rust's memory order, destruction or
+scheduler. Source cuts pin the fence, the join-key rows supplied to the seal
+and report, and the declaration order that keeps the registration alive until
+a user future is destroyed. The H1 guard borrows an explicitly passed row, so
+polling, unwinding or dropping on another thread cannot select a different
+connection. `run_staged` passes no row, including when called from a handler.
+An upgrade moves the socket, not the guard: the socket's seat can outlive the
+driver, and an upgraded handler still counts until it returns or is destroyed.
 
 ## A client that leaves while a HTTP/1.1 handler waits
 
@@ -231,9 +230,9 @@ something while waiting: a write to a closed peer soon fails.
 
 ## Cost of the handler book for plain `serve`
 
-The supervision above also runs under the stable `serve`: each poll of a
-connection lends the listener's handler book to the thread, and each HTTP/1.1
-handler enters and leaves it. The [paired request-cost
+The original supervision under stable `serve` lent the listener's handler
+book to the thread on each poll and entered and left it on each request.
+The [paired request-cost
 screen](http2-measure.md#request-cost-screens-one-method-for-http11-and-http2)
 times that with its `serve` fixture: `a2181120` against `bbcf284b`, each built
 twice, on both architectures, in the cells `get1-serial`, `get1-paced`,
@@ -277,11 +276,61 @@ over on one architecture decides and other work waited for the runners.
 | `get1-serial` | 1.006 | 0.996 | 0.996 |
 | `get1-train` | **1.017** | 1.016 | 1.023 |
 
-The signal was not where the time goes: nothing improved beyond what cells move
-between runs, up to 0.8 points on x86-64, which is about the limit itself. What
-each request still does under the listener's lock is to insert and to remove its
-entry. Whether a design without a lock per request is worth its cost, which
-includes proving the book again, is not decided.
+Removing the signal lock did not clear the CPU miss. The difference between
+runs (up to 0.8 percentage points on x86-64) does not isolate the cost of that
+lock.
+
+### Count and replace the H1 request entries
+
+The before build is `412b08d8`, which includes the second run's signal fix and
+the socket-owned seats. Stable 1.101.0 arm64 `ir-debug` on the release
+`perf/connmem` `h1_screen` confirms where the old work came from:
+
+| Old `handlers.rs` line | Ordinary request path | Frequency |
+| --- | --- | --- |
+| 127, 129, via 200 and 214 | Exchange the TLS owner around admission and retirement; includes 16/24 B copies in the emitted IR | Twice per request |
+| 142, 149 | Lend and restore the TLS owner | Once per connection poll, not once per request |
+| 178 | Acquire and release the book mutex | One lock, two RMW operations on the uncontended Linux mutex path |
+| 182 | Insert the request in the B-tree; the compiler exposes a 632 B node allocation site and variable copies | Once per request; allocations depend on map occupancy |
+| 246–247 | Acquire and release the mutex and remove the request from the tree | One lock, two uncontended Linux RMW operations, one removal |
+| 251 | Wake the book waiter | Zero before shutdown after the signal fix |
+
+Those are path counts, not executed instruction totals. The released
+`costgate` function ledger uses hand-served connections for `h1-reuse-*` and
+cannot count these listener sites. The hosted screen separately reuses its
+Callgrind/disassembly parser on a `serve` train (384 minus 128 replies) and
+records by-line self Ir, linked RMWs, ARM outlined-RMW calls and fences for
+before and after. It does not charge out-of-line descendants to a line or use
+counts as elapsed CPU. Timing still decides whether those changes matter.
+
+H1 now writes a sequence word in the accept task's peer row, in place of the
+TLS owner and per-request map entry. Entry and exit each store once, relaxed;
+the entry also fences before it checks the seal. In ordinary requests there is
+no book lock, book RMW, book allocation or TLS exchange. The accept loop and
+its task share the peer row instead of each storing a peer address. The socket
+registration cannot hold it: it can be released by setup, or outlive the
+handler after WebSocket handover. The listener monitor can span multiple
+servers and has no per-connection identity. The arm64 release fixture's boxed
+driver fell from 1,888 to 1,824 B; its 64 B shared peer allocation replaces a
+32 B map value with an 8 B pointer. That is 24 B less per occupied row before
+allocator rounding, not an RSS measurement.
+
+At the force cut the supervisor sets the global seal and swaps each peer's
+word to a sentinel while holding the cold book mutex. The fence orders the
+announcement before the seal load: a worker that sees the book open cannot
+have announced after its row was captured. A worker that sees the seal can
+proceed only with the exact sequence captured by that swap; an announcement
+that loses cannot invoke user code. A captured handler's completion replaces
+the sentinel, and no post-cut publication can restore it. A scan therefore
+only removes candidates; a sweep with no further removal gives a common cut
+with the locked H2 map. H1 never needs a wake on retirement: the driver join
+already waits for its handler to be destroyed. The SC ordering argument and
+Rust drop order remain review obligations, separate from the Verus checks.
+
+The next comparison uses the same four cells and unchanged 1.01 CPU / 1.05 p99
+rule against `bbcf284b`. For this historical control the build checks active
+registry pins and features on each architecture, with each revision's own
+lockfile (the complete fixture locks differ in now-unused capabilities).
 
 ## Decisions before stabilization
 

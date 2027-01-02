@@ -181,7 +181,7 @@ def assembly_map(code, stack):
     return stats, edges, boundaries
 
 
-def callgrind(lines, code):
+def callgrind(lines, code, *, by_instruction=False):
     """_Instruction_ records, not line-table totals; one Ir event only."""
     addresses = sorted(code)
     strings = {tag: {} for tag in ("ob", "fn")}
@@ -228,7 +228,7 @@ def callgrind(lines, code):
                     entry = addresses[i]
                     inst = code[entry][1].get(address)
                     if inst is not None:
-                        label = entry
+                        label = address if by_instruction else entry
             if arc:
                 callee_cost[label] += cost
                 arc = False
