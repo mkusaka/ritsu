@@ -69,6 +69,12 @@ impl Core {
         ensures final(self).body == old(self).body, final(self).keep_alive == old(self).keep_alive,
             final(self).config == old(self).config,
     { unimplemented!() }
+    // Finish only reads the checked framing state in the production borrow.
+    fn body_output(&self) -> (r: Result<Sending, Error>)
+        ensures r.is_ok() == !self.broken, r.is_ok() ==> r.unwrap() == self.sending,
+    {
+        /* BODY_OUTPUT */
+    }
     fn finish(&mut self) -> (r: Result<(), Error>)
         ensures final(self).body == old(self).body, final(self).keep_alive == old(self).keep_alive,
             final(self).config == old(self).config,
