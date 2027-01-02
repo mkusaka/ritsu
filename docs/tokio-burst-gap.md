@@ -271,9 +271,9 @@ recovered **173% / 269%** of the mean gaps to present / Tokio at 64, and
 host at both depths. One worker increased paired p99 by 2.7% / 2.5% and
 removes the second worker that could help.
 
-**The pinned control was not evenly placed.** It pinned connections to the
-worker running `accept`, so its saving and p99 mix staying put with uneven
-placement. See the [delayed rescue plan](trials/delayed-rescue.md#plan).
+**At 64 connections the pinned control was not evenly placed.** It pinned
+connections to the worker running `accept`. The 1,000-connection traces were
+nearly even and showed the same saving and p99. See the [delayed rescue plan](trials/delayed-rescue.md#plan).
 
 **The help loss is decisive.** In a separate two-worker `probe help`,
 only the short child took the same pinned route as the connection. Its

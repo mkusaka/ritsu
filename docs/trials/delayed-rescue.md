@@ -89,19 +89,14 @@ push, which is the 0486 cost again.
   ([round five](../tokio-burst-gap.md#paired-cpu-and-echo-latency)). Nothing
   below 1 ms repairs an uneven placement.
 - **Held p99:** about 2 ms with T = 1 ms, if the observer is as above.
-- **CPU: miss with a separate lookout, otherwise unknown.** On the moving
-  base, 1 ms looks cost 14.06 against 12.78 µs with looks off on ARM64 burst,
-  3 ms looks 13.43 and give 6 ms held ([help cost](../help-cost.md#results)).
-  The extra 1.28 µs is about 11% of present there; the headroom is 3%. That
-  figure includes patrol work, not only the wake. A timed sleep on an idle
-  peer that its own events keep cancelling might avoid the wake. No archive
-  prices it, or a takeable started task in the present core.
+- **CPU.** See [Check](#check), which replaces the estimate first written here
+  from the fixed 1 ms looks.
 
 **A limit of the evidence.** The pinned control pinned each connection to the
 worker that ran `accept`. In the traced 64-connection windows one worker
-got 84–100% of sends in five of ten. Timed windows did not record placement.
-So the 18.5% saving and +24% p99 mix staying put with uneven placement and a
-shared event queue. They are not the price of staying on one worker alone.
+got 84–100% of sends in six of ten. Timed windows did not record placement.
+So the 64-connection saving and p99 may mix in uneven placement; [Check](#check)
+bounds its part.
 Present, evenly placed, used 10.47 µs against moving's 11.67 with equal or
 better p99 than moving at 64.
 
@@ -116,16 +111,34 @@ and the timed `samples.jsonl`.
 
 | Cell and unit | Control | Trial | Duplicate spread | Verdict |
 | --- | --- | --- | --- | --- |
-| ARM64 burst CPU, µs/reply | Present, Tokio | not recorded | not recorded | unpriced |
+| CPU, shared event queue (pinned arm, lookout included), N2 | Present, Tokio | about 0.9× present | not recorded | passes on N2 |
+| CPU, own event queues, ARM64 | Present, Tokio | not recorded | not recorded | unpriced |
 | ARM64 echo p99, shared event queue | Moving | 1.23–1.24×, predicted from pinning | not recorded | predicted miss |
 | ARM64 echo p99, own event queues | Moving | 0.97–1.03×, predicted from present | not recorded | predicted pass, even placement only |
 | Held p99 | 3 ms | about 2 ms, predicted | not recorded | undecided |
 | Calls per sleep | 2.7 | not recorded | not recorded | undecided |
 
+**How much p99 is imbalance?** Little. With one worker, total imbalance, p99
+was only 1.027 / 1.025 times moving. At 1,000 connections the traced pinned
+windows were nearly even (top share .51–.66), yet the saving and p99 matched
+the 64 cell. The ten traced 64-connection windows show no separation between
+even and lopsided p99 (traced, descriptive only). The pinned penalty
+therefore goes with the shared event queue's .20 event-only wakes per reply.
+
+**CPU by form.** The pinned arm is the moving base with only the spawn call
+changed, and its four threads include the lookout. Its CPU already carries the
+observer: below present and Tokio on N2. For own event queues on a present
+base, the [native moving row](../help-cost.md#results) is 13.25 against 12.78
+µs with looks off (2.0 ms held), and fixed 1 ms looks cost 14.06. The native
+0.47 µs difference alone exceeds 3% of present's 11.34 µs there, but it was
+measured on another core, with patrol work. It does not price this form. A
+takeable started task is not priced either. The observer in this form must
+not call wakers itself: it would hand collected events to a woken worker.
+
 **Is the gap specific to N2?** No. On the one V3 host of run 53314051854,
 moving was 1.17 / 1.12 times present at 64 / 1,000, against about 1.10 on
-N2, and pinned still 1.12 / 1.04 times present. N2 pinned was at or below
-present. [The earlier V3 hosts](../task-core-sticky.md#control-readout) also
+N2, and pinned still 1.12 / 1.04 times present (1.01 / 0.98 times Tokio). N2
+pinned was below present. [The earlier V3 hosts](../task-core-sticky.md#control-readout) also
 missed by more than N2. So on V3 the excess is larger and moving connections
 explains less of it. One V3 host in this run cannot say what explains the
 rest. That needs at least five V3 hosts with paired present, moving and
@@ -133,11 +146,12 @@ evenly placed pinned arms, recorded per-worker placement and refill counts.
 
 ### Act
 
-Do not build. The brief's form has a predicted p99 miss. The own event queue
+Do not build. Staying put is cheap on N2 even when evenly placed, but the
+brief's form has a predicted p99 miss from its shared event queue. The own event queue
 form is not a small prototype: present keeps started tasks in a thread-local
 executor and driver that no peer can take from, and the moving base has one
 shared event queue. It is a third core, and the archive does not price it.
 Whether both properties are possible is therefore **not known**. No
-production change. Reopen after two measurements: the CPU cost of a takeable
+production change. Decision number: not recorded. Reopen after two measurements: the CPU cost of a takeable
 started task in present, and of a timed idle sleep that own events cancel.
 A repeated pinned control must place connections evenly and record it.

@@ -6142,3 +6142,13 @@ recheck and 71,489 transfer schedules and rejected both planted faults.
 The cuts use actual queue and sleep operations, not the complete runtime.
 They do not address candidate 3's timer-attendance hole. Open: why did
 similar visit savings reduce CPU only at the smaller depth?
+
+## 2027-01-03 — Delayed rescue left unbuilt
+
+Whether staying on one worker and blocked-poll rescue can both be had is not
+known. Archived run 53314051854 predicts an echo p99 miss for late rescue
+over a shared event queue (pinned 1.24 / 1.23× moving). Own event queues need
+a third core that the archive does not price. Reproduce the counts from that
+run's traces: per-thread sendto and switch episodes. No build or timing.
+[Trial page](trials/delayed-rescue.md). Open: price a takeable started task in
+the present core and a timed idle sleep.
