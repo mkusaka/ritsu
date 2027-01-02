@@ -5690,3 +5690,7 @@ reply from fixed-length and chunked H1, TLS and WebSocket echo. These are
 loopback correctness checks, not release counts. The usual cost-map build
 still has its original features and operation set. See the
 [copy pilot](copy-lints.md#linked-copy-pilot) for the measurement scope.
+The pilot's `--plain` mode adds separate ordinary-release instruction and
+RMW slopes through the existing Callgrind parser. The local parser control
+preserves both linked and external-library rows without assigning executable
+RMWs to external code; the real Linux capture remains unrun.

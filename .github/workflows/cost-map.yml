@@ -8,7 +8,7 @@ on:
         description: N for the N/2N map samples
         default: '200'
       copies:
-        description: Run linked copy-call diagnostics instead of the usual cost map
+        description: Run copy, Arc, and plain instruction diagnostics instead of the usual cost map
         type: boolean
         default: false
 permissions:
@@ -62,8 +62,21 @@ jobs:
           { git rev-parse HEAD; rustc +"$COST_TOOLCHAIN" -Vv; lscpu; } > host.txt
           python3 perf/test_copy_sites.py -v
           python3 perf/copy-sites.py --n "$N" | tee copy-sites.tsv
+      - name: Count Arc clone and drop sites
+        if: ${{ !cancelled() && inputs.copies }}
+        env:
+          N: ${{ inputs.n }}
+        run: |
+          set -o pipefail
           rustup component add --toolchain "$COST_TOOLCHAIN" rust-src
           python3 perf/copy-sites.py --arcs --n "$N" | tee arc-sites.tsv
+      - name: Count ordinary-release instructions and RMWs
+        if: ${{ !cancelled() && inputs.copies }}
+        env:
+          N: ${{ inputs.n }}
+        run: |
+          set -o pipefail
+          python3 perf/copy-sites.py --plain --n "$N" | tee plain-sites.tsv
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -73,6 +86,7 @@ jobs:
             cost-map.tsv
             copy-sites.tsv
             arc-sites.tsv
+            plain-sites.tsv
             comparison.tsv
             wake-counts.txt
             wake-trial.txt

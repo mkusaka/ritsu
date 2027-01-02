@@ -127,6 +127,10 @@ class CopySites(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid site record"):
             parse(["hot-sites-v1", "memmove,main,0x10,0x0,2,80", "memmove,main,0x10,0x0,1,40", "complete"])
 
+    def test_plain_slopes_keep_linked_and_library_rows(self):
+        fields = list(PROBE["slopes"]({32: (25, 2)}, {32: (49, 5), "[libc.so.6] copy": (18, 0)}, 3))
+        self.assertEqual(fields, [(32, 8, 1), ("[libc.so.6] copy", 6, 0)])
+
     def test_tail_jump_is_not_a_direct_caller(self):
         asm = """\
 0000000000400000 <read_head>:

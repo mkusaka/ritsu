@@ -149,6 +149,11 @@ this image. Other rows (including tail transfers) stay unresolved. `main`
 includes the peer and coordinator; `other` includes workers and helpers.
 Retain signed N/2N slopes; excess noise needs a new run, not a clamp. Do not
 use this synchronized probe for timing or to count its own RMW instructions.
+Use `python3 perf/copy-sites.py --plain` on the same workloads for ordinary
+optimized linked-ELF instruction and RMW counts. It reuses the cost-map
+Callgrind parser; instructions include the blocking peer and libraries, and
+RMW counts cover the linked executable only. Keep that image and its digest
+separate from both instrumented images.
 
 The optimized control checks a 96-byte copy, a 31-byte overlapping move,
 a 24-byte copy from another thread and code with no wrapped calls. The
