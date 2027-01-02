@@ -47,7 +47,12 @@ jobs:
           rustup toolchain install 1.95.0 "$COST_TOOLCHAIN" --profile minimal
           { git rev-parse HEAD; valgrind --version; lscpu; } > host.txt
           read -ra trials <<< "$TRIALS"
-          for trial in "$BASE" "${trials[@]}"; do [[ $trial =~ ^[0-9a-f]{40}$ ]]; done
+          for trial in "$BASE" "${trials[@]}"; do
+            if [[ ! $trial =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+              echo 'Use commit IDs with 40 or 64 hexadecimal digits.' >&2
+              exit 2
+            fi
+          done
           bash perf/msrv-counts.sh "$BASE" "${trials[@]}" | tee msrv.tsv
       - name: Map all eight operations per core
         if: inputs.msrv_trials == ''
