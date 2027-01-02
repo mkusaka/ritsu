@@ -3,6 +3,7 @@ name = "ritsu-http-proto"
 version = "0.1.0"
 edition = "2021"
 rust-version.workspace = true
+build = "build/core_only.rs"
 license = "MIT OR Apache-2.0"
 publish = false
 repository = "https://github.com/mkusaka/ritsu"
@@ -12,6 +13,10 @@ keywords = ["http", "parser", "ritsu"]
 description = "HTTP/1.1 parser and encoder without I/O, shared by ritsu-http and ritsu-ws"
 
 [features]
+default = ["std"]
+alloc = []
+# Wall clock and thread-local Date cache.
+std = ["alloc"]
 # Opens ritsu_http_proto::h2. Experimental, nothing there is covered by a version. It does not
 # enforce all rules that a server needs, so do not build one on it. See docs/security-design.md.
 unstable-h2 = []

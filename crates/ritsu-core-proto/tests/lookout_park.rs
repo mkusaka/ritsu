@@ -311,6 +311,39 @@ fn publishing_a_wait_before_entering_it_loses_an_alarm_update() {
     alarm_registration_race(AlarmFault::Split);
 }
 
+#[test]
+fn a_callback_is_not_a_wait_even_with_a_remembered_deadline() {
+    loom::model(|| {
+        use loom::{
+            sync::{Arc, Mutex},
+            thread,
+        };
+        let mut alarm = AlarmLook::new();
+        alarm.follow(Some(1));
+        assert_eq!(alarm.wait_until(10), 1);
+        assert!(alarm.covers(3));
+        assert!(alarm.take_due(1));
+        alarm.leave_wait();
+        alarm.follow(Some(2)); // Cancelled after detach, before the callback returns.
+        let gate = Arc::new(Mutex::new((alarm, false)));
+        let peer = gate.clone();
+        let callback = thread::spawn(move || {
+            let mut g = peer.lock().unwrap();
+            assert_eq!(g.0.wait_until(10), 2);
+            g.1 = true; // OS wait committed under the gate.
+        });
+        {
+            let mut g = gate.lock().unwrap();
+            let called = !g.0.covers(3) && g.0.enroll(3) == Enroll::Direct;
+            assert!(
+                called || g.1,
+                "a blocked callback cannot cover the new alarm"
+            );
+        }
+        callback.join().unwrap();
+    });
+}
+
 fn event_departure_race(skip_rest_wake: bool) {
     loom::model(move || {
         use loom::{

@@ -1053,6 +1053,7 @@ dependencies = [
  "ritsu",
  "ritsu-macros",
  "rustix",
+ "scopebudget",
  "signal-hook",
  "verus-async",
  "verus-memory",
@@ -1089,6 +1090,7 @@ dependencies = [
  "ritsu-tls",
  "ritsu-ws",
  "rustix",
+ "scopebudget",
  "tokio",
  "tower-service",
 ]
@@ -1113,6 +1115,7 @@ dependencies = [
  "ritsu-core-loom",
  "ritsu-core-shuttle",
  "rustix",
+ "scopebudget",
  "shuttle",
  "signal-hook",
 ]
@@ -1146,6 +1149,7 @@ dependencies = [
  "ritsu",
  "ritsu-http-proto",
  "ritsu-http-replay",
+ "scopebudget",
 ]
 
 [[package]]
@@ -1218,6 +1222,7 @@ dependencies = [
  "ritsu-ws",
  "rustls",
  "rustls-platform-verifier",
+ "scopebudget",
  "webpki-roots",
 ]
 
@@ -1346,6 +1351,13 @@ name = "schannel"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
+
+[[package]]
+name = "scopebudget"
+version = "0.0.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "scoped-tls"

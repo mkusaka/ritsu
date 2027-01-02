@@ -543,12 +543,11 @@ fn notify_storm() {
                 signal.notify_one();
             }));
         }
-        let producer = shared.clone();
         let mut rng = rng.fork();
         tasks.push(go(&runtime, async move {
             for _ in 0..total {
-                *lock(&producer.1) += 1;
-                producer.0.notify_one();
+                *lock(&shared.1) += 1;
+                shared.0.notify_one();
                 pause(rng.below(2)).await;
             }
         }));

@@ -1,5 +1,6 @@
 //! Sequential wire checks: no connection, dynamic table or allocations beyond the encoded integer.
 use super::{bits, bounds::integer, codes::CODES, encode::prefix, huffman::TREE};
+use alloc::vec::Vec;
 
 #[kani::proof]
 #[kani::unwind(32)]

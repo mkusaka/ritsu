@@ -1,0 +1,46 @@
+diff --git a/crates/ritsu-http/src/server.rs b/crates/ritsu-http/src/server.rs
+--- a/crates/ritsu-http/src/server.rs
++++ b/crates/ritsu-http/src/server.rs
+@@ -335,18 +335,17 @@
+                 continue;
+             }
+             let (limit, scan) = wait::scan(permit, &self.config);
+-            let result = if head.is_some() {
+-                Ok(Ok(head))
+-            } else {
+-                timeout(limit, async {
+-                    while wait::refill(&head, parser.is_partial()) {
+-                        if self.io.fill().await? == 0 {
+-                            return Err(Error::UnexpectedEof);
+-                        }
+-                        head = self.parse_head(parser)?;
++            if let Some(head) = head {
++                return Ok(Some((head, wait::parsed(scan))));
++            }
++            let result = timeout(limit, async {
++                while wait::refill(&head, parser.is_partial()) {
++                    if self.io.fill().await? == 0 {
++                        return Err(Error::UnexpectedEof);
+                     }
+-                    Ok(head)
+-                })
+-                .await
+-            };
++                    head = self.parse_head(parser)?;
++                }
++                Ok(head)
++            })
++            .await;
+             match wait::scanned(scan, result, Error::Timeout(Phase::RequestHead))? {
+diff --git a/crates/ritsu-http/src/server_wait.rs b/crates/ritsu-http/src/server_wait.rs
+--- a/crates/ritsu-http/src/server_wait.rs
++++ b/crates/ritsu-http/src/server_wait.rs
+@@ -110,4 +110,8 @@
++pub(super) fn parsed(_scan: Scanning) -> Parsed {
++    Parsed(())
++}
++
+ pub(super) enum Scanned<T> {
+     Idle(Head),
+     Parsed(T, Parsed),
+ }

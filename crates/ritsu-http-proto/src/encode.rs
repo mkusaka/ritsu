@@ -1,9 +1,9 @@
 //! Message encoding. Names, values, methods and targets are validated, so
 //! application data cannot add a line or change the framing.
-use super::{
-    date::write_date, message::valid_target, parse::valid_host, Headers, InvalidHeader, Method,
-    Status,
-};
+#[cfg(feature = "std")]
+use super::date::write_date;
+use super::{message::valid_target, parse::valid_host, Headers, InvalidHeader, Method, Status};
+use alloc::vec::Vec;
 
 use super::framing::{write_chunk, write_terminator, BodyLength};
 pub(super) use super::outgoing::is_forbidden_trailer;
@@ -18,6 +18,13 @@ fn write_head(
     length: BodyLength,
     connection: Option<&'static str>,
 ) -> Result<(), InvalidHeader> {
+    #[cfg(feature = "std")]
+    let date = (dated && !headers.contains("date")).then_some(write_date);
+    #[cfg(not(feature = "std"))]
+    let date = {
+        debug_assert!(!dated);
+        None::<fn(&mut Vec<u8>)>
+    };
     super::outgoing::write_head(
         out,
         start,
@@ -25,7 +32,7 @@ fn write_head(
         length,
         connection.map(str::as_bytes),
         connection == Some("Upgrade"),
-        (dated && !headers.contains("date")).then_some(write_date),
+        date,
     )
 }
 
@@ -46,6 +53,7 @@ pub fn encode_response(
 
 /// As [encode_response], with the current Date unless the list has one. Each
 /// thread formats a second once.
+#[cfg(feature = "std")]
 pub fn encode_dated_response(
     out: &mut Vec<u8>,
     status: Status,

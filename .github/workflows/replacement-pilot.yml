@@ -10,12 +10,13 @@ permissions:
   contents: read
 jobs:
   compare:
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.group == 'sleep-parts' && 90 || inputs.group == 'sleep-gate' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        host: ${{ fromJSON(inputs.group == 'sleep-trace' && '[1]' || '[1, 2, 3]') }}
+        # Retry a failed ARM build without repeating valid x86-64 measurements.
+        runner: ${{ fromJSON(inputs.group == 'sleep-parts' && github.event.inputs.runner == 'github-arm64' && '["ubuntu-24.04-arm"]' || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
+        host: ${{ fromJSON(inputs.group == 'sleep-trace' && '[1]' || startsWith(inputs.group, 'sleep-') && '[1, 2, 3, 4, 5]' || '[1, 2, 3]') }}
     runs-on: ${{ matrix.runner }}
     env:
       BASELINE_RUST: 1.101.0
@@ -44,7 +45,7 @@ jobs:
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; lscpu; strace -V; perf version; } > results/environment.txt
           if [[ "$GROUP" == sleep-trace ]]; then
             python3 perf/attempt2_base.py --host "$HOST" --out results --sleep-trace
-          elif [[ "$GROUP" == base || "$GROUP" == base-half || "$GROUP" == alarm-screen ]]; then
+          elif [[ "$GROUP" == base || "$GROUP" == base-half || "$GROUP" == alarm-screen || "$GROUP" == sleep-* ]]; then
             group=$(sudo mktemp -d /sys/fs/cgroup/ritsu-base.XXXXXX)
             trap 'sudo rmdir "$group"' EXIT
             sudo chmod 0755 "$group"
@@ -52,7 +53,11 @@ jobs:
             extra=()
             if [[ "$GROUP" == base-half ]]; then extra+=(--half-only); fi
             if [[ "$GROUP" == alarm-screen ]]; then extra+=(--alarm-screen); fi
-            BASELINE_SERVER_CGROUP="$group" python3 perf/attempt2_base.py --host "$HOST" --out results "${extra[@]}"
+            pilot=attempt2_base
+            if [[ "$GROUP" == sleep-parts ]]; then pilot=sleep_parts; fi
+            if [[ "$GROUP" == sleep-gate || "$GROUP" == sleep-store ]]; then pilot=sleep_gate; fi
+            if [[ "$GROUP" == sleep-store ]]; then extra+=(--store); fi
+            BASELINE_SERVER_CGROUP="$group" python3 "perf/$pilot.py" --host "$HOST" --out results "${extra[@]}"
           else
             python3 perf/replacement_pilot.py "$GROUP" --host "$HOST" --out results
           fi

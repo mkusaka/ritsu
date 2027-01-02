@@ -1,6 +1,7 @@
 //! A generating model: emit the intended events first, then packetize
 //! independently of the parser and feed arbitrary chunks across boundaries.
 use super::frame::{Codec, Payload, PREFACE};
+use alloc::{vec, vec::Vec};
 use proptest::prelude::*;
 
 #[derive(Debug, PartialEq)]

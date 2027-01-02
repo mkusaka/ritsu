@@ -116,8 +116,30 @@ def observed_empty(reject):
     ], "--verify-only-module", "readiness", "--verify-function", "after_nothing_left")
 
 
+def accepted_seat_cut():
+    # The readiness proof abstracts the extra field; this link checks the native Arc owners.
+    cuts = {
+        "net.rs": ("let kept = match admit(peer)", "Io::own_held(socket, Held(release))?",
+                   "(TcpStream(Async(io)), Keep(registration))"),
+        "readiness.rs": ("held: Option<Held>", "held: Some(held)", "self.0.run();"),
+        "source.rs": ("let readiness = Arc::new(Readiness::holding(held)); let io = Self::own(source);",
+                      "io.enter_with(readiness.clone(), |place| io.place.set(place).is_ok())?;",
+                      "Ok((io, readiness))", "readiness: readiness.clone()",
+                      "let registration = self.unregister(); drop(self.source.take()); drop(registration);"),
+    }
+    for name, expected in cuts.items():
+        path = CRATE / "src" / name
+        if name == "readiness.rs":
+            path = CRATE.parent / "ritsu/src/core/readiness.rs"
+        source = "".join(path.read_text().split())
+        for cut in expected:
+            if source.count("".join(cut.split())) != 1:
+                raise SystemExit(f"review accepted seat link in {name}: {cut}")
+
+
 def main(only_empty=False):
     check_locks((CRATE.parent / "ritsu/src/core/readiness.rs").read_text())
+    accepted_seat_cut()
     checks = {"ritsu/src/core/readiness.rs": WRONG, "ritsu/src/core/waiters.rs": STORAGE, "ritsu/src/core/source/key.rs": KEYS}
     support = {"ritsu-core-proto/proofs/support/requests.rs", "ritsu/src/core/task/requests.rs",
                "verus-memory/proofs/support/std_specs.rs"}

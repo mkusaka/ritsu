@@ -17,7 +17,8 @@ unstable-h2 = ["ritsu-http-proto/unstable-h2"]
 scripted-peer = ["unstable-h2"]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+# The shared listener also uses the public crate's opt-in test clock.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", 'cfg(feature, values("test-clock"))'] }
 
 [dependencies]
 ritsu = { path = "../../crates/ritsu" }

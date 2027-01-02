@@ -226,7 +226,9 @@ impl Driver {
     /// Deliver what `wait` returned, then the timers that are due. Wakers run without
     /// a lock.
     pub(crate) fn deliver(&self, scratch: &mut Scratch) {
-        self.collect(scratch);
+        self.collect(scratch, false);
+        #[cfg(feature = "replacement-candidate")]
+        let _delivery = crate::runtime::delivering(&scratch.wakers);
         crate::task::deliver(&mut scratch.wakers);
     }
 
@@ -236,11 +238,11 @@ impl Driver {
         self.look_owned(scratch);
         #[cfg(feature = "counters")]
         crate::metrics::add(43, scratch.events.len() as u64);
-        self.collect(scratch);
+        self.collect(scratch, true);
         &mut scratch.wakers
     }
 
-    pub(crate) fn collect(&self, scratch: &mut Scratch) {
+    pub(crate) fn collect(&self, scratch: &mut Scratch, gated: bool) {
         scratch.returned_events = false;
         if !scratch.events.is_empty() {
             #[cfg(feature = "counters")]
@@ -262,20 +264,24 @@ impl Driver {
                 }
             }
         }
-        self.collect_timers(scratch);
+        self.collect_timers(scratch, gated);
     }
 
     #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
     pub(crate) fn rescue_alarms(&self, scratch: &mut Scratch) -> Option<Instant> {
-        self.collect_timers(scratch);
+        self.collect_timers(scratch, true);
         self.timers.first()
     }
 
-    fn collect_timers(&self, scratch: &mut Scratch) {
+    fn collect_timers(&self, scratch: &mut Scratch, gated: bool) {
         let end = |one| self.duty.remove(one);
         #[cfg(feature = "counters")]
         let before = scratch.wakers.len();
-        self.timers.take_due(&mut scratch.wakers, end);
+        if gated {
+            self.timers.take_batch(&mut scratch.wakers, end);
+        } else {
+            self.timers.take_due(&mut scratch.wakers, end);
+        }
         #[cfg(feature = "counters")]
         if !scratch.wakers.is_empty() {
             crate::metrics::useful();
@@ -326,7 +332,7 @@ impl Driver {
                 let first = self.timers.first();
                 if first.is_some_and(|due| due <= sys::time::now()) {
                     let had_events = !scratch.events.is_empty();
-                    self.collect(scratch);
+                    self.collect(scratch, true);
                     scratch.returned_events = had_events;
                     self.timers.first()
                 } else {
@@ -575,8 +581,24 @@ impl Driver {
         }
     }
 
+    #[cfg(feature = "replacement-candidate")]
+    pub(crate) fn has_alarm_lookout(&self) -> bool {
+        self.alarm_lookout.is_some()
+    }
+
+    #[cfg(feature = "replacement-candidate")]
+    pub(crate) fn cover_first(&self) {
+        if let Some(lookout) = &self.alarm_lookout {
+            if let Some(due) = self.timers.first() {
+                lookout.enroll_alarm(due, || self.attend(None));
+            }
+        }
+    }
+
     /// Wake at `due`. Each new store minimum must reach the current waiter.
     pub(crate) fn alarm(&self, current: Option<usize>, due: Instant, waker: Waker) -> Alarm {
+        #[cfg(feature = "replacement-candidate")]
+        let deferred = current.is_some() && crate::runtime::defer_alarm(self, &waker);
         let mut by = None;
         let (alarm, first) = self.timers.add(current, due, waker, || {
             let (one, attend) = self.duty.add();
@@ -598,6 +620,18 @@ impl Driver {
         }
         #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
         if let Some(lookout) = &self.alarm_lookout {
+            #[cfg(feature = "replacement-candidate")]
+            if deferred {
+                return alarm;
+            } else if first && current.is_none() {
+                // An outside registrar cannot take the event role on its next turn.
+                self.attend(by);
+                lookout.enroll_alarm(due, || {});
+                return alarm;
+            } else if !first && crate::runtime::deferred_here() {
+                // Only this turn can have deferred an earlier minimum of this store.
+                self.cover_first();
+            }
             if first {
                 lookout.enroll_alarm(due, || self.attend(by));
             }
@@ -612,6 +646,9 @@ impl Driver {
 
     /// Replace the waker. Returns false if the timer has fired.
     pub(crate) fn renew(&self, alarm: Alarm, waker: &Waker) -> bool {
+        // Publish independent cover before a new observer can replace a self wake.
+        #[cfg(feature = "replacement-candidate")]
+        self.cover_first();
         self.timers.renew(alarm, waker)
     }
 

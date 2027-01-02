@@ -54,6 +54,15 @@ pub enum IoDriver {
     Worker,
 }
 
+#[cfg(unix)]
+#[doc(hidden)]
+pub use crate::moving_core::readiness::Release;
+
+/// A share of the accepted socket's registration.
+#[cfg(unix)]
+#[doc(hidden)]
+pub struct Keep(#[allow(dead_code)] std::sync::Arc<crate::moving_core::source::Readiness>);
+
 /// A TCP socket that accepts connections. Dropping it closes the socket.
 /// Connections that were not accepted yet are then reset.
 ///
@@ -120,6 +129,17 @@ impl TcpListener {
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
         let (stream, addr) = self.0.accept().await?;
         Ok((TcpStream(stream), addr))
+    }
+
+    /// Admit with a seat held by the socket registration and its handler.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub async fn accept_held(
+        &self,
+        admit: impl FnOnce(SocketAddr) -> Option<Release>,
+    ) -> io::Result<(Option<(TcpStream, Keep)>, SocketAddr)> {
+        let (socket, peer) = self.0.accept_held(admit).await?;
+        Ok((socket.map(|(socket, keep)| (TcpStream(socket), keep)), peer))
     }
 }
 impl TcpStream {

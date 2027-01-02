@@ -32,6 +32,9 @@ use queue::Waiting;
 
 type Key = (Instant, u64);
 
+/// Per store so a full prefix cannot starve the next store under the lookout gate.
+pub(crate) const GATE_BATCH: usize = 32;
+
 // Verus models these two standard library cursors with keys and remove.
 fn head<W>(map: &BTreeMap<Key, W>) -> Option<Key> {
     map.first_key_value().map(|(key, _)| *key)
@@ -154,6 +157,11 @@ impl<U> Timers<U> {
     #[must_use = "it stays in the count"]
     pub(crate) fn cancel(&self, alarm: Alarm) -> Option<U> {
         let store = &self.stores[alarm.store];
+        // A live key cannot precede its store's published minimum. Ties still need the lock.
+        #[cfg(feature = "replacement-candidate")]
+        if store.read_first() > deadline::encode(self.begin, Some(alarm.key.0)) {
+            return None;
+        }
         let mut waiting = store.waiting.lock().unwrap();
         let (removed, one) = waiting.cancel(alarm.key, &mut self.publication(store));
         drop(waiting);
@@ -174,7 +182,15 @@ impl<U> Timers<U> {
 
     /// Take the wakers of all timers that are due. Reads the clock if there is a timer. Each
     /// store that is empty then gives its place to `end`.
-    pub(crate) fn take_due(&self, wakers: &mut Vec<Waker>, mut end: impl FnMut(U)) {
+    pub(crate) fn take_due(&self, wakers: &mut Vec<Waker>, end: impl FnMut(U)) {
+        self.take(wakers, end, false);
+    }
+
+    pub(crate) fn take_batch(&self, wakers: &mut Vec<Waker>, end: impl FnMut(U)) {
+        self.take(wakers, end, true);
+    }
+
+    fn take(&self, wakers: &mut Vec<Waker>, mut end: impl FnMut(U), gated: bool) {
         let mut now = None;
         for store in &self.stores {
             let first = store.read_first();
@@ -185,8 +201,15 @@ impl<U> Timers<U> {
             if !deadline::possibly_due(self.begin, first, now) {
                 continue;
             }
-            let waiting = store.waiting.lock().unwrap();
-            let one = detach::detach(waiting, now, wakers, &mut self.publication(store));
+            let mut waiting = store.waiting.lock().unwrap();
+            let one = if gated {
+                let one =
+                    waiting.fire_prefix(now, wakers, &mut self.publication(store), GATE_BATCH);
+                drop(waiting);
+                one
+            } else {
+                detach::detach(waiting, now, wakers, &mut self.publication(store))
+            };
             one.map(&mut end);
         }
     }

@@ -185,8 +185,9 @@ trial commits run separately on both endpoint compilers.
 ## Spawn/join attribution
 
 [Run 53279049296](https://github.com/mkusaka/ritsu/actions/runs/53279049296)
-passed both hosted jobs on the original source. Median user instructions per
-checked remote spawn/join, from three N/2N rounds:
+passed both hosted jobs (Neoverse N2 and AMD EPYC 9V45, Valgrind 3.22.0)
+on the original source. Median user instructions per checked remote
+spawn/join, from three N/2N rounds:
 
 | Rust | ARM64 present | ARM64 moving | x86-64 present | x86-64 moving |
 | --- | ---: | ---: | ---: | ---: |
@@ -232,37 +233,200 @@ five instructions with the LSE flag set, and ten on an uncontended successful
 load-exclusive/store-exclusive path with it clear. The released ARM64 GNU
 standard library's configuration only [installs the Rust initializer when
 C builtins are disabled](https://github.com/rust-lang/rust/blob/1.101.0/library/std/src/sys/configure_builtins.rs).
-These observations predict that a CPU-checked call to the private initializer
-will restore the short helper paths on 1.101, without changing the default
-target or the number of atomics. Do not ship a dependency on that symbol.
-Dispatch `msrv_lse=true` with the original base to compare the diagnostic
-startup change on 1.95.0 and 1.101.0, with an unchanged x86-64 control.
+The linked 1.100.0 program has `init_have_lse_atomics`, which writes the
+same flag its atomics query after reading `AT_HWCAP`; the 1.101.0 program
+has neither that constructor nor the Rust LSE initializer. Both linked
+helpers contain the five-instruction LSE path. In [run 53282617657](https://github.com/mkusaka/ritsu/actions/runs/53282617657)
+(`msrv_lse=true`), a CPU-checked call to the private initializer changed
+1.101.0 ARM64 spawn/join from 4,055 to 3,716 instructions on the present
+core and from 2,749 to 2,549 on the moving core (medians). The 1.95.0 ARM64
+and cfg-out x86-64 controls showed no comparable change; neither is an
+exact equality guarantee. The standalone GNU CAS loop in that run took
+19.00 versus 24.01 instructions per iteration on 1.100.0 versus 1.101.0.
+This confirms the long path in that measured GNU build; do not ship a
+private-symbol dependency or change either task core to compensate.
 
 ### Minimal atomic reproducer
 
-On a Linux ARM64 GNU host with LSE, save this as `atomic-repro.rs`.
-Build with both `rustc +1.100.0 -O atomic-repro.rs` and
-`rustc +1.101.0 -O atomic-repro.rs`. For each binary, run
-`valgrind --tool=callgrind ./atomic-repro 1000` and again with `2000`;
-subtract instructions and divide by 1,000 to remove startup. The feature
-assertion detects an unsuitable host. No Ritsu or custom assembly is needed.
+On a real Linux ARM64 host with LSE, save this as `atomic-repro.rs`.
+Build with `rustc +1.100.0 -O atomic-repro.rs -o old` and
+`rustc +1.101.0 -O atomic-repro.rs -o new`. Run each with `1000000`;
+stdout is elapsed nanoseconds, excluding startup. The feature assertion
+checks CPU support, not the dispatch mode. The native matrix adds the
+`--lse-receipt` entry point to the same source to check what executes.
+No Ritsu or custom assembly is needed for the timer.
 
 <!-- msrv-atomic-repro -->
 ```rust
-use std::hint::black_box;
-use std::sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed}};
+use std::{hint::black_box, sync::atomic::{AtomicU64, Ordering::Relaxed}, time::Instant};
 
 fn main() {
     assert!(std::arch::is_aarch64_feature_detected!("lse"));
-    let n: u32 = std::env::args().nth(1).unwrap().parse().unwrap();
-    let counter = AtomicU32::new(0);
+    let n: u64 = std::env::args().nth(1).unwrap().parse().unwrap();
+    let counter = AtomicU64::new(0);
     let shared = black_box(&counter);
-    for i in 0..n {
-        assert_eq!(shared.compare_exchange(i, i + 1, Acquire, Relaxed), Ok(i));
+    let start = Instant::now();
+    for _ in 0..n {
+        shared.fetch_add(1, Relaxed);
     }
+    let elapsed = start.elapsed();
     assert_eq!(shared.load(Relaxed), n);
+    println!("{}", elapsed.as_nanos());
 }
 ```
+
+### Scope, supported builds, and the CI receipt
+
+The public Rust tracker already has [#166418](https://github.com/rust-lang/rust/issues/166418).
+Rust [#167317](https://github.com/rust-lang/rust/pull/167317) removes the
+`compiler-builtins-c` exclusion from `std`'s initializer. The current
+[beta source](https://github.com/rust-lang/rust/blob/beta/library/std/src/sys/configure_builtins.rs)
+and [development source](https://github.com/rust-lang/rust/blob/main/library/std/src/sys/configure_builtins.rs)
+have that change, and the distributed binaries below confirm it in the
+successful default-link cells. This is not a blanket ARM64 regression: it
+depends on the target and linked initialization path, and non-LSE CPUs are
+expected to use the fallback.
+
+**ARM64 server users:** On Rust 1.101.0, some Linux ARM64 builds can run
+outlined atomics on the slower fallback even on an LSE-capable CPU; see
+[Rust #166418](https://github.com/rust-lang/rust/issues/166418). Prefer a
+fixed stable toolchain when available, or, if every deployment host has LSE,
+build a separate executable with `RUSTFLAGS='-C target-feature=+lse'`;
+that targets rebuilt crates, not precompiled std. Keep a portable binary
+for older or unknown hosts.
+
+`-C target-feature=-outline-atomics` without LSE makes freshly
+compiled code use inline load/store-exclusive loops: it drops the call and
+runtime test but gives up LSE even on capable hosts. Neither flag repairs
+an already linked standard-library helper. Linker order cannot be assumed
+to restore a constructor that `std` did not compile. A Rust toolchain with
+the initializer fix is the portable route; do not replace the runtime's
+ordering or call private symbols in shipped code.
+
+[The native ARM64 workflow](../.github/workflows/cost-map.yml) (`arm_lse=true`)
+records exact 1.100.0, 1.101.0, beta and nightly builds, GNU and musl, and
+default, bfd, lld and mold. Against release, vary debug, LTO, 1/16 codegen
+units, panic abort, static/shared C runtime, shared Rust std and the two
+target-feature options one at a time; this is not a full factorial of the
+profile switches. Explicit musl linkers use the host musl toolchain, unlike
+the stock musl linker; unsupported link cells remain failures with logs.
+Record the linked constructor, the actual dispatch byte after startup, and
+three native timings. Compare portable and `+lse` spawn/join, echo bursts
+of eight checked replies, and cross-thread waker notification in the present
+core, the moving core and Tokio, with 1.100.0 and 1.101.0. Expect a shorter
+loop only if the running helper uses LSE or the operation is inlined as
+LSE; do not turn a constructor's presence, CPU HWCAP, or a compiler flag
+into an observed mode. Keep raw within-arm timings even when a cross-arm
+comparison is refused. These native timings are separate from the earlier
+Callgrind instruction sweep.
+
+The first [receipt](../perf/lse-receipt.py) resolved helper names and did not
+follow the hot call; matching historical `on` receipts are not proof of
+matched execution. The replacement traces actual `fetch_add`, CAS and swap
+call sites in a `--lse-receipt` invocation of the measurement binary. It
+reads the byte the reached helper loads, checks the taken branch, and
+requires the three probes to agree. Inline LSE and inline LL/SC have
+separate values; an unrecognized, mixed or failed probe returns `unknown`
+and cannot qualify a pair. It measures these three linked call sites, not
+every helper in every loaded object. In [the five native controls](https://github.com/mkusaka/ritsu/actions/runs/53298271471)
+on Neoverse N2, it read `on` for 1.100.0 default (4.170 ns/atomic), `off`
+for 1.101.0 default (4.764 ns), `on` for 1.101.0 static CRT (4.204 ns) and
+mold (4.174 ns), and `inline-lse` for 1.101.0 `+lse` (3.991 ns). Repeat
+with `arm_lse_controls=true`; do not reuse the old name-based receipts.
+
+### Native matrix results
+
+[Run 53287610908](https://github.com/mkusaka/ritsu/actions/runs/53287610908)
+used one four-vCPU Neoverse-N2 host per job. Each successful minimal-program
+cell is three runs of one million uncontended relaxed `fetch_add` operations.
+These are loop nanoseconds per operation, not a standalone instruction latency.
+
+| Rust 1.101.0 target / linker | What the tested profiles showed |
+| --- | --- |
+| GNU: default, bfd 2.42, lld | No constructor in debug, release, fat LTO, CGU 1/16, panic abort, dynamic CRT or shared Rust std; `+lse` and `-outline-atomics` did not restore a constructor either. Static CRT retained `init_have_lse_atomics`. The probe reported `on` throughout, but timings separate the affected and constructor-bearing builds; do not read those `on` receipts as proof of the loop's path. |
+| GNU: mold 2.30.0 | All eleven cells retained `init_have_lse_atomics` and reported `on`. This is an observed escape in this link recipe, not a portable linker-order workaround. |
+| musl: default linker | No constructor; `off` in debug, release, fat LTO, CGU 1/16, panic abort, static CRT, `+lse`, and `-outline-atomics` (the last two change the loop's lowering, not the residual helpers). Dynamic CRT reported `on` but timed like the slow loop; shared Rust std had no usable receipt. |
+| musl: explicit bfd, lld, mold | All 132 builds across the four toolchains failed with the external musl toolchain; representative release failures lacked `libunwind`. No dispatch verdict for these cells. |
+
+Rust 1.100.0 had its C initializer and `on` throughout the successful
+GNU and default-musl cells. Distributed **1.102.0-beta.3 (`1b0df7e23`)** and
+**1.103.0-nightly (`8fa4b7bfc`)** contain `RUST_LSE_INIT` and reported
+`on` in all 44 GNU cells each and all ten observable default-musl cells
+(shared Rust std remained unknown there). Thus the distributed default
+GNU and musl builds tested did recover; neither beta nor nightly is a
+qualification toolchain.
+
+| Release build and mode | GNU ns/atomic | musl ns/atomic |
+| --- | ---: | ---: |
+| 1.100.0, default, outlined LSE | 4.18 | 4.18 |
+| 1.101.0, default, slow-loop cluster | 4.81 | 4.75 (`off`) |
+| 1.101.0, static CRT, default linker | 4.18 | 4.77 (`off`) |
+| 1.101.0, mold | 4.21 | not linked |
+| 1.101.0, default linker, `+lse` loop | 3.97 | 3.98 |
+| 1.101.0, default linker, `-outline-atomics` loop | 4.78 | 4.78 |
+| Beta / nightly, default, outlined LSE | 4.09 / 4.15 | 4.15 / 4.19 |
+
+GNU default/bfd/lld 1.101.0 release medians were 4.78–4.81 ns; all three
+static-CRT builds were 4.18–4.19 ns. The same loop at 4.75 ns on musl had a
+directly observed `off` byte; GNU's 4.81 ns with no constructor and a raw
+`on` receipt is inconsistent with the GNU 4.18 ns fast-path control. The
+prior guarded GNU run isolates the helper effect for its own linker
+recipe, but does not identify the byte used by each native GNU call site.
+The observed outlined fast and slow clusters differ by about 0.6 ns per
+operation (14–15%) on these N2 hosts, not a per-call price for paced echo.
+
+### Native runtime timings
+
+Same run, separate N2 host. Median of three paired N/2N process elapsed-time
+slopes (1,000 and 2,000 iterations; eight replies per echo burst), in
+µs per spawn/join, reply, or cross-thread waker notification. Each process
+checks its work; the subtraction removes fixed setup approximately. This is
+neither server CPU/reply nor a latency percentile. The four raw GNU receipts
+said `on`, so the guard accepted both version pairs; the minimal GNU cells
+above show why these timings cannot certify which helper path was hot.
+`+lse` covers rebuilt crates only, not a rebuild of std.
+
+| Operation | Runtime | 1.100 portable | 1.101 portable | 1.100 `+lse` | 1.101 `+lse` |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Spawn/join | Present | 15.93 | 17.02 | 16.07 | 16.53 |
+| | Moving | 15.59 | 16.47 | 15.95 | 15.54 |
+| | Tokio | 19.32 | 19.45 | 19.65 | 19.44 |
+| Echo burst | Present | 8.17 | 6.27 | 7.36 | 7.63 |
+| | Moving | 8.77 | 8.09 | 8.46 | 8.30 |
+| | Tokio | 7.59 | 7.77 | 8.13 | 8.18 |
+| Notify | Present | 14.72 | 15.53 | 15.46 | 15.60 |
+| | Moving | 15.26 | 15.89 | 15.68 | 15.85 |
+| | Tokio | 18.93 | 19.75 | 19.62 | 18.51 |
+
+**Gap:** No defensible fraction of the burst lane's 1.044× *server CPU*
+gap is explained by this matrix: the 1.101.0 smoke timer's median paired
+moving/Tokio ratio went 1.041→1.029 with `+lse` but the per-round shifts
+ranged from −3.88 to +7.66 percentage points, and the earlier symmetric
+rebuilt-std CPU control still missed 1.03 (1.047→1.060).
+
+**Qualification:** Pin both ARM64 arms to the same portable GNU build of
+official stable Rust and verify the actual called helpers have equal mode;
+use 1.100.0 as the known-good stable pin while 1.101.0's GNU evidence
+conflicts. Report a confirming run on the then-current official stable
+beside the pinned verdict; see the [swap rules](task-core-swap-checks.md).
+Symmetric `+lse` remains diagnostic, and no limit changes.
+
+### Which burst runs to revisit
+
+The [burst lane's record](https://github.com/mkusaka/ritsu/blob/46a7227d156c8ed809c30f3f59386b8b72a2ce9e4a2f9d23ac868916967c4b/docs/tokio-burst-gap.md#equal-arm64-targeting)
+describes the original 53246932689 portable and candidate-only `+lse` arms,
+the 53254013309/53256567814 portable, rebuilt-generic and rebuilt-LSE arms,
+and the later portable pilots. For the generic official-1.101.0 GNU binaries,
+outlined calls are expected to take the long path; no old burst receipt
+measured the running byte. In 53246932689, `+lse` applied only to the candidate
+crate, so its remaining outlined calls (including from std) and portable
+Tokio were not a matched all-LSE pair. Rebuilt std is a different artifact:
+do not assign its generic arm the official-binary flag without inspecting it.
+The rebuilt `+lse` arms had zero outlined helper calls in the reported
+binaries and do not use the long outlined path. Treat the other portable
+CPU comparisons (including 53260469556) as likely affected, not independently
+verified. RMW attempt counts such as 53270741288 still count the named
+operations; they do not measure native cycles or confirm an LSE dispatch mode.
 
 ## Who can build with distribution packages
 

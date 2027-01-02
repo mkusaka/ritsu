@@ -198,7 +198,7 @@ monotonic time. The machine tests use real `Instant` arithmetic.
 
 ## From a due position to a request
 
-[detach](../crates/ritsu/src/core/timers/detach.rs) owns the store
+Outside the lookout gate, [detach](../crates/ritsu/src/core/timers/detach.rs) owns the store
 guard. Its contract preserves the call log and gives `cut`, the exact prefix
 and future-only remainder from `fire`. Rust releases the guard at return.
 `dispatch` composes that step with the [production scratch drain](../crates/ritsu/src/core/task/requests.rs).
@@ -211,6 +211,13 @@ the incoming prefix. Each due key has one index `i` in its store's ordered
 keys and one call at `incoming_calls.len() + base.len() + i`. The base may
 already contain socket events and other stores. Equal targets cannot share
 positions. This counts direct requests on normal return, not polls.
+
+Under the gate `take_batch` uses `fire_prefix` directly. It appends at most
+32 positions **per store**, preserving order, the next published minimum and
+the token for a nonempty remainder. Only a short prefix or the uncapped call
+(`limit == 0`) promises a future-only remainder. The full-cut `dispatch` and
+`receipts` argument above does not prove eventual delivery across these cuts.
+[The gate schedules](sleep-gate.md#alarm-coverage) check the boundary separately.
 
 ## Open connections and next checks
 
@@ -237,7 +244,7 @@ positions. This counts direct requests on normal return, not polls.
 ## Reproduction
 
 `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/timers.rs`
-checks 54 obligations in `library-proofs`. `bash scripts/timer-control.sh` runs the
+checks the queue, clock and delivery obligations in `library-proofs`. `bash scripts/timer-control.sh` runs the
 28 production-text controls also reached by `io-controls`. Six break wake
 delivery: drop, omission, lost deferred call, duplicate, exchanged targets
 and draining while the guard is live. The controls require the

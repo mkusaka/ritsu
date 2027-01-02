@@ -13,11 +13,11 @@ KERNEL = {
     'kernel network': r'tcp|sock|skb|inet|netif|ip6?_|ipv[46]|loopback|sendmsg|recvmsg|sendto|recvfrom|napi|ep_poll',
 }
 USER = {
-    'copies': r'memcpy|memmove|copy_from_slice|copy_nonoverlapping|copy_to_slice',
+    'copies': r'memcpy|memmove|copy_from_slice|copy_nonoverlapping|copy_to_slice|h2gate::added_copy',
     'allocation': r'malloc|calloc|realloc|\bfree\b|_free|rust_(de)?alloc|alloc::alloc::|RawVec',
     'crypto': r'\bring::|ring_core|aws_lc|aes|gcm|ghash|chacha|poly1305|rustls::crypto',
     'budget and mailbox': r'h2::(mail|ledger|locked|charges|settlement|slot)::|::(Budget|Charge|Mail)::',
-    'handler side': r'h2bench::(native_reply|reply|Payload)|RequestExchange|h2::(api|Endpoint)::|H2Stream|PipeToSendStream|hyper::body::',
+    'handler side': r'h2bench::(native_reply|reply|Payload)|h2gate::(native|reply)|RequestExchange|h2::(api|Endpoint)::|H2Stream|PipeToSendStream|hyper::body::',
     'HTTP/2 driver': r'\bh2::|ritsu_http(_proto)?::h2|hyper::proto::h2|hpack',
     'runtime scheduling': r'(ritsu|ritsu_core_proto|tokio)::(runtime|executor|task|sched|wake|park|coop|sync|notify|mailbox)|::(Waker|RawWaker)::',
 }

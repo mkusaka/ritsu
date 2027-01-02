@@ -1,0 +1,32 @@
+diff --git a/crates/ritsu-tls/src/wire.rs b/crates/ritsu-tls/src/wire.rs
+--- a/crates/ritsu-tls/src/wire.rs
++++ b/crates/ritsu-tls/src/wire.rs
+@@ -143,5 +143,6 @@
+     pub(crate) buffer: Vec<u8>,
+     fault: Option<Fault<io::Error, io::ErrorKind>>,
+     pub(crate) wakers: Arc<Wakers>,
++    waker: Waker,
+     unflushed: bool,
+     closed: bool,
+@@ -152,9 +153,11 @@
+     pub(crate) fn new(io: W) -> Self {
++        let wakers: Arc<Wakers> = Arc::default();
+         Self {
+             slot: Slot::Idle(io),
+             buffer: Vec::new(),
+             fault: None,
+-            wakers: Arc::default(),
++            waker: Waker::from(wakers.clone()),
++            wakers,
+             unflushed: false,
+             closed: false,
+         }
+@@ -172,7 +175,6 @@
+         if matches!(self.slot, Slot::Busy(_)) {
+             self.wakers.register(side, cx.waker());
+-            let waker = Waker::from(self.wakers.clone());
+             // A future that unwound cannot be resumed by the other half.
+             let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+-                transfer_slot::advance(&mut self.slot, &mut Context::from_waker(&waker))
++                transfer_slot::advance(&mut self.slot, &mut Context::from_waker(&self.waker))
+             }));

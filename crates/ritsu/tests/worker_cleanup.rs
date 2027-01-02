@@ -463,7 +463,7 @@ mod isolation {
                     .poll(&mut Context::from_waker(&waker))
                     .is_pending());
                 let a = Waker::from(Arc::new(FaultyDrop(send.clone())));
-                let b = Waker::from(Arc::new(FaultyDrop(send.clone())));
+                let b = Waker::from(Arc::new(FaultyDrop(send)));
                 assert!(ordered
                     .as_mut()
                     .poll(&mut Context::from_waker(&a))

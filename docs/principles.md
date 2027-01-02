@@ -20,6 +20,12 @@ to measure something. Each of them costs more than it gains in some load, see [w
 
 Words for the evidence: **shown** by a test or a measurement in Ritsu, **read** in the source of another system, **idea** without evidence here.
 
+**Calibrate both directions.** A [same-binary duplicate](http2-measure.md#two-runs-without-a-sound-verdict)
+can show runner drift, but not the effect of building at a different path.
+A known loss also checks that the test can distinguish a slowdown from that
+noise; the [public HTTP/2 rehearsal](http2-gate.md#rehearsal-contract-fixed-before-timing)
+plants a large one. Detecting it would not establish sensitivity near 3%.
+
 ## 1. Let go of work before code of the user runs
 
 A waker, a destructor and a poll can stop for any time. Whatever the thread still holds then stops as well.
@@ -36,6 +42,13 @@ A linear right to call user code, which is given up while work is hidden and for
 the first two orders in a small model.
 
 A batch of one is not enough to justify a private handoff. A [forwarding waker](research-scheduler.md) can schedule work and then stop **inside the same callback**. Check who owns the code that runs after publication, not just how many callbacks remain.
+
+A [task's own timer](sleep-floor.md#two-rules-and-their-breaking-schedules) can wait for its poll to return because the task cannot run twice. A different observer of the same timer cannot. Check the identity of the waker, not the thread registering it, and restore coverage before changing observers. A [separate clock comparison](sleep-parts.md#clock-choice) recovered the short tail, not the cost of a large batch.
+
+**A remembered deadline is not a waiter.** [Cancel the next timer while the
+previous callback is blocked](sleep-gate.md#alarm-coverage), then register a
+later one. A minimum can still be useful for the next scan without excusing
+a wake now. Republish any remainder before releasing a bounded batch.
 
 **Elsewhere.** The marker of V8 has the same limit and says so: [work that is not published](https://github.com/v8/v8/blob/ad1a65ec399380e298e2f84ae6b04e574762cff8/src/heap/base/worklist.h#L59)
 from a local list is invisible to other threads (read).
@@ -333,12 +346,32 @@ Principle 1 came from faults that no test had looked for. [celld](https://github
 
 It does not run its model in CI and updates it by hand. The proofs of Ritsu read the production text, which is the stronger form.
 
+A profile check needs both a workload control and an observation control.
+Hold one host out of the same-binary spread estimate before counting false
+alarms; testing on the samples that set the margin cannot refute it. A quality
+gate can detect bad evidence, but it cannot turn an unknown result into
+absence. The [profile trial](prof-assert.md#evidence-and-tuning) tests those
+policy distinctions; native repeatability is a separate measurement.
+
 A static artifact can show a cost that a per-operation counter merges into
 other work, such as an outlined atomic. It cannot tell how often that code
 executes. Conversely, an erased call can keep code small: in the
 [stdio trial](static-cost-checks.md#source-and-dynamic-dispatch), specializing
 one producer shrank text, while specializing two output callbacks duplicated
 channel and future code. Check both the call site and the whole artifact.
+Use [compiler source and inline locations](ir-debug.md) to identify the
+operation before pricing it; an await state's field extent is not the full
+future layout, and neither size implies a retained allocation. Debug points
+and inline frames are witnesses, not full source spans: keep unavailable
+columns and erased code distinct from zero work, and preserve the build and
+workload that produced each attached count or sample.
+
+**Name both the work and the resource.** The [memory assertion trials](memory-assertions.md)
+show why a thread's allocation delta does not own the blocks another thread
+may free. Track identity after attribution; do not subtract an unrelated free
+from a measured allocation. Check a cold branch both taken and skipped. A
+runtime stack watermark is evidence of bytes written, not a bound on paths
+that did not run or on space the compiler reserved without writing it.
 
 ## Where they fail
 
@@ -410,8 +443,7 @@ future at last release. Boxing alone and locking the transfer had different cost
 
 For measurement lessons about locality, wake latency and worker help, see the
 [performance guide](performance-guide.md#patterns-worth-checking-first).
+
 A [compiler-version comparison](rust-version.md) needs two controls: the same
 source on both compilers, and the old and new source on the same compiler.
 Only the latter can justify requiring a new source-level feature.
-
-A scheduled look before a deadline can save a signal, not the obligation. [A 1 ms look](task-core-idle.md#one-active-clock-trial) just before expiry must retain the request or commit another wait: the next ordinary look can already be 999 µs late.

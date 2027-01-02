@@ -72,6 +72,14 @@ direct  crates/ritsu/src/supervisor.rs submit
 direct  crates/ritsu/src/timed/condvar.rs wait_timeout
 direct  crates/ritsu/src/uring/wake.rs arm
 direct  crates/ritsu/src/uring/wake.rs take
+direct  crates/scopebudget/src/heap.rs drop
+direct  crates/scopebudget/src/heap.rs enter
+direct  crates/scopebudget/src/heap.rs record_alloc
+direct  crates/scopebudget/src/heap.rs stop_process
+direct  crates/scopebudget/src/process.rs allocated
+direct  crates/scopebudget/src/process.rs dealloc
+direct  crates/scopebudget/src/process.rs realloc
+direct  crates/scopebudget/src/stack.rs turn
 model-only  crates/verus-async/temporal/connect.rs
 model-only  crates/verus-memory/irc11/queue.rs
 model-only  crates/verus-memory/proofs/box_queue.rs

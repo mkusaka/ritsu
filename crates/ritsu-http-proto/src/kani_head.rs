@@ -4,6 +4,7 @@ use crate::{
     framing::{line_byte, LineStep},
     outgoing, BodyLength, Headers, ParseError, Status, Version,
 };
+use alloc::vec::Vec;
 
 fn check_start_line(raw: &[u8]) {
     // The exact scanner state for an arbitrary prefix advances to the exact

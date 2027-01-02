@@ -21,7 +21,7 @@ Regenerate with `python3 scripts/checkers/modules.py --update`.
 | ritsu-ws | 19 | 11 | 3 | 1 | 1 | 1 | 0 |
 | ritsu-tls | 20 | 9 | 0 | 0 | 0 | 1 | 0 |
 | ritsu | 259 | 134 | 7 | 9 | 0 | 0 | 0 |
-| ritsu-core-proto | 29 | 6 | 0 | 0 | 0 | 0 | 0 |
+| ritsu-core-proto | 30 | 6 | 0 | 0 | 0 | 0 | 0 |
 
 ## ritsu-http-proto
 
@@ -112,9 +112,9 @@ Regenerate with `python3 scripts/checkers/modules.py --update`.
 
 | Linked now | Cheap next claim | Source paths under `src/` |
 | --- | --- | --- |
-| — | — | `base.rs`, `driver.rs`, `executor.rs`, `io.rs`, `lib.rs`, `net.rs`, `runtime/alarm_look.rs`, `runtime/inspect.rs`, `runtime/lookout.rs`, `runtime.rs` |
-| — | — | `source/polling.rs`, `source.rs`, `split.rs`, `supervise.rs`, `sys/alarm.rs`, `sys/epoll.rs`, `sys/kqueue.rs`, `sys/model.rs`, `sys/plain.rs`, `sys.rs` |
-| — | — | `udp.rs`, `unix.rs` |
+| — | — | `base.rs`, `driver.rs`, `executor.rs`, `io.rs`, `lib.rs`, `net.rs`, `runtime/alarm_look.rs`, `runtime/inspect.rs`, `runtime/lookout.rs`, `runtime/self_wait.rs` |
+| — | — | `runtime.rs`, `source/polling.rs`, `source.rs`, `split.rs`, `supervise.rs`, `sys/alarm.rs`, `sys/epoll.rs`, `sys/kqueue.rs`, `sys/model.rs`, `sys/plain.rs` |
+| — | — | `sys.rs`, `udp.rs`, `unix.rs` |
 | V | A: transitions | `duty.rs` |
 | — | F: indices and packed words | `metrics.rs` |
 | V | — | `metrics/word.rs`, `runtime/arming.rs`, `runtime/patrol.rs`, `sys/alarm/arm.rs` |

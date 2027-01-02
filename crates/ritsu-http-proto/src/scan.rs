@@ -8,7 +8,9 @@ use super::{
     parse::{Limits, ParseError},
     Headers,
 };
-use std::fmt;
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
+use core::fmt;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 

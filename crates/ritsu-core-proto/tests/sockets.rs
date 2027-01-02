@@ -48,6 +48,48 @@ where
     result.expect("the test did not end")
 }
 
+#[test]
+fn an_accepted_seat_outlives_the_stream_halves_or_the_keep() {
+    use ritsu_core_proto::net::{Release, TcpListener};
+
+    run(|| async {
+        let listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let releases = Arc::new(AtomicUsize::new(0));
+        let rejected = net::TcpStream::connect(address).unwrap();
+        let (socket, peer) = listener.accept_held(|_| None).await.unwrap();
+        assert!(socket.is_none());
+        assert_eq!(peer, rejected.local_addr().unwrap());
+        for keep_last in [true, false] {
+            let before = releases.load(SeqCst);
+            let client = net::TcpStream::connect(address).unwrap();
+            let counted = releases.clone();
+            let (socket, peer) = listener
+                .accept_held(|peer| {
+                    assert_eq!(peer, client.local_addr().unwrap());
+                    Some(Release::new(move || {
+                        counted.fetch_add(1, SeqCst);
+                    }))
+                })
+                .await
+                .unwrap();
+            assert_eq!(peer, client.local_addr().unwrap());
+            let (stream, keep) = socket.unwrap();
+            let (read, write) = stream.into_split();
+            if keep_last {
+                drop((read, write));
+                assert_eq!(releases.load(SeqCst), before);
+                drop(keep);
+            } else {
+                drop((keep, read));
+                assert_eq!(releases.load(SeqCst), before);
+                drop(write);
+            }
+            assert_eq!(releases.load(SeqCst), before + 1);
+        }
+    });
+}
+
 #[cfg(feature = "own-event-queues")]
 #[test]
 fn a_removed_descriptor_can_register_in_a_different_shard() {

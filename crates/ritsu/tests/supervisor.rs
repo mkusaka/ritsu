@@ -889,7 +889,7 @@ fn a_child_that_ignores_its_token_holds_nothing_up_for_ever_by_default() {
 #[test]
 fn an_explicit_limit_still_stops_the_group() {
     let clock = Clock::default();
-    let group = Supervisor::with_clock(CancellationToken::new(), clock.clone());
+    let group = Supervisor::with_clock(CancellationToken::new(), clock);
     let mut policy = ChildSpec::new(Restart::OnFailure).give_up_after(3, Duration::from_secs(1));
     policy.backoff = NO_DELAY;
     let broken = group.add(policy, |_| ready(Err(())));
@@ -970,9 +970,9 @@ fn spawned_children_are_aborted_after_the_grace_period_and_destroyed_first() {
     let mut policy = ChildSpec::new(Restart::OnFailure);
     policy.grace = Some(ns(1));
     let group = Supervisor::<io::Error, _>::with_clock(stop.clone(), OneGrace::default());
-    let (count, end) = (gone.clone(), stop.clone());
+    let count = gone.clone();
     group.add_spawned(policy, &runtime.spawner(), move |_| {
-        let (guard, end) = (Gone(count.clone()), end.clone());
+        let (guard, end) = (Gone(count.clone()), stop.clone());
         async move {
             let _guard = guard;
             end.cancel();

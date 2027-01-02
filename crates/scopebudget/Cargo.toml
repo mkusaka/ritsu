@@ -1,0 +1,22 @@
+[package]
+name = "scopebudget" # Working name; not a publication decision.
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[test]]
+name = "process_memory"
+# Libtest may allocate on another thread while the process-wide meter is active.
+harness = false
+
+[features]
+stack = ["dep:libc"]
+copy = []
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(scopebudget_copy_hook)"] }

@@ -558,6 +558,25 @@ The lookout stays available through retirement. `scripts/duty-proof.py`
 checks the calls connecting the phase decision, refusal and worker loop;
 `scripts/closing-proof.py` rejects polling or parking during `Stopping`.
 
+## Accepted connection seats
+
+`TcpListener::accept_held` admits before registering. A rejection drops
+an unregistered socket. On acceptance, the optional release is installed
+before readiness is shared. `Keep` clones the readiness `Arc`, not the
+release obligation. Normal receive, owned halves and a foreign protocol
+wrapper retain the same source. Ending or moving a wait is not retirement
+of the socket. Drop removes registrations and closes the descriptor before
+releasing its original readiness owner; failed registration also unwinds
+that owner. `into_inner` stops charging the detached descriptor once no
+`Keep` remains.
+
+[`accepted_seat_cut`](../scripts/readiness-proof.py) ties those native
+adapter steps to the existing readiness proof boundary. It is a source
+link, not a proof of Rust's `Arc`, kernel teardown or user callback
+termination. The socket regression checks rejection and both release
+orders with split halves; the registration error regression checks exactly
+one release when kernel registration fails.
+
 ## Room
 
 ### Stock and line obligations before the weak-memory check
