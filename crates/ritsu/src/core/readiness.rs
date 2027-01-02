@@ -270,15 +270,18 @@ impl Release {
     }
 }
 
+#[cfg(not(ritsu_core_model))]
 #[cfg_attr(verus_only, verus_verify)]
 pub(crate) struct Held(pub(crate) Release);
 
+#[cfg(not(ritsu_core_model))]
 impl Drop for Held {
     fn drop(&mut self) {
         self.0.run();
     }
 }
 
+#[cfg(not(ritsu_core_model))]
 impl<W> Readiness<W> {
     pub(crate) fn with_table(table: Mutex<Table<W>>) -> Self {
         Self {

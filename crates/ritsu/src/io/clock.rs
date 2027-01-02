@@ -147,8 +147,12 @@ impl Future for Timer {
                 timer.deadline = Deadline::Idle(None);
                 return Poll::Ready(due);
             }
+            #[cfg(feature = "runtime-debug")]
+            crate::runtime_debug::waiting(timer.source.debug_wait(due));
             return Poll::Pending;
         }
+        #[cfg(feature = "runtime-debug")]
+        crate::runtime_debug::waiting(crate::runtime_debug::Wait::Timer(due));
         if let Deadline::Registered(alarm) = &timer.deadline {
             if alarm.renew(cx.waker()) {
                 return Poll::Pending;

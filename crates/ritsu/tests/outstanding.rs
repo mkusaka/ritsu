@@ -36,7 +36,7 @@ fn check_counts(indexed: bool) {
         };
         tasks.push(task.unwrap());
     }
-    let check = |n| {
+    let check = |n: usize| {
         assert_eq!(runtime.outstanding_tasks(), n);
         if indexed {
             let counts = [0, 1, 2].map(|id| spawner.outstanding_on(id));
