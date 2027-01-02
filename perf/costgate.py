@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Capture, qualify and check fixed-window operation costs (see docs/zero-cost-checks.md)."""
 import argparse
+from bisect import bisect_right
 from collections import Counter, defaultdict
 import contextlib
 import csv
@@ -15,14 +16,18 @@ import runpy
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
+from types import SimpleNamespace
 
+budgets = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("function_budgets.py"))))
 MAP = runpy.run_path(str(Path(__file__).with_name("cost-map.py")))
 LSE = runpy.run_path(str(Path(__file__).with_name("lse-receipt.py")))
 ROOT = MAP["ROOT"]
 TABLE = Path("perf/baseline/costgate.csv")
 FUNCTIONS = TABLE.with_name("costgate-functions.json")
+BUDGETS = TABLE.with_name("costgate-budgets.csv")
 DIST = "target/costgate"
 RUST = "1.101.0"
 N = 16
@@ -79,11 +84,21 @@ def load(path):
     return json.loads(path.read_text())
 
 
-def syscall_window(lines):
+def syscall_window(lines, frame=None, stacks=None):
     active = ended = False
-    calls = Counter()
+    calls, pending = Counter(), set()
+    stack = None
     for line in lines:
-        line = re.sub(r"^\s*\d+\s+", "", line)
+        if line.startswith(" > ") and frame is not None:
+            if stack is not None:
+                stack.append(frame(line))
+            continue
+        if stack is not None:
+            stacks[tuple(stack)] += 1
+            stack = None
+        pid = re.match(r"^\s*(\d+)\s+", line)
+        tid = pid[1] if pid else ""
+        line = line[pid.end():] if pid else line
         if re.match(r'^write\(1, "costgate:start\\n"', line):
             if active or ended:
                 raise ValueError("duplicate syscall window")
@@ -95,11 +110,44 @@ def syscall_window(lines):
         elif active:
             if name := re.match(r"(\w+)\(", line):
                 calls[name[1]] += 1  # The opening line of a resumed call counts once.
+                if frame is not None:
+                    if line.rstrip().endswith("<unfinished ...>"):
+                        pending.add(tid)
+                    else:
+                        stack = []
+            elif line.startswith("<... ") and tid in pending:
+                pending.remove(tid)
+                stack = []
             elif not line.startswith(("<... ", "+++ ", "--- ")):
                 raise ValueError(f"unrecognized syscall record: {line.rstrip()}")
     if not ended or active:
         raise ValueError("no complete syscall window")
     return calls
+
+
+def frame_decoder(headers, code):
+    sections = [tuple(int(x, 16) for x in match.groups()) for line in headers
+                if (match := re.match(r"\s*\d+\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+2\*\*", line))]
+    entries = sorted(code)
+
+    def decode(line):
+        match = re.fullmatch(r" > (/.+)\([^\n]*\) \[0x([0-9a-f]+)\]\s*", line)
+        if not match:
+            return None  # Explicit unwind error or an unrecognized frame.
+        if Path(match[1]).name != "cost-work":
+            return ""  # Known non-executable frame, not an unknown executable name.
+        offset = int(match[2], 16)
+        for size, vma, start in sections:
+            if start <= offset < start + size:
+                address = offset + vma - start
+                i = bisect_right(entries, address) - 1
+                if i >= 0:
+                    name, body = code[entries[i]]
+                    if address <= max(body) + 15:
+                        return MAP["HASH"].sub("", name)
+        return None
+
+    return decode
 
 
 def split_instructions(profile):
@@ -116,7 +164,7 @@ def split_instructions(profile):
     return gated, report
 
 
-def capture(binary, counted, code, scratch, op, core, phase, control=False):
+def capture(binary, counted, code, scratch, op, core, phase, control=False, *, functions=False, frame=None):
     cg, trace = scratch / "callgrind", scratch / "strace"
     env = os.environ | {"COST_GATE_FILE": str(scratch / "input"), "COST_GATE_CONTROL": op if control else "",
                         "COST_GATE_PHASE": phase}
@@ -129,22 +177,29 @@ def capture(binary, counted, code, scratch, op, core, phase, control=False):
         return lines
 
     def counts(size):
+        edges = {} if functions else None
+        stacks = Counter()
         once(("valgrind", "-q", "--tool=callgrind", "--collect-atstart=no", "--toggle-collect=*gate_window*",
               "--dump-instr=yes", "--error-exitcode=97", f"--callgrind-out-file={cg}"), binary, size)
         with cg.open() as lines:
-            own, _, atomic, _ = MAP["callgrind"](lines, code)
+            own, _, atomic, _ = MAP["callgrind"](lines, code, edges=edges)
+        def name(index):
+            return MAP["HASH"].sub("", code[index][0] if isinstance(index, int) else index)
         profiles = {}
         for unit, events in (("instructions", own), ("rmw", atomic)):
             by_name = Counter()
             for index, count in events.items():
                 if count:
-                    name = code[index][0] if isinstance(index, int) else index
-                    by_name[MAP["HASH"].sub("", name)] += count
+                    by_name[name(index)] += count
             profiles[unit] = by_name
         profiles["instructions"], profiles["report_only_ir"] = split_instructions(profiles["instructions"])
-        once(("strace", "-fq", "-o", trace), binary, size)
+        trace_args = ("-k",) if frame else ()
+        start = time.monotonic()
+        once(("strace", "-fq", *trace_args, "-o", trace), binary, size)
         with trace.open() as lines:
-            calls = syscall_window(lines)
+            calls = syscall_window(lines, frame, stacks)
+        if frame:
+            print(f"  strace with caller frames {op}/{core}: {time.monotonic() - start:.3f}s")
         profiles["syscalls"] = calls
         values = {unit: sum(parts.values()) for unit, parts in profiles.items() if unit in UNITS}
         for line in once((), counted, size):
@@ -153,6 +208,8 @@ def capture(binary, counted, code, scratch, op, core, phase, control=False):
                 values[unit] = int(amount)
         if values.keys() != set(UNITS):
             raise ValueError(f"incomplete measurement for {core}/{op}")
+        if functions:
+            profiles["function_windows"] = [budgets.window(values, own, atomic, edges, name, stacks)]
         return values, profiles
 
     if not op.startswith("h1-reuse-"):
@@ -160,8 +217,9 @@ def capture(binary, counted, code, scratch, op, core, phase, control=False):
     before, old = counts(N)
     after, new = counts(2 * N)
     return ({unit: after[unit] - before[unit] for unit in UNITS},
-            {unit: {name: count for name in new[unit].keys() | old[unit].keys()
-                    if (count := new[unit].get(name, 0) - old[unit].get(name, 0))}
+            {unit: old[unit] + new[unit] if unit == "function_windows" else
+             {name: count for name in new[unit].keys() | old[unit].keys()
+              if (count := new[unit].get(name, 0) - old[unit].get(name, 0))}
              for unit in new})
 
 
@@ -186,6 +244,11 @@ def sample(options, *, root=ROOT, compiler=RUST, revision=None):
         mode = states[0]
         print(f"ARM64 native outlined-atomic dispatch: {mode}")
     code = MAP["disassemble"](text("objdump", "-dw", "--no-show-raw-insn", "--demangle=rust", plain).splitlines())
+    policy = getattr(options, "budget_rows", ())
+    all_functions = getattr(options, "function_windows", False)
+    cells = {(r["operation"], r["core"]) for r in policy}
+    syscells = {(r["operation"], r["core"]) for r in policy if r["cost"] == "syscalls"}
+    frames = frame_decoder(text("objdump", "-h", plain).splitlines(), code) if all_functions or syscells else None
     def digest(exe):
         with exe.open("rb") as file:
             return hashlib.file_digest(file, "sha256").hexdigest()
@@ -206,7 +269,9 @@ def sample(options, *, root=ROOT, compiler=RUST, revision=None):
             round_ = {}
             for op in ops:
                 for core in CORES:
-                    values, profiles = capture(plain, counted_build, code, scratch, op, core, phase)
+                    values, profiles = capture(plain, counted_build, code, scratch, op, core, phase,
+                                               functions=all_functions or (op, core) in cells,
+                                               frame=frames if all_functions or (op, core) in syscells else None)
                     round_[f"{op}/{core}"] = [values, profiles]
             result["rounds"].append(round_)
             if round_num == 0:
@@ -526,6 +591,64 @@ def inventory(path):
                     print(f"not found [allow] {symbol}")
 
 
+def function_rows():
+    return list(budgets.rows((ROOT / BUDGETS).read_text().splitlines(), OPERATIONS, CORES)) if (ROOT / BUDGETS).exists() else []
+
+
+def function_receipt(path):
+    data = load(path)
+    if (data["compiler"] != RUST or data["n"] != N or data["window"] != WINDOW
+            or data["architecture"] not in ("x86_64", "aarch64") or not data["rounds"]):
+        raise ValueError(f"not a pinned costgate receipt: {path}")
+    return data
+
+
+def budget_commands(opts):
+    data = [function_receipt(path) for path in opts.receipts]
+    if opts.command == "budget-check":
+        baseline = function_receipt(opts.budget_baseline) if opts.budget_baseline else None
+        if baseline and (baseline["architecture"], baseline["atomic_mode"]) != (data[0]["architecture"], data[0]["atomic_mode"]):
+            raise ValueError("function baseline needs the same architecture and atomic mode")
+        policies = function_rows()
+        failed = [budgets.check([r for r in policies if f'{r["operation"]}/{r["core"]}' in measured], measured,
+                                N, RUST, baseline=baseline["rounds"][0] if baseline else None, quiet=opts.quiet)
+                  for receipt in data for measured in receipt["rounds"]]
+        return int(any(failed))
+    rounds = [r for receipt in data for r in receipt["rounds"]]
+    if opts.command == "budget-propose":
+        budget_rounds = [{k: case for k, case in r.items() if "function_windows" in case[1]} for r in rounds]
+        budgets.write(sys.stdout, budgets.propose(budget_rounds, N, operation=opts.operation, core=opts.core,
+                                                   function=opts.function, instances=opts.instances, cost=opts.cost,
+                                                   scope=opts.scope, limit=opts.top))
+        return 0
+    existing = function_rows()
+    with opts.proposals.open() as file:
+        incoming = list(budgets.rows(file, OPERATIONS, CORES))
+    if not incoming or not opts.reason.strip():
+        raise ValueError("need reviewed proposals and a reason")
+    edited = [r | {"reason": opts.reason} for r in incoming]
+    for row in edited:
+        cell = f'{row["operation"]}/{row["core"]}'
+        qualified = defaultdict(set)
+        for receipt in data:
+            arch = receipt["architecture"]
+            for launch, measured in zip(receipt["launches"], receipt["rounds"], strict=True):
+                captures = measured.get(cell, ({}, {}))[1].get("function_windows")
+                if any(result[0] != "pass" for result in budgets.measure(row, captures, N)):
+                    raise ValueError(f"{arch}: proposal did not pass {cell}/{row['function']} in an unchanged window")
+                if receipt["github"]:
+                    qualified[arch].add((receipt["boot"], launch["started_ns"]))
+        if row["level"] == "deny" and any(len(qualified[arch]) < 10 for arch in ("x86_64", "aarch64")):
+            raise ValueError("deny needs ten passing hosted windows on each architecture")
+    final = {budgets.policy_key(r): r for r in [*existing, *edited]}
+    output = io.StringIO()
+    budgets.write(output, (final[k] for k in sorted(final)))
+    list(budgets.rows(output.getvalue().splitlines(), OPERATIONS, CORES))
+    (ROOT / BUDGETS).write_text(output.getvalue())
+    print(f"recorded {len(edited)} reviewed function policies")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -541,6 +664,26 @@ def main():
     check.add_argument("--base", help="check that each limit raise has a commit trailer")
     check.add_argument("--quiet", action="store_true")
     check.add_argument("--update", action="store_true", help="write improvements without raising limits")
+    check.add_argument("--budget-baseline", type=Path, help="paired prior receipt for caller growth")
+    commands.choices["sample"].add_argument("--function-windows", action="store_true",
+                                           help="collect function receipts for all selected cells")
+    for name in ("budget-propose", "budget-record", "budget-check"):
+        cmd = commands.add_parser(name)
+        cmd.add_argument("receipts", nargs="+", type=Path)
+        if name == "budget-propose":
+            cmd.add_argument("--operation", choices=OPERATIONS)
+            cmd.add_argument("--core", choices=CORES)
+            cmd.add_argument("--function", help="review one named promise, including zero-cost candidates")
+            cmd.add_argument("--instances", choices=("exact", "each", "sum"), default="exact")
+            cmd.add_argument("--scope", choices=("self", "inclusive"), default="self")
+            cmd.add_argument("--cost", choices=budgets.COSTS)
+            cmd.add_argument("--top", type=int, choices=range(1, 11), default=3)
+        elif name == "budget-record":
+            cmd.add_argument("--proposals", required=True, type=Path)
+            cmd.add_argument("--reason", required=True)
+        else:
+            cmd.add_argument("--budget-baseline", type=Path)
+            cmd.add_argument("--quiet", action="store_true")
     check.add_argument("--level", action="append", default=[], metavar="[OPERATION=]LEVEL")
     qualify = commands.add_parser("record")
     qualify.add_argument("receipts", type=Path)
@@ -548,6 +691,8 @@ def main():
     qualify.add_argument("--reason", default="")
     commands.add_parser("inventory").add_argument("doc", type=Path)
     opts = parser.parse_args()
+    if opts.command.startswith("budget-"):
+        return budget_commands(opts)
     if opts.command == "inventory":
         inventory(opts.doc)
         return 0
@@ -559,6 +704,7 @@ def main():
     if opts.command == "compare":
         compare(opts)
         return 0
+    opts.budget_rows = [row for row in function_rows() if not opts.operation or row["operation"] in opts.operation]
     if opts.command == "check":
         history(opts.base)
         table = current_table()
@@ -595,6 +741,14 @@ def main():
         ["git", "grep", "-q", "costgate_clock", opts.base, "--", "perf/connmem/src/cost_gate.rs"],
         cwd=ROOT, stderr=subprocess.DEVNULL
     ).returncode == 0 else None
+    baseline = function_receipt(opts.budget_baseline) if opts.budget_baseline else None
+    if baseline and (baseline["architecture"], baseline["atomic_mode"]) != (arch, found["atomic_mode"]):
+        raise ValueError("function baseline needs the same architecture and atomic mode")
+    budget_start = time.monotonic()
+    for measured in found["rounds"]:
+        failed |= budgets.check(opts.budget_rows, measured, N, compiler, quiet=opts.quiet,
+                                baseline=baseline["rounds"][0] if baseline else None, base=base)
+    print(f"function policy evaluation: {time.monotonic() - budget_start:.3f}s")
     for measured in found["rounds"]:
         failed |= check_round(arch, compiler, measured, table, profiles, quiet=opts.quiet, lowered=lowered,
                               overrides=ordered, base=base)

@@ -11,6 +11,10 @@ on:
         description: Qualify deterministic costs on four free runners per architecture
         type: boolean
         default: false
+      function_budgets:
+        description: Run the function-budget controls and ten independent unchanged rounds
+        type: boolean
+        default: false
       copies:
         description: Run copy, Arc, and plain instruction diagnostics instead of the usual cost map
         type: boolean
@@ -50,8 +54,43 @@ env:
   CARGO_INCREMENTAL: '0'
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
+  function-budgets:
+    if: inputs.function_budgets
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Collect unchanged windows and test the masked-cost control
+        shell: bash
+        run: |
+          tools=(valgrind strace binutils)
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then tools+=(gdb); fi
+          sudo apt-get install -qy --no-install-recommends "${tools[@]}" || {
+            sudo apt-get update -q
+            sudo apt-get install -qy --no-install-recommends "${tools[@]}"
+          }
+          rustup toolchain install "$COST_TOOLCHAIN" --profile minimal
+          python3 perf/test_function_budgets.py
+          mkdir -p results
+          args=(--operation wake --operation spawn --operation broadcast --operation tls-record --operation file-read)
+          python3 perf/costgate.py sample "${args[@]}" --out results/plain.json | tee results/plain.log
+          python3 perf/costgate.py sample "${args[@]}" --function-windows --repeats 10 --out results/sample.json | tee results/sample.log
+          python3 perf/test_function_budgets.py --native | tee results/controls.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: function-budgets-${{ matrix.os }}
+          path: results/
+          if-no-files-found: error
   costs:
-    if: '!inputs.copies && !inputs.qualify && !inputs.arm_lse && !inputs.arm_lse_controls'
+    if: '!inputs.function_budgets && !inputs.copies && !inputs.qualify && !inputs.arm_lse && !inputs.arm_lse_controls'
     strategy:
       fail-fast: false
       matrix:
