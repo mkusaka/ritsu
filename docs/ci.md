@@ -162,6 +162,21 @@ and counted a zero-event bpftrace output as success; neither claim counts.
 The probe now requires numeric hardware counts and a nonzero traced event
 from the intended child.
 
+The corrected runs used the same revision and placement, and both recorded
+nonzero cycles and instructions and one syscall from the traced child.
+Both VMs reported four cores, one thread per core, and `arch_sys_counter`.
+Machine minutes are measured between recorder steps; five of five pairs
+were valid on each host. Entries are B/A min / median / max.
+
+| Runner | CPU | Minutes | Burst-last p99 | Single p99 | Single CPU/reply |
+| --- | --- | ---: | --- | --- | --- |
+| [Ubicloud ARM64 pilot](https://github.com/mkusaka/ritsu/actions/runs/53275345630) | Neoverse-N1 | 3.07 | 0.686 / 0.981 / 1.146 | 0.135 / 1.117 / 1.282 | 0.755 / 0.969 / 1.158 |
+| [GitHub-hosted ARM64 control](https://github.com/mkusaka/ritsu/actions/runs/53275349173) | Neoverse-N2 | 2.89 | 0.946 / 1.038 / 1.109 | 0.928 / 1.007 / 1.194 | 0.958 / 0.994 / 1.071 |
+
+The N1 repeat was more variable in each of these cells. This is one VM per
+provider, not a provider-wide variance estimate or evidence for promotion.
+The 4-vCPU size remains the smallest that runs the unchanged CPU placement.
+
 ## Hosted minutes moved in January 2027
 
 The latest successful runs with matching jobs give the gross hosted minutes
