@@ -149,6 +149,7 @@ HTTP/1.1 retains inline handlers and its admission order. A half-close can
 be a legal end of request input, not a signal that the peer cannot receive a
 response. In particular an HTTP/1.1 handler parked outside I/O cannot be
 notified of arbitrary remote disappearance; observe server shutdown separately.
+[Why that stays](#a-client-that-leaves-while-a-http11-handler-waits).
 HTTP/2 continues observing the socket and owns cancellation of its children.
 The alternative, to keep supervision in the HTTP/2 driver only, loses identity
 when that driver is dropped or cannot be polled. Moving all H1 handlers into
@@ -176,6 +177,27 @@ replaying existing peer cases alongside a separate healthy connection, require
 exact content for 32/32 serial probes, p99 at most 500 ms, and a bounded replay
 that reaches each named disposition. This is a responsiveness smoke gate, not
 an adoption benchmark; record the observed host and values separately.
+
+## A client that leaves while a HTTP/1.1 handler waits
+
+**Not repaired: the handler is not told.** Others act on the client's FIN:
+
+| Server | While the handler waits | Bytes of a next request already there |
+| --- | --- | --- |
+| Go `net/http` | [Reads one byte](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L731-L821) in the background once the body is consumed; end of stream or an error cancels the request context, and the handler runs on | Keeps the byte and stops looking; cancels nothing |
+| hyper | With `half_close(false)`, the default, [reads and treats end of stream as an error](https://github.com/hyperium/hyper/blob/16ac4b5f42b0933d95ae9782c635d5d4c7173afc/src/proto/h1/conn.rs#L496-L513), which drops the connection and the service future | Buffered bytes stop the look |
+| nginx | While an upstream works and `proxy_ignore_client_abort` is off, [ends the request on the event flag for a hang-up](https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_upstream.c#L1398-L1484) (`EPOLLRDHUP`, `EV_EOF`) | With that flag, ends it all the same; the `MSG_PEEK` fallback sees data and does nothing |
+
+A readiness notice of the hang-up consumes nothing, so it would be safe for
+pipelined bytes. It does not say which hang-up: a client that sent its requests
+and closed only its write side sends the same FIN as one that closed the socket,
+and the first is owed its replies, which Ritsu sends today
+(`a_half_closed_client_gets_the_replies_its_handlers_owe`). Dropping the handler
+would break it. Only cancelling a token, as Go does, breaks nothing, but it is a
+new API, and the runtime reports no hang-up without a read, which the exchange
+owns. A reset is unambiguous, but an orderly close sends none before the server
+writes. A handler that waits for an event should bound the wait, or write
+something while waiting: a write to a closed peer soon fails.
 
 ## Cost of the handler book for plain `serve`
 

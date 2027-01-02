@@ -86,6 +86,64 @@ fn many_connections_survive_panics_and_shut_down() {
     });
 }
 
+// A client may close its write side and still want its replies, and a full close
+// sends the same FIN. So neither ends a handler that waits outside I/O.
+#[test]
+fn a_half_closed_client_gets_the_replies_its_handlers_owe() {
+    let runtime = Runtime::new(2, 16).unwrap();
+    let (listener, address) = listen();
+    let stop = CancellationToken::new();
+    let entered = Arc::new(AtomicUsize::new(0));
+    let seen = entered.clone();
+    let release = CancellationToken::new();
+    let gate = release.clone();
+    let serving = serve(
+        listener,
+        runtime.spawner(),
+        ServeConfig::default(),
+        stop.clone(),
+        move |exchange| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let gate = gate.clone();
+            async move {
+                gate.cancelled().await;
+                path(exchange).await
+            }
+        },
+    );
+    let mut server = runtime.join_set();
+    server.spawn(serving).ok().unwrap();
+    within(async {
+        use ritsu::io::AsyncWrite;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let requests = "GET /a HTTP/1.1\r\nHost: a\r\n\r\nGET /b HTTP/1.1\r\nHost: a\r\n\r\n";
+        client.write_all(requests.as_bytes()).await.unwrap();
+        client.close_write().await.unwrap();
+        while entered.load(Ordering::SeqCst) == 0 {
+            ritsu::time::sleep(Duration::from_millis(1)).await;
+        }
+        // Time for the FIN to reach the server while the handler waits.
+        ritsu::time::sleep(Duration::from_millis(50)).await;
+        release.cancel();
+        let mut text = Vec::new();
+        let mut piece = [0; 512];
+        loop {
+            match client.read(&mut piece).await.unwrap() {
+                0 => break,
+                n => text.extend_from_slice(&piece[..n]),
+            }
+        }
+        let text = String::from_utf8(text).unwrap();
+        assert!(
+            text.contains("\r\n\r\n/a") && text.ends_with("/b"),
+            "{text}"
+        );
+        stop.cancel();
+        let (_, report) = server.join_next().await.unwrap();
+        assert_eq!(report.unwrap().unwrap().failed, 0);
+    });
+}
+
 #[test]
 fn shutdown_waits_for_a_running_handler_and_closes_idle_peers() {
     let runtime = Runtime::new(2, 16).unwrap();
