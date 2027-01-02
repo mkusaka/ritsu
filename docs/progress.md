@@ -6217,3 +6217,14 @@ socket, PMU and stack parser checks passed. These tests do not measure
 Linux counters, show their coverage or prove any scheduler result. Next:
 check the duplicate spread and trace perturbation before pricing any fresh
 lifecycle phase or claiming the busy tail is runtime-side.
+
+The [free-host attribution run](https://github.com/mkusaka/ritsu/actions/runs/53265816523)
+reproduced an x86-64 busy-tail loss on both models, but Xeon same-binary
+spread was as large as the loss; the qualified EPYC sample shows guest CPU
+competition before the readiness wake. On ARM64 the one-worker and reuse
+controls closed the observed fresh CPU gap, but the hosted PMU supplied
+counts only, not the phase split. Checked-byte socket traces did not show
+extra candidate data calls versus present in the closed upload cells.
+These are diagnostic observations, with the raw artifact and remaining
+questions listed in the [readout](stage2-attribution.md#readout); neither
+correctness tests nor a timing control is a replacement verdict.

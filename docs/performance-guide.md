@@ -86,8 +86,11 @@ default; a pilot on it is not a result on released Ritsu.
   The [Stage 2 attribution](stage2-attribution.md) pairs fresh and reused
   connections, separates native CPU from stack, heap and syscall passes, and
   counts actual TCP bytes as well as call attempts. A reused connection
-  removes several phases together. Neither that comparison nor a Linux
-  thread-migration counter identifies which lifecycle phase moved a task.
+  removes several phases together. In the ARM64 trial, keeping the same
+  fresh workload but reducing to one worker removed the CPU excess over
+  present without isolating task migration from parking and notifications.
+  Software `perf record` was unavailable even though `perf stat` counted
+  hardware events; do not fill the missing phase split with totals.
 - **The client can set the ceiling.** More closed-loop connections can
   saturate the busiest client before the server. If replies pace the next
   requests, use a separately paced cell for latency at a fixed rate. Check
@@ -127,7 +130,10 @@ default; a pilot on it is not a result on released Ritsu.
 - Are the slowest busy-tail replies delayed before their wake, after it, or
   outside either interval? Join the same request identities, check the
   traced p99.9 against native repeats, and do not relabel the residual as
-  queue time without an identified task. See the [Stage 2 diagnostic rules](stage2-attribution.md#rules-fixed-before-running).
+  queue time without an identified task. In the [Stage 2 captures](stage2-attribution.md#readout),
+  the comparable EPYC tail mostly waited for a runnable waker while both
+  guest server CPUs were occupied; no candidate Xeon capture qualified.
+  That is evidence of guest contention, not proof of a host effect.
 - Why are alternating waiters less exposed to the Xeon tail? The [same-binary
   worker-count intervention](single-tail.md#change-the-waiter-not-the-binary)
   (53209667828) reproduced the cliff without a moving task; it did not isolate

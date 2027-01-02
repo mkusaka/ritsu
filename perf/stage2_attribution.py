@@ -233,8 +233,9 @@ def tail(args):
                         control, tracer = None, None
                     try:
                         row = b.socket_sample(case, arm, (cpus[0], cpus[1][:1]), trace=tracer)
-                        row.update(isolated=True, valid=load_ok(dict(row, isolated=True), spinning=True, tail=not traced)
-                                   and row['replies'] == row['sent'] == row['latency_samples'])
+                        # Throughput counts replies inside the window; the latency cohort drains past it.
+                        row.update(isolated=True)
+                        row['valid'] = load_ok(row, spinning=True, tail=not traced)
                         if traced:
                             ratio = row['p999_us'] / control['p999_us']
                             row.update(trace_ratio=ratio, comparable=.85 <= ratio <= 1.15,

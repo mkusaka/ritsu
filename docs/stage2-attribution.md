@@ -7,6 +7,143 @@ sets the questions, not the outcomes for this subject. Use official Rust
 sets. Publish raw receipts, arm order and failures. No diagnostic changes
 production code or judges a replacement condition.
 
+## Readout
+
+**Do not freeze a repair from this run alone.** Reducing to one worker
+closed the measured fresh CPU gap without isolating its cause. The one
+comparable EPYC candidate trace places the busy-tail delay before the
+read wake, mostly while the waiter was runnable off CPU. Closed-upload
+TCP counts match present closely and do not support an extra-call repair.
+Phase-level ARM64 CPU and wake attribution remains open.
+
+Raw Linux receipts: [free-host run 53265816523](https://github.com/mkusaka/ritsu/actions/runs/53265816523),
+checkout `7115da8f` with an unchanged product tree. Both x86-64 jobs and
+one of two ARM64 jobs had receipts at this readout; the second ARM64 job
+was still queued. `A` and `B` are the same executable with separate starts. The reduction applies the existing
+`load_ok` checks to the raw tail rows: the client checks identity and drains
+outstanding replies itself. The original diagnostic flag also compared
+in-window reply count with the drained latency cohort; these are different
+windows and need not have equal counts. No workload limit changed.
+
+The candidate-to-present p99.9 loss reproduced on both x86-64 hosts,
+while p99 was 0.17–0.38× present. The duplicate spread makes the Xeon
+p99.9 loss inconclusive by itself and the Tokio ordering did not reproduce.
+Each label had five valid rounds; the two label medians have equal weight.
+
+| Host | Candidate/present p99 | Candidate/present p99.9 | Candidate/Tokio p99.9 | Same-binary p99.9 high/low: present / candidate / Tokio |
+| --- | ---: | ---: | ---: | ---: |
+| AMD EPYC 9V45 | 0.384 | 2.940 | 1.434 | 1.220 / 1.011 / 2.312 |
+| Intel Xeon 6975P-C | 0.174 | 2.369 | 0.764 | 1.053 / 2.396 / 1.630 |
+
+On EPYC, only one of six traces per arm preserved p99.9 to within 15%
+of its own short native control. On Xeon, two present and one Tokio trace
+qualified; no candidate trace did. In the EPYC captures the slowest 40
+replies per arm averaged the following intervals, in µs. A runnable waiter off CPU is a
+guest scheduling observation, not proof of a hypervisor, power state,
+lookout period or queue-order cause.
+
+| Arm | End to end | Runnable waker off CPU | Other readiness to wake | Other wake to poll | On-CPU computing overlap within wake to poll | Outside readiness to poll |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Present | 1,093 | 940 | 76 | 48 | 0 | 30 |
+| Candidate | 2,075 | 1,887 | 27 | 148 | 34 | 13 |
+| Tokio | 1,647 | 1,475 | 22 | 136 | 45 | 14 |
+
+The compute column is contained in the wake-to-poll interval. No capture
+identified a task ahead of the request in a runtime queue. During the
+candidate's runnable-waker interval, one server logical CPU had a marked
+computing poll for 1,883 µs/reply and the other ran a non-server guest TID
+for 1,886 µs/reply; one TID accounts for nearly all of that second number.
+To reproduce, intersect each waker's runnable interval from `sched_wakeup`
+and `sched_switch` with its request's readiness-to-wake interval, then
+intersect both server CPU timelines with that window. The compute subset is
+where the active TID is between its `B` and `E` markers. Present and Tokio
+also show both logical CPUs occupied in their comparable
+capture. This identifies guest competition during the delay, not the
+other process's identity or why the runtime chose that waiter. An epoll
+return on the waker thread appeared for all 40 joined tail replies in each
+capture; it does not identify the returned event as the request's edge.
+The low qualifying trace count limits this to the captures, not all native
+losses.
+
+### HTTPS upload on x86-64
+
+All 12 traced samples made exactly one TCP write per checked reply and
+returned 1,050,068.9 read bytes and 162 written bytes per reply. TCP read
+attempts per reply, including unsuccessful attempts:
+
+| Host | Present | Candidate | Tokio |
+| --- | ---: | ---: | ---: |
+| EPYC | 60.21–60.85 | 60.06–60.82 | 70.50–70.99 |
+| Xeon | 61.11–61.59 | 60.26–60.55 | 72.41–73.94 |
+
+Candidate failed receives/reply were 0.82–0.92, versus 1.09–1.83 present
+and zero Tokio. Native candidate CPU/reply was 1.024× present on EPYC
+and 0.968× on Xeon (average of duplicates); the EPYC candidate duplicates
+alone differed by 1.168×. Extra candidate calls or bytes do not explain
+an HTTPS upload loss vs present on these two hosts. Trace CPU is not native
+CPU; the TCP bytes include protocol framing and the mean can hide early
+connection turns.
+
+### Fresh connections on ARM64
+
+On Neoverse-V3 the strongest reproducible control was **one worker**.
+The two-worker candidate cost 1.36× / 1.05× / 1.20× / 1.11× present for
+HTTP/1.1 / HTTPS / WebSocket / HTTP/2; with one worker the ratios were
+1.02× / 0.98× / 0.96× / 1.01×. All native duplicates qualified. Same-worker
+execution removes inter-worker handoffs, but also changes parking, wake
+traffic and idle search; it does not charge the gap to migration alone.
+With two workers and persistent connections, none of the four cells cost
+more CPU than present. This removes several lifecycle phases together, not
+one measured cost per phase.
+
+Native server CPU in µs/checked reply, present / candidate / Tokio:
+
+| Protocol | Fresh, two workers | Fresh, one worker | Reused, two workers |
+| --- | ---: | ---: | ---: |
+| HTTP/1.1 | 35.05 / 47.53 / 46.89 | 34.80 / 35.36 / 29.96 | 13.00 / 12.16 / 16.71 |
+| HTTPS | 138.55 / 145.39 / 134.15 | 140.53 / 138.03 / 127.84 | 14.36 / 13.64 / 17.88 |
+| WebSocket | 50.18 / 60.07 / 63.79 | 50.47 / 48.54 / 51.09 | 11.81 / 10.49 / 11.65 |
+| HTTP/2 | 73.38 / 81.31 / 81.40 | 57.96 / 58.79 / 56.38 | 26.49 / 16.54 / 15.78 |
+
+Two-worker counter windows on the same host, mean of duplicate labels per
+lifecycle, in the same order. These are totals, not costs assigned to phases.
+
+| Protocol | Instructions, thousands | Cycles, thousands | Linux switches | Linux thread migrations | Rust allocations | Rust allocated bytes, thousands |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HTTP/1.1 | 145.6 / 159.6 / 159.3 | 99.1 / 129.3 / 123.4 | 3.19 / 4.21 / 5.01 | 0.005 / 1.993 / 1.990 | 17 / 17 / 17 | 14.4 / 13.5 / 38.1 |
+| HTTPS | 1023.6 / 1029.2 / 984.3 | 421.5 / 434.5 / 397.9 | 5.19 / 6.21 / 5.00 | 0.013 / 1.986 / 0.012 | 124 / 124 / 111 | 65.6 / 62.2 / 62.0 |
+| WebSocket | 213.7 / 218.2 / 250.2 | 139.2 / 163.3 / 176.5 | 4.20 / 5.20 / 5.00 | 0.015 / 1.998 / 1.983 | 22 / 21 / 26 | 10.3 / 9.0 / 152.4 |
+| HTTP/2 | 273.5 / 276.3 / 283.5 | 199.2 / 221.7 / 215.5 | 5.20 / 5.64 / 6.00 | 0.011 / 1.988 / 1.261 | 33 / 29 / 29 | 44.4 / 43.3 / 47.0 |
+
+The syscall windows show about one `accept4`, two `epoll_ctl` and one
+`close` per lifecycle for each runtime. Those are not extra candidate
+operations. Candidate futex calls were about two higher than present for
+HTTP/1.1, HTTPS and WebSocket, but **lower** for HTTP/2; futex calls and
+context switches do not count delivered task wakes. Rust allocation
+counts/bytes do not explain the common gap. Kernel PMU counting worked,
+but the ARM PMU refused sampled `cpu-clock` (no sampling/overflow
+interrupts), so there is no confirmed phase-specific CPU, instructions,
+cycles or allocation charge for accept, spawn, registration, first read,
+reply, close or retirement. Nor is there a task-identity migration count.
+These gaps prevent naming and confirming individual dominant phases.
+
+### Closed uploads on ARM64
+
+Neoverse-V3, traced TCP data per checked reply (present / candidate / Tokio).
+Each trace used one write call per reply. On this host both Tokio **native**
+TLS rows were above 90% client CPU; the traced counts are usable separately.
+
+| Protocol | Read attempts | Read bytes, all three | Write bytes, all three |
+| --- | ---: | ---: | ---: |
+| HTTP/1.1 | 131.77 / 131.90 / 3.09 | 1,048,638.90 | 140 |
+| HTTPS | 60.38 / 60.21 / 75.50 | 1,050,068.90 | 162 |
+| WebSocket | 66.91 / 66.06 / 9.54 | 1,048,590.00 | 66 |
+
+The big plaintext read-call gap is shared by present and candidate. It
+cannot be booked as replacement-only extra syscalls; TLS changes the call
+pattern. The next discriminating plaintext diagnostic is a histogram of
+successful read sizes and their scheduling turns, not another total count.
+
 ## What the other branches already change
 
 These are source-level exclusions, not measurements of the fresh, tail, or
@@ -23,31 +160,31 @@ spread, and does not justify weakening the offer schedule. The older
 saved serial sleep calls but missed concurrent sleep and echo limits. Neither
 result measures this subject's fresh or busy-tail cells.
 
-## Repair hypotheses, in order of the measured headroom at rehearsal
+## Repair hypotheses, ranked by evidence for a gain
 
-1. **Tail: deliver the socket notification before the competing turn can
-   delay it.** Only pursue if the slow requests show a non-host dispatch or
-   queue interval that the existing pre-callback offer does not cover. The
-   old p99.9 would need a 69% reduction to reach 1.10× present; that is the
-   size of the miss, not the expected saving of a change. Preserve
-   [offer-before-callback, the sleeper recheck and the lone blocked-turn schedule](core-park-proof.md#one-task-behind-a-blocked-turn);
-   never consume a kernel bell owed to another waiter or hold the event
-   role across an arbitrary callback.
-2. **Fresh: remove work on the common setup/teardown path, not the protocol
-   handler.** Prefer the measured dominant excess in task admission/retire
-   or first registration, once a one-change control identifies it. A 1.10–1.20×
-   ratio leaves 9–17% candidate CPU to recover for parity, an upper bound if
-   all excess is removable. Keep stale-waker and single-retirement ownership
-   and drop before unlisting; if it is registration, preserve
-   [generation, ticket and fresh-read evidence](core-readiness-proof.md).
-3. **Upload: keep a productive large read loop running while it has budget.**
-   Only if returned-byte/call sizes and a separate window control show
-   repeated early yields, reconsider when a short read ends the turn.
-   [Earlier bulk probes](task-core-prototype.md#short-reads-of-a-bulk-upload)
-   saw this pattern on another revision; the saved time here is unknown.
-   Keep bounded cooperative turns, exclude urgent/EOF and nonstream cases
-   from the short-read inference, and keep the observed-empty rule and
-   [marked fresh syscall](core-readiness-proof.md#fresh-read-evidence).
+1. **Fresh: retain locality through admission and the first productive
+   readiness turn.** The one-worker control removes the two-worker excess,
+   giving 4–26% candidate CPU headroom to parity by protocol on V3, not an
+   estimate of the saving of a two-worker repair. First separate initial
+   placement from park/search and notification with task IDs and a
+   one-change control; do not simply reduce worker count. Keep the
+   [singleton offer and blocked-turn schedule](core-park-proof.md#one-task-behind-a-blocked-turn),
+   and preserve [generation, ticket and fresh-read evidence](core-readiness-proof.md)
+   when handing over registered I/O.
+2. **Tail: allow the available worker to service readiness without relying
+   on one runnable off-CPU waiter.** Lower confidence: verify the same
+   result with a named guest competitor and cohort-matched controls before
+   changing the runtime. On EPYC the p99.9 needs 63% less latency to meet
+   1.10× present, but even the largest traced interval is not a prediction
+   of a change to native p99.9. Preserve the checked sleeper recheck and the
+   same blocked-turn schedule; never consume a kernel bell owed to another
+   waiter or hold the event role across an arbitrary callback.
+
+Do not prioritize an upload repair on these counts. If a later histogram
+shows short reads repeatedly yielding an otherwise productive large upload,
+keep bounded cooperative turns, urgent/EOF and nonstream exclusions, and the
+[observed-empty and fresh-read obligations](core-readiness-proof.md) when
+revisiting the [older bulk-read trial](task-core-prototype.md#short-reads-of-a-bulk-upload).
 
 ## Rules fixed before running
 
