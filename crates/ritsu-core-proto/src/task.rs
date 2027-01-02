@@ -778,6 +778,13 @@ pub struct Handle<T> {
 }
 
 impl<T> Handle<T> {
+    /// Await the result with the caller's location in the debug history.
+    #[cfg(feature = "runtime-debug")]
+    #[track_caller]
+    pub fn join_at(self) -> debug::Region<Self> {
+        debug::at(self)
+    }
+
     /// Let the task run without a handle. Its output is dropped.
     pub fn detach(mut self) {
         if let (Some(task), Some(side)) = (self.task.take(), self.side.take()) {

@@ -85,11 +85,14 @@ impl<T> Mutex<T> {
     /// nor dropped, nobody else gets the lock. Drop a pending lock call, instead of keeping
     /// it across other work.
     #[inline(always)]
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn lock(&self) -> Lock<'_, T> {
         Lock {
             lock: self,
             ticket: None,
             done: false,
+            #[cfg(feature = "runtime-debug")]
+            site: std::panic::Location::caller(),
         }
     }
     /// Take the lock if it is free and not reserved for a waiter.
@@ -195,6 +198,8 @@ pub struct Lock<'a, T> {
     lock: &'a Mutex<T>,
     ticket: Option<Ticket>,
     done: bool,
+    #[cfg(feature = "runtime-debug")]
+    site: &'static std::panic::Location<'static>,
 }
 impl<'a, T> Future for Lock<'a, T> {
     type Output = MutexGuard<'a, T>;
@@ -215,9 +220,12 @@ impl<'a, T> Future for Lock<'a, T> {
         }
         #[cfg(feature = "runtime-debug")]
         if result.is_pending() {
-            crate::runtime_debug::waiting(crate::runtime_debug::Wait::Lock {
-                acquired_by: this.lock.1.load(std::sync::atomic::Ordering::Relaxed),
-            });
+            crate::runtime_debug::waiting_at(
+                crate::runtime_debug::Wait::Lock {
+                    acquired_by: this.lock.1.load(std::sync::atomic::Ordering::Relaxed),
+                },
+                Some(this.site),
+            );
         }
         result
     }

@@ -55,7 +55,7 @@ struct Unpark(
 impl Wake for Unpark {
     fn wake(self: Arc<Self>) {
         #[cfg(feature = "runtime-debug")]
-        self.1.wake(|| false);
+        self.1.wake(|| true);
         self.0.unpark();
     }
 }
@@ -84,7 +84,7 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
             return value;
         }
         #[cfg(feature = "runtime-debug")]
-        turn.pending(|| false);
+        turn.pending_root();
         #[cfg(feature = "runtime-debug")]
         ritsu::runtime_debug::event(ritsu::runtime_debug::Event::Park);
         std::thread::park();

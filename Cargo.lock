@@ -1051,6 +1051,7 @@ dependencies = [
  "pin-project-lite",
  "proptest",
  "ritsu",
+ "ritsu-debug",
  "ritsu-macros",
  "rustix",
  "signal-hook",
@@ -1112,6 +1113,7 @@ dependencies = [
  "ritsu-check",
  "ritsu-core-loom",
  "ritsu-core-shuttle",
+ "ritsu-http",
  "rustix",
  "shuttle",
  "signal-hook",
@@ -1125,6 +1127,27 @@ dependencies = [
  "ritsu-check",
  "ritsu-shuttle",
  "shuttle",
+]
+
+[[package]]
+name = "ritsu-debug"
+version = "0.1.0"
+dependencies = [
+ "pin-project-lite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ritsu-debug-tracing"
+version = "0.1.0"
+dependencies = [
+ "ritsu",
+ "ritsu-core-proto",
+ "ritsu-debug",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1416,6 +1439,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_json"
+version = "1.0.158"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
 ]
 
 [[package]]
@@ -2025,3 +2061,9 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"

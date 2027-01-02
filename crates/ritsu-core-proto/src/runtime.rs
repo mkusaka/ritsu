@@ -1886,6 +1886,8 @@ impl Builder {
         let mut runtime = Runtime {
             spawner: Spawner(homes.clone()),
             threads: Vec::new(),
+            #[cfg(feature = "runtime-debug")]
+            _debug_environment: crate::debug::from_env(),
             #[cfg(not(ritsu_model))]
             lookout: None,
         };
@@ -1971,6 +1973,8 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
 pub struct Runtime {
     spawner: Spawner,
     threads: Vec<Option<sys::thread::JoinHandle<()>>>,
+    #[cfg(feature = "runtime-debug")]
+    _debug_environment: Option<crate::debug::CaptureOnDrop>,
     #[cfg(not(ritsu_model))]
     lookout: Option<sys::thread::JoinHandle<()>>,
 }
@@ -2143,12 +2147,12 @@ struct Signal(Parker, #[cfg(feature = "runtime-debug")] crate::debug::Task);
 impl Wake for Signal {
     fn wake(self: std::sync::Arc<Self>) {
         #[cfg(feature = "runtime-debug")]
-        self.1.wake(|| false);
+        self.1.wake(|| true);
         self.0.unpark();
     }
     fn wake_by_ref(self: &std::sync::Arc<Self>) {
         #[cfg(feature = "runtime-debug")]
-        self.1.wake(|| false);
+        self.1.wake(|| true);
         self.0.unpark();
     }
 }
@@ -2209,7 +2213,7 @@ fn enter<F: Future>(homes: Option<Homes>, future: F) -> F::Output {
             return output;
         }
         #[cfg(feature = "runtime-debug")]
-        turn.pending(|| false);
+        turn.pending_root();
         #[cfg(feature = "runtime-debug")]
         crate::debug::event(crate::debug::Event::Park);
         signal.0.park();

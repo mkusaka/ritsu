@@ -850,8 +850,12 @@ impl<T> Receiver<T> {
     ///
     /// # Panics
     /// The future panics if polled again after completing.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn recv(&self) -> impl std::future::Future<Output = Result<T, RecvError>> + '_ {
-        self.0.recv::<false>()
+        let recv = self.0.recv::<false>();
+        #[cfg(feature = "runtime-debug")]
+        let recv = crate::runtime_debug::at(recv);
+        recv
     }
     /// Block the thread until a value arrives or the channel is closed and
     /// drained. For dedicated blocking threads. Never call this from a future,
@@ -923,8 +927,12 @@ impl<T> SingleReceiver<T> {
     ///
     /// # Panics
     /// The future panics if polled again after completing.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn recv(&mut self) -> impl std::future::Future<Output = Result<T, RecvError>> + '_ {
-        self.0.recv::<true>()
+        let recv = self.0.recv::<true>();
+        #[cfg(feature = "runtime-debug")]
+        let recv = crate::runtime_debug::at(recv);
+        recv
     }
     /// Block the thread until a value arrives or the channel is closed and
     /// drained. Never call this from a future, because it stalls the executor.

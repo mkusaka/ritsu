@@ -21,12 +21,21 @@ const LANES: usize = 129; // Lane zero is shared by non-workers and overflow wor
 const EVENTS: usize = 1024;
 const BLOCKED: Duration = Duration::from_millis(20);
 const WAITS: usize = 4;
+type Location = &'static panic::Location<'static>;
+
+mod timeline;
+use timeline::Record;
+pub use timeline::{
+    application, history, AppPhase, Application, Filter, History, Report, State as SegmentState,
+};
 
 static RECORDER: OnceLock<Recorder> = OnceLock::new();
 static AUTOMATIC: AtomicBool = AtomicBool::new(false);
 
 struct Recorder {
     start: Instant,
+    now: fn() -> Instant,
+    every: u64,
     tasks: Box<[Mutex<Option<Live>>]>,
     free: Mutex<Free>,
     lanes: Box<[OnceLock<Lane>]>,
@@ -37,6 +46,8 @@ struct Free {
     slots: Vec<usize>,
     last: u64,
     untracked: u64,
+    sampled_out: u64,
+    sites: std::collections::HashMap<(&'static str, u32), u64>,
 }
 
 struct Lane {
@@ -51,36 +62,38 @@ struct Ring {
     overwritten: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Entry {
     us: u64,
-    name: &'static str,
+    seq: u64,
     task: u64,
-    source: u64,
-    detail: &'static str,
+    record: Record,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wait {
+    Unknown,
     Timer(Instant),
-    #[cfg(feature = "test-clock")]
     TestTimer(Duration),
     Io,
     Readable,
     Writable,
-    Lock {
-        acquired_by: u64,
-    },
+    Lock { acquired_by: u64 },
     Channel,
-    Join {
-        task: u64,
-    },
+    Join { task: u64 },
 }
 
 #[derive(Clone, Copy)]
 struct Hints {
-    waits: [Option<Wait>; WAITS],
+    waits: [Option<Hint>; WAITS],
     truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Hint {
+    wait: Wait,
+    at: Option<Location>,
+    region: Option<&'static str>,
 }
 
 impl Hints {
@@ -89,7 +102,7 @@ impl Hints {
         truncated: false,
     };
 
-    fn add(&mut self, wait: Wait) {
+    fn add(&mut self, wait: Hint) {
         for slot in &mut self.waits {
             if *slot == Some(wait) {
                 return;
@@ -133,7 +146,10 @@ struct Source {
     task: u64,
     lane: usize,
     kind: &'static str,
+    at: Option<Location>,
 }
+
+type Origin = (Event, u64, Option<Location>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -145,8 +161,10 @@ enum State {
 #[derive(Clone, Copy)]
 struct Live {
     id: u64,
-    at: &'static std::panic::Location<'static>,
+    seq: u64,
+    at: Location,
     state: State,
+    notified: bool,
     lane: usize,
     last: Option<Instant>,
     polls: u64,
@@ -164,18 +182,34 @@ struct Current {
 thread_local! {
     static LANE: Cell<usize> = const { Cell::new(0) };
     static CURRENT: Cell<Current> = const { Cell::new(Current { task: 0, hints: Hints::NONE }) };
-    static SOURCE: Cell<(Event, u64)> = const { Cell::new((Event::Wake, 0)) };
+    static SOURCE: Cell<Origin> = const { Cell::new((Event::Wake, 0, None)) };
+    static SITE: Cell<Option<Location>> = const { Cell::new(None) };
+    static REGION: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
 /// Start recording for the process, once. Does not create a thread.
 pub fn start() {
+    start_on(
+        Instant::now,
+        std::env::var("RITSU_DEBUG_EVERY")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(1),
+    );
+}
+
+fn start_on(now: fn() -> Instant, every: u64) {
     RECORDER.get_or_init(|| Recorder {
-        start: Instant::now(),
+        start: now(),
+        now,
+        every: every.max(1),
         tasks: (0..TASKS).map(|_| Mutex::new(None)).collect(),
         free: Mutex::new(Free {
             slots: (0..TASKS).rev().collect(),
             last: 0,
             untracked: 0,
+            sampled_out: 0,
+            sites: Default::default(),
         }),
         lanes: (0..LANES).map(|_| OnceLock::new()).collect(),
         overflow_workers: AtomicUsize::new(0),
@@ -221,16 +255,26 @@ pub fn current_task() -> u64 {
 
 /// Register a known wait in this poll. Hints are observations, not scheduler inputs.
 pub fn waiting(wait: Wait) {
+    waiting_at(wait, None);
+}
+
+#[doc(hidden)]
+pub fn waiting_at(wait: Wait, at: Option<Location>) {
     let _ = CURRENT.try_with(|p| {
         let mut current = p.get();
         if current.task != 0 {
-            current.hints.add(wait);
+            let at = SITE.try_with(Cell::get).ok().flatten().or(at);
+            let region = REGION.try_with(Cell::get).ok().flatten();
+            if wait != Wait::Unknown || current.hints.waits[0].is_none() {
+                current.hints.add(Hint { wait, at, region });
+            }
             p.set(current);
         }
     });
 }
 
-pub(crate) async fn observe_wait<F: std::future::Future>(wait: Wait, future: F) -> F::Output {
+#[doc(hidden)]
+pub async fn observe_wait<F: std::future::Future>(wait: Wait, future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     std::future::poll_fn(|cx| {
         let result = future.as_mut().poll(cx);
@@ -242,9 +286,89 @@ pub(crate) async fn observe_wait<F: std::future::Future>(wait: Wait, future: F) 
     .await
 }
 
+pin_project_lite::pin_project! {
+    /// An await site or explicitly named region for any future.
+    pub struct Region<F> {
+        #[pin]
+        future: F,
+        at: Location,
+        name: Option<&'static str>,
+        first: bool,
+    }
+}
+
+/// Attach the caller's source location to an awaitable, including a foreign future.
+#[track_caller]
+pub fn at<F>(future: F) -> Region<F> {
+    Region {
+        future,
+        at: panic::Location::caller(),
+        name: None,
+        first: true,
+    }
+}
+
+/// Name a task or region with a static, non-sensitive label.
+#[track_caller]
+pub fn named<F>(name: &'static str, future: F) -> Region<F> {
+    Region {
+        name: Some(name),
+        ..at(future)
+    }
+}
+
+impl<F: std::future::Future> std::future::Future for Region<F> {
+    type Output = F::Output;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = self.project();
+        if current_task() == 0 {
+            return this.future.poll(cx);
+        }
+        struct Reset(Option<Location>, Option<&'static str>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                SITE.set(self.0);
+                REGION.set(self.1);
+            }
+        }
+        let old = SITE.get();
+        if this.name.is_none() {
+            SITE.set(old.or(Some(*this.at)));
+        }
+        let previous = REGION.get();
+        if let Some(name) = *this.name {
+            REGION.set(Some(name));
+            if *this.first {
+                note(Record::Name(name));
+                *this.first = false;
+            }
+        }
+        let _reset = Reset(old, previous);
+        let result = this.future.poll(cx);
+        if result.is_pending() {
+            waiting_at(Wait::Unknown, Some(*this.at));
+        }
+        result
+    }
+}
+
+fn note(record: Record) {
+    if let Some(rec) = RECORDER.get() {
+        let task = current_task();
+        if task != 0 {
+            rec.event((rec.now)(), lane(), task, 0, record);
+        }
+    }
+}
+
 /// Attribute synchronous waker delivery to a known event. The value is an opaque task ID.
+#[track_caller]
 pub fn from(kind: Event, task: u64) -> impl Drop {
-    struct Reset(Option<(Event, u64)>, PhantomData<Rc<()>>);
+    struct Reset(Option<Origin>, PhantomData<Rc<()>>);
     impl Drop for Reset {
         fn drop(&mut self) {
             if let Some(old) = self.0 {
@@ -252,10 +376,11 @@ pub fn from(kind: Event, task: u64) -> impl Drop {
             }
         }
     }
+    let at = panic::Location::caller();
     Reset(
         RECORDER
             .get()
-            .and_then(|_| SOURCE.try_with(|p| p.replace((kind, task))).ok()),
+            .and_then(|_| SOURCE.try_with(|p| p.replace((kind, task, Some(at)))).ok()),
         PhantomData,
     )
 }
@@ -263,20 +388,16 @@ pub fn from(kind: Event, task: u64) -> impl Drop {
 /// Append a fixed scheduler event to the current worker's ring.
 pub fn event(event: Event) {
     if let Some(rec) = RECORDER.get() {
-        rec.event(Instant::now(), lane(), event.name(), current_task(), 0, "");
+        let task = current_task();
+        // Sampled task wakes still identify the driver, without tracing unrelated driver turns.
+        if rec.every == 1 || task != 0 {
+            rec.event((rec.now)(), lane(), task, 0, Record::Driver(event));
+        }
     }
 }
 
 impl Recorder {
-    fn event(
-        &self,
-        now: Instant,
-        lane: usize,
-        name: &'static str,
-        task: u64,
-        source: u64,
-        detail: &'static str,
-    ) {
+    fn event(&self, now: Instant, lane: usize, task: u64, seq: u64, record: Record) {
         let slot = self.lanes[lane].get_or_init(Lane::new);
         let mut ring = slot.ring.lock().unwrap();
         if ring.events.is_empty() {
@@ -288,10 +409,9 @@ impl Recorder {
         }
         ring.events.push_back(Entry {
             us: micros(now.saturating_duration_since(self.start)),
-            name,
+            seq,
             task,
-            source,
-            detail,
+            record,
         });
     }
 }
@@ -312,7 +432,22 @@ impl Task {
         let Some(rec) = RECORDER.get() else {
             return Self(None);
         };
+        let at = panic::Location::caller();
         let mut free = rec.free.lock().unwrap();
+        if rec.every > 1 {
+            let site = (at.file(), at.line());
+            if free.sites.len() == TASKS && !free.sites.contains_key(&site) {
+                free.untracked = free.untracked.saturating_add(1);
+                return Self(None);
+            }
+            let count = free.sites.entry(site).or_default();
+            let keep = *count == 0;
+            *count = (*count + 1) % rec.every;
+            if !keep {
+                free.sampled_out = free.sampled_out.saturating_add(1);
+                return Self(None);
+            }
+        }
         let (Some(id), Some(&slot)) = (free.last.checked_add(1), free.slots.last()) else {
             free.untracked = free.untracked.saturating_add(1);
             return Self(None);
@@ -323,8 +458,10 @@ impl Task {
         let lane = lane();
         *rec.tasks[slot].lock().unwrap() = Some(Live {
             id,
-            at: std::panic::Location::caller(),
+            seq: 0,
+            at,
             state: State::Queued,
+            notified: false,
             lane,
             last: None,
             polls: 0,
@@ -332,7 +469,7 @@ impl Task {
             by: None,
             hints: Hints::NONE,
         });
-        rec.event(Instant::now(), lane, "spawn", id, current_task(), "");
+        rec.event((rec.now)(), lane, id, 0, Record::Spawn(at));
         Self(Some(Key { slot, id, rec }))
     }
 
@@ -348,22 +485,32 @@ impl Task {
         let mut slot = key.rec.tasks[key.slot].lock().unwrap();
         let queue = transition();
         if let Some(task) = key.live(&mut slot) {
-            let (kind, source) = SOURCE.try_with(Cell::get).unwrap_or((Event::Wake, 0));
+            let (kind, source, at) = SOURCE.try_with(Cell::get).unwrap_or((Event::Wake, 0, None));
+            let at = SITE.try_with(Cell::get).ok().flatten().or(at);
             let kind = kind.name();
             let task_id = if source == 0 { current_task() } else { source };
             let lane = lane();
             task.wakes = task.wakes.saturating_add(1);
-            task.by = Some(Source {
+            let by = Source {
                 task: task_id,
                 lane,
                 kind,
-            });
+                at,
+            };
+            task.by = Some(by);
             if queue {
-                task.state = State::Queued;
+                if task.state == State::Polling {
+                    task.notified = true;
+                } else {
+                    task.state = State::Queued;
+                }
             }
-            drop(slot);
-            key.rec
-                .event(Instant::now(), lane, "wake", key.id, task_id, kind);
+            task.event(
+                key.rec,
+                (key.rec.now)(),
+                lane,
+                Record::Wake { by, queued: queue },
+            );
         }
         queue
     }
@@ -375,26 +522,35 @@ impl Task {
                 not_send: PhantomData,
             };
         };
-        let now = Instant::now();
         let lane = lane();
         {
             let mut slot = key.rec.tasks[key.slot].lock().unwrap();
             if let Some(task) = key.live(&mut slot) {
+                let now = (key.rec.now)();
                 task.last = Some(now);
                 task.state = State::Polling;
+                task.notified = false;
                 task.lane = lane;
                 task.polls = task.polls.saturating_add(1);
                 task.hints = Hints::NONE;
+                task.event(key.rec, now, lane, Record::Poll);
             }
         }
-        key.rec.event(now, lane, "poll start", key.id, 0, "");
         let previous = CURRENT.replace(Current {
             task: key.id,
             hints: Hints::NONE,
         });
-        let source = SOURCE.replace((Event::Wake, 0));
+        let source = SOURCE.replace((Event::Wake, 0, None));
+        let site = SITE.replace(None);
+        let region = REGION.replace(None);
         Turn {
-            active: Some((key, previous, source)),
+            active: Some(Active {
+                key,
+                previous,
+                source,
+                site,
+                region,
+            }),
             not_send: PhantomData,
         }
     }
@@ -412,7 +568,8 @@ impl Task {
     pub fn retire(&self) {
         if let Some(key) = self.0 {
             let mut slot = key.rec.tasks[key.slot].lock().unwrap();
-            if key.live(&mut slot).is_some() {
+            if let Some(task) = key.live(&mut slot) {
+                task.event(key.rec, (key.rec.now)(), lane(), Record::End);
                 *slot = None;
                 drop(slot);
                 key.rec.free.lock().unwrap().slots.push(key.slot);
@@ -427,55 +584,93 @@ impl Drop for Task {
     }
 }
 
+impl Live {
+    fn event(&mut self, rec: &Recorder, now: Instant, lane: usize, record: Record) {
+        self.seq = self.seq.saturating_add(1);
+        rec.event(now, lane, self.id, self.seq, record);
+    }
+}
+
 impl Key {
     fn live<'a>(&self, slot: &'a mut Option<Live>) -> Option<&'a mut Live> {
         slot.as_mut().filter(|task| task.id == self.id)
     }
 }
 
+struct Active {
+    key: Key,
+    previous: Current,
+    source: Origin,
+    site: Option<Location>,
+    region: Option<&'static str>,
+}
+
 pub struct Turn {
-    active: Option<(Key, Current, (Event, u64))>,
+    active: Option<Active>,
     not_send: PhantomData<Rc<()>>,
 }
 
 impl Turn {
     /// `pause` may only release the poll permit; it must not run callbacks.
     pub fn pending(mut self, pause: impl FnOnce() -> bool) -> bool {
-        self.end("pending", pause)
+        self.end("pending", pause, false)
+    }
+
+    #[doc(hidden)]
+    pub fn pending_root(mut self) {
+        self.end("pending", || false, true);
     }
 
     pub fn ready(mut self) {
-        self.end("ready", || false);
+        self.end("ready", || false, false);
     }
 
     pub fn panicked(mut self) {
-        self.end("panicked", || false);
+        self.end("panicked", || false, false);
     }
 
-    fn end(&mut self, outcome: &'static str, pause: impl FnOnce() -> bool) -> bool {
-        let Some((key, previous, source)) = self.active.take() else {
+    fn end(&mut self, outcome: &'static str, pause: impl FnOnce() -> bool, root: bool) -> bool {
+        let Some(Active {
+            key,
+            previous,
+            source,
+            site,
+            region,
+        }) = self.active.take()
+        else {
             return pause();
         };
         let hints = CURRENT.replace(previous).hints;
         SOURCE.set(source);
-        let now = Instant::now();
+        SITE.set(site);
+        REGION.set(region);
         let mut slot = key.rec.tasks[key.slot].lock().unwrap();
-        let detail = key
-            .live(&mut slot)
-            .and_then(|task| task.last)
-            .is_some_and(|last| now.saturating_duration_since(last) >= BLOCKED);
-        // Emit before releasing the permit: a new poll on a peer may immediately follow.
-        key.rec.event(
-            now,
-            lane(),
-            "poll end",
-            key.id,
-            0,
-            if detail { "slow" } else { outcome },
-        );
+        let now = (key.rec.now)();
+        // A peer can have the permit after pause, but cannot stamp its poll before this event.
         let queue = pause();
         if let Some(task) = key.live(&mut slot) {
-            task.state = if queue { State::Queued } else { State::Waiting };
+            let queued = queue || (root && task.notified);
+            task.event(
+                key.rec,
+                now,
+                lane(),
+                Record::Returned {
+                    outcome,
+                    queued,
+                    wait: hints
+                        .waits
+                        .iter()
+                        .flatten()
+                        .find(|hint| hint.wait != Wait::Unknown)
+                        .copied()
+                        .or(hints.waits[0]),
+                },
+            );
+            task.state = if queued {
+                State::Queued
+            } else {
+                State::Waiting
+            };
             task.hints = hints;
         }
         queue
@@ -484,7 +679,7 @@ impl Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        self.end("unwound", || false);
+        self.end("unwound", || false, false);
     }
 }
 
@@ -600,7 +795,7 @@ impl Dump {
                 if i != 0 {
                     write!(out, ",")?;
                 }
-                let (kind, detail, value) = describe_wait(*wait, self.now);
+                let (kind, detail, value) = describe_wait(wait.wait, self.now);
                 write!(out, "{{\"kind\":\"{kind}\"")?;
                 if let Some(value) = value {
                     write!(out, ",\"{detail}\":{value}")?;
@@ -656,7 +851,7 @@ impl fmt::Display for Dump {
                 )?;
             }
             for wait in task.hints.waits.iter().flatten() {
-                let (kind, key, value) = describe_wait(*wait, self.now);
+                let (kind, key, value) = describe_wait(wait.wait, self.now);
                 write!(f, " wait={kind}")?;
                 if let Some(value) = value {
                     write!(f, "({key}={value})")?;
@@ -682,18 +877,22 @@ impl fmt::Display for Dump {
     }
 }
 
-fn file(at: &panic::Location<'static>) -> &'static str {
-    at.file().rsplit(['/', '\\']).next().unwrap_or("?")
+fn file(at: Location) -> &'static str {
+    basename(at.file())
+}
+
+fn basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or("?")
 }
 
 fn describe_wait(wait: Wait, now: Instant) -> (&'static str, &'static str, Option<u64>) {
     match wait {
+        Wait::Unknown => ("unknown", "", None),
         Wait::Timer(due) => (
             "timer",
             "remaining_us",
             Some(micros(due.saturating_duration_since(now))),
         ),
-        #[cfg(feature = "test-clock")]
         Wait::TestTimer(remaining) => (
             "test_timer",
             "remaining_us_at_poll",
@@ -768,39 +967,7 @@ fn stack(_rec: &Recorder, _lane: usize) -> Vec<String> {
 
 /// Write a bounded Chrome Trace Event document. Open it locally in Perfetto.
 pub fn write_trace(out: impl Write) -> io::Result<()> {
-    trace(out, false)
-}
-
-fn trace(mut out: impl Write, best_effort: bool) -> io::Result<()> {
-    write!(out, "{{\"traceEvents\":[")?;
-    let mut comma = "";
-    if let Some(rec) = RECORDER.get() {
-        for (lane, slot) in rec.lanes.iter().enumerate() {
-            let Some(slot) = slot.get() else {
-                continue;
-            };
-            let copy = if best_effort {
-                slot.ring.try_lock().ok()
-            } else {
-                slot.ring.lock().ok()
-            }
-            .map(|r| (r.events.clone(), r.overwritten));
-            let (events, overwritten, skipped) = match copy {
-                Some((events, overwritten)) => (events, overwritten, false),
-                None => (VecDeque::new(), 0, true),
-            };
-            write!(out, "{comma}{{\"name\":\"buffer\",\"ph\":\"i\",\"s\":\"t\",\"pid\":1,\"tid\":{lane},\"ts\":0,\"args\":{{\"overwritten\":{overwritten},\"skipped\":{skipped}}}}}")?;
-            comma = ",";
-            for event in events {
-                write!(out, ",{{\"name\":")?;
-                json_string(&mut out, event.name)?;
-                write!(out, ",\"ph\":\"i\",\"s\":\"t\",\"pid\":1,\"tid\":{lane},\"ts\":{},\"args\":{{\"task\":{},\"source_task\":{},\"detail\":", event.us, event.task, event.source)?;
-                json_string(&mut out, event.detail)?;
-                write!(out, "}}}}")?;
-            }
-        }
-    }
-    writeln!(out, "]}}")
+    history(Filter::All).write_trace(out)
 }
 
 /// Write `request.{txt,json}` and `request.trace.json` in an existing local directory.
@@ -829,9 +996,43 @@ fn capture_kind(dir: &Path, reason: &str, best_effort: bool) -> io::Result<()> {
     let mut json = open("json")?;
     dump.write_json(&mut json)?;
     json.flush()?;
+    let history = timeline::collect(Filter::All, best_effort);
     let mut events = open("trace.json")?;
-    trace(&mut events, best_effort)?;
-    events.flush()
+    history.write_trace(&mut events)?;
+    events.flush()?;
+    let mut timeline = open("timeline.json")?;
+    history.write_json(&mut timeline)?;
+    timeline.flush()?;
+    let report = history.report();
+    let mut report_json = open("report.json")?;
+    report.write_json(&mut report_json)?;
+    report_json.flush()?;
+    let mut report_text = open("report.txt")?;
+    write!(report_text, "{report}")?;
+    report_text.flush()
+}
+
+/// Start a session that writes a capture when the guard is dropped.
+pub fn session(dir: impl Into<PathBuf>) -> CaptureOnDrop {
+    start();
+    CaptureOnDrop(dir.into())
+}
+
+pub struct CaptureOnDrop(PathBuf);
+impl Drop for CaptureOnDrop {
+    fn drop(&mut self) {
+        if capture_kind(&self.0, "request", thread::panicking()).is_err() {
+            eprintln!("ritsu debug: session capture failed");
+        }
+    }
+}
+
+/// Enable one environment-driven session, owned by the first runtime built.
+#[doc(hidden)]
+pub fn from_env() -> Option<CaptureOnDrop> {
+    static CONFIGURED: AtomicBool = AtomicBool::new(false);
+    let dir = std::env::var_os("RITSU_DEBUG")?;
+    (!CONFIGURED.swap(true, Relaxed)).then(|| session(dir))
 }
 
 /// Install one process-wide automatic capture. Drop the guard to disarm the deadline.
@@ -883,8 +1084,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recycled_slots_and_wrapped_rings_do_not_hide_loss() {
-        start();
+    fn recycled_slots_wrapped_rings_and_stopped_clock() {
+        static CLOCK: OnceLock<Mutex<Instant>> = OnceLock::new();
+        fn clock() -> Instant {
+            *CLOCK
+                .get_or_init(|| Mutex::new(Instant::now()))
+                .lock()
+                .unwrap()
+        }
+        let advance = |us| *CLOCK.get().unwrap().lock().unwrap() += Duration::from_micros(us);
+        start_on(clock, 1);
         let tasks: Vec<_> = (0..TASKS).map(|_| Task::spawn()).collect();
         assert_eq!(dump().live.len(), TASKS);
         assert_eq!(Task::spawn().id(), 0);
@@ -917,7 +1126,57 @@ mod tests {
         let rec = RECORDER.get().unwrap();
         let ring = rec.lanes[0].get().unwrap().ring.lock().unwrap();
         assert_eq!(ring.events.len(), EVENTS);
-        assert_eq!(ring.overwritten, (TASKS + 4 - EVENTS) as u64);
-        assert!(std::mem::size_of::<Entry>() <= 56);
+        assert_eq!(ring.overwritten, (TASKS + 5 - EVENTS) as u64);
+        assert!(std::mem::size_of::<Entry>() <= 96);
+        drop(ring);
+        replacement.retire();
+        worker();
+        let fresh = Task::spawn();
+        advance(10);
+        let turn = fresh.poll();
+        advance(30);
+        let site = panic::Location::caller();
+        waiting_at(Wait::Timer(clock()), Some(site));
+        turn.pending(|| false);
+        advance(40);
+        fresh.wake(|| true);
+        advance(50);
+        thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    worker();
+                    let turn = fresh.poll();
+                    advance(60);
+                    turn.ready();
+                    fresh.retire();
+                })
+                .join()
+                .unwrap()
+        });
+        let history = history(Filter::All);
+        let row = history
+            .tasks
+            .iter()
+            .find(|row| row.id == fresh.id())
+            .unwrap();
+        assert!(!row.partial);
+        assert_eq!(row.ended_us.unwrap() - row.started_us.unwrap(), 190);
+        let sum = |state| {
+            row.segments
+                .iter()
+                .filter(|s| s.state == state)
+                .map(|s| s.length_us)
+                .sum::<u64>()
+        };
+        assert_eq!(sum(SegmentState::Running), 90);
+        assert_eq!(sum(SegmentState::Ready), 60);
+        assert_eq!(sum(SegmentState::Suspended), 40);
+        assert_eq!(
+            sum(SegmentState::Running) + sum(SegmentState::Ready) + sum(SegmentState::Suspended),
+            row.ended_us.unwrap() - row.started_us.unwrap()
+        );
+        assert_eq!(row.segments[2].site.unwrap().line, site.line());
+        assert!(row.segments.last().unwrap().moved_from.is_some());
+        assert!(row.segments.last().unwrap().wake.is_some());
     }
 }

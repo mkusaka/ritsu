@@ -68,7 +68,7 @@ mod primitives;
 pub mod process;
 #[cfg(feature = "runtime-debug")]
 #[doc(hidden)]
-pub mod runtime_debug;
+pub use ritsu_debug as runtime_debug;
 #[cfg(all(unix, feature = "signal"))]
 pub mod signal;
 pub mod stdio;
