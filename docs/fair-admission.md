@@ -38,10 +38,15 @@ without an open connection, so it is no larger than `max_connections`.
 | HAProxy 3.2.0 | [`conn_cur`](https://github.com/haproxy/haproxy/blob/v3.2.0/doc/configuration.txt) of a stick table, by `src`, IPv6 by prefix with `ipmask` | Off | Counted while the session is tracked |
 | Envoy 1.36.0 | The [connection limit filter](https://github.com/envoyproxy/envoy/blob/v1.36.0/source/extensions/filters/network/connection_limit/connection_limit.cc) counts a filter chain, not an address | Off | Counted until the connection closes |
 | Go 1.25.0 | No limit; [`netutil.LimitListener`](https://github.com/golang/net/blob/v0.43.0/netutil/listen.go) (x/net 0.43.0) counts all | None | The server [stops tracking a hijacked connection](https://github.com/golang/go/blob/go1.25.0/src/net/http/server.go), the listener wrapper counts until `Close` |
-| hyper 1.7.0 | No accept loop, so no limit | None | [`Upgraded`](https://github.com/hyperium/hyper/blob/v1.7.0/src/upgrade.rs) goes to the caller, and so does its accounting |
+| hyper 1.13.1 | No accept loop, so no limit | None | [`Upgraded`](https://github.com/hyperium/hyper/blob/v1.13.1/src/upgrade.rs) goes to the caller, and so does its accounting |
 
 No server compared turns on a limit for each address by itself, and an address
 is no identity: one NAT or proxy stands for many users. So the default stays off.
+
+**Input of a peer.** The TCP handshake has validated the address before it is
+counted. The map uses the standard library's seeded hasher and has at most
+`max_connections` entries. A refusal closes and never waits. No counter shows
+how many places handed-out sockets hold: `Stats::connections` counts tasks.
 
 **What it does not do.**
 
@@ -52,6 +57,29 @@ is no identity: one NAT or proxy stands for many users. So the default stays off
   them: one HTTP/2 connection may charge 16 MiB, so to keep one address from
   using up 512 MiB the limit has to stay below 32. Handlers, their tasks,
   WebSocket buffers and the rate of new connections are not counted.
+
+**It costs memory beyond the present limits.** [Checks of
+`74a2caac`](https://github.com/mkusaka/ritsu/actions/runs/53263221464) on Linux
+x64, with the limit for each address unset, against a run of `45a486bc`
+[without the change](https://github.com/mkusaka/ritsu/actions/runs/53262524113):
+
+| Count per connection or future | Without | With | [Limit](../perf/baseline/limits.csv) |
+| --- | ---: | ---: | ---: |
+| `http_connection/open/allocations` | 10.32 | 11.32 | 10.5 |
+| `http_connection/open/bytes` | 3,115 | 3,227 | 3,123 |
+| `http_connection/idle_new/bytes` | 2,834 | 2,938 | 2,849 |
+| `http_connection/idle_used/bytes` | 3,354 | 3,458 | 3,379 |
+| `websocket_connection/idle/bytes` | 2,492 | 2,524 | 2,509 |
+| `future/echo/bytes` | 576 | 608 | 576 |
+| `future/echo_timeout/bytes` | 592 | 624 | 592 |
+
+The limits are not raised here, so the counts suite fails and the change waits
+for the owner. Two parts cost: 16 bytes in every `TcpStream`, and one shared
+allocation for each accepted connection. A future limit of 576 bytes leaves no
+room for any field in the stream. Two ways around that were only considered:
+holding the place in the socket's registration, which differs for each backend,
+or moving it at the upgrade into `Upgraded` and `WebSocket`, which loses the
+count in `into_parts` and for an exchange moved to another task.
 
 **The count is proved in part.** The number of places is the `Semaphore` of
 `max_connections`, whose [permits are conserved](../crates/ritsu/proofs/permits.rs).

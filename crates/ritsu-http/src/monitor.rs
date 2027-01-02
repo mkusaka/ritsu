@@ -76,7 +76,9 @@ pub enum Event {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Stats {
-    /// Open connections, including those in the setup function.
+    /// Connection tasks, including those in the setup function. A socket that a
+    /// handler handed on is not counted here, although it keeps its place in
+    /// [ServeConfig::max_connections](crate::ServeConfig::max_connections).
     pub connections: usize,
     /// Handlers running, including those that upgraded their connection.
     pub requests: usize,
