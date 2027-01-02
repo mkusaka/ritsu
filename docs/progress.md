@@ -7017,5 +7017,7 @@ A paired bootstrap with the recorded invalid rounds estimates that 36.22%
 of 15-host screens retain enough eligible hosts; it does not establish a
 90%-detected loss unconditionally. It trusts the four recorded hosts as a
 pool and does not price new binaries. The [Stage 2 checklist](task-core-swap-checks.md#stage-2-checklist-the-calibrated-protocol-slice)
-keeps the original limits. Next: check whether the focused controls replay
-preserves the isolated pacer path without repeating the unfit placements.
+keeps the original limits. [Run 53343721506](https://github.com/mkusaka/ritsu/actions/runs/53343721506)
+was dispatched once with four free ARM64 jobs and no candidate. Next: check
+whether it preserves the isolated pacer path without repeating the unfit
+placements.

@@ -116,8 +116,11 @@ single mechanism. No wide-placement power is estimated from the scouts.
 
 Keep the replacement gate open. Only ARM64 paced WSS/download carries over
 its placement. Wire that exact cell into the candidate-capable workflow
-and replay it once with controls only before relying on the handoff. Keep
-all 38 unfit cells out of the free candidate matrix until suitable topology
+and replay it once with controls only before relying on the handoff.
+[Run 53343721506](https://github.com/mkusaka/ritsu/actions/runs/53343721506)
+uses `bdb021ac` and four hosted ARM64 jobs for only that cell; no candidate
+was built and no result has been read. Keep all 38 unfit cells out of the
+free candidate matrix until suitable topology
 is approved. Do not widen launch, CPU, repeat, rate or acceptance limits.
 If the isolated replay still loses coverage to sporadic late pickups,
 price a longer window separately and check its detection power before
