@@ -5707,3 +5707,18 @@ The pinned packages resolved as CPython 3.13 wheels for both macOS and both
 Linux architectures (0); this checked availability, not hosted execution.
 Next: retain the narrow audit and decide whether to make the
 transport/framing pair produce a typed receipt in a separate change.
+
+## 2027-01-02 — Keep the listener's budget replay on the test clock
+
+[Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53279144418/job/164997863187)
+failed the fixed-input listener replay on stable (suite exit 100); the Ohm
+suite passed. A clock-identity assertion reproduced the missing scope on
+stable macOS (101): the test installed a stopped clock at the listener, but
+spawned connections still read wall time. Under `test-clock`, capture that
+clock at the accept loop and re-enter it for connection polls. With the fix,
+`cargo +stable test --locked -p ritsu-compat --all-features --test h2_driver
+native::network::public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer
+-- --exact` passed (0). The model inputs, protocol limits, expected disposition,
+healthy loopback replies and real-time watchdog are unchanged. This is a
+fixture repair, not a change to supported production clocks or a proof of
+wall-clock timing.

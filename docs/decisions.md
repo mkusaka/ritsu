@@ -539,6 +539,8 @@ row itself only when new evidence confirms or refines it.
 | 0505 | 2027-01-02 | Gate foreign callback ordering with interprocedural MIR guard tracking | rejected | It caught 5/10 old failures against an 8/10 target, left the publication-role failures unresolved after two flat rounds and confirmed no actionable violation from 86 present-tree candidates. | [Recall trial](defect-lints-recall.md#callback-analysis-compiler-witnesses-are-not-a-role-model) |
 | 0506 | 2027-01-02 | Pin Python 3.13 for the shared Rust syntax frontend in Checks | adopted | Both Linux jobs passed but the ARM64 Mac image selected 3.15 and could not install the pinned wheel, so pin the interpreter without widening the timing bar. | [Hosted receipt](https://github.com/mkusaka/ritsu/actions/runs/53270039461/job/164968273137), [Checks](ci.md) |
 
+| 0507 | 2027-01-02 | Scope listener connections to the model-replay clock | adopted | The clock-identity assertion fails before propagation and the seven fixed-time fixtures pass after it without changing the protocol limits or the healthy peer's 32-reply and 500 ms checks. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.
