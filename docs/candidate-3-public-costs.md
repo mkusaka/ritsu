@@ -69,7 +69,10 @@ The focused public changes avoid reentering an already materialized timer
 or creating one for `timeout_at(None, _)` under `test-clock`, and compute a
 WebSocket output slice only when a new turn is needed. Absolute deadlines
 still capture the test clock before polling the operation; output scheduling
-and close deadlines are unchanged. A TLS inlining trial showed no change
+and close deadlines are unchanged. Main `6ccab513` subsequently brought the
+bounded flush, its empty-queue fast exit (`8d8d4237`), and main's independently
+qualified HTTP byte and x86 spawn reference rows. No limit or reference row
+was set by this rehearsal. A TLS inlining trial showed no change
 in cost sites for `sending` in a paired local release IR build; `poll_parts`
 had no out-of-line body in that build. The hint was dropped: the new Linux
 fixture still owes the TLS count, and there is no demonstrated TLS-specific
