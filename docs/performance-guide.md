@@ -95,7 +95,7 @@ default; a pilot on it is not a result on released Ritsu.
 
 | Tried | Decision |
 | --- | --- |
-| Gate on per-path linked-artifact locks and RMWs | Keep diagnostics only: 1/10 complete real verdicts on both targets and no translation from one simple function path to the measured 10.73 locks and 41.04 RMWs per reply ([0503](decisions.md#decisions), [two rounds](static-cost-checks.md#two-path-sensitive-rounds)). |
+| Gate on per-path linked-artifact locks and RMWs | Keep diagnostics only: 1/10 complete real verdicts on both targets and no translation from one simple function path to the measured 10.73 locks and 41.04 RMWs per reply ([0507](decisions.md#decisions), [two rounds](static-cost-checks.md#two-path-sensitive-rounds)). |
 | Gate on ir-assert or exact machine-code equality | Use limits for four stable instruction counts instead; outlined work and unequal inlining mislead ([0183](decisions.md#decisions), run 52349752294). |
 | Lengthen prototype patrol from 1 to 4 ms | Reject: activations moved in opposite directions by load and lookout returns did not fall ([0396](decisions.md#decisions), [count trial](cost-map.md#after-rest-what-to-count-before-changing-the-scheduler)). |
 | Attribute ARM64 burst to moving connection state alone | Reject the explanation as sufficient: the replica missed the materiality prediction ([0484](decisions.md#decisions), run 53207724339). |

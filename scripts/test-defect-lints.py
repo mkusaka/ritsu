@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parent
-LINT = runpy.run_path(str(ROOT / 'defect-lints.py'))['diagnostics']
+MODULE = runpy.run_path(str(ROOT / 'defect-lints.py'))
+LINT = MODULE['diagnostics']
 
 
 class DefectLints(unittest.TestCase):
@@ -27,6 +28,32 @@ class DefectLints(unittest.TestCase):
             path = Path(directory) / 'bad.rs'
             path.write_text('fn item() { let lock = ; /* waker */ }')
             self.assertEqual([rule for _, rule, _ in LINT(path)], ['unparsed-source'])
+
+    def test_http_output_preflight_must_dominate_each_route(self):
+        source = b'''impl<T> Core<T> {
+            async fn first(&mut self) -> R {
+                if self.io.is_broken() { return Err(State); }
+                match self
+                    .sending.debit(1)? { Skip => Ok(()), Wire => self.io.send().await }
+            }
+            async fn second(&mut self) -> R {
+                if self.sending.finish()? { self.io.flush().await?; }
+                if self.io.is_broken() { return Err(State); }
+                Ok(())
+            }
+            async fn third(&mut self) -> R {
+                if self.io.is_broken() { return Err(State); }
+                let _ = self.io.send().await;
+                self.sending.finish()
+            }
+            async fn coupled_write(&mut self) -> R {
+                self.io.send().await?;
+                self.sending.finish()
+            }
+        }'''
+        root = MODULE['PARSER'].parse(source).root_node
+        self.assertFalse(root.has_error)
+        self.assertEqual([checked for _, checked in MODULE['output_preflight'](root)], [True, False, False, True])
 
 
 if __name__ == '__main__':
