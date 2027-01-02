@@ -29,18 +29,14 @@ changes do not wait for the core replacement.
 
 ## Five first programs: ranked proposals
 
-Items 1 and 2 are accepted. Rank reflects the cost of a mistake first, then
-repeated caller code. See the [first programs](coming-from-tokio.md#first-programs)
-for current recipes.
+The two freeze changes below were accepted. The rest of the first-program
+proposals are in [feature candidates](feature-candidates.md). See the
+[first programs](coming-from-tokio.md#first-programs) for current recipes.
 
 | Rank and task | Before | After or proposal | Decision or recommendation |
 | --- | --- | --- | --- |
 | 1. Copy: distinguish owned and borrowed writes | `file.write_all(bytes).await?;` or `Transfer::new(&buf[..n]).write_all(&mut file).await?;` | `file.write_all_owned(bytes).await?;` or `file.write_all(&buf[..n]).await?;` | Accepted: borrowing reads naturally, and moving a `Vec` still avoids a copy. Existing by-value calls must rename the method; borrowed calls copy the slice for one cursor job. `Transfer` stays available for progress tracking and resuming on cancellation-safe sinks. Cancelling a file write cannot roll it back. |
 | 2. JSON: distinguish an application timeout from a protocol timeout | `Error::Timeout("metadata")` | `Error::Timeout(Phase::Application("metadata"))` | Accepted: a dependency named `"connect"` is no longer mistaken for the client's connect deadline. String constructors and patterns change; `Error::Timeout(_)` and the display text stay the same. A handler that wants a JSON 504 must still send it. |
-| 3. JSON: avoid repeated header construction | `Response::new(status).header("content-type", "application/json")?.body(bytes)` | `Response::json_bytes(status, bytes)` | Additive; consider only for already encoded bytes. It would neither validate JSON nor add a serializer dependency. |
-| 4. Relay: specialize the common TCP split | `socket.into_split(TcpStream::into_split)` | `socket.into_tcp_split()` | Defer. One shorter call does not justify a method per transport. Keep the explicit splitter for TLS and custom streams. |
-| 5. HTTPS: bound a batch | `if jobs.len() == 8 { jobs.join_next().await; }` plus spawn and final drain | `buffered(requests, 8.try_into().unwrap()).await` | Already available. Prefer it for a finite batch when retaining results is acceptable. Keep status checks and body consumption inside each future. No HTTP-specific scheduler. |
-| 6. Chat: keep a signal across accepts | `let mut stop = std::pin::pin!(signal::ctrl_c());` then `result = &mut stop` | `let mut stop = signal::Termination::new()?;` then `result = stop.recv()` | Already available if SIGTERM should also stop the server. Keep Ctrl-C alone for SIGINT only. No new shutdown helper. |
 
 ## Owner choices
 
@@ -53,10 +49,8 @@ future-recovery contract or the scheduled admission changes.
 | Question | Decision or recommendation | Cost |
 | --- | --- | --- |
 | What key can a user store for `JoinSet`? | Accepted: `runtime::JoinKey`. `let key: verus_memory::Key = jobs.spawn(work())?;` → `let key: ritsu::runtime::JoinKey = jobs.spawn(work())?;`. Both cores hide the arena type without changing its stale-key rules. | Inferred key uses are unchanged. Explicit arena-key annotations or helper-specific operations break; `future::Key` still cannot be used here. |
-| Should `Events::try_recv` distinguish empty from closed? | Keep `Option` for this best-effort monitor and document that both yield `None`; await `recv` for definitive closure. | Poll-only consumers need another shutdown signal, unlike users of `channel::Receiver::try_recv`. |
 | How are HTTP timeout phases matched? | Accepted: `matches!(err, Error::Timeout("connect"))` → `matches!(err, Error::Timeout(Phase::Connect))`. Keep a wildcard arm when matching the non-exhaustive `Phase`. | Only phase-specific matches and constructors change; see the application example above. |
 | Should write limits share a name? | Accepted: `cfg.write_timeout = limit` → `cfg.write_stall_timeout = limit` for `ConnectionConfig`, since progress in either direction counts. Server `write_timeout` and WebSocket `send_timeout` are unchanged. | Client field accesses and configuration adapters change; the type, default and timer behavior stay the same. |
-| Does rate configuration need a checked constructor? | Keep the two existing constructors and validate a nonzero period at configuration load time. | Each loader must check it or risk a panic; no extra constructor to maintain. |
 | Which features get compatibility guarantees? | Freeze the supported sets in [api-diff.py](../scripts/api-diff.py), excluding `internals`, `test-clock` and `unstable-*`. | Consumers of excluded features must pin revisions; both TLS provider paths still need testing. |
 
 ### Scope of the second pass
@@ -77,7 +71,6 @@ This is the original inventory, not the remaining work list. The order reflects 
 | ritsu-http-proto: `Limits` | `ritsu-http-proto/src/parse.rs:16`, `ritsu-http-proto/src/parse.rs:32`, `ritsu-http/src/proto.rs:9` | A parser user can construct all seven fields directly. Adding another HTTP/1 parsing budget would break literals through both crate paths. These are the same type, not two configurations. | Mark the definition non-exhaustive once. Keep `Default` and public field assignment through both paths. | Yes: literals and complete patterns | before 1.0 |
 | ritsu-ws: `Config` and `frame::Limits` | `ritsu-ws/src/session.rs:32`, `ritsu-ws/src/session.rs:74`, `ritsu-ws/src/frame.rs:64`, `ritsu-ws/src/frame.rs:71` | Session options mix heartbeat, buffers and deadlines. The nested frame and message bounds can also be constructed independently. Protecting only the outer type still freezes the inner fields. | Make both non-exhaustive and customize defaults by assignment. No builder needed. | Yes: literals and complete patterns | before 1.0 |
 | ritsu-tls: rustls types in signatures | `ritsu-tls/Cargo.toml:28`, `ritsu-tls/src/lib.rs:14`, `ritsu-tls/src/handshake.rs:37`, `ritsu-tls/src/handshake.rs:155` | `Connector::new` accepts `Arc<ClientConfig>` and `Accepting::client_hello` returns a borrowed `ClientHello`. A separately resolved incompatible rustls version does not supply interchangeable types. | Use `ritsu_tls::rustls` in consumer examples and flag incompatible upgrades in release review. Do not mirror the config types. | No: guidance only | before 1.0 |
-| ritsu: `RateLimiter::new` and `with_clock` | `ritsu/src/time/rate.rs:121`, `ritsu/src/time/rate.rs:132` | Capacity must be nonzero by type, but a zero refill period from configuration reaches an assertion. A configuration loader must validate it before construction. | Add a checked constructor returning `Option` for the configurable clock path; share validation with the existing constructors. | No: additive | may wait |
 | ritsu: `Limited` | `ritsu/src/time/rate.rs:83`, `ritsu/src/time/rate.rs:87`, `ritsu/src/time/rate.rs:188`, `ritsu/src/time/rate.rs:213` | `acquire` returns an error implementing `Error`; `try_acquire` returns `Limited` without it. Only the latter needs manual conversion to propagate into `Box<dyn Error>`. | Implement `Display` and `Error` for `Limited`; retain the retry information. | No | may wait |
 | ritsu-http: `ClientResponse` | `ritsu-http/src/pool.rs:332`, `ritsu-http/src/pool.rs:507`, `ritsu-ws/src/http.rs:93` | `client.get(url).await.unwrap_err()` requires `Debug` on the success type. `ClientResponse` lacks it, unlike the WebSocket refusal wrapper. | Add a manual `Debug` with just the type name and status, no stream bound, URL, headers or body (0088). | No | may wait |
 | ritsu-http and ritsu-ws: `Scheme` | `ritsu-http/src/url.rs:7`, `ritsu-ws/src/handshake.rs:122`, `ritsu-ws/src/handshake.rs:182`, `ritsu-ws/src/lib.rs:17` | Both spell the variants `Http` and `Https`, but an HTTP origin's scheme is not directly usable in `OriginPolicy::SameOrigin`. The HTTP integration is optional. | Show an explicit two-arm match in the integration example. Do not require HTTP for standalone handshakes. | No | may wait |

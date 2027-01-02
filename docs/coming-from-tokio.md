@@ -3,7 +3,8 @@
 Start with one request handler. **Keep its task handle**: dropping it requests
 cancellation instead of leaving the task running. If the handler needs only
 Tokio or hyper I/O traits, [adapt the stream](#keep-a-library) before replacing
-the protocol stack. See the [first hour](guide.md#first-hour) for setup.
+the protocol stack. See the [first hour](guide.md#first-hour) for setup and
+[feature candidates](feature-candidates.md) for API gaps not on the release path.
 
 ## What replaces what?
 

@@ -52,11 +52,7 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 
 ## For the owner to decide
 
-- Six [first-program API choices](api-review.md#five-first-programs-ranked-proposals), especially file write names and timeout phases before 1.0.
-- ALPN `http/1.1` by default for HTTP servers in `ritsu-tls`, and optional limits for connections per address and for the total time of a client request in `ritsu-http`. See the [audit](security-protocols.md).
+- Optional public API and policy additions are tracked in [feature candidates](feature-candidates.md); small conveniences do not gate 1.0.
 - Whether to pursue [10 ms instead of 1 ms patrols](research-light-load.md#one-lookout-clock-for-sleeping-workers). The trial saved 29–31% CPU per reply on x64 at 5k singles but missed the blocked-worker p99 limit on both architectures. Four ARM64 scenarios need a three-host repeat. The [adaptive lookout](adaptive-lookout.md) is the open attempt to keep the saving.
 - What to do if only the second [replacement condition](task-core.md#conditions-for-replacing-the-present-core) is missed. If all pass, with the blocking [replacement checks](task-core-swap-checks.md) and approval of changed contracts and defaults, the replacement is already authorized.
 - HTTP/2, see the [questions](http2-design.md#questions-for-the-owner): a common request type beside `Exchange`, the budgets by default, and what has to be gained.
-- Whether to expose tenant keys and budgets in `ritsu-http`, and what to reserve before authentication. See [fair admission](fair-admission.md).
-- A filter for resolved addresses on `TcpConnector`, and whether `LocalExecutor` contains the panic of a task. See the [design review](security-design.md#what-a-program-has-to-do-itself).
-- HTTP/3 on Quinn with a layer of our own that is proved, as the [roadmap](proof-roadmap.md) proposes.
