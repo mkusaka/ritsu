@@ -6,12 +6,17 @@ on:
       seconds:
         description: Time for each of the six cases
         default: '360'
+      ws_replay:
+        description: Replay the WebSocket stress hang instead of the duplex cases
+        type: boolean
+        default: false
   schedule:
     - cron: '53 1 * * *'
 permissions:
   contents: read
 jobs:
   alternate:
+    if: '!inputs.ws_replay'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -29,3 +34,43 @@ jobs:
           path: .tools/ci-out
           include-hidden-files: true
           retention-days: 14
+  ws-replay:
+    if: inputs.ws_replay
+    runs-on: ${{ matrix.loaded && 'ubuntu-24.04' || vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        loaded: [false, true]
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RITSU_STRESS_IO: worker
+      RITSU_STRESS_TCP: '0'
+      RITSU_STRESS_SECS: '5'
+      RITSU_STRESS_BASE: '53268546187'
+      LOADED: ${{ matrix.loaded }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Replay the original sequence and then its sixth seed
+        shell: bash
+        run: |
+          test_command=(cargo +stable test --locked -p ritsu-stress --features test-clock --test ws)
+          "${test_command[@]}" --no-run
+          printf 'runner CPUs: %s\n' "$(nproc)"
+          if [[ $LOADED == true ]]; then
+            load=()
+            trap 'kill "${load[@]}" 2>/dev/null || true' EXIT
+            for ((i=0; i<2*$(nproc); i++)); do
+              yes >/dev/null & load+=("$!")
+            done
+          fi
+          for ((i=1; i<=20; i++)); do
+            echo "Original sequence $i"
+            "${test_command[@]}" -- --nocapture
+          done
+          RITSU_STRESS_WS_WIRE=1 RITSU_STRESS_SEED=10003283729034557508 RITSU_STRESS_REPEAT=5000 \
+            "${test_command[@]}" questions_with_and_without_tls -- --exact --nocapture

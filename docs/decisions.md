@@ -521,6 +521,7 @@ row itself only when new evidence confirms or refines it.
 | 0487 | 2027-01-02 | Let one 1 ms active lookout wait cover a shared worker's next poll and use a direct queue timeout | rejected | Despite 2.054 / 2.058 calls per sleep and held p99 below 3 ms, paired sleep CPU was 1.539 / 1.315 times Tokio, HTTP took 7.442 / 7.118 calls and all four echo CPU medians rose on both architectures. | [Chain and controls](task-core-idle.md#one-task-and-one-deadline), [pilot](task-core-swap-checks.md#one-active-clock-results) |
 | 0488 | 2027-01-02 | Lengthen the lookout period to meet CPU and 3 ms held help together | rejected | At fixed 3 ms held p99 was already about 6 ms; with regular looks off ARM64 burst still cost 1.116× present and 1.049× Tokio. The no-look floor does not price a new placement design. | [Cost curve](help-cost.md#results) |
 | 0489 | 2027-01-02 | Refuse HTTP/1.1 response finish after cancelled output | adopted | A fixed write owed four bytes, sent two and was dropped after debiting all four, so a zero balance cannot certify completion. | [Cancellation cut](http-server-proof.md#dropping-a-suspended-connection) |
+| 0490 | 2027-01-02 | Retain a bounded trace for fresh undivided WebSocket stress cases | open | The one watchdog failure had no peer state, so retain the last 300 operations and the replay settings without changing protocol limits. | [Stress replay](progress.md#2027-01-02--trace-the-undivided-websocket-stress-hang) |
 
 ## Core experiment decisions by branch
 

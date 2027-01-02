@@ -5594,3 +5594,47 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Trace the undivided WebSocket stress hang
+
+No root cause has been established. A fresh run now retains the client and
+server phases of `questions_with_and_without_tls`, and an optional trace
+records socket and TLS I/O boundaries. The watchdog adds Linux wait channels,
+registered epoll events and timerfd settings where available. These are
+observations, not proof that an edge was delivered or a timer was serviced.
+
+[The failure](https://github.com/mkusaka/ritsu/actions/runs/53268546187/job/164963686594)
+was at `61ee9248`, at case 6 from base `53268546187`. Seed
+`10003283729034557508` uses TLS and requests TCP, but the suite's TCP budget is
+zero, so it uses a Unix socket pair. Both endpoints are futures joined on a
+libtest thread with the harness's `block_on`. This case does not spawn a
+runtime worker or acquire an admission permit; the shared reactor and timer
+thread drive its waits. The worker suite setting does apply to the concurrent
+split chat test. The watchdog, not a reported WebSocket deadline, ended the
+case 124 seconds after the test binary started its tests.
+
+The previous nightly full Checks [passed at e27fb6f3](https://github.com/mkusaka/ritsu/actions/runs/53179207488).
+`22983cfe` changes documentation only; `61ee9248` adds workflow and profiling
+files. The merge at `d792c9bf` changes HTTP output and adds proof and test
+coverage, but does not change the TLS stream, WebSocket connection, readiness
+or timer implementation used here. Between `e27fb6f3` and `61ee9248` the direct
+TLS and WebSocket source changes are an example/doc export and an opt-in HTTP
+upgrade; neither is used by this test. No native readiness or timer source
+used by the case changed in that range. `ritsu-core-proto` uses different
+readiness and timer implementations. The protocol adapters are unchanged in
+this investigation and would still run above a replacement core.
+
+On macOS ARM64, stable 1.101.0, the unmodified code passed 1,000 repetitions of
+that seed under existing CPU contention. The 5-second base-sequence replay
+ran only five cases and did not reach the failing seed; a separate 15-second
+replay reached 59 and passed. Neither result reproduces the Linux failure.
+The Linux replay runs the original four-test binary and base seed in fresh
+processes, then repeats the exact seed; a second job adds CPU contention.
+Reproduce with `gh workflow run duplex.yml --ref fix/ws-tls-hang -f ws_replay=true`. The host, clock, short reads and cancellation cuts can change the
+schedule even with the seed fixed.
+
+Open: distinguish buffered TLS records, an outstanding flush, the WebSocket
+close, missed readiness or timer delivery and machine starvation. The
+[WebSocket service clients](websocket-proof.md#shutdown-and-peer-waits) assume
+serviced cuts, and the [TLS adapter links](tls-proof.md#production-adapter-links)
+check byte and ownership transitions without proving native wake delivery.

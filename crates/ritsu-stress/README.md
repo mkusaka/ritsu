@@ -11,7 +11,13 @@ The feature adds the suite `clock.rs`. Without it the clock of ritsu is left
 unchanged, which workspace builds rely on.
 
 Each test runs new cases for half a second. A failure or a hang prints the test,
-the seed and a command that replays it.
+the seed and a replay command that preserves the I/O and TCP settings and the
+`test-clock` feature. The undivided WebSocket test records its client and server
+phases even before a replay. With wire tracing enabled it also records offered
+and completed I/O at both ends, without logging payloads. The watchdog prints
+at most the last 300 entries and how late it noticed the deadline. For this
+trace on Linux it adds wait channels, thread scheduler counters and the
+process's registered epoll events and timerfd settings, if available.
 
 ## Settings
 
@@ -26,6 +32,7 @@ the seed and a command that replays it.
 | `RITSU_STRESS_IO` | `worker` or `thread` selects who waits for sockets in every runtime and local executor, see [driver](../../docs/driver.md) | the default of each |
 | `RITSU_STRESS_TCP` | TCP connections that one test process may open. Zero disables TCP | 200 |
 | `RITSU_STRESS_SHOW_INJECTED` | Also print the panics that tests cause on purpose | |
+| `RITSU_STRESS_WS_WIRE` | Trace socket and TLS operation boundaries in `questions_with_and_without_tls` | off |
 
 ```sh
 # A long run with other seeds.
