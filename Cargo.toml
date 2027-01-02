@@ -2,3 +2,6 @@
 resolver = "2"
 exclude = [".tools", "examples/mini-redis", "perf/h2-server"]
 members = ["crates/*", "crates/ritsu-check/models/loom", "crates/ritsu-check/models/shuttle"]
+
+[workspace.package]
+rust-version = "1.95"

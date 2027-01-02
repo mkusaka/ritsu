@@ -137,7 +137,7 @@ checks above; a Kani normal-return harness is not an unwind check.
 | `direct  crates/ritsu-stress/src/probe.rs wake` | The stress harness's own wake bookkeeping is not deployed scheduling behavior. |
 | `direct  crates/ritsu-check/src/derive.rs loom` | Loom exploration is evidence for a check, not an executable proof of its harness logic. |
 | `direct  crates/ritsu-check/src/derive.rs shuttle` | Shuttle schedules are harness evidence; generation is not verified production concurrency. |
-| `direct  crates/ritsu-check/src/held.rs take` | Harness ownership tracking needs its own adapter correctness check. |
+| `direct  crates/ritsu-check/src/held.rs poll_take` | Harness ownership tracking still needs its own adapter correctness check; the waker preparation regression is a test, not a proof of the shelf. |
 | `direct  crates/ritsu-check/src/hostile.rs pass` | The fault-injection helper changes test state, not a live runtime promise. |
 | `direct  crates/ritsu-check/src/sequence.rs poll_slot` | The test slot's polling contract is not a shipped join or wait queue. |
 | `direct  crates/ritsu-check/src/sequence.rs wake` | Synthetic wake bookkeeping should not be counted as runtime wake proof. |

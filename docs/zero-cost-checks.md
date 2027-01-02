@@ -24,6 +24,11 @@ The echo server is no use as a limit, because how often its workers sleep and lo
 - It does not see what an atomic, a cache miss or a system call costs.
 - An image of the runner with another libc can change it, because its functions count too.
 
+The [external artifact follow-up](static-cost-checks.md) can report concrete
+machine-code witnesses without source annotations. It did not qualify as a
+replacement for these gates: indirect edges and absent stack metadata remain
+unknown, and counting code sites is not counting executed work.
+
 ## The trial
 
 Of 2026-12-29 in a throwaway copy, on an arm64 Mac.
