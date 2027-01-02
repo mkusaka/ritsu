@@ -278,6 +278,8 @@ celld counts [two things for each of its V8 isolates](https://github.com/denolan
 only one turn runs there at a time, so the running ones alone could never ask for help (read). For Ritsu that means length of the queue for placement, and tasks alive only for limits.
 
 The same view for a small load: a worker that is awake without work is not free capacity but cost.
+A wake without a poll can still buy coverage. Of [316 / 19 such lookout calls](sleep-wakes.md#which-wakes-bought-help) for alarm attendance, 313 / 19 led to an event wait. Separate who was signalled, whether the kernel found a waiter and which duty the receiver took before calling a wake wasted.
+
 Count driver returns separately from task polls: [two event batches per poll](research-light-load.md) on one backend do not imply two runnable tasks or predict another backend's wake cost.
 
 In a closed-loop benchmark, a busy server is not enough to qualify a result.

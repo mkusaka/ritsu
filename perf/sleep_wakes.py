@@ -153,7 +153,7 @@ def futex(lines):
     return calls
 
 
-def report(folder):
+def report(folder, *, verbose=True):
     addresses, notifications, returns, streams = {}, defaultdict(deque), defaultdict(list), {}
     lookout = None
     for path in folder.glob('*.events'):
@@ -180,19 +180,25 @@ def report(folder):
             _, key, arg = events[i]
             if key == 'park':
                 stats['closed'] = 1
+                stats['event_wait'] = arg
                 break
             stats[key] += arg if key in ('steal', 'due') else 1
         return stats
 
     table, seen, checks = defaultdict(Counter), set(), Counter()
+    hits, resumed = Counter(), Counter()
     for tid, addr, op, active, result in futex((folder / 'trace').read_text().splitlines()):
         name = addresses.get(addr, 'unmapped')
-        signal = name in ('private', 'watch') and op == 'WAKE'
+        condition = name in ('private', 'watch')
+        signal = condition and op == 'WAKE'
+        if signal and result == 1:
+            hits[addr] += 1
+        if condition and op == 'WAIT_BITSET' and result == 0:
+            resumed[addr] += 1
         if signal:
             seq, site = notifications[tid, addr].popleft()
         if not active:
             continue
-        assert name != 'unmapped', (tid, hex(addr))
         checks[op] += 1
         if op != 'WAKE':
             table[name]['waits'] += 1
@@ -221,17 +227,21 @@ def report(folder):
             row['open'] += 1
         elif not any(other[k] for k in ('poll', 'due', 'remote', 'attendance', 'patrol')):
             row['empty'] += 1
+            row['empty_to_event'] += other['event_wait']
         elif (site in ('first-due', 'more-due', 'pre-poll') and issuer['closed']
               and other['steal'] and not other['due'] and issuer['poll'] + other['steal'] <= 22):
             row['fits'] += 1
         else:
             row['uncertain'] += 1
-    assert not any(notifications.values()) and lookout
+    assert not any(notifications.values()) and lookout and hits == resumed
     assert sum(row['hit'] for k, row in table.items() if ':' in k) == len(seen)
     assert checks['WAKE'] == sum(row['wake'] for row in table.values()) > 0
-    print(dict(checks))
-    for key, row in sorted(table.items()):
-        print(key, {k: n for k, n in row.items() if n})
+    if verbose:
+        print(dict(checks))
+        for key, row in sorted(table.items()):
+            print(key, {k: n for k, n in row.items() if n})
+    if 'unmapped' in table:
+        raise ValueError('unmapped futex: reject this trace')
     return table
 
 

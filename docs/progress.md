@@ -6413,3 +6413,25 @@ and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
 passed again (exit 0), including the replacement test that withholds the ACK
 through a partial SETTINGS write. Full Checks on the repaired candidate decide
 whether it can land; ARM64 timing pilots are outside that qualification.
+
+## 2027-01-02 — Keep the shared candidate base, not the two wake changes
+
+Decision 0539 accepts `39c8cbef` only as the [candidate base](sleep-gate.md#candidate-base-only).
+[Run 53303791574](sleep-wakes.md#paired-results) at `82d0e897` completed
+all 900 independent rows, including 120,000 held observations. Nine jobs
+passed; ARM host 4 failed (exit 1) on one unmapped zero-result WAKE. Keep
+its independent timing, reject that attribution trace. Reproduce with
+`python3 perf/sleep_offers_report.py results` on the downloaded artifacts.
+Neither timer-batch offers nor signalling outside the gate halved futex
+calls. No production change. Can we avoid competing for the park gate
+without dropping the handoff of the next deadline?
+
+Local candidate `call_loom` and `lookout_park` tests passed (7 + 23,
+including planted failures); Verus checked 28 lookout obligations and
+rejected 18 mutations. These are bounded races and a gate proof, not a
+proof of the disposable builds or elapsed help time. The [first full
+Checks](https://github.com/mkusaka/ritsu/actions/runs/53303796376) rejected
+an unused initial attendance obligation in the new test (stable and
+features, exit 101). The fixture now checks that no sleeper was present and
+the first obligation was consumed. Targeted Clippy with warnings denied and
+both test targets passed again, exit 0.
