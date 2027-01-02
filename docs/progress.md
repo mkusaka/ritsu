@@ -5791,3 +5791,17 @@ polls in the process-wide metrics test, which passed in isolation. Linux
 Clippy and the HTTP overlay cross-check passed. None establishes native
 latency or a proof of the gate handoff. Does avoiding the second signal
 pay for a 1 ms standby clock? See the [pilot](task-core-swap-checks.md#one-active-clock-pilot).
+
+## 2027-01-02 — Reject the one active clock policy
+
+[Free Linux pilot](https://github.com/mkusaka/ritsu/actions/runs/53218698485)
+on `7778ee4b`, `prototype.yml` with `replacement_pilot=alarm-screen`,
+`groups=[]`, `checks=false`. The [three-host medians](task-core-swap-checks.md#one-active-clock-results)
+on x64 / arm64 were 2.054 / 2.058 calls per sleep but 1.539 / 1.315 times
+Tokio's CPU and 7.442 / 7.118 calls per HTTP request. No lost held wake;
+worst adjusted p99 2.005 ms rounded up. The last retry still failed four
+burst control rounds for late clients. The moving pair alone suffices to
+reject, not to certify a replacement. `bash scripts/check.sh affected`
+passed 52/52 on the measured commit. Neither it nor the bounded schedules
+prove that a published lookout wait refines event attendance. Can the next
+trial keep a direct timeout without a second fast clock during ordinary I/O?

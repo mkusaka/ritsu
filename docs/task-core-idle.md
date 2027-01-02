@@ -76,7 +76,7 @@ From `f5245e3f` to this arm, `driver.rs`, `runtime/alarm_look.rs` and
 `runtime/lookout.rs` up to their unit-test modules total 1,185 → 1,198 lines,
 including comments and conditional paths. Explicit atomic fields stay 2 → 2
 (`closed`, `parked_owners`), no new RMW or signal. The three enrollment cases
-are gone, not the worker, event and lookout roles. [Pilot criteria](task-core-swap-checks.md#one-active-clock-pilot).
+are gone, not the worker, event and lookout roles. [Rejected in the pilot](task-core-swap-checks.md#one-active-clock-results): fewer sleep calls, but higher CPU than Tokio and too many HTTP calls.
 
 ## Proved on the production text
 
