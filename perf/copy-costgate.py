@@ -26,6 +26,7 @@ CELLS = {
     "ws-encode-four": ("ws-message",),
     "tls-keep-equivalent-waker": ("tls-record",),
     "tls-defer-header-copy": ("tls-record",),
+    "proto-borrow-waker": ("task-spawn",),
 }
 
 
@@ -38,6 +39,17 @@ def archive(directory):
     for name in GATE_FILES:
         with (directory / name).open("wb") as stream:
             PROBE["run"]("git", "show", f"{GATE_REF}:{name}", stdout=stream)
+
+
+def add_task_spawn(source):
+    path = source / "perf/connmem/src/cost_gate.rs"
+    text = path.read_text()
+    anchor = "    match name {\n        \"h1-first-1\""
+    if text.count(anchor) != 1:
+        raise ValueError("costgate operation dispatch changed")
+    call = '    if name == "task-spawn" {\n        measure(|| task_spawn(n));\n        return;\n    }\n'
+    path.write_text(text.replace(anchor, call + anchor) + "\n"
+                    + (ROOT / "perf/copy-trials/gate-task-spawn.rs").read_text())
 
 
 def build(directory, work):
@@ -57,12 +69,14 @@ def build(directory, work):
 def compare(control, scratch, trial, work):
     variant = work / trial
     archive(variant)
+    if trial == "proto-borrow-waker":
+        add_task_spawn(variant)
     patch = ROOT / "perf/copy-trials" / f"{trial}.patch"
     subprocess.run(["git", "apply", patch], cwd=variant, check=True)
     arms = {"control": control, "intervention": build(variant, work / "variant-target")}
     for index in range(3):
         for op in CELLS[trial]:
-            for core in ("ritsu", "proto-lazy"):
+            for core in (("proto-lazy",) if op == "task-spawn" else ("ritsu", "proto-lazy")):
                 labels = reversed(arms) if index % 2 else iter(arms)
                 for label in labels:
                     gate, plain, counted, code = arms[label]
@@ -136,12 +150,14 @@ def main():
         if args.trial == "event-receipts":
             event_receipts(base, work)
             return
+        if args.trial == "proto-borrow-waker":
+            add_task_spawn(base)
         control = build(base, work / "base-target")
         scratch = work / "sample"
         scratch.mkdir()
         (scratch / "input").write_bytes(b"test")
         print("trial\tround\tarm\top\tcore\tinstructions\trmw\tsyscalls\tallocations\treallocations\tbytes")
-        trials = CELLS if args.trial == "all" else (args.trial,)
+        trials = (name for name in CELLS if name != "proto-borrow-waker") if args.trial == "all" else (args.trial,)
         for trial in trials:
             compare(control, scratch, trial, work)
 

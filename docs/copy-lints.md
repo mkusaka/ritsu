@@ -302,6 +302,23 @@ threshold. Separately, native H2 moved about 16.3 KiB in the wire receive
 window and 5.7–6.3 KiB at a handler future move per request. These are
 attribution leads for the HTTP/2 upload lane, not proofs of avoidability.
 
+The same x86 artifact has 60/60 complete Arc slopes and 60/60 plain slopes.
+These medians are from the matched public facades, not the prototype-only
+comparison above. Arc and plain counters come from different builds.
+
+| Cell | Fixed add / drop / pair | Moving add / drop / pair | Fixed Ir / RMW | Moving Ir / RMW |
+| --- | ---: | ---: | ---: | ---: |
+| Spawn and join | 4.31 / 7.31 / 1.00 | 5.12 / 6.12 / −0.12 | 3,289 / 87.19 | 2,242 / 51.06 |
+| Foreign wake | 2.97 / 3.94 / 0.38 | 3.66 / 3.66 / 0.59 | 1,408 / 41.94 | 1,742 / 46.00 |
+| H1 GET | 7.31 / 8.84 / 3.31 | 5.75 / 5.75 / 3.00 | 27,413 / 20.94 | 31,926 / 83.69 |
+| H1 fixed upload | 3.94 / 4.25 / 2.12 | 6.03 / 6.03 / 2.94 | 185,484 / 67.91 | 180,499 / 100.97 |
+| H1 chunked upload | 4.09 / 4.78 / 2.09 | 12.31 / 12.31 / 5.12 | 206,272 / 67.69 | 204,204 / 100.47 |
+| Hyper H2 | 22.84 / 29.28 / 8.16 | 21.06 / 22.06 / 9.06 | 71,014 / 238.31 | 70,051 / 184.66 |
+| Native H2 upload | 76.59 / 95.22 / 31.69 | 60.38 / 64.38 / 23.59 | 287,250 / 562.94 | 286,342 / 510.09 |
+| TLS echo | 7.00 / 9.00 / 2.97 | 7.03 / 7.03 / 2.03 | 356,696 / 133.16 | 376,197 / 132.38 |
+| WS short echo | 8.28 / 11.44 / 5.03 | 2.47 / 2.47 / 1.44 | 46,997 / 37.16 | 38,867 / 63.59 |
+| WS large echo | 5.81 / 8.12 / 3.41 | 1.28 / 1.28 / 0.72 | 206,370 / 22.81 | 191,234 / 61.12 |
+
 ## Native H2 Arc attribution
 
 Run `--arcs --arc-stacks --core ritsu --operation h2-native` or select
@@ -321,7 +338,8 @@ calls through two additional frames.
 request. These are **not** the earlier 74/31 totals with better labels;
 adding unwinding and the more expensive recorder changed the poll schedule.
 Use this run to locate work, not subtract its totals from the first run.
-The artifact `arc-stacks.tsv` retains both sides and their two extra frames.
+Both endpoints and the immediate extra caller resolved on every candidate
+pair in all three rounds. `arc-stacks.tsv` retains both extra frames on each side.
 
 | Source/physical caller | Increments/op | Representative matching pairs/op | Disposition |
 | --- | ---: | ---: | --- |
@@ -407,8 +425,11 @@ archive. They are independent variants, not a stacked optimization.
 
 For the moving-core lanes burstgap and sleepfloor: the separate
 [`proto-borrow-waker` patch](../perf/copy-trials/proto-borrow-waker.patch)
-is a worker-spawn/wake experiment, not the costgate local-executor spawn.
-It leaves the actual consuming and borrowed wake dispatch unchanged.
+borrows the poll waker used by worker tasks, not the local-executor waker.
+`trial=gate-proto-borrow-waker` runs that task state directly in a costgate
+window: submit, arm join, self-wake on the first poll, finish on the second,
+and take the checked result. Worker queues, parking and foreign wakes are
+not measured. The patch leaves consuming and borrowed wake dispatch unchanged.
 
 ## Sites to triage, not a measured ranking
 

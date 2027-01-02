@@ -18,7 +18,7 @@ on:
       trial:
         description: Optional paired intervention or public-facade comparison
         type: choice
-        options: [none, duplicate, h1-collect, h2-collect, proto-borrow-waker, public-pair, arc-h2, gate-h1-borrow-shutdown, gate-copy-trials, gate-event-receipts]
+        options: [none, duplicate, h1-collect, h2-collect, proto-borrow-waker, public-pair, arc-h2, gate-h1-borrow-shutdown, gate-copy-trials, gate-proto-borrow-waker, gate-event-receipts]
         default: none
 permissions:
   contents: read
@@ -86,6 +86,7 @@ jobs:
           case "$TRIAL" in
             gate-h1-borrow-shutdown) trial=h1-borrow-shutdown ;;
             gate-copy-trials) trial=all ;;
+            gate-proto-borrow-waker) trial=proto-borrow-waker ;;
             gate-event-receipts)
               trial=event-receipts
               rustup component add --toolchain "$COST_TOOLCHAIN" rust-src
