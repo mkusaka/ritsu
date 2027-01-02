@@ -5795,3 +5795,20 @@ through the off-by-default internal feature. The unsafe inventory is still
 31 sites (0), and nine existing test blocks have local safety reasons.
 No Linux costgate numbers were measured locally. Next: use recorded counts
 or history tests for bounds that are not source lints.
+
+The first typed [Checks run](https://github.com/mkusaka/ritsu/actions/runs/53289524217)
+matched all four [default-core instruction counts](https://github.com/mkusaka/ritsu/actions/runs/53289524217/job/165030704058)
+against the [preceding counts job](https://github.com/mkusaka/ritsu/actions/runs/53284718350/job/165015573265)
+(3,248; 628; 154; 299; exit 0). The ungated prototype lock moved from 150 to
+151 displayed instructions across separate runs; neither run isolates why.
+The test assertion now has its own opt-in feature, absent from the normal
+prototype dependency graph. Both versions of the H2 upload test and the
+channel tests passed with that feature (0). This does not qualify the
+separate costgate ledger or establish a paired prototype count.
+
+The stable suite failed (1) at h2spec 6.1/2, observing a connection grant
+rather than the expected reset. Bring in the [live-stream repair](http2-design.md#h2spec-differences)
+already on main instead of adding a standing exception or rerunning the same
+input. All four exact live reset controls passed against both local listener
+modes (0). The protocol implementation and seven standing differences did
+not change.
