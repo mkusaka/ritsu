@@ -318,24 +318,6 @@ def check_delivery():
             '#[cfg(feature = "runtime-debug")] batch.deliver_traced(); '
             '#[cfg(not(feature = "runtime-debug"))] task::deliver(_wakers);',
         ],
-        "driver.rs": [
-            '''self.collect(scratch);
-            #[cfg(feature = "runtime-debug")] scratch.deliver_traced();
-            #[cfg(not(feature = "runtime-debug"))] crate::task::deliver(&mut scratch.wakers);''',
-            '''#[cfg(feature = "runtime-debug")] pub(crate) fn deliver_traced(&mut self) {
-                use crate::debug::{self, Event};
-                if self.observed_readiness {
-                    let _source = debug::from(Event::Readiness, 0);
-                    debug::event(Event::Readiness);
-                    for waker in self.wakers.drain(..self.readiness_wakes) { crate::task::call(waker); }
-                }
-                if !self.wakers.is_empty() {
-                    let _source = debug::from(Event::Timer, 0);
-                    debug::event(Event::Timer);
-                    crate::task::deliver(&mut self.wakers);
-                }
-            }''',
-        ],
         "runtime/alarm_look.rs": [
             "debug_assert!(!self.event_waiting); self.event_waiting = true; self.due = None;",
             "self.event_waiting || (self.next.is_some() && self.due.is_some_and(|old| old <= due))",
@@ -397,6 +379,19 @@ def check_delivery():
         "sys/alarm.rs": ["let mut current = self.0.lock().unwrap(); let Some(due) = first() else { return; }; "
                          "arm::update(&mut current, due, time::now(), set);"],
         "driver.rs": [
+            ' '.join('''#[cfg(feature = "runtime-debug")] pub(crate) fn deliver_traced(&mut self) {
+                use crate::debug::{self, Event};
+                if self.observed_readiness {
+                    let _source = debug::from(Event::Readiness, 0);
+                    debug::event(Event::Readiness);
+                    for waker in self.wakers.drain(..self.readiness_wakes) { crate::task::call(waker); }
+                }
+                if !self.wakers.is_empty() {
+                    let _source = debug::from(Event::Timer, 0);
+                    debug::event(Event::Timer);
+                    crate::task::deliver(&mut self.wakers);
+                }
+            }'''.split()),
             "let mut driver = Self::build(Kind::Worker, 0, 0, duty)?; driver.descriptors = Some(descriptors);",
             "let (alarm, first) = self.timers.add(current, due, waker, || { let (one, attend) = self.duty.add(); "
             "by = Some(attend); one }); if self.bells.is_empty() { if first && current.is_none() { self.queue.notify(); } "
@@ -424,10 +419,13 @@ def check_delivery():
             "self.timers.first() } else { first } });",
             "scratch.returned_events || !scratch.events.is_empty() || !scratch.wakers.is_empty() || self",
             'fn deliver(&self, scratch: &mut Scratch) { self.collect(scratch, false); #[cfg(feature = "replacement-candidate")] '
-            'let _delivery = crate::runtime::delivering(&scratch.wakers); crate::task::deliver(&mut scratch.wakers); }',
+            'let _delivery = crate::runtime::delivering(&scratch.wakers); '
+            '#[cfg(feature = "runtime-debug")] scratch.deliver_traced(); '
+            '#[cfg(not(feature = "runtime-debug"))] crate::task::deliver(&mut scratch.wakers); }',
             "source.set(&event, &mut scratch.wakers); } _ => {} } } } self.collect_timers(scratch, gated); }",
             "self.collect(scratch, true); &mut scratch.wakers",
             "fn collect_timers(&self, scratch: &mut Scratch, gated: bool) { let end = |one| self.duty.remove(one);",
+            '#[cfg(feature = "runtime-debug")] { scratch.readiness_wakes = scratch.wakers.len(); }',
             "if gated { self.timers.take_batch(&mut scratch.wakers, end); } else { self.timers.take_due(&mut scratch.wakers, end); }",
             "fn wake(&self, call: Wake) { if let Some(ring) = self.duty.wake(call) { self.ring(ring); } }",
             "fn ring(&self, ring: RingAt) { if ring.in_queue { self.queue.notify(); } "
