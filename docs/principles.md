@@ -182,6 +182,8 @@ halved the loop when compiled as one unit, but went through the stack in the lib
 
 **A nonblocking wait can still consume someone else's wake.** Before letting another worker scan a kernel queue, separate transferable readiness from private park and retirement bells. A bounded drain also needs a way to observe the remainder without another arrival. The [Linux trial](few-cpus.md) uses level readiness of an inner epoll set; it assumes kernel progress and does not protect against a blocking poll.
 
+**Count the cost of keeping work local.** [Returning a wake to the previous worker](task-core-sticky.md#fewer-moves-almost-the-same-cpu) replaced steals with remote publications. On ARM64, worker changes fell from 0.569 to 0.116 per reply but CPU fell by less than 1%. Check both sides of the split: a successful remote wake does not advertise a singleton left behind a blocking callback.
+
 **Identify what is waiting before moving a queue.** A peer can steal a runnable, not an unread socket edge. Conversely, waiting on every socket cannot reveal a lone child hidden behind its parent's poll. In the [joined replay](own-busy.md), even the median child wait exceeded the p99 budget in 47 of 48 pairs. Check that floor before tuning rare outliers.
 
 **Balance is not a tail budget.** In the [shard replay](shard-lookout.md), independent queues at the archived shard CPU cost looked fast enough until the two-worker dispersion not explained by the queue model was carried forward. Report that residual and an idealized bound separately; do not transfer a p99 advantage from a saturated client or transfer a watch saving from a different reactor.
@@ -226,6 +228,8 @@ power for host-local losses before changing a future screen; never rescore a rec
 **Check who stops voting.** The [single-arrival replay](task-core-swap-checks.md#what-the-archived-controls-can-and-cannot-detect) can detect a uniform loss and still pass a loss confined to hosts whose duplicates disagree. Repeatability of selected hosts is not coverage of a CPU stratum; retain those observations and confirm the stratum separately.
 
 For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
+
+A scheduled look before a deadline can save a signal, not the obligation. [A 1 ms look](task-core-idle.md#one-active-clock-trial) just before expiry must retain the request or commit another wait: the next ordinary look can already be 999 µs late.
 
 Count the observations needed before a call, not just the tick length. A wake can resume an overdue patrol or start a whole new interval. A fresh turn may then need a second interval even when work is already visible ([confirmation trial](lookout-confirmation.md)).
 

@@ -5800,3 +5800,48 @@ named conditional exception for the integrator and owner. The budget is
 Synthetic independent restart states justify the budget only at the
 reported slow shares. No candidate timing or runtime change. Next: wait
 for the idle protocol and confirm the excluded models before a fleet claim.
+
+## 2027-01-02 — Separate the cost of moving a connection from the cost of sharing work
+
+The [placement control and two pilots](task-core-sticky.md) used the free
+Prototype workflow, three Linux hosts per architecture and stable 1.101.0.
+Alternating every repeat poll added a median 1,461 cycles per switch on
+ARM64 in the controlled TCP replica. The first return rule stranded a
+singleton behind a callback with patrols off. The corrected fixture at
+`1ec7031d` passed the runtime and blocking-waker tests, with held p99 below
+2 ms, but cut worker changes by 0.453/reply for only 0.65% less CPU. The
+ARM64 burst still cost 1.153× present; Tokio cost 1.101×. Client saturation
+left two-worker depth open. Tests and counts do not prove native service,
+cache-transfer attribution or an M:N lower bound. No product or limit
+change. Next question: what does remote publication cost compared with the
+steal it replaces?
+
+## 2027-01-02 — One active clock, before the pilot
+
+The [shared wait trial](task-core-idle.md#one-active-clock-trial) starts at
+`f5245e3f`. `python3 scripts/models/local_alarm_cover.py` rejected seven bad
+schedules. `cargo +stable test --locked -p ritsu-core-proto --features
+replacement-candidate,counters,ritsu-core-shuttle/replacement-candidate`
+with `RITSU_TEST_CANDIDATE_LAYOUT=shared` and `--test-threads 1` passed the
+five lookout unit tests and 113 tests across `lookout_park`, `alarm_loom`,
+`runtime_shuttle`, `lookout`, `sockets`, `shutdown` and `counters`. The first
+negative Loom test panicked with a live thread; it now checks the recorded
+cut after joining. A combined library run counted 40,113 rather than 40,000
+polls in the process-wide metrics test, which passed in isolation. Linux
+Clippy and the HTTP overlay cross-check passed. None establishes native
+latency or a proof of the gate handoff. Does avoiding the second signal
+pay for a 1 ms standby clock? See the [pilot](task-core-swap-checks.md#one-active-clock-pilot).
+
+## 2027-01-02 — Reject the one active clock policy
+
+[Free Linux pilot](https://github.com/mkusaka/ritsu/actions/runs/53218698485)
+on `7778ee4b`, `prototype.yml` with `replacement_pilot=alarm-screen`,
+`groups=[]`, `checks=false`. The [three-host medians](task-core-swap-checks.md#one-active-clock-results)
+on x64 / arm64 were 2.054 / 2.058 calls per sleep but 1.539 / 1.315 times
+Tokio's CPU and 7.442 / 7.118 calls per HTTP request. No lost held wake;
+worst adjusted p99 2.005 ms rounded up. The last retry still failed four
+burst control rounds for late clients. The moving pair alone suffices to
+reject, not to certify a replacement. `bash scripts/check.sh affected`
+passed 52/52 on the measured commit. Neither it nor the bounded schedules
+prove that a published lookout wait refines event attendance. Can the next
+trial keep a direct timeout without a second fast clock during ordinary I/O?

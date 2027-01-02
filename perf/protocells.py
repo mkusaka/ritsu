@@ -131,15 +131,15 @@ def settled(server, expected, closed):
         time.sleep(.01)
 
 
-def sample(built, arm, protocol, cell, load, cpus, smoke, seconds):
+def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=False):
     up, down, offered = CELLS[cell]
     fresh = cell == 'fresh'
-    lanes = 2 if smoke else 16
+    lanes = 1 if serial else 2 if smoke else 16
     requests = 4 if smoke else offered * seconds
     rate = (100 if smoke else offered) if load == 'paced' else 0
     server_cpu, client_cpu, workers, second = cpus
     # Without pauses one CPU of the client is the limit, except where it mostly sends.
-    threads = 2 if load == 'closed' and cell != 'upload' else 1
+    threads = 2 if load == 'closed' and cell != 'upload' and not serial else 1
     if threads == 2 and not smoke:
         client_cpu += ',' + second
     server_binary = built[arm]
