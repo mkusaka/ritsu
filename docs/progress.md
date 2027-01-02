@@ -5868,5 +5868,12 @@ tests exercise a changed or second observer and a child with no lookout.
 Linux Clippy and the HTTP port cross-check passed after fixing the worker
 index in the public adapter. The model assumes prompt delivery; the additional
 park, `will_wake` test and transfer are not verified by the duty proof.
-Can a timed event wait plus only the existing adaptive checks close the CPU
-gap without moving the cost to HTTP or to a blocked child?
+
+[Six free hosts at `4dccfc00`](sleep-floor.md#six-host-results): the bare
+wait cost 6.63 / 2.24 µs on x86-64 / ARM64. Self wait cost 8.12 / 3.51 µs,
+below Tokio on every host. HTTP calls and held help passed. Reject the
+combination for late returns, concurrent CPU and echo regressions. All six
+jobs exited 1; 48 concurrent count slopes and two echo counts were invalid,
+not the timing windows. The locked `affected` check passed 52/52 on the
+measured code. Can the saving survive tight deadlines and busy queues
+without a tax on every poll? No change of limits or freeze.

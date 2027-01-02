@@ -10,7 +10,7 @@ a queue or the kernel, and that time passes, is assumed. No
 bound in milliseconds is proved. With `adaptive-lookout` and the default watch interval,
 no sleeping worker holds the watch; see the table.
 
-The [self-wait trial](sleep-floor.md) changes only the opt-in shared candidate:
+The [rejected self-wait trial](sleep-floor.md#six-host-results) targets the opt-in shared candidate:
 its own polling waker may defer attendance until the checked park, and a
 movable child or wake published inside a poll is offered even when alone.
 The base paths and the earlier proof boundaries below are not claims about

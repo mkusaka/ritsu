@@ -37,6 +37,8 @@ the first two orders in a small model.
 
 A batch of one is not enough to justify a private handoff. A [forwarding waker](research-scheduler.md) can schedule work and then stop **inside the same callback**. Check who owns the code that runs after publication, not just how many callbacks remain.
 
+A [task's own timer](sleep-floor.md#two-rules-and-their-breaking-schedules) can wait for its poll to return because the task cannot run twice. A different observer of the same timer cannot. Check the identity of the waker, not the thread registering it, and restore coverage before changing observers. This saved serial CPU, not concurrent latency.
+
 **Elsewhere.** The marker of V8 has the same limit and says so: [work that is not published](https://github.com/v8/v8/blob/ad1a65ec399380e298e2f84ae6b04e574762cff8/src/heap/base/worklist.h#L59)
 from a local list is invisible to other threads (read).
 
