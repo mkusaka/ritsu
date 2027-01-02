@@ -5560,3 +5560,28 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Small public conveniences
+
+The [candidate inventory](feature-candidates.md) is separate from the 1.0
+conditions. The timed lookup and demo summary use `Response::json_bytes`;
+the relay and WebSocket client use `into_tcp_split`. The latter delegates to
+`into_split` with the TCP splitter. Strict Clippy rejected the first tuple
+signature (`type_complexity`, exit 101); private half aliases keep the same
+public types without suppressing the lint. No repository polling caller
+needs to distinguish an empty monitor from a closed one. A checked rate
+constructor is deferred: the demo needs its refill period independently for
+eviction. Its CLI test first reproduced acceptance of an unrepresentable rate
+(exit 101), then passed with early validation. The first test invocation
+omitted `service` (101); targeting the demo binary with that feature selected
+zero tests, so the regression ran in the library target.
+
+On stable 1.101.0, macOS arm64, use `cargo +stable test --locked` with
+`-p ritsu-http --test server json_bytes_keeps_status_and_encoded_body`,
+`-p ritsu-ws --test loopback tcp_split_sends_and_receives`, and
+`-p ritsu-demo --features service --lib rate_needs_a_representable_refill_period`.
+All three passed, as did the HTTP and WebSocket doctests and the demo
+`--features service --test service service_trial` loopback test. These are
+tests, not proof or performance results. They trust the existing header
+builder, stream split and local socket implementation. Revisit the deferred
+helpers if another example can use them without changing its policy.
