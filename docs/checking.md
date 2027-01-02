@@ -146,23 +146,28 @@ gh workflow run deep-checks.yml --ref "$branch" -f area=core -f part=0 # one par
 ```
 
 Core shards run the candidate feature in the unmodified suite and in the
-mutated build. Two old lookout fixtures are explicitly ignored: one requires
-skipping a clock read, the other blocks both handlers of a split timer batch.
-Neither is a check of the new attendance guarantee. Download the
-`mutations-core*` artifacts from the exact run and use `mutation-gaps.py` on the
-shards. A survivor needs a reproducing test or a justified ledger entry. An
-incomplete shard is no verdict, not a passing result.
+mutated build. Download the `mutations-core*` artifacts from the exact run and
+use `mutation-gaps.py` on the shards. As in the protocol lane, the checker
+fails on new survivor keys (file, mutation and source) or incomplete shards.
+Known unresolved edits are marked `open` in the ledger, not accepted as
+harmless. Leave edits rejected by new native controls out of the baseline
+so a regression in those tests fails the gate. This baseline covers the
+observed wake/ownership pass, not untested parts of the whole-core sweep.
+Use the same runner arguments without starting a sweep to list a shard:
+
+```sh
+MUTATION_FEATURES=replacement-candidate MUTATION_SHARDING=round-robin \
+  bash scripts/mutate.sh crates/ritsu-core-proto/src ritsu-core-proto 0/8 --list
+```
 
 **History/model coverage.** Task polling and results, room credits, readiness,
 ordered groups, terminal decisions and close have generated histories. Queue
 transfer, timers, worker duty, lookout/alarm parking and deferred self-waits
-have bounded models or proof cuts. No generated history or end-to-end model
-was found for the pinned local task slot/handle lifetime, native descriptor
-migration across driver registries, or startup through final native worker
-reaping (including callback delivery). The local task history now checks
-cancelled handles against reused slots; the other two still have targeted
-regressions and partial checks, not a model of the whole lifecycle. The core
-has no `cargo-fuzz` target of its own.
+have bounded models or proof cuts. The local task history checks cancelled
+handles against reused slots. The merged candidate also has bounded native
+histories for descriptor migration and worker startup through thread reaping;
+these exercise selected schedules, not all interleavings. The core has no
+`cargo-fuzz` target of its own.
 
 ### Nightly mutation triage, 2027-01-01
 

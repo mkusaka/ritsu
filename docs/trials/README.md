@@ -19,7 +19,7 @@ pure documentation and proof work are in the [engineering log](../progress.md),
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `protocol-control-headroom` | Separate fixed-load cost and tail from saturated rate | Measured: 8 green jobs, 1/12 calibrated cells | Four hosts, ≥8 common rounds, same launch, CPU, IQR, duplicate and plant limits | Running · 0677; 3 rounds | ARM64 WSS download capacity only; no candidate verdict | [Protocol control headroom](protocol-control-headroom.md) | One longer-window repair for 11 cells, then move unresolved cells to larger hosts. |
 
-| `candidate-3-mutations` | Test whether the candidate suite notices wake and ownership faults | Measured: one 24-shard Linux campaign; local controls replayed one at a time | Account for every launched edit; a survivor needs equivalence, an independent rejection, or a targeted failing control | Running · 1 round | New native regressions reject surviving edits; the timer-attendance High is not closed here | [Mutation triage](candidate-3-mutations.md) | Resolve remaining coverage gaps on the candidate and repeat the focused pass. |
+| `candidate-3-mutations` | Test whether the candidate suite notices wake and ownership faults | Measured: one 24-shard Linux campaign plus local exact replays | Account for every launched edit; a survivor needs equivalence, an independent rejection, or a targeted failing control | Running · 2 rounds | Merged attendance repair; four attendance mutants and 40 more historical gaps rejected. Prototype trace fixed; 49 open keys baselined. | [Mutation triage](candidate-3-mutations.md) | Port the trace fix in the public-core lane; drive the remaining live-path histories and repeat Linux at freeze revision. |
 
 ## Ideas
 

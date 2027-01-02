@@ -1,22 +1,102 @@
 # Candidate 3 wake and ownership mutations
 
-**Known High: a due timer can be stranded with a worker idle.** The lookout
-blocks in A0's waker. Two workers sleep, one at the event queue and one at
-its bell. A1 expires; the event waiter detaches A1 and records the next timer
-T, then blocks in A1's waker without calling the bell sleeper. T has nobody
-to attend it until a callback returns or another registration calls a sleeper.
-The [attendance audit and reproducer](https://github.com/mkusaka/ritsu/blob/b911b6e1/docs/audit-candidate-3.md#high-a-timer-that-nobody-attends)
-precede this mutation run. The repair belongs to `fix/candidate-3-attendance`;
-this branch does not alter the scheduler to repair it.
+## Round 2 — Merged attendance repair and trace fix
 
-**Confirmed trace-only defect (already suspected by the audit):** a shared
-event wait returns one readable descriptor and a due timer. `end_event_wait`
-detaches both and sets the readiness prefix to one. `Driver::deliver` then
-collects again with no raw events, clears the readiness flag and delivers the
-same readiness waker under the timer trace. The native ignored regression
-`trace_preserves_readiness_detached_at_event_wait_return` fails at this flag
-(exit 101) on unmutated code with `replacement-candidate,runtime-debug`.
-Wake delivery itself was not lost in this test. No repair was made here.
+Merged the latest standalone candidate at `3264d54e`. It contains the audited
+[attendance repair](https://github.com/mkusaka/ritsu/blob/475e3e17/docs/audit-candidate-3.md#repair-and-checks)
+as `8207486b` plus the follow-up `3a173069` (decision 0689 at `475e3e17`,
+renumbered 0676 in the standalone port). The old High stranded timer T when the
+lookout and the event waiter both blocked in callbacks without calling an idle
+worker. No new scheduler defect was established in this round.
+
+**Trace-only defect fixed in `30ddb600`.** On the old code, the event wait
+returned a readable descriptor and a due timer; a second collection cleared
+the readiness attribution before delivering the batch. On the merged code,
+a different sequence also failed: a second collection appended readiness
+behind a timer and labelled the earlier timer as readiness. Both controls
+failed before the fix. The driver now records exactly the readiness ranges
+as each collection detaches them, preserves callback order, and clears that
+metadata when it drains the batch. Both regressions run with `runtime-debug`;
+they do not assert that any wake was lost. `check_delivery()` still accepts the
+unmodified driver after the delivery link update.
+
+**Attendance replay.** With `replacement-candidate`, the native `lookout`
+integration tests rejected both no-op bodies (`Driver::lookout_calling`,
+`Driver::attend_if_calling`) and the negation deletion at the alarm-batch
+publication. The negation deletion at regular shared rescue survived that
+suite; `regular_rescue_marks_socket_callbacks_before_delivery` rejects it
+with a ready Unix stream and the only worker held in a poll. Thus all four
+ordinary attendance mutants were rejected on the merged candidate. This is
+not a weak-memory check.
+
+| Additional single-cut control | Native `lookout` | Independent check |
+| --- | --- | --- |
+| Omit the lookout entry's attendance request or the worker delivery recheck | Both rejected | `duty-proof.py:check_delivery` rejects both. |
+| Omit the entry fence, pre-poll recheck, or either post-callback clearing | All four survived | `duty-proof.py:check_delivery` rejects each exact cut. The fence and poll also have planted `lookout_park` model faults. |
+| Omit the retirement recheck | Survived | `premise-links.py:help_claim` refuses the altered retirement release before Verus. `lookout_park` models the omission separately. |
+
+**Public-core port sites** (reference `61e00c2d`; no public-core edits here):
+
+- `crates/ritsu/src/core/driver.rs`: `Scratch` (152), `Driver::collect` (241)
+  and `collect_timers` (271) need per-batch attribution. `Driver::wait`'s
+  `end_event_wait` closure (360) must carry it forward rather than replacing
+  it. `Driver::deliver` (225) and `rescue` (233) must use or pass the same batch
+  to the trace-aware drain without changing the self-wait or attendance guards.
+- `crates/ritsu/src/core/runtime/lookout.rs`: both callback drains in
+  `Shared::keep_watch` (176 and 271); update the rescue caller in
+  `crates/ritsu/src/core/runtime/model_tests.rs` (106). Port the two driver
+  regressions when the public core wires in the trace hooks (they are absent
+  from that snapshot).
+
+### Closing the historical gaps
+
+Of the 90 open Class 3 edits, 40 failed exact native replays, one moved to
+Class 1, and 49 remain open. `Socket::forget` for the simulated socket moved
+because its entire `Watch` implementation is `cfg(ritsu_model = "shuttle")`:
+ordinary builds do not execute it. This is not a verdict for Shuttle. No open
+edit was moved to Class 2 on the strength of a new source-link guess.
+
+| Function or group | Rejected | Control |
+| --- | ---: | --- |
+| `Locked::hand`, `Shared::note_turns`, `Shared::give_surplus`, `Shared::place` | 22 | Hold both workers during transfer. Check an open recipient, busy/sleeping turn samples, each side of the surplus threshold, and preservation of the delivered suffix including the pinned load. For `give_surplus`, this rejects its no-op, both load operators, both half-difference operators and the threshold flip. For `place`, it rejects the no-op, all three all-asleep gate edits, the mode flip, both load operators and the suffix subtraction edit. |
+| `Shared::has_work`, `Runtime::finish`, `Seat::give_back` | 3 | One real pinned runnable with an empty shared queue; a finite external shutdown that must join the foreign lookout within its budget; a returned seat reserved before its deferred retry wake. |
+| `Part::take`, `Room::refill`, `Room::give_back_at`, `Stock::collect` | 5 | Follow cached credits through refill, debit, and the refund threshold. The maximum credit at stamp zero catches XOR in `Stock::collect`; the two live-sampling edits stay open. |
+| `Publication::read` | 1 | Insert and cancel a minimum exactly one nanosecond after `begin`, then check the replacement minimum. |
+| `Ended::drop`, `Reference::is`, `Runnable::wake_data`, `JoinError` | 9 | One unclaimed destructor invocation with panic containment; match the actual waker address and distinguish two task allocations; a classification and equality matrix including panic. |
+
+Stable macOS passed 209 candidate unit, runtime, lookout and shutdown tests
+with `-j4`, all 15 runtime-debug driver tests, and five selected
+`lookout_park` controls. The native replays applied one cargo-mutants diff at a
+time from the merged inventory. The model tests are separate evidence and do
+not replay OS waits. No Linux mutation counts below changed.
+
+### Work left after this round
+
+These groups need a longer fixture or modeling pass (budget more than an hour
+per group). Counts are edits, not evidence that the unmutated runtime fails.
+Exact keys are `open` in [the baseline](../mutation-gaps.txt).
+
+| Open | Risk | Next step |
+| ---: | --- | --- |
+| 8 — `Duty` sleep/watch and `Asleep` delivery/offer sampling | A live event role might go unattended, or workers might miss visible work or leave sleep for no reason. | Drive the two-worker deep-to-limited transition with a deterministic `Sleeper`; exercise both event-queue ownership modes and an empty/stale versus live peer offer. |
+| 3 — `Shared::keep_watch` cadence | An alarm or movable task may wait through a long rest despite live demand. | Couple the first confirmation, a changed turn, and the published alarm to an explicit clock/barrier and assert the retry or call before the next rest. |
+| 10 — `Shared::work` turn paths | Due I/O or a pinned task may be delayed indefinitely by runnable work. | Separate the turn-budget and elapsed-time triggers in a controlled clock run, then queue pinned and movable work while toggling the crowded branch. |
+| 1 — fatal worker unwind | An internal panic could leave retirement or cleanup incomplete. | In a disposable subprocess, plant an internal panic outside user-panic containment and assert the required exit path. |
+| 2 — concurrent `Stock::collect` | An empty sampled part that receives a return concurrently may change when a waiter can claim credit. | Pause between the hint read and the flush; check credit conservation and observer notification for both orderings. |
+| 21 — surplus, placement masks and search order | Skewed peer selection, unnecessary self-handoffs, or unserved queued work under contention. | Use three workers with distinct queues and controlled asleep/stuck bits. Check conservatively that transfers preserve work and use an eligible recipient; test equal-load tie handling separately. |
+| 4 — `Builder::build` crowded cut and worker seed | Boundary oversubscription policy or correlated peer picks. | Fix the reported CPU count on both sides of the threshold, then test candidate coverage with deterministic seeds (including zero), not a performance threshold. |
+
+The [protocol lane's checker mechanism](https://github.com/mkusaka/ritsu/blob/42e4c4bb/scripts/protocol-mutants.sh)
+now baselines 223 carried-over keys (84 Class 1, 90 Class 2, 49 open). Three
+historical branch sites disappeared: the old event flag in `Driver::collect`,
+the old split in `Scratch::deliver_traced`, and the old rescue guard in
+`Shared::keep_watch`. The 84 Class 3 edits rejected by the two rounds of native
+controls are intentionally not on the list. Keys use source text, with
+operator and surrounding statements when needed to distinguish repeated lines.
+Replaying the carried-over keys through `mutation-gaps.py` reported no new
+survivors; adding one unlisted edit from the same inventory reported exactly
+one. This is a gate check, not another sweep, and does not say what an
+unexecuted shard would find.
 
 ## Round 1 — Linux, 2027-01-03
 
@@ -59,7 +139,7 @@ mutations themselves; use the artifact's `diff/` for the specific edit.
 ```sh
 cargo +stable test --locked -j4 -p ritsu-core-proto --features replacement-candidate --lib
 cargo +stable test --locked -j4 -p ritsu-core-proto --features replacement-candidate,runtime-debug \
-  --lib trace_preserves_readiness_detached_at_event_wait_return -- --ignored
+  --lib trace_
 ```
 
 The positive fixtures cover the readiness prefix before handoff, the next
@@ -75,7 +155,10 @@ worker turn and sleep choices, and room credit boundaries. Keep these open
 rather than treating an uncovered configuration or a still-untried schedule
 as evidence of equivalence. Do not qualify the candidate from this campaign.
 
-## Function inventory
+## Round 1 function inventory
+
+The dispositions below are the Round 1 snapshot. Round 2 additions and the
+active open keys are recorded above and in [mutation-gaps.txt](../mutation-gaps.txt).
 
 ### `driver.rs`
 

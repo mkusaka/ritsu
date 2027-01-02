@@ -8263,3 +8263,26 @@ readable descriptor are detached together when the event wait returns, then
 delivery mislabels the readiness wake as a timer wake. The runtime is unchanged
 by the triage. Next: close the remaining live-path gaps and repeat the focused
 Linux pass at the exact revision to be frozen.
+
+## 2027-01-03 — Replay candidate attendance and fix readiness attribution
+
+Merged standalone candidate `3264d54e` with audited repair port `8207486b`
+and guard follow-up `3a173069`. The native attendance suite rejected both
+no-op methods and the alarm publication negation. A blocked single worker
+and a ready Unix stream rejected the remaining regular-rescue negation.
+Five closer manual cuts still survived native integration; source links
+rejected each, and the selected `lookout_park` checks exercised the modeled
+fence, poll and retirement handoffs. These checks do not establish native
+weak-memory or arbitrary schedules.
+
+Fixed prototype-only trace attribution in `30ddb600` by tagging detached
+readiness ranges, not a single prefix. Both mixed-batch regressions pass
+with `replacement-candidate,runtime-debug`. Reproduce the native controls
+with `cargo +stable test --locked -j4 -p ritsu-core-proto --features
+replacement-candidate --lib --test lookout --test runtime --test shutdown`.
+Forty exact replays rejected more historical gaps and one Shuttle-only edit
+was reclassified for this campaign. The gap checker recognizes 223 carried
+keys, including 49 open; an unlisted key still fails. See the
+[trial](trials/candidate-3-mutations.md) for replay boundaries, exact public
+port sites, and the next schedules. Port the trace in the public-core lane
+and repeat at the exact Linux freeze revision; this is not a qualification run.
