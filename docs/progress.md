@@ -5734,6 +5734,15 @@ With eight to twelve copies in parallel on one Apple M1 Max, on sources with the
 
 The server's GOAWAY was not involved, since the test reads the server's events. After a connection error the server closes its write side and discards input until the peer's end or `drain_timeout`, so a peer that still sends does not reset the connection under the GOAWAY within that time. The GOAWAY gets one write attempt: a socket that takes none or part of it gets no more.
 
+## 2027-01-02 — Floods from real sockets, the open-head limit
+
+The three replays the entry above left out, and the floods whose fixture transport took every byte at once, now run from real sockets against `serve_requests` beside a healthy neighbour: PING, SETTINGS, reset, empty DATA, refused streams, 12,288 unknown frames, and two ways to the control queue. The queue fills only behind a peer that reads nothing: the kernel buffers are small, a 1 MiB reply blocks, and rounds that stay within every allowance end the connection once more than 128 replies wait, after two rounds of 72 or six of 24. All end with ENHANCE_YOUR_CALM; 32 of 32 probes stayed under 500 ms, for the two queue cases also 32 after each round, while replies waited. Command: `cargo +stable test -p ritsu-compat --features hyper --test h2_driver floods_from_real` (one shared Apple M1 Max; a test, not a timing).
+
+The open request heads of one HTTP/2 connection stop at 1 MiB (decision 0479). The existing replay of 100 held replies used 100 heads of 64 KiB, which no longer fit, and ended with ENHANCE_YOUR_CALM after 64 refusals: it now uses heads of 10 KiB.
+
+The header-limit test that had failed once, with its message lost, passed 300 runs of 300 on `35cc82c8` (debug build, Apple M1 Max). With the `peer.ready()` before its HTTP/1.1 sends taken out again it failed 9 of 300 with `hyper::Error(Canceled, "connection was not ready")`: a fault of the test, since repaired.
+
+
 h2spec then failed twice in CI the same way, on 6.1/2 and on 5.1/5 against `serve_requests`: WINDOW_UPDATE where it expects a reset. The case sends its bad frame in its own write, and the five-byte reply had retired the stream before it arrived. The gate accepts that only beside a replay with zero stream credit that requires RST_STREAM, as for 6.3/2, now for 5.1/5, 5.1/6, 6.1/2 and 6.3/2. The seven standing differences are all of Ritsu's own driver, none of Hyper, and stay as decided in 0216.
 
 ## 2027-01-02 — Move untimed CI away from the hosted queue
@@ -6704,3 +6713,7 @@ ambiguity in the supervisor example is avoided by explicitly summing `u32`.
 `e39a33af` fixes Stable's two verifier-mode guards; `3f249268` separately
 keeps unpublished diagnostics out of the publish dry run while making them
 available to the isolated reader workspace.
+
+## 2027-01-02 — The handler book misses the CPU rule for plain serve
+
+Under the rule fixed before the first run, at most 1.01 in CPU per request in every cell, the [request-cost screen](one-server.md#cost-of-the-handler-book-for-plain-serve) puts the listener's handler book over it: up to 1.024 on ARM64 and, after removing an unneeded signal, still 1.017 on x86-64. p99 stayed within 1.05. Registration under a listener-wide lock for each HTTP/1.1 request is the likely cost (inferred, not counted in `serve` mode: the workflow's instruction counts run the single-connection server). The open question is whether to accept it or to redesign the registration.

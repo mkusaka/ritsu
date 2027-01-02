@@ -282,7 +282,7 @@ have no such counterpart. The lock selects h2 0.4.21 and hyper 1.13.1.
 | 0.4.16 too many tiny DATA frames | Shared wire budget plus driver turn | `charged_events_share_their_wire_buckets`, `d9_tiny_frames_yield_to_a_second_connection` |
 | 0.4.16 dropped receive stream holds window | Discard returns connection credit | `discarded_data_after_reset_returns_only_connection_credit` |
 | 0.4.16 trailer poll misses wake | Trailers delivered through same stream mailbox | `d11_validate_before_commit_and_keep_trailers_separate` |
-| 0.4.16 copied fields retain backing memory | Decoded head budget charged at admission | `d3_charge_one_hundred_full_heads_and_refuse_at_both_limits` |
+| 0.4.16 copied fields retain backing memory | Decoded head budget charged at admission | `d3_charge_one_hundred_streams_and_refuse_at_both_limits`, `d15_open_request_heads_of_one_connection_stop_at_one_mib` |
 | 0.4.16 reset after completed response destroys readable data | No client response queue; preserve already flushed receipts | `reset_middle_or_fail_flush_preserves_first_receipt` |
 | 0.4.16 zero write spins | `Wire::write` cancels on Ready zero, not Pending | `a_zero_write_ends_the_connection_without_retry`, `d5_short_io_and_stalled_writer` |
 | 0.4.17 small-frame policy rejects ordinary EOS | Empty final DATA accepted within rate limit | `empty_final_data_after_upload` |

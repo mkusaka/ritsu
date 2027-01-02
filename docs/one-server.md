@@ -151,6 +151,7 @@ HTTP/1.1 retains inline handlers and its admission order. A half-close can
 be a legal end of request input, not a signal that the peer cannot receive a
 response. In particular an HTTP/1.1 handler parked outside I/O cannot be
 notified of arbitrary remote disappearance; observe server shutdown separately.
+[Why that stays](#a-client-that-leaves-while-a-http11-handler-waits).
 HTTP/2 continues observing the socket and owns cancellation of its children.
 The alternative, to keep supervision in the HTTP/2 driver only, loses identity
 when that driver is dropped or cannot be polled. Moving all H1 handlers into
@@ -183,6 +184,104 @@ has been written and flushed. The healthy neighbour's latency and the
 watchdog still use real time. This is a
 responsiveness smoke gate, not an adoption benchmark; record the observed
 host and values separately.
+
+### What is proved about the book
+
+`python3 scripts/http-links.py` puts the production bodies of the book's insert,
+removal and three `Drop` implementations in front of Verus: after the seal
+nothing enters; a removal takes out the identity it is given; the `Drop` of an
+HTTP/1.1 handler, of an HTTP/2 task and of a connection take out only their own,
+never one of another handler. With a count of the only calls of the removal,
+an identity leaves the book only through the `Drop` of the value that holds it.
+Each of five wrong versions is refused.
+
+That no handler leaves before it is destroyed then rests on Rust's order of
+destruction, which Verus does not see: locals and what an `await` holds go in
+the reverse order of their declaration. The script pins the three
+declarations that give that order. The map is a model, and the mutex an
+exclusive reference.
+
+The proof needs that a `Drop` runs under the connection that registered. A
+connection that a program serves by hand inside a handler broke that: its
+requests registered under the surrounding connection, and one moved elsewhere
+between polls would have removed another connection's handler of the same
+number. Only the accept loop's connections register now
+(`a_connection_served_inside_a_handler_takes_no_entry_of_the_one_around_it`).
+
+## A client that leaves while a HTTP/1.1 handler waits
+
+**Not repaired: the handler is not told.** Others act on the client's FIN:
+
+| Server | While the handler waits | Bytes of a next request already there |
+| --- | --- | --- |
+| Go `net/http` | [Reads one byte](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L731-L821) in the background once the body is consumed; end of stream or an error cancels the request context, and the handler runs on | Keeps the byte and stops looking; cancels nothing |
+| hyper | With `half_close(false)`, the default, [reads and treats end of stream as an error](https://github.com/hyperium/hyper/blob/16ac4b5f42b0933d95ae9782c635d5d4c7173afc/src/proto/h1/conn.rs#L496-L513), which drops the connection and the service future | Buffered bytes stop the look |
+| nginx | While an upstream works and `proxy_ignore_client_abort` is off, [ends the request on the event flag for a hang-up](https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_upstream.c#L1398-L1484) (`EPOLLRDHUP`, `EV_EOF`) | With that flag, ends it all the same; the `MSG_PEEK` fallback sees data and does nothing |
+
+A readiness notice of the hang-up consumes nothing, so it would be safe for
+pipelined bytes. It does not say which hang-up: a client that sent its requests
+and closed only its write side sends the same FIN as one that closed the socket,
+and the first is owed its replies, which Ritsu sends today
+(`a_half_closed_client_gets_the_replies_its_handlers_owe`). Dropping the handler
+would break it. Only cancelling a token, as Go does, breaks nothing, but it is a
+new API, and the runtime, which records a hang-up to shape the next read, offers
+no way to wait for one without a read, which the exchange owns. A reset is unambiguous, but an orderly close sends none before the server
+writes. A handler that waits for an event should bound the wait, or write
+something while waiting: a write to a closed peer soon fails.
+
+## Cost of the handler book for plain `serve`
+
+The supervision above also runs under the stable `serve`: each poll of a
+connection lends the listener's handler book to the thread, and each HTTP/1.1
+handler enters and leaves it. The [paired request-cost
+screen](http2-measure.md#request-cost-screens-one-method-for-http11-and-http2)
+times that with its `serve` fixture: `a2181120` against `bbcf284b`, each built
+twice, on both architectures, in the cells `get1-serial`, `get1-paced`,
+`get1-window` and `get1-train`. Small requests make the added work the largest
+share. This rule is fixed before the run: the cost is accepted when, in every
+cell on both architectures, the median over hosts of candidate to control is at
+most 1.01 for CPU per request and 1.05 for p99. A cell where the second control
+build differs from the first by more than 1% in CPU cannot answer the question
+and is repeated. The screen's own 3% limit does not apply here. A miss in CPU
+means the thread-local exchange is repaired and timed again.
+
+**First run: missed in CPU.** [Run 53247282782](https://github.com/mkusaka/ritsu/actions/runs/53247282782),
+median of candidate to control over hosts:
+
+| Cell | CPU x86-64 | CPU ARM64 | p99 x86-64 | p99 ARM64 |
+| --- | --- | --- | --- | --- |
+| `get1-window` | 1.007 | **1.024** | 1.009 | 1.027 |
+| `get1-paced` | **1.011** | **1.013** | 1.002 | 1.004 |
+| `get1-serial` | **1.011** | 1.005 | 1.001 | 1.000 |
+| `get1-train` | 1.009 | **1.018** | 1.009 | 1.019 |
+
+The second control build was within 0.6% of the first in every cell's CPU, and
+p99 was within its limit everywhere. A run of the control against itself was
+cancelled with 32 of 50 jobs done: the rule does not use it, and other work
+waited for the runners. The larger misses are where a poll carries many
+requests, which points at the work per request and not at the exchange per
+poll (inferred). Each HTTP/1.1 request took the book's lock to enter, again to
+leave, and then the signal's lock to wake a supervisor that was not waiting. The
+removal now signals only once a supervisor waits, which takes one of the three
+locks of a request away.
+
+**Second run: the miss stands.** [Run 53280401962](https://github.com/mkusaka/ritsu/actions/runs/53280401962)
+timed `d1060ab8`, that change on `35cc82c8`, under the same rule. All x86-64
+hosts reported; it was cancelled with 2 of 25 ARM64 hosts done, because one cell
+over on one architecture decides and other work waited for the runners.
+
+| Cell | CPU x86-64 | p99 x86-64 | CPU ARM64, 2 hosts only |
+| --- | --- | --- | --- |
+| `get1-window` | 1.010 | 1.010 | 1.023 |
+| `get1-paced` | 1.010 | 1.008 | 1.027 |
+| `get1-serial` | 1.006 | 0.996 | 0.996 |
+| `get1-train` | **1.017** | 1.016 | 1.023 |
+
+The signal was not where the time goes: nothing improved beyond what cells move
+between runs, up to 0.8 points on x86-64, which is about the limit itself. What
+each request still does under the listener's lock is to insert and to remove its
+entry. Whether a design without a lock per request is worth its cost, which
+includes proving the book again, is not decided.
 
 ## Decisions before stabilization
 

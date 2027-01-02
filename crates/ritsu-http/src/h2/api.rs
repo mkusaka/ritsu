@@ -506,7 +506,9 @@ where
                         _budget: Budget::http1(server.clone(), config.connection.limits)
                             .ok_or(full)?,
                     };
-                    ServerConnection::new(transport, config.connection.clone())
+                    let mut limits = config.connection.clone();
+                    limits.listed = true;
+                    ServerConnection::new(transport, limits)
                         .peer(peer)
                         .shutdown(closing.clone())
                         .monitor(config.monitor.clone())
@@ -542,11 +544,10 @@ where
                     driver.headers = Some(HeaderPolicy {
                         limits: config.connection.limits,
                         rejected: Box::new(move |stream, error| {
-                            use ritsu_http_proto::h2::streams::Error::EnhanceYourCalm;
                             monitor.report(crate::Event::HeaderRejected {
                                 peer,
                                 stream,
-                                error: error.map_or(Error::Http2(EnhanceYourCalm), Error::Parse),
+                                error: error.map_or_else(Error::Http2, Error::Parse),
                             });
                         }),
                     });

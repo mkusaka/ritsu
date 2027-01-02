@@ -180,6 +180,13 @@ pub struct ServeReport {
 /// Dropping this future closes the listener and cancels every connection
 /// without waiting.
 ///
+/// # A client that leaves
+/// An HTTP/1.1 handler that waits on something other than its exchange is not
+/// told that the client has gone, because a client that only closes its write
+/// side looks the same and still waits for the reply. It holds its place in
+/// [max_connections](ServeConfig::max_connections) until it returns, so give
+/// such a wait a deadline of its own.
+///
 /// # Limits of the bound
 /// A task cannot be dropped while it blocks its thread in a poll or a
 /// destructor. Remaining drivers appear in [ServeReport::running], and
@@ -229,7 +236,9 @@ where
     H: Fn(Exchange<S>) -> F + Send + Sync + 'static,
     F: Future<Output = Result<(), Error>> + Send + 'static,
 {
-    let limits = Arc::new(config.connection.clone());
+    let mut limits = config.connection.clone();
+    limits.listed = true;
+    let limits = Arc::new(limits);
     let shared = Arc::new((setup, handler, config.clone()));
     let connect = move |stream: TcpStream, peer, closing: CancellationToken| {
         let (shared, limits) = (shared.clone(), limits.clone());

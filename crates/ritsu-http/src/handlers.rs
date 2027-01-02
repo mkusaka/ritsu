@@ -35,6 +35,9 @@ pub enum HandlerStream {
 #[derive(Default)]
 struct State {
     sealed: bool,
+    /// The supervisor waits for the book to empty. Until then no removal
+    /// signals it: a signal takes a lock, once for every HTTP/1.1 request.
+    awaited: bool,
     active: BTreeMap<(u64, HandlerStream), SocketAddr>,
 }
 
@@ -68,7 +71,14 @@ impl HandlerBook {
     }
 
     pub async fn empty(&self) {
-        while !self.0.state.lock().unwrap().active.is_empty() {
+        loop {
+            {
+                let mut state = self.0.state.lock().unwrap();
+                if state.active.is_empty() {
+                    return;
+                }
+                state.awaited = true;
+            }
             self.0.changed.notified().await;
         }
     }
@@ -235,7 +245,7 @@ impl Shared {
         let empty = {
             let mut state = self.state.lock().unwrap();
             state.active.remove(key);
-            state.active.is_empty()
+            state.awaited && state.active.is_empty()
         };
         if empty {
             self.changed.notify_one();
