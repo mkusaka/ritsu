@@ -177,6 +177,39 @@ fn unrelated_threads_and_nested_windows_do_not_pollute_counts() {
 }
 
 #[test]
+#[ignore = "diagnostic timing on hosted runners"]
+fn meter_overhead() {
+    use std::time::Instant;
+    const N: usize = 512;
+    let work = || (0..N).for_each(|i| drop(black_box(Box::new(i))));
+    let mut samples = [[0; 3]; 7];
+    for (round, timing) in samples.iter_mut().enumerate() {
+        for arm in (round..round + 3).map(|i| i % 3) {
+            let scope = match arm {
+                1 => Some(Scope::new()),
+                2 => Some(Scope::trace(N)),
+                _ => None,
+            };
+            let start = Instant::now();
+            if let Some(scope) = &scope {
+                scope.enter(work);
+            } else {
+                work();
+            }
+            timing[arm] = start.elapsed().as_nanos() / N as u128;
+            if let Some(scope) = scope {
+                assert_eq!(scope.counts().calls(), N);
+            }
+        }
+    }
+    for (arm, name) in ["inactive", "count", "trace"].into_iter().enumerate() {
+        let mut ns = samples.map(|round| round[arm]);
+        ns.sort_unstable();
+        println!("meter,{name},ns/call,{},{},{}", ns[3], ns[0], ns[6]);
+    }
+}
+
+#[test]
 fn future_layout_is_not_stack_or_heap_usage() {
     let big = black_box([0u8; 4096]);
     let (_, verdict) = memory::future("large captured future", Allow, 1024, async move {

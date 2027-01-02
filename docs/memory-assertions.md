@@ -57,6 +57,25 @@ controls pass in debug and release (7 each, exits 0), and the six portable
 controls pass under Miri strict provenance (0); Miri does not execute the
 native stack probe, native unwinder or real worker I/O.
 
+## Alternatives tried
+
+A stable 1.101.0 macOS ARM64 trial started a worker and waited for it on
+atomics before measuring. The worker made one 128-byte `Vec`; the measuring
+thread took it from a shared slot and freed it. A separate `black_box` local
+plant was checked with and without the release guard. No timing comparison
+between these tools is implied.
+
+| Tool | Trial outcome and boundary |
+| --- | --- |
+| [stats_alloc 0.1.10](https://crates.io/crates/stats_alloc/0.1.10) | Exit 0: process saw two allocations / 192 bytes and the 128-byte free; first-use mutex noise shared the window. Keep it for the existing baseline, not a named task attribution gate. |
+| [allocation-counter 0.8.1](https://crates.io/crates/allocation-counter/0.8.1) | Exit 0: caller saw zero allocations and −128 live bytes after freeing the worker's block; a local forgotten `Vec` correctly remained at +128 bytes. Thread totals alone cannot track a migrating task. |
+| [dhat 0.3.3](https://crates.io/crates/dhat/0.3.3) | Exit 0: process total/peak 192 bytes, 64 live. Good separate process profiler but the two allocation sites shared one profile, without test/poll attribution. |
+| [assert_no_alloc 1.1.2](https://crates.io/crates/assert_no_alloc/1.1.2) | Worker allocation escaped a guarded caller (0). Freeing the block in the caller's window aborted (SIGABRT; Cargo 101), as did the local plant in debug and release with the guard enabled. The default release-disable feature let the local plant through (0). It checks frees too, not allocation budgets. |
+| [stacker 0.1.23](https://crates.io/crates/stacker/0.1.23) | Exit 0: remaining stack 2,106,752 before, 2,073,920 in the planted debug array call, 2,106,752 after. Sampling remaining space after return misses the high-water mark. Use it for checking the current point, not this budget. |
+| Painted stack | The 4,096-byte cutoff found the executed cold 8 KiB array and recursion, and passed the unvisited branch and shallow call. Per-poll coverage is still limited to changed bytes and the executed paths. |
+| `-Z emit-stack-sizes` | Nightly `543beefebe` compiled the optimized Mach-O fixture (0) but `otool -l` showed no stack-size section. The local cross-ELF command could not find nightly target `std` (1); no ELF result from that attempt. Even usable per-function records do not close indirect or recursive graphs. |
+| [cargo-call-stack 0.1.16](https://crates.io/crates/cargo-call-stack/0.1.16) | Invoked directly on this toolchain and the installed nightly; both refused (1), requesting nightly-2023-11-13. The emitted call graph would be a complementary static witness, not an executed poll budget. |
+
 ## Which counters to use
 
 The scoped allocator is for named work and tests run in parallel. Its fast
@@ -67,9 +86,16 @@ not the default. A cheap process census keeps atomic totals in dedicated
 binaries; sample at a quiet point because its loads are not one atomic snapshot.
 The tagged connection census also needs identity, to exclude the blocking peer
 and show what stays live after a poll. These modes are diagnostics, not a way
-to measure uninstrumented CPU. No shipping crate imports the allocator or
-painter. Checks compares release instructions and symbols against the normal
-build and checks the runtime unsafe inventory separately.
+to measure uninstrumented CPU. The hosted overhead diagnostic rotates seven
+rounds of 512 allocations through the inactive shim, count-only and traced
+arms; it prints medians and ranges in ns/call, without a timing gate. No
+shipping crate imports the allocator or painter. `bash scripts/memory-release.sh`
+compares a normal release fixture with and without the feature that gates the
+actual macro, compares all its instruction and symbol lines, and runs a
+separate optimized test to prove the meter is armed in that configuration.
+It passed on macOS ARM64 (0). The production source diff is empty and the
+runtime unsafe inventory check passed (0). This is a targeted erasure check,
+not a global exact-code gate against unrelated runtime changes.
 
 The migrated HTTP process tests both passed on macOS ARM64 (0). The replay
 matched the settled live bytes/objects in all eight cases, including mixed

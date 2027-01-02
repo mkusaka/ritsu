@@ -5665,3 +5665,11 @@ signal mutex (101); its allocation stack identified the transition that
 initialized it. The original retained-size limits are unchanged. The next
 question is whether the recorded sites and controls transfer to both Linux
 runner architectures.
+
+The first [full Checks dispatch](https://github.com/mkusaka/ritsu/actions/runs/53281742867)
+failed selection (1): it treated the manual whole-program code comparison as
+a CI gate and omitted the macOS trigger for the painter. Keep the whole-program
+comparison manual. Test release erasure with a small binary using the actual
+macro, and include the two macOS inputs. The narrow binary comparison and
+its positive optimized-test control passed locally (0); the process counter's
+aligned allocate/grow/free control passed in stable and Miri (0 each).

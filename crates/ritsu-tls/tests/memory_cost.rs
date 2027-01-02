@@ -1,7 +1,7 @@
 mod common;
 #[path = "../../ritsu-check/tests/memory_support/mod.rs"]
 mod memory;
-#[path = "../../ritsu-check/tests/memory_support/stack.rs"]
+#[path = "common/memory_stack.rs"]
 mod stack;
 
 use common::{name, pipe, Authority, SMOOTH};

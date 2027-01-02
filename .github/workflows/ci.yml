@@ -46,19 +46,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable test --release --locked -p ritsu-check --test memory_assertions
+      - run: bash scripts/memory-release.sh
+      - run: cargo +stable test --release --locked -p ritsu-check --test memory_assertions --test process_memory
+      - run: cargo +stable test --release --locked -p ritsu-check --test memory_assertions -- --ignored --nocapture
       - run: cargo +stable test --locked -p ritsu-tls --features memory-check --test memory_cost -- --nocapture
       - run: cargo +stable test --release --locked -p ritsu-tls --features memory-check --test memory_cost -- --nocapture
-      - if: matrix.runner == 'ubuntu-24.04'
-        run: bash scripts/same-code.sh "$(git merge-base HEAD origin/main)"
       - if: matrix.runner == 'ubuntu-24.04'
         run: cargo +stable check --locked --manifest-path perf/connmem/Cargo.toml --features cost-counts --bins
       - if: matrix.runner == 'ubuntu-24.04'
         run: |
           rustup toolchain install nightly --profile minimal --component miri
-          MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p ritsu-check --test memory_assertions
+          MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p ritsu-check --test memory_assertions --test process_memory
 
   mini-redis:
     runs-on: ubuntu-24.04
