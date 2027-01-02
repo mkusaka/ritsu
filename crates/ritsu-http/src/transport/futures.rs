@@ -18,12 +18,7 @@ pub(crate) async fn now<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output
     poll_fn(|cx| observation::once(future.as_mut().poll(cx))).await
 }
 
-/// Run a future to completion and destroy it. None reports a panic.
-pub(crate) async fn guarded<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
-    guarded_inline(|| Box::pin(make())).await
-}
-
-/// Setup already has storage in the connection task. Keep large handlers boxed.
+/// Run a future in place, then destroy it. None reports a panic.
 pub(crate) async fn guarded_inline<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
     let mut slot = pin!(Some(make()));
     let mut future = slot.as_mut().as_pin_mut().unwrap();

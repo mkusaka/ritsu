@@ -8,7 +8,7 @@ use crate::{
         Framing, Headers, InvalidHeader, Limits, Method, ParseError, RequestHead, RequestParser,
         Status, Version,
     },
-    transport::{attempt, guarded, Stopwatch, Transport},
+    transport::{attempt, guarded_inline, Stopwatch, Transport},
     upgrade::Upgraded,
     Error,
 };
@@ -26,6 +26,11 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+// Keep the HTTP/1 handler boxed; the standalone H2 fixture does not use this wrapper.
+async fn guarded<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
+    guarded_inline(|| Box::pin(make())).await
+}
 
 /// Limits for one server connection. Durations too long to represent as a
 /// deadline never expire.
