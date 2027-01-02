@@ -69,6 +69,11 @@ def instructions(binary, case, count, path):
     return int(re.search(r'^summary: (\d+)$', text, re.M)[1])
 
 
+def upload(size):
+    """The start of protocells' `payload(1, n)`; anything else is a rejected body."""
+    return (1).to_bytes(8, 'big') + bytes([1 ^ 0x5a]) * (size - 8)
+
+
 def slow_upload_memory_1000(binary, cpus, kind):
     cpu, _, workers = cpus
     protocol = 'h1' if kind == 'idle' else kind
@@ -86,15 +91,15 @@ def slow_upload_memory_1000(binary, cpus, kind):
                     framing = (b'Transfer-Encoding: chunked\r\n\r\n100000\r\n' if kind == 'h1-chunk'
                                else b'Content-Length: 1048576\r\n\r\n')
                     for sock in new:
-                        sock.sendall(b'POST /1 HTTP/1.1\r\nHost: localhost\r\n' + framing + b'x' * (96 << 10))
+                        sock.sendall(b'POST /1 HTTP/1.1\r\nHost: localhost\r\n' + framing + upload(96 << 10))
                     for _ in range(4):
                         for sock in new:
-                            sock.sendall(b'x')
+                            sock.sendall(upload(9)[-1:])
                         time.sleep(.075)
                     if size == 1000:
                         for _ in range(4):
                             for sock in peers:
-                                sock.sendall(b'x')
+                                sock.sendall(upload(9)[-1:])
                             time.sleep(.075)
                     until = time.monotonic() + 10
                     while True:
@@ -103,7 +108,8 @@ def slow_upload_memory_1000(binary, cpus, kind):
                         if len(tcp) == size and all(line.split()[-4] == '0' for line in tcp):
                             break
                         if time.monotonic() >= until:
-                            raise ValueError('incomplete slow-upload prefix')
+                            # A nonzero last number is a rejected or cut upload; stderr says which.
+                            raise ValueError(f'incomplete slow-upload prefix; accepted, closed, replies, errors: {p.stats(server)}')
                         time.sleep(.025)
                 time.sleep(.25)
                 hold = settle(server, accepted=size, ready=size, closed=0, replies=0, errors=0)
@@ -116,7 +122,7 @@ def slow_upload_memory_1000(binary, cpus, kind):
     return rows
 
 
-def run(base, host, out):
+def run(base, host, out, memory_only):
     tip = p.git(p.ROOT, 'rev-parse', 'HEAD')
     if p.revision(base)[1] != base:
         raise ValueError('use the full control commit')
@@ -132,26 +138,27 @@ def run(base, host, out):
             print(json.dumps(dict(host=host, base=base, tip=tip, cpus=cpus, kind=kind, **row)),
                   file=samples, flush=True)
 
-        plain = build(base, folder, target)
-        p.CELLS['direct-mib'] = (MIB, 64, 160)
-        for cell in CELLS:
-            rounds = []
-            for i in range(5):
-                round_ = {}
-                shift = (host + i) % len(ARMS)
-                for arm in ARMS[shift:] + ARMS[:shift]:
-                    row = p.sample(plain, arm, cell, 'direct-mib', 'closed', cpus, False, 1)
-                    emit('native', protocol=cell, round=i, arm=arm, **row)
-                    round_[arm] = row
-                rounds.append(round_)
-            emit('paired', protocol=cell, cpu=paired(rounds, 'cpu_ns_per_request'), p99=paired(rounds, 'p99_ns'))
+        if not memory_only:
+            plain = build(base, folder, target)
+            p.CELLS['direct-mib'] = (MIB, 64, 160)
+            for cell in CELLS:
+                rounds = []
+                for i in range(5):
+                    round_ = {}
+                    shift = (host + i) % len(ARMS)
+                    for arm in ARMS[shift:] + ARMS[:shift]:
+                        row = p.sample(plain, arm, cell, 'direct-mib', 'closed', cpus, False, 1)
+                        emit('native', protocol=cell, round=i, arm=arm, **row)
+                        round_[arm] = row
+                    rounds.append(round_)
+                emit('paired', protocol=cell, cpu=paired(rounds, 'cpu_ns_per_request'), p99=paired(rounds, 'p99_ns'))
 
-        for case in ('get', 'post', 'post-reader', 'small-chunk'):
-            invocations = (256, 512)
-            for arm, count in itertools.product(ARMS[:3], invocations):
-                path = out / f'{case}-{arm}-{count}.callgrind'
-                emit('instructions', case=case, arm=arm, requests=count,
-                     instructions=instructions(plain[arm], case, count, path))
+            for case in ('get', 'post', 'post-reader', 'small-chunk'):
+                invocations = (256, 512)
+                for arm, count in itertools.product(ARMS[:3], invocations):
+                    path = out / f'{case}-{arm}-{count}.callgrind'
+                    emit('instructions', case=case, arm=arm, requests=count,
+                         instructions=instructions(plain[arm], case, count, path))
 
         census = build(base, folder, target, census=True)
         for kind, arm in itertools.product(('idle', 'h1-direct', 'h1-chunk'), ARMS[:3]):
@@ -201,13 +208,14 @@ def main():
     cli.add_argument('host', type=int, nargs='?')
     cli.add_argument('out', type=Path, nargs='?')
     cli.add_argument('--judge', type=Path)
+    cli.add_argument('--memory-only', action='store_true', help='skip the timing and instruction cells')
     args = cli.parse_args()
     if args.judge:
         judge(args.judge)
     elif os.getenv('GITHUB_ACTIONS') != 'true' or not (args.base and args.host and args.out):
         cli.error('use hosted Linux, with a base, host and output')
     else:
-        run(args.base, args.host, args.out.resolve())
+        run(args.base, args.host, args.out.resolve(), args.memory_only)
 
 
 if __name__ == '__main__':

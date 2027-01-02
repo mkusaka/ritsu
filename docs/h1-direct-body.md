@@ -83,3 +83,20 @@ separately. Require agreement of the two main samples and at least two
 valid hosts per architecture, with no excess. The fixed thresholds stay
 in force even if the screen is inconclusive. The results of this narrower
 trial are not established by the earlier mixed-protocol pilot.
+
+## First dispatch: the census sent the wrong bytes
+
+[Run 53292627980](https://github.com/mkusaka/ritsu/actions/runs/53292627980)
+sent `x` as the slow-upload body, which the fixture's handler rejects. On
+the first finished x86-64 host the main arm refused all 500 uploads and the
+census stopped before the candidate ran. No request body was corrupted and
+no connection was cut. Locally both arms gave the same 500 refusals with
+that fill; with the fixture's bytes both held 1,000 uploads and completed
+them with verified bytes, fixed and chunked. The
+`direct_body_survives_short_and_cancelled_reads_at_every_boundary` test
+covers short and cancelled reads around the direct path.
+
+Timing and instruction rows are written before the census and stay valid.
+The census alone is repeated with `direct_body_memory_only` on the repaired
+harness, with the same product sources and control commit; judge it from
+that run's artifacts, and timing and instructions from the first run's.

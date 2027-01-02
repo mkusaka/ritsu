@@ -228,6 +228,62 @@ fn direct_body_resumes_after_a_pending_poll_and_leaves_the_pipeline() {
 }
 
 #[test]
+fn direct_body_survives_short_and_cancelled_reads_at_every_boundary() {
+    // Around one read page, the direct read's cap and several of either.
+    let sizes = [16384, 16385, 32768, 65536, 65537, 200_000];
+    let rooms = [16384, 16385, 65536, 100_000, 300_000];
+    let pieces = [4095, 4096, 16383, 16385, 70_000];
+    for (size, room, piece) in sizes
+        .into_iter()
+        .flat_map(|s| rooms.map(|r| (s, r)))
+        .flat_map(|(s, r)| pieces.map(|p| (s, r, p)))
+    {
+        for chunked in [false, true] {
+            let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let mut wire = if chunked {
+                format!("POST /wide HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n{size:x}\r\n")
+            } else {
+                format!("POST /wide HTTP/1.1\r\nHost: h\r\nContent-Length: {size}\r\n\r\n")
+            }
+            .into_bytes();
+            wire.extend_from_slice(&payload);
+            if chunked {
+                wire.extend_from_slice(b"\r\n0\r\n\r\n");
+            }
+            wire.extend_from_slice(LAST.as_bytes());
+            let (script, output) = Script::new(wire.chunks(piece).map(|p| Step::Data(p.to_vec())));
+            let connection = ServerConnection::new(Paused(script), ServerConfig::default());
+            let expected = &payload;
+            within(connection.run(&|mut exchange| async move {
+                if exchange.request().target == "/wide" {
+                    let mut got = Vec::new();
+                    let mut buffer = vec![0; room];
+                    loop {
+                        // Poll once and drop a pending read, then read again.
+                        let first = {
+                            let mut read = Box::pin(exchange.read(&mut buffer));
+                            poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx))).await
+                        };
+                        let n = match first {
+                            Poll::Ready(n) => n?,
+                            Poll::Pending => exchange.read(&mut buffer).await?,
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        got.extend_from_slice(&buffer[..n]);
+                    }
+                    assert!(got == *expected, "{size} {room} {piece} {chunked}");
+                }
+                exchange.respond(Response::new(Status::OK).body("ok")).await
+            }))
+            .unwrap();
+            assert_eq!(output.text().matches("HTTP/1.1 200 OK").count(), 2);
+        }
+    }
+}
+
+#[test]
 fn a_pending_direct_read_cannot_bypass_the_body_deadline() {
     let (script, _) = Script::new([
         Step::Data("POST /wide HTTP/1.1\r\nHost: h\r\nContent-Length: 32768\r\n\r\n".into()),
