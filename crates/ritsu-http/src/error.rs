@@ -24,6 +24,9 @@ pub enum Error {
     UnexpectedInterim,
     /// The request is valid, but this server does not implement it.
     Unsupported(&'static str),
+    /// The HTTP/2 driver ended the connection with this protocol code.
+    #[cfg(feature = "unstable-h2")]
+    Http2(ritsu_http_proto::h2::streams::Error),
     /// The request handler panicked.
     HandlerPanicked,
     /// Any other failure chosen by a handler.
@@ -49,6 +52,8 @@ impl fmt::Display for Error {
             Self::InvalidState(what) => f.write_str(what),
             Self::UnexpectedInterim => f.write_str("unexpected informational response"),
             Self::Unsupported(what) => write!(f, "not supported: {what}"),
+            #[cfg(feature = "unstable-h2")]
+            Self::Http2(code) => write!(f, "HTTP/2 connection ended: {code:?}"),
             Self::HandlerPanicked => f.write_str("request handler panicked"),
             Self::Other(error) => error.fmt(f),
         }

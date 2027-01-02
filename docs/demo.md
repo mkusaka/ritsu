@@ -15,7 +15,10 @@ curl http://127.0.0.1:8080/metrics
 
 `ritsu-demo --help` lists the options. The `service` feature keeps the optional
 features of ritsu out of the tests of other crates, since Cargo unifies features
-in workspace builds.
+in workspace builds. With `--features unstable-h2` the same route handler also
+serves HTTP/2 on the TLS listener via ALPN. Cleartext remains HTTP/1.1; chat
+uses HTTP/1.1 Upgrade, not extended CONNECT. This is the [one-server trial](one-server.md),
+not a production recommendation.
 
 ## Behavior
 
@@ -57,7 +60,8 @@ RITSU_DEMO_STUCK_RUNS=100 RITSU_DEMO_STUCK_MARGIN_MS=100 cargo +stable test --re
 ```
 
 The [service tests](../crates/ritsu-demo/tests/service.rs) start the binary for
-each feature. The [load test](../crates/ritsu-demo/tests/load.rs) runs with two and four server workers, using the runtime defaults for scheduling and I/O.
+the selected feature. Checks also replays them with `unstable-h2` and uses
+[curl](../scripts/one-server.py) to check paste operations over both negotiated versions. The [load test](../crates/ritsu-demo/tests/load.rs) runs with two and four server workers, using the runtime defaults for scheduling and I/O.
 
 1. Paste clients upload, replace, read and delete over HTTP and HTTPS. A body
    names its own seed and length, so truncation and mixtures are detected even for

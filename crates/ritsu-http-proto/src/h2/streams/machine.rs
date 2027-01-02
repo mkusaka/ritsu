@@ -92,14 +92,21 @@ struct Block {
 }
 
 impl Streams {
+    /// Deadline for the current field block, once its first frame was decoded.
+    pub fn field_block_deadline(&self, timeout: u64) -> u64 {
+        if self.block.id == 0 {
+            u64::MAX
+        } else {
+            self.block.start.saturating_add(timeout)
+        }
+    }
+
     /// Shorten an existing alarm if [`Self::tick_with`] can expire a limit earlier.
     pub fn deadline(&self, incoming: Pace, outgoing: Pace, mut due: u64) -> u64 {
         if let Some(at) = self.awaiting {
             due = due.min(at.saturating_add(10_000));
         }
-        if self.block.id != 0 {
-            due = due.min(self.block.start.saturating_add(10_000));
-        }
+        due = due.min(self.field_block_deadline(10_000));
         if let Some(progress) = &self.transport {
             due = progress.deadline(outgoing, due);
         }

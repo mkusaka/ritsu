@@ -13,14 +13,16 @@ use crate::{
 use ritsu::{
     channel,
     future::{self, either, Either},
-    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
+    io::{AsyncRead, AsyncWrite, PollRead, PollWrite, TcpListener, TcpStream},
     runtime::Spawner,
     signal::{SignalKind, Termination},
     supervisor::{ChildSpec, Failure, Restart, Supervisor},
     sync::{CancellationToken, WaitGroup},
     time::{timeout_at, Backoff, Timer},
 };
-use ritsu_http::{serve_with, BodyRate, Event, Monitor, ServeConfig, ServeReport, Stage};
+#[cfg(feature = "unstable-h2")]
+use ritsu_http::requests::{serve_requests, Protocol};
+use ritsu_http::{BodyRate, Event, Monitor, ServeConfig, ServeReport, Stage};
 use ritsu_tls::{
     rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
     Acceptor, Transport,
@@ -105,6 +107,8 @@ fn acceptor(cert: &Path, key: &Path) -> Result<Acceptor, Box<dyn Error>> {
     let chain = CertificateDer::pem_file_iter(cert)?.collect::<Result<Vec<_>, _>>()?;
     let mut config = ritsu_tls::server_config(chain, PrivateKeyDer::from_pem_file(key)?)?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    #[cfg(feature = "unstable-h2")]
+    config.alpn_protocols.insert(0, b"h2".to_vec());
     Ok(Acceptor::new(Arc::new(config)))
 }
 
@@ -211,13 +215,16 @@ async fn serve(
     };
 
     let main = async {
-        let plain = listen(&app, &spawner, http, |stream| async { Ok(stream) });
+        let plain = listen(&app, &spawner, http, |stream| async {
+            Ok((stream, selected(None)?))
+        });
         let secure = listen(&app, &spawner, https, move |stream| {
             let acceptor = acceptor.clone();
             async move {
                 // Configuration ties the certificate to this listener.
                 let acceptor = acceptor.ok_or(io::ErrorKind::InvalidInput)?;
-                acceptor.accept(stream).await
+                let tls = acceptor.accept(stream).await?;
+                selected(tls.alpn_protocol()).map(|protocol| (tls, protocol))
             }
         });
         let (plain, secure) = future::join(plain, secure).await;
@@ -299,6 +306,21 @@ fn observe(app: &App, event: &Event) {
     log::event("warn", message, &[("peer", &peer), ("error", error)]);
 }
 
+#[cfg(feature = "unstable-h2")]
+type Selected = Protocol;
+#[cfg(not(feature = "unstable-h2"))]
+type Selected = ();
+
+fn selected(alpn: Option<&[u8]>) -> io::Result<Selected> {
+    #[cfg(feature = "unstable-h2")]
+    return Protocol::alpn(alpn);
+    #[cfg(not(feature = "unstable-h2"))]
+    match alpn {
+        Some(b"http/1.1") | None => Ok(()),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
 /// Serve one listener. If it fails, the other one stops as well.
 async fn listen<S, G>(
     app: &Arc<App>,
@@ -307,8 +329,8 @@ async fn listen<S, G>(
     secure: impl Fn(TcpStream) -> G + Send + Sync + 'static,
 ) -> io::Result<ServeReport>
 where
-    S: Transport + AsyncRead + AsyncWrite,
-    G: Future<Output = io::Result<S>> + Send + 'static,
+    S: Transport + AsyncRead + AsyncWrite + PollRead + PollWrite,
+    G: Future<Output = io::Result<(S, Selected)>> + Send + 'static,
 {
     let Some(listener) = listener else {
         return Ok(ServeReport::default());
@@ -317,7 +339,21 @@ where
     let handler = move |exchange| route::handle(shared.clone(), exchange);
     let config = limits(app);
     let stop = app.stop.clone();
-    let result = serve_with(listener, spawner.clone(), config, stop, secure, handler).await;
+    #[cfg(feature = "unstable-h2")]
+    let result = serve_requests(listener, spawner.clone(), config, stop, secure, handler).await;
+    #[cfg(not(feature = "unstable-h2"))]
+    let result = ritsu_http::serve_with(
+        listener,
+        spawner.clone(),
+        config,
+        stop,
+        move |tcp| {
+            let ready = secure(tcp);
+            async move { ready.await.map(|(io, _)| io) }
+        },
+        handler,
+    )
+    .await;
     app.stop.cancel();
     result
 }

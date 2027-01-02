@@ -14,10 +14,14 @@ use crate::{limit::Limits, log, metrics::Metrics};
 use ritsu::{
     channel::{broadcast, watch},
     future::{either, Either},
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite, PollRead, PollWrite},
     sync::CancellationToken,
 };
-use ritsu_http::{proto::Status, Error, Exchange};
+#[cfg(feature = "unstable-h2")]
+use ritsu_http::requests::RequestExchange as Exchange;
+#[cfg(not(feature = "unstable-h2"))]
+use ritsu_http::Exchange;
+use ritsu_http::{proto::Status, Error};
 use ritsu_tls::Transport;
 use ritsu_ws::{handshake::ServerOptions, http, CloseCode, CloseFrame, Config, Message, WebSocket};
 use std::{collections::BTreeMap, net::IpAddr, sync::Mutex, time::Duration};
@@ -111,7 +115,7 @@ impl Room {
         exchange: Exchange<S>,
     ) -> Result<Status, Error>
     where
-        S: Transport + AsyncRead + AsyncWrite,
+        S: Transport + AsyncRead + AsyncWrite + PollRead + PollWrite,
     {
         let shutdown = exchange.shutdown_token();
         let ip = exchange.peer().map(|peer| peer.ip());
@@ -120,7 +124,11 @@ impl Room {
         config.limits.max_message = MAX_TEXT;
         config.send_timeout = Some(Duration::from_secs(10));
         config.close_timeout = Duration::from_secs(2);
-        match http::accept(exchange, &self.options, config).await? {
+        #[cfg(not(feature = "unstable-h2"))]
+        let answer = http::accept(exchange, &self.options, config).await?;
+        #[cfg(feature = "unstable-h2")]
+        let answer = http::accept_request(exchange, &self.options, config).await?;
+        match answer {
             Ok(socket) => {
                 self.talk((metrics, id, name, ip), socket, shutdown).await?;
                 Ok(Status::SWITCHING_PROTOCOLS)

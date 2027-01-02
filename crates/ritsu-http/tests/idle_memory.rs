@@ -1,10 +1,14 @@
 //! One test in this process: count live requested bytes, including runtime overhead.
-use ritsu::{io::TcpListener, sync::CancellationToken, Runtime};
-use ritsu_http_replay::{
+use facade::{
     proto::Status,
     requests::{serve_requests, Protocol},
     Response, ServeConfig,
 };
+use ritsu::{io::TcpListener, sync::CancellationToken, Runtime};
+#[cfg(feature = "unstable-h2")]
+use ritsu_http as facade;
+#[cfg(not(feature = "unstable-h2"))]
+use ritsu_http_replay as facade;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     io::{Read, Write},

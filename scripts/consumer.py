@@ -103,7 +103,7 @@ def check(root):
     assert not any(p['name'] in local and 'source' in p for p in locked)
     subprocess.run(CARGO + ['build', '-p', 'reader'], check=True, timeout=120)
     args = [arg for name in USERS for arg in ('-p', name)]
-    features = 'ritsu/process,ritsu/macros,ritsu-compat/hyper,ritsu-tls/http,ritsu-tls/webpki-roots,ritsu-ws/http'
+    features = 'ritsu/process,ritsu/macros,ritsu-compat/hyper,ritsu-tls/http,ritsu-tls/webpki-roots,ritsu-ws/http,ritsu-http/unstable-h2'
     subprocess.run(CARGO + ['build', '--examples', *args, '--features', features], check=True, timeout=300)
 
 

@@ -47,6 +47,12 @@ workflow, merge base against this rule, late slope of every cell on ARM64. The
 rule adds a store per DATA frame and per read and one comparison per timer turn,
 so a change of up to 0.5% in a cell counts as unchanged, and more is reported.
 
+Run 53229490637 (`7582c4fb` against `5f3cbd4d`, one run on ARM64, Rust 1.101.0),
+late slope: get1-serial +0.05%, get30 −0.04%, reply1k +0.32%, post16k −0.05%,
+burst100 +0.21%, unchanged by the rule above. get1-train is +0.97%, over it; its
+base arm alone differs by 3.5% between the early and late slopes, so one run
+cannot tell whether that is the rule.
+
 ## Proposal
 
 The proposal as it stood before the [decision](#the-larger-grant-is-dropped).

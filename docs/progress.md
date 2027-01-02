@@ -5449,7 +5449,7 @@ two runs (53217068380, 53217513254), missed under the fixed rule: x86-64 p99 at
 The tree keeps 1 MiB.
 Counted charges show 52 such connections fill the [server
 budget](http2-window-sharing.md#when-the-server-budget-is-full); about 111 to
-143 can do so at 1 MiB. Next: an owner decision on a gate with more hosts.
+143 can do so at 1 MiB. The grant was later dropped.
 
 ## 2027-01-02 — The oldest unread upload gives way to a waiting sibling
 
@@ -5461,3 +5461,31 @@ unread and another stream waits. The choice and the credit sum are proved on the
 running code, with six wrong edits refused; the scenarios are unit tests. Held
 streams can still fill the server budget: a [known
 limit](http2-api.md#held-streams-can-fill-the-servers-budget).
+
+## 2027-01-02 — One-server integration trial
+
+The [proposal](one-server.md) keeps the typed H1 server as control. On
+stable 1.101.0, macOS arm64, `cargo test --locked -p ritsu-compat --features
+hyper --test requests` passed 11 cases, including a 96 KiB record sent only
+after its predecessor was echoed, final trailers over both versions, two
+TLS handlers draining together, and a one-request retirement cut. The
+`ritsu-http` configured-header, request-body, idle-memory and KV soak tests
+passed with `unstable-h2`. All 16 demo service tests passed on the opt-in
+server, including an upgraded TLS chat that exchanges messages and drains. The [curl check](../scripts/one-server.py) passed all three HTTP
+examples and TLS paste round trips with H2, H1 and no ALPN. The h2spec gate
+matched its seven predefined differences (139/146 accepted, no skips), and
+its existing wrong-protocol and live-stream controls passed through the
+public feature as well as the replay tests.
+
+Trial misses: the first count-cut change kept a frame borrow live across a
+wire update; move the last frame use before that update. The first interactive
+client failed Hyper's H2 `Unpin` bound; pin the test body. One perf closure
+inferred only the TLS transport; give each arm a closure for the same generic
+handler. The TLS chat fixture initially passed the signal name without its
+required dash. The erased transport would need a second splitter; keep the typed
+transport instead. No limits or conformance expectations were relaxed.
+
+These checks trust the OS, scheduler and protocol dependencies, and are not
+end-to-end proofs or performance results. Next: decide the receive-window
+policy, strengthen the H2 child-cleanup boundary, and repeat the adoption
+screen on the replacement core before stabilizing the entry point.

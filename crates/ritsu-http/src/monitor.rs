@@ -21,6 +21,9 @@ pub enum Stage {
     /// Receiving a request line and its fields. [Error::Parse] is a malformed
     /// request and [Error::Unsupported] a refused one.
     Head,
+    /// The HTTP/2 connection failed outside an individual application exchange.
+    #[cfg(feature = "unstable-h2")]
+    Protocol,
     /// Receiving a request body, whether or not the handler returned that
     /// error unchanged.
     Body,

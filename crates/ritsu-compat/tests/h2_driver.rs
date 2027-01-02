@@ -119,6 +119,25 @@ mod native {
         rt.block_on(timeout(Duration::from_secs(120), async {
             let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
             println!("READY {}", listener.local_addr().unwrap().port());
+            if std::env::var("RITSU_TEST_MODE").as_deref() == Ok("public-prior-knowledge") {
+                use ritsu_http::requests::{serve_requests, Protocol};
+                serve_requests(
+                    listener,
+                    rt.spawner(),
+                    ServeConfig::default(),
+                    CancellationToken::new(),
+                    |tcp| async move { Ok((tcp, Protocol::H2)) },
+                    |mut x| async move {
+                        let mut piece = [0; 8192];
+                        while x.read(&mut piece).await? != 0 {}
+                        x.respond(Response::new(Status::OK).body(b"hello".to_vec()))
+                            .await
+                    },
+                )
+                .await
+                .unwrap();
+                return;
+            }
             use futures_util::{
                 future::{select, Either},
                 stream::{FuturesUnordered, StreamExt},
