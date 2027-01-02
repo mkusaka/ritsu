@@ -365,3 +365,7 @@ Not everything here should be built. An idea fits if the answer to each question
 - The programs and the channel method were a trial on a branch that is deleted. They are not in this repository.
 - The instructions for tasks were counted on a Mac with arm64 and one worker, as the difference between runs of 100,000 and 2,100,000 tasks.
 - Files of other systems were read at the revisions in the links, most of them only in the files that are linked. Claims about their speed are theirs.
+
+**Count the cost of keeping work local.** [Returning a wake to the previous worker](task-core-sticky.md#fewer-moves-almost-the-same-cpu) replaced steals with remote publications. On ARM64, worker changes fell from 0.569 to 0.116 per reply but CPU fell by less than 1%. Check both sides of the split: a successful remote wake does not advertise a singleton left behind a blocking callback.
+
+**Price regular help separately from the rest of the runtime.** The [fixed-build sweep](help-cost.md#results) left the ARM64 burst CPU floor and the serial sleep excess even with regular looks disabled. A longer period is not a repair for either.
