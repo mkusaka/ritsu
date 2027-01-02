@@ -180,6 +180,28 @@ gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=[]' \
   -f 'hosts=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]' -f protocol_candidate="$SHA"
 ```
 
+#### Round 2 split screen — proposed, integrator decides
+
+[Trial and receipts](trials/protocol-control-headroom.md). No change to row 1,
+its candidate judge, the 81 previously calibrated placements or the one-cell
+command above. **No omitted cell earns a pass.** The alternative below needs
+explicit approval before it can replace the full matrix.
+
+| Old | New (proposed, integrator decides) | Reason and cost in coverage |
+| --- | --- | --- |
+| 6 shipped stacks × 5 payloads × 2 loads × 2 architectures; 39 calibration gaps | Per architecture time `h2/64`, `h1/upload`, `ws-tls/download`, `h1-tls/fresh`, each at fixed load and for capacity. Keep the full wire correctness matrix, independent native H2 gate and all existing count limits. | Four distinct paths: persistent small, receive, send and new connection. No timing veto for the other combinations, including 16 KiB thresholds, H2 bulk/credit and TLS, plain WS, cleartext accept or TLS upload. Counts cannot restore those vetoes. |
+| CPU, p99 and rates all block in both loads | At the same offered load judge server CPU/checked reply and deadline-to-checked-reply p99 only; both ≤1.10× present. At saturation judge checked replies/s and both byte rates, plus accepts and replied connections/s when fresh, each ≥0.90× present. Report the other columns. | A metronome sets moderate goodput. A closed loop changes the offered load when service slows. Lose busy-load CPU and tail vetoes; do not infer capacity from CPU/reply. |
+| 1 x64 / 2 ARM64 workers, 16 lanes; two physical paced client cores | One worker on a separate physical core, four paced lanes. x64 I/O and pacer on siblings of **one other** core (sum CPU ≤90%); ARM64 on separate cores (each ≤90%). Same 175 µs lead, p99 launch lag ≤100 µs; achieved rate within 1% of plan. | Check delivery directly. Does not cover ARM64 worker handoff or 16-lane paced queueing. SMT time is not exclusive capacity. |
+| Closed: four x64 / eight ARM64 client cores, short fixed counts | One server core, 16 lanes split over three physical client cores on free ARM64 or four on a larger host. Require ≥1 s, server CPU ≥95% of a core and busiest client ≤90% in each arm. No x64 free capacity vote. | Demand a busy server and spare clients together. Measures sustained checked closed throughput at this concurrency, not a maximum open-loop rate or SLO. |
+| 15 hosted jobs per calibrated candidate slice, ≥14 usable; original wider placements unavailable | Calibration: four free hosts per architecture, all required. Candidate: retain 14/15 free; on a separately approved larger venue require all three independent hosts, ten rotations with a fourth arm (present repeat) and ≥8 common rounds on each. Never pool placements. | Share larger reservations with 8/12 checks; three hosts offer less fleet coverage. No qualifying paid ARM64 route today. |
+| Per-valid-host present bounds; Tokio reported; earlier controls judge checks the fleet median for duplicates and plants | Keep the per-host candidate bounds and matched Tokio report. Also require the duplicate within 0.90–1.10 and each single-metric plant rejected **on each calibration host**. | One noisy host must not disappear in a fleet median. |
+
+Keep the compiler/atomic receipts, exact counts and bytes, zero errors,
+reference IQR ≤10% and missing-evidence stop. A bad reply blocks; a client
+stall, unsaturated server in the capacity test or escaped plant cannot
+establish a server regression or a pass. An inconclusive required metric
+keeps the switch open. Paid work requires approval after the free screens.
+
 The general protocol workflow below is useful for plumbing and diagnosis.
 It is not a substitute for the calibrated placement on the 39-cell backlog.
 From the reviewed **present/predecessor** tree that contains the harness, set `REF`

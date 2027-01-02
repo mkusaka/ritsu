@@ -7006,7 +7006,7 @@ unfit or missing cell open.
 
 ## 2027-01-04 — One protocol placement clears the free calibration
 
-The [39-cell readout](trials/protocol-control-headroom.md#check) replays
+The [39-cell readout](trials/protocol-control-headroom.md#round-1-2027-01-04) replays
 all eight artifacts from run 53340383167. Only ARM64 paced WSS/1 MiB download
 passes: 37 common rounds across four hosts, 12.5% peak client occupancy and
 all planted losses rejected. The 38 remaining cells lack the required
@@ -7021,3 +7021,16 @@ keeps the original limits. [Run 53343721506](https://github.com/mkusaka/ritsu/ac
 was dispatched once with four free ARM64 jobs and no candidate. Next: check
 whether it preserves the isolated pacer path without repeating the unfit
 placements.
+
+## 2027-01-04 — Separate protocol cost and tail from sustained rate
+
+[Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04) fixes
+four representative loads before the free controls-only dispatch. The
+[old/new table](task-core-swap-checks.md#round-2-split-screen--proposed-integrator-decides)
+is a proposal, not a change to the gate. `python3 perf/test_protocol_controls.py`
+checks duplicate, loss and invalid-input replays. Two Rust fixture tests and
+48 smoke replies passed; the local 150 ms pause was detected but even the
+unpaused peer missed the launch cut. These are tests, not performance or
+proof results. The hosted test trusts guest CPU topology, scheduler clocks
+and receipt identity. Next: can all four hosts per architecture deliver the
+fixed load, and which ARM64 cells actually saturate the server first?

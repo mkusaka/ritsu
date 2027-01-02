@@ -1,15 +1,131 @@
 # Protocol control headroom on free Linux runners
 
-Board ID: `protocol-control-headroom`.
+- Board ID: `protocol-control-headroom`; latest stage: running.
+- Rounds: 1 cleared one placement of 39. Round 2 separates fixed load from capacity; no candidate.
+- Next: replay the controls once and take the coverage trade to the integrator.
 
-## Plan
+## Round 2, 2027-01-04
+
+### Plan
+
+**Prediction:** the existing peer can deliver four representative fixed
+loads on each free architecture without a second physical client core on
+x64. One unusable cell refutes full coverage. Separately, can one ARM64
+server worker keep three client cores below the limit while saturating its
+own core? Test each rate independently; no extrapolation to x64.
+[Proposed changes and losses](../task-core-swap-checks.md#round-2-split-screen--proposed-integrator-decides)
+are not a change to the replacement gate.
+
+| Representative on both architectures | Fixed requests/s | Closed requests per arm and round | What the count guards miss |
+| --- | ---: | ---: | --- |
+| Hyper H2 through compat, 64 B each way | 2,000 | 128,000 | The native codec count does not exercise Hyper wakeups |
+| HTTP/1.1, 1 MiB upload | 100 | 4,096 | Body assembly and kernel reads under backpressure |
+| WebSocket over TLS, 1 MiB download | 100 | 4,096 | Record splitting and blocked writes through both layers |
+| HTTPS, fresh connection for 64 B | 500 | 8,192 | TCP accept plus a full handshake with resumption off |
+
+Four is the minimum for these **distinct** payload/lifetime classes, not
+proof that other cells are redundant. With fixed checked sizes and exact
+counts, both byte rates and fresh connection rates are multiples of the
+same completion rate. They need no extra run. Keep [`costgate`](../../perf/costgate.py)
+first/reused H1, H2 stream, WS message, TLS record, spawn and wake windows
+(instructions, RMWs and qualified heap/syscall counters), plus [counts](../../perf/baseline/limits.csv)
+for HTTP, accept, WS allocations and wake/sleep. They can reject extra
+work, not clear time: identical counts can hide contention, cache misses,
+delayed wakeups or one costly combination. Keep unsupported counters unknown.
+
+Server CPU comes from server threads only. It needs equal delivered work
+and arrival shape, not a fast closed client. p99 includes lateness from the
+planned deadline through the checked reply: a slow sender **or reader** can
+set it. Require both launch and occupancy checks even for CPU to share one
+window. A low-rate result bounds capacity only from below. A rate ladder
+would need a last sustainable rung and an overloaded one with a healthy
+client; 10% steps alone could hide a 10% loss. Instead keep the checked
+closed driver and require sustained server saturation. Do not price an idle
+server from reciprocal CPU or count a full client as a slow server.
+
+Freeze before dispatch: four independent free Linux hosts per architecture,
+Rust 1.101.0 x64, 1.100.0 ARM64 with matching executed atomic receipts. Apply
+the checklist placements and cuts above, two seconds paced, ten rotating
+rounds, present / fresh start of that binary / Tokio. All three arms must
+reconcile warmup, replies and closes. Require ≥8 common valid rounds per
+host, present and Tokio IQR ≤10% of each judged median. Report ratios of
+medians per host, then their median. Require every host to detect a +15%
+CPU or p99 or −15% rate injected into the repeat, one column at a time.
+Stop the paced client for 150 ms after 250 ms in a separate H2 control:
+require all replies and p99 launch lag ≥100 ms, rejected, never a vote.
+Lost work, a missing host or plant, or wrong placement leaves the test open.
+
+### Do
+
+Base `1e4340ae`, no product changes. One free dispatch, four jobs in
+parallel at most. ARM64 runs capacity after fixed load on the same hosts.
+
+```sh
+gh workflow run prototype.yml --ref chore/qualification-main -f protocol_work=calibrate-split -f 'groups=[]' -f checks=false -f rounds=10 -f arm_mode=qualifying
+```
+
+Use the dispatch SHA, not a later branch tip. After completion download the
+eight `protocol-calibration-*` artifacts with `gh run download "$RUN" -D artifacts`.
+Each contains the runner and topology, compiler, binary hashes, raw rows
+(including invalid rows), and the nonvoting pause receipt. Replay separately:
+
+```sh
+for arch in x86_64 aarch64; do
+  python3 perf/protocol_controls.py --revision "$SHA" --arch "$arch" --calibration-load moderate artifacts
+done
+python3 perf/protocol_controls.py --revision "$SHA" --arch aarch64 --calibration-load capacity artifacts
+```
+
+### Check
+
+Local fixture checks, not hosted timings: `python3 perf/test_protocol_controls.py`
+accepts identical synthetic repeats, detects each +15% cost/tail and −15%
+rate plant, and refuses a single host whose 0.94× repeat hides the plant.
+The four-cell debug smoke checked 48 replies. In a separate local H2 fault
+check, `sample` with `stall=True` stopped a real peer. With no Linux affinity,
+pacer lead or CPU accounting (snapshots stubbed), the release peer checked
+4,000 replies in each arm. Launch p99 was 13.3 ms without the pause and
+138.6 ms with it. **Neither qualifies.** The debug pause reached 1,198 ms;
+that peer cannot isolate the fault. The hosted pause and the clean control
+must both be checked, not just the synthetic replay.
+
+| Cell and unit | Control | Trial | Duplicate spread | Verdict |
+| --- | --- | --- | --- | --- |
+| Four fixed loads × two architectures, CPU ns/reply and p99 ns | present, Tokio | not recorded | not recorded | undecided |
+| Four ARM64 saturated loads, replies/s, B/s and fresh connections/s | present, Tokio | not recorded | not recorded | undecided |
+
+### Act
+
+No adoption. Keep the [current checklist](../task-core-swap-checks.md#stage-2-checklist-the-calibrated-protocol-slice)
+until the integrator decides. If the split is accepted, reserve larger hosts
+only for the four x64 rates and each ARM64 rate without a valid saturation
+witness. A failed fixed-load calibration needs a new placement, not a waiver.
+
+**Budget, not authorization.** Use [screened machines and reference prices](../multicore.md#runs-and-cost),
+not a shared-core guest. On x64 use three m8i.8xlarge (16 physical cores);
+on ARM64 three m9g.8xlarge (32 physical cores). Reserve a system core and
+run one server plus four disjoint client cores, sequentially with other
+work. Budget four minutes per host to set up/build and three per cell
+(10 × 4 arms × 4 s including teardown, rounded up; keep the present repeat
+beside the candidate and Tokio). Four x64 rates cost 48 machine-minutes,
+about $0.90 at $0.01875/min. On the same three ARM64 reservations as 8/12,
+add zero if all rates clear, otherwise 12 + 9 minutes per missing cell
+across hosts, up to 48. Using the historical 55-minute spread estimate gives
+103–151 total machine-minutes including x64, about $1.93–$2.83 per layout,
+excluding retries, separate stable confirmation and overruns. A projection,
+not a quote. Current paid ARM64 jobs are pilot-only; combining needs an
+approved qualifying venue and time budget. Without approval keep the gate open.
+
+## Round 1, 2027-01-04
+
+### Plan
 
 - **Hypothesis:** isolating client workers and the pacing clock will make some of the [39 open protocol cells](../task-core-swap-checks.md#controls-only-protocol-calibration) reusable without rebuilding the replacement. Most closed cells may still lack physical client cores on free runners.
 - **Difference:** the earlier two-client and one-worker ARM64 scouts did not clear the required width. Retain one x64 or two ARM64 server workers and 16 lanes. Split closed clients across up to four or eight disjoint physical cores respectively; use distinct physical I/O and pacing cores for paced cells with the existing 175 µs lead. If the runner is narrower, report the closed sample as a scout, not a wide-placement pass. A missing dedicated pacer or missing original server width makes the cell unfit; no shared-core substitute.
 - **Limits:** run ten rotated two-second samples with present, a fresh process of the same present binary, and Tokio. On every expected host keep at least eight common valid rounds: exact checked replies/connections, no wire or process error, busiest client core at most 90%, paced p99 launch lag at most 100 µs, and present/Tokio interquartile spread at most 10% of their medians for judged metrics. Present's repeat must stay within 0.90–1.10×. Planted +15% CPU/p99 and −15% checked rates must be rejected. Missing artifacts, escaped plants and the wrong topology leave the cell open; never pool narrower widths or treat a scout as replacement evidence.
 - **Invariant and breaking schedule:** stop accepting at the same request/connection totals across arms, even with clients closing concurrently. A full client or late pickup must void a round, not count as a runtime loss. The untimed H1 smoke is the cheapest plumbing refuter; it cannot clear a timed cell.
 
-## Do
+### Do
 
 Use the morning-base plumbing branch without any replacement code. Rust 1.101.0 on x64, 1.100.0 plus an executed atomic receipt on ARM64. Three independent free GitHub-hosted VMs per architecture run the closed and paced sets in one reservation; one additional VM per architecture repeats the paced set (eight jobs). The local `--controls --smoke --only h1/64/closed` checked four replies per process, 12 total, before hosted timing. Both Rust fixture tests passed, including the HTTP/2 close barrier. Compare closed and paced receipts separately with `perf/protocol_controls.py --revision SHA --arch ARCH --calibration-load LOAD ARTIFACTS`.
 
@@ -22,7 +138,7 @@ checkout `cc7f1631`, dispatched once. The artifacts record the full checkout
 and both compiler and runner receipts. All eight jobs finished successfully
 in 15m32s including the queue; a green job is not a usable cell.
 
-## Check
+### Check
 
 The preregistered judge finds **1 usable, 38 unfit, 0 undecided**. Each x64
 host exposed two physical cores: one for the server, one for the client, so
@@ -112,7 +228,7 @@ screens never detect a loss. This estimates repeat sensitivity, not power
 on a new host fleet or independent build; correlated rate columns share a
 single mechanism. No wide-placement power is estimated from the scouts.
 
-## Act
+### Act
 
 Keep the replacement gate open. Only ARM64 paced WSS/download carries over
 its placement. Wire that exact cell into the candidate-capable workflow

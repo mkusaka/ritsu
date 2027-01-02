@@ -140,6 +140,10 @@ windows** (H1 reuse uses a 32-minus-16 slope).
   quantized sends into bursts. The [ARM64 depth calibration](task-core-swap-checks.md#arm64-depth-calibration)
   (53164316585, 53176872384) recovered valid control pairs with fewer
   connections and separate client cores, not a qualification of the candidate.
+  [Round 2 protocol controls](trials/protocol-control-headroom.md#round-2-2027-01-04)
+  test fixed-load CPU and p99 separately from capacity. Meeting a schedule
+  does not locate the throughput ceiling. For a closed rate comparison
+  require evidence of a busy server as well as spare client CPU.
 
 ## What not to repeat unchanged
 
@@ -201,7 +205,7 @@ still checks whether a trial is represented and supports the claim.
 | --- | --- |
 | [Decision 0552](decisions.md#decisions) | Hyper through `ritsu-compat` is the supported 1.0 H2 client, not a native client requirement. |
 | [Decision 0553](decisions.md#decisions) | Reuse the isolated protocol pacer without relaxing lag or CPU cuts. Mixed recovered 248/252 samples; burst remains inconclusive. [Readout](http2-attribution.md#first-linux-readout). |
-| [Protocol controls calibration](trials/protocol-control-headroom.md#check) | Inspect physical placement and model invalid rounds as well as timing spread. Eight green jobs cleared one of 39 placements; resampling only valid rounds would overstate what the planned comparison can detect. |
+| [Protocol controls calibration](trials/protocol-control-headroom.md#round-1-2027-01-04) | Inspect physical placement and model invalid rounds as well as timing spread. Eight green jobs cleared one of 39 placements; resampling only valid rounds would overstate what the planned comparison can detect. |
 | [Decision 0554](decisions.md#decisions) | Keep the 1 MiB grant. Test frame subdivision, stream-grant cadence and copying separately; hand driver delivery coalescing to the listener lane. [Handoff](http2-attribution.md#repairs-to-consider-in-order). |
 | [Decision 0555](decisions.md#decisions) | Reject the H2 packet counts that did not reconcile with verified bytes. Successful socket prefixes reconciled all three retry hosts before interpreting frame sizes or grants. |
 | [Decision 0556](decisions.md#decisions), [Decision 0557](decisions.md#decisions), [Decision 0558](decisions.md#decisions) | Don't force stream credit or halve DATA subdivisions to fix native upload CPU. Both amplified frame/receive work on complete pairs. An added whole copy cost 2.6–3.9%, not the full gap. [Counts and exclusions](http2-attribution.md#upload-retry-settings-credit-and-subdivision). |
