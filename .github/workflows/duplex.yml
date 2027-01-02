@@ -55,11 +55,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
-      - name: Replay the original sequence and then its sixth seed
+      - name: Repeat the TLS ending test
         shell: bash
         run: |
-          test_command=(cargo +stable test --locked -p ritsu-stress --features test-clock --test ws)
-          "${test_command[@]}" --no-run
+          cargo +stable test --locked -p ritsu-tls --test websocket --no-run 2>&1 | tee build.log
+          bin=$(sed -n 's/.*Executable .*(\(.*\))/\1/p' build.log)
           printf 'runner CPUs: %s\n' "$(nproc)"
           if [[ $LOADED == true ]]; then
             load=()
@@ -68,9 +68,16 @@ jobs:
               yes >/dev/null & load+=("$!")
             done
           fi
-          for ((i=1; i<=20; i++)); do
-            echo "Original sequence $i"
-            "${test_command[@]}" -- --nocapture
+          jobs=$((4*$(nproc)))
+          for ((i=1; SECONDS<1500; i++)); do
+            runs=()
+            for ((j=0; j<jobs; j++)); do
+              "$bin" every_end_of_a_websocket_ends_tls_properly --exact >"end-$j.log" 2>&1 & runs+=("$!")
+            done
+            failed=
+            for ((j=0; j<jobs; j++)); do
+              wait "${runs[$j]}" || { failed=1; cat "end-$j.log"; }
+            done
+            [[ -z $failed ]] || exit 1
           done
-          RITSU_STRESS_WS_WIRE=1 RITSU_STRESS_SEED=10003283729034557508 RITSU_STRESS_REPEAT=5000 \
-            "${test_command[@]}" questions_with_and_without_tls -- --exact --nocapture
+          echo "passed $((jobs*(i-1))) runs"

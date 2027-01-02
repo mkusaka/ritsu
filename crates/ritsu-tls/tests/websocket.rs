@@ -188,11 +188,12 @@ async fn rest(stream: &mut TlsStream<TcpStream>) -> std::io::Result<Vec<u8>> {
     }
 }
 
-async fn finish<S: AsyncRead + AsyncWrite>(mut socket: WebSocket<S>, end: End) {
+async fn finish<S: AsyncRead + AsyncWrite>(mut socket: WebSocket<S>, end: End, case: &str) {
     if end == End::CloseUnanswered {
-        assert!(socket.close(None).await.is_err());
+        assert!(socket.close(None).await.is_err(), "{case}");
     } else {
-        assert_eq!(socket.recv().await.is_ok(), end == End::PeerCloses);
+        let result = socket.recv().await;
+        assert_eq!(result.is_ok(), end == End::PeerCloses, "{case}: {result:?}");
     }
 }
 
@@ -230,21 +231,22 @@ fn every_end_of_a_websocket_ends_tls_properly() {
                         peer.flush().await.unwrap();
                         rest(&mut peer).await
                     };
+                    let case = format!("{role:?}, {end:?}, divided {divided}");
                     let this = async {
                         if divided {
                             let (mut receiver, _sender) = socket.into_split(TlsStream::into_split);
                             if end == End::CloseUnanswered {
-                                assert!(receiver.close(None).await.is_err());
+                                assert!(receiver.close(None).await.is_err(), "{case}");
                             } else {
-                                let clean = receiver.recv().await.is_ok();
-                                assert_eq!(clean, end == End::PeerCloses);
+                                let result = receiver.recv().await;
+                                let clean = result.is_ok();
+                                assert_eq!(clean, end == End::PeerCloses, "{case}: {result:?}");
                             }
                         } else {
-                            finish(socket, end).await;
+                            finish(socket, end, &case).await;
                         }
                     };
                     let (bytes, ()) = join(other, this).await;
-                    let case = format!("{role:?}, {end:?}, divided {divided}");
                     let bytes = bytes.unwrap_or_else(|error| panic!("{case}: {error}"));
                     // Silence has no close frame.
                     assert_eq!(bytes.is_empty(), end == End::Silence, "{case}");
