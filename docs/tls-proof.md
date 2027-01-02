@@ -420,6 +420,7 @@ clock fairness or the cryptography. See [trusted boundaries](tcb.md).
 
 A–E track the compositions in the table, not exceptions to its requirements.
 The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
+See the [operation inventory](protocol-cancellation.md#tls) for individual APIs.
 
 - **A — async reads and cancellation at every await.** `fill_window` now
   verifies the production await using `vstd::future`: the lawful future's
@@ -436,7 +437,9 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   of `append_from`'s scratch loan also rejected `LocalKey::with` and `RefCell`.
 - **B — handshake publication and no cleartext bypass.** `handshake_exit`
   rules out both success flags while handshaking and the ticket shortcut on
-  failure. The actual `is_handshaking`, `writer` and `write_tls` calls had no
+  failure. `dropping_each_handshake_poll_releases_both_directions` tests every
+  pending poll on either selected side of a valid scripted handshake, including
+  `Accepting::read` and `Accepting::accept`. It checks disposal, not peer identity. The actual `is_handshaking`, `writer` and `write_tls` calls had no
   specifications. A generic handshake loop with async `flush` and `process`
   was rejected: `Verus does not currently support impl Trait types in trait
   definitions`. Lending the driver to an async callback instead failed at
@@ -505,6 +508,13 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   and preserve it over suspension, including when the next caller resumes.
   A final count or a pinning contract alone cannot establish this. Flush,
   close and physical progress on failure also remain external.
+
+  `every_flush_and_close_write_cut_resumes_the_same_transfer` drops the actual
+  flush and half-close futures at every pending poll of a short-record fixture.
+  The writer can suspend after taking bytes. Restarting must deliver the same
+  plaintext, flush once, and produce one clean end without leftover wire bytes.
+  A suspended close refuses new writes. This tests the pinned adapter, not
+  arbitrary writers, failures or the rustls alert queue contract.
 
   `resume_records` now checks `write` followed by another caller driving
   `records`, as during shutdown. Pending accepts nothing even across this
