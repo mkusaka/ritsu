@@ -83,15 +83,15 @@ candidate, not an implementation or an adoption promise.
 | Allocation, instruction and syscall limits | In use | [Zero-cost checks](zero-cost-checks.md) |
 | Controlled histories and proof controls | In use | [Checking](checking.md), [checkers](checkers.md) |
 | Near-verbatim function duplication | In use | Decision 0071 in [decisions](decisions.md) |
-| Guarded waker and interrupted success | In trial | `exp/defect-lints-2` |
-| Broad callback MIR gate and lexical restarted-deadline gate | Refused | `exp/defect-lints-2` |
+| Guarded waker and interrupted success | In use | [Defect lints](defect-lints.md) |
+| Broad callback MIR gate and lexical restarted-deadline gate | Refused | [Callback recall](defect-lints-recall.md), [defect lints](defect-lints.md) |
 | Exact machine-code equality as a general cost gate | Refused | [Zero-cost checks](zero-cost-checks.md) |
-| Linked cost witnesses by symbol, not a general gate | In trial | `exp/static-cost-checks` |
+| Linked cost witnesses by symbol as a general gate | Refused | [Static cost screen](static-cost-checks.md) |
 | Heap and stack test macros | Planned | `exp/memory-assert` |
 | Recorded count policy | In trial | `perf/cost-regressions` |
 | Profile assertions | Planned | `exp/prof-assert` |
 | Needless-copy and clone checks | Planned | `exp/copy-lints` |
-| One gate for finished output | Planned | `headfix` |
+| One gate for finished HTTP/1.1 output | In use | [Transport prefixes](http-server-proof.md#transport-prefixes) |
 | Guard across await | Planned | `exp/finding-guards` |
 | Permit held across await | Planned | `exp/finding-guards` |
 | Losing select branch discards input | Planned | `exp/finding-guards` |

@@ -40,7 +40,7 @@ A batch of one is not enough to justify a private handoff. A [forwarding waker](
 **Elsewhere.** The marker of V8 has the same limit and says so: [work that is not published](https://github.com/v8/v8/blob/ad1a65ec399380e298e2f84ae6b04e574762cff8/src/heap/base/worklist.h#L59)
 from a local list is invisible to other threads (read).
 
-**Next places:** the loops of the present core that notify one source after the other, and every destructor that runs under a lock (idea).
+**Next places:** the loops of the present core that notify one source after the other, and every destructor that runs under a lock (idea). A [source lint](defect-lints.md) catches some direct waker calls under a named guard; the callback tests are still needed for roles, indirect calls and destructors.
 
 ## 2. Do not wait for the slowest of a group
 
@@ -302,6 +302,13 @@ Principle 1 came from faults that no test had looked for. [celld](https://github
 | A `select` with a fixed order [needs a reason as text](https://github.com/denoland/celld/blob/8702f6d186c77698dbfb30cf29e3b1922a88f008/crates/celld/tokio_select.rs#L63) | Idea, for [`select!`](futures.md#macros), whose order is always fixed. A comment may do |
 
 It does not run its model in CI and updates it by hand. The proofs of Ritsu read the production text, which is the stronger form.
+
+A static artifact can show a cost that a per-operation counter merges into
+other work, such as an outlined atomic. It cannot tell how often that code
+executes. Conversely, an erased call can keep code small: in the
+[stdio trial](static-cost-checks.md#source-and-dynamic-dispatch), specializing
+one producer shrank text, while specializing two output callbacks duplicated
+channel and future code. Check both the call site and the whole artifact.
 
 ## Where they fail
 

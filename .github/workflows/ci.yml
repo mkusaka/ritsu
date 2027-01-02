@@ -112,6 +112,28 @@ jobs:
           if [[ $FULL == true ]]; then set -- --full; fi
           python3 scripts/ci-select.py "$@"
 
+  defect-lint-platforms:
+    if: github.event_name == 'workflow_dispatch' && inputs.full
+    name: Defect lints (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.13' # The pinned Tree-sitter wheel targets this ABI.
+      - run: |
+          python3 --version
+          bash scripts/bootstrap.sh --source-lints
+          python3 -c 'import subprocess; subprocess.run(["bash", "scripts/check.sh", "defect-lints"], check=True, timeout=5)'
+
   deductive:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full)
     # The source build of Creusot was timed on the long runner only.
@@ -197,6 +219,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.13'
       - id: tool
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

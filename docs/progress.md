@@ -5621,6 +5621,22 @@ confirmed the hosted Creusot install-prefix failure. The merge uses the
 upstream `hosted` input and its separate Creusot cache instead of the branch's
 own runner override.
 
+## 2027-01-02 — External static cost screen
+
+The [trial](static-cost-checks.md) decoded release controls for x86-64 and
+ARM64 in ELF and Mach-O, then screened ten functions of the real moving-core
+runtime integration artifact for both Linux targets. The tool found
+`Part::look` calling an outlined ARM64 helper; static sites are not executed
+counts. Both artifacts returned unknown for some rules, and stack metadata
+was available only in separate ELF controls. The two isolated stdio variants
+passed the byte-for-byte integration test; one removed a dynamic call and
+shrunk text, while generic output callbacks grew it by 6,400 bytes. The
+source scan lost its false alarms by narrowing to patterns with no real hits.
+These are artifact observations and targeted tests through the native stdio
+facade, not runtime performance or safety proofs; compiler metadata and the
+decoder are trusted. Next: tie a small linked witness to a counted hot-path
+workload before proposing a CI policy.
+
 ## 2027-01-02 — Small public conveniences
 
 The [candidate inventory](feature-candidates.md) is separate from the 1.0
@@ -5763,3 +5779,84 @@ first gate implementation repolled a completed future; a direct fixture test
 caught that (exit 101). After ordering the two gates, both the direct test and
 public replay passed on macOS (exit 0). This is transport-test sequencing,
 not a change to flood limits, timing limits or the protocol implementation.
+
+## 2027-01-02 — Test lint rules against historical defects
+
+The [defect lint screen](defect-lints.md) counts 50 historical obligations,
+compares archived parent/fix sources without running broken network paths,
+and retains two conventions with a five-fault compile-only corpus. The
+stable compiler comparisons found none of the target sites. The source gate
+passed locally and ran in 0.45–0.56 s on macOS ARM64; Linux and macOS x86-64
+are separate full Checks jobs. The model shelf regression failed at its lock
+assertion before repair (101), then passed (0). The historical alarm predicate
+and idle-probe controls failed their Loom and Shuttle assertions (101) and
+the fixed controls passed (0). Those are bounded models, not native delivery
+or memory proofs. The first affected run stopped at the shelf proof-gap
+inventory (1): the new `prepare()` callback name collided with a shared
+step. The inventory now tracks `poll_take` as the same unproved transition.
+The next affected run passed the source gate but stopped for missing
+Verus (1); the repository bootstrap provisioned Verus and Kani in the
+checkout (0). When the static-cost branch became available, the defect
+check switched to the same pinned Tree-sitter frontend. It kept the archive
+signals, added a sixth planted fault for a shadowed guard, refused an
+unparsed Rust candidate, and ran in 0.60 s locally. The scanner still does
+not infer a scheduler role or a transport receipt.
+Next: check the exact branch in full Checks and find a type-level boundary
+for callbacks and in-flight I/O rather than expanding the lexical rules.
+
+## 2027-01-02 — Callback recall and the cancelled HTTP output cuts
+
+The [recall trial](defect-lints-recall.md) installed Dylint's pinned nightly
+locally. Both published controls and both historical package comparisons
+ran (0); the stock lints missed the target callback sites. A scratch
+interprocedural MIR probe found 5 of 10 archived defects, not the required
+8. The role rounds added no historical hits, and none of 86 distinct
+current-tree candidates was confirmed actionable from its witness. A failed
+archive build and unknown receiver/role boundaries did not count. The probe
+is not a gate and the eight conditional cancellation/permit cases were not
+started. No reverted network implementation was run.
+
+The optional HTTP/1 preflight catches the cancelled finish and cut HEAD
+paths on their actual source parents. The standalone receipt behavior test
+passed (0), and forging or reusing its receipt failed to compile (1). This
+checks Rust visibility and borrowing, not real transport completion or
+runtime performance. The original Checks passed both Linux lint jobs but
+ARM64 macOS failed during dependency setup: the runner's Python 3.15 had
+no wheel for the pinned parser. The follow-up pins Python 3.13 for quick
+and the platform matrix; it does not relax the file checks or timing bar.
+The pinned packages resolved as CPython 3.13 wheels for both macOS and both
+Linux architectures (0); this checked availability, not hosted execution.
+Next: retain the narrow audit and decide whether to make the
+transport/framing pair produce a typed receipt in a separate change.
+
+## 2027-01-02 — Keep the listener's budget replay on the test clock
+
+[Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53279144418/job/164997863187)
+failed the fixed-input listener replay on stable (suite exit 100); the Ohm
+suite passed. A clock-identity assertion reproduced the missing scope on
+stable macOS (101): the test installed a stopped clock at the listener, but
+spawned connections still read wall time. Under `test-clock`, capture that
+clock at the accept loop and re-enter it for connection polls. With the fix,
+`cargo +stable test --locked -p ritsu-compat --all-features --test h2_driver
+native::network::public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer
+-- --exact` passed (0). The model inputs, protocol limits, expected disposition,
+healthy loopback replies and real-time watchdog are unchanged. This is a
+fixture repair, not a change to supported production clocks or a proof of
+wall-clock timing.
+
+## 2027-01-02 — Evening integration candidate
+
+Combined the replay repairs without changing protocol limits: the input waits
+for the initial SETTINGS write, and the fixed model bursts keep their stopped
+clock. The integrated native H2 driver network tests passed (4, exit 0), as
+did the model shelf observer test, formatting, decision validation and the
+source defect checks (exit 0). The 45 CI selector tests passed (exit 0);
+plain actionlint rejected four already-present `concurrency.queue` keys,
+and reported no other diagnostics when that unsupported key was excluded.
+These are tests and source checks, not protocol or scheduling proofs.
+
+The Rust 1.95 change retains the existing locked Linux job and no experimental
+production code. The ARM64 compiler attribution is an instruction count on
+the specified hosted setup; it does not establish a measured latency change.
+Full Checks on the candidate decide whether it can land; ARM64 timing pilots
+are not part of that qualification.
