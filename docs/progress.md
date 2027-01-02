@@ -5595,6 +5595,29 @@ trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
 
+## 2027-01-02 — Profile capture and assertion trial
+
+The [profile entry point](prof-assert.md) builds a named operation or another
+Cargo binary with symbols, stores the viewer file and refuses a ranking above
+the unattributed-sample limit. An eight-test corpus exercises planted and
+harmless conditions, hard and advisory levels, and matched differences.
+Reproduce with `python3 scripts/test-prof-assert.py -v`. On stable 1.101.0,
+macOS ARM64, the fast capture showed both probe threads in 2.09 s; the
+scheduler capture also showed both but took 28.31 s. The first Linux fixture
+misparsed deleted mappings, and standalone Mac System Trace missed a probe
+thread. These are parser tests and native diagnostics, not performance proofs
+or a calibrated Ritsu threshold. The [native screen](prof-assert.md#evidence-and-tuning)
+needs three valid hosts before any sampled-share margin can be recommended.
+
+The first x86-64 host could sample CPU-clock but not cycles; the named
+spawn ranking refused 700 of 3,368 bad samples. A 1% planted CPU-work dose
+added 70,002 Callgrind instructions with 89 syscalls in both arms. Standalone
+ARM64 CPU-clock did not open on the first hosted run, but the native error
+was not retained. The follow-up logs separate probes and screens four unwind
+settings without changing the 5% limit. The existing Ubicloud pilot runs
+separately; the runner guard rejected using its runner on a push.
+The Mac scheduler mode remains available as a slow diagnostic, not a gate.
+
 ## 2027-01-02 — Refuse writes after interrupted HTTP output
 
 A scripted HEAD response wrote two head bytes before `start` was dropped.
@@ -5684,6 +5707,24 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Profile follow-up after the small conveniences
+
+The [native round](prof-assert.md#follow-up-results) did not qualify a
+Linux spawn unwind method or a sampled rule. The larger DWARF dump reduced
+the bad fraction from 23.68% to 22.54%, still over 5%. Frame pointers with
+shipped std missed, and LBR could not open. Two hosts recorded task-clock
+instead of the requested cycles; the third cycle profile missed quality.
+On hosted ARM64, counting worked while CPU-clock sampling did not. The
+Ubicloud pilot reported timing only. These observations do not qualify any
+sampled threshold; keep the exact counts and leave the profiler screen manual.
+
+The next profile trial separates the sampled address from its caller chain.
+The corpus covers a resolvable leaf whose broken callers still make a futex
+claim inconclusive. Linux self captures now omit the call graph by default.
+Reproduce the policy tests with `python3 scripts/test-prof-assert.py -v`;
+three-host repeatability and paired runtime rankings remain native measurements,
+not properties established by those tests.
 
 ## 2027-01-02 — The fixture replay of floods failed three times in CI
 
@@ -6367,3 +6408,17 @@ per-function profiles byte-for-byte. A Linux ARM64 VM check matched 94 of
 matched 64 allocations, 2,608 requested bytes and zero reallocations in
 both fixed-clock phases. No ceiling was re-recorded. Full Checks still must
 verify the exact integrated head on hosted Linux; macOS readiness is separate.
+
+## 2027-01-02 — Leaf-only native profiles
+
+The [profile guide](prof-assert.md) separates sampled addresses from caller
+stacks. The hosted ARM64 probe resolved all 1,443 cycle leaves with no call
+chain; spawn resolved 2,002 of 2,044 CPU-clock leaves. The older Ubicloud
+pilot detected no hardware counters and did not test sampling. On one
+hosted x86-64 runner, all ten paired named captures passed the whole-process
+leaf gate; the user-only catalog did not qualify. The [ten-leaf readout and
+fixed-window counts](performance-guide.md#where-the-two-cores-spend-cpu)
+show scheduling-related kernel symbols leading both cores, not the callers
+or a cause. One fixture host missed the fixed sample minimum, so the x86-64
+spread is inconclusive. Neither those observations nor the 11 targeted
+policy tests are proofs of runtime behavior.

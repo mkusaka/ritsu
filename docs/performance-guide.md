@@ -56,6 +56,7 @@ default; a pilot on it is not a result on released Ritsu.
 | External release-artifact screen | Locate a concrete allocator, panic, lock or outlined-atomic witness, even behind a direct call or in an inline frame. | On-demand only: an unresolved callee means unknown, stack needs complete compiler metadata, and static RMW sites do not count executions. Both stdio trials were dropped: the read path had no demonstrated runtime gain and generic stdout/stderr dispatch grew code. | [Trial, controls and replay](static-cost-checks.md). |
 | Callgrind | Find executed user instructions and call edges when you suspect extra work. Compare per-operation slopes; sum self costs, not inclusive totals. | No kernel work, atomic latency, contention or native timing; Valgrind changes schedules. Inlining can move a cost between rows. Native TCP echo instructions stay report-only. | `python3 perf/cost-map.py --compare BASE HEAD`; [map and workflow](cost-map.md), [fixed-window gate](zero-cost-checks.md#fixed-window-operation-costs). |
 | `perf record` with symbols | Locate on-CPU leaves and call stacks when CPU is high. Keep the matching optimized executable with symbols/unwind data and kernel symbols; report unresolved stacks and lost samples. | Samples do not measure sleep or price one atomic; truncated or unsymbolized stacks leave unattributed CPU. In the [serial-sleep trial](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/serial-sleep-cost.md#results), ARM64 sampling failed even though jobs were green. | `python3 perf/h2.py --native --profile`; [H2 CPU-clock recipe](http2-measure.md#server-cpu-attribution-criteria-before-dispatch) uses DWARF stacks. |
+| `prof-assert` (trial) | View validated self-share by thread and available privilege mode; compare revisions against duplicate launches. | Self share needs a resolved sampled address, not a caller stack. Caller rules still refuse bad unwinds. Mac scheduler capture is slow mode. Keep sampling advisory and exact counts for CI. | `python3 scripts/prof-assert.py workload --out target/profile-spawn spawn`; [rules, trials and limits](prof-assert.md). |
 | `perf stat` | Compare cycles, instructions and cycles per instruction (CPI); split by `:u` and `:k`. Use software switch counts or schedstat as a fallback, not as cycle counts. | Free runners vary: the [sticky control](task-core-sticky.md#control-readout) got no x86 hardware counts; the [burst trial](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#what-the-counters-locate) got ARM64 cycles/instructions and L1D refills (raw `03`), L2D refills (raw `17`) on V3 but not N2. Check each host and use fully scheduled events; refills are not cache-to-cache transfers. Counting support does not imply sampling support. | [Burst trial collector](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/perf/tokio_gap.py); probe with `perf stat -e cycles:u,cycles:k,instructions:u,instructions:k -- command`. |
 | Copy and clone source lints | Find a last-use clone or a copy of an already owned buffer. Review the caller and any required destructor or callback. | Clone spelling does not change refcount traffic. A large type or a nightly move warning does not say which memcpy survives linking or how often a path executes. | [Source tally](copy-lints.md#source-screen). |
 | Linked copy-call probe | Count executed `memcpy` and `memmove` calls and requested bytes on a checked workload. | Link wrapping misses inline and private copies. Unknown callers stay unresolved, and probe timings are not product timings. | [Linux copy pilot and payload coverage](copy-lints.md#public-facade-copy-coverage). |
@@ -67,6 +68,29 @@ default; a pilot on it is not a result on released Ritsu.
 | Heap-site and poll-stack checks | Find a new allocation site in a warmed HTTP/1.1 request or worker spawn; sample how far measured protocol polls write into their worker stack. | Trace capture perturbs work. Optimized unwinding may omit inlined names. A painted watermark is a lower observation, not an upper bound or a worker stack setting. | [Memory assertions and reproduction](memory-assertions.md#heap-sites-on-hot-paths), [site inventory](../perf/baseline/heap-sites.csv). |
 | Core-only build | Refuse ordinary heap APIs in shared wire rules before link time. | Coverage stops at the features and bodies actually compiled; this is not a runtime count or a guarantee for std callers. | [Bare-metal check and planted control](no-alloc-protocol.md#build-boundary). |
 | Intervention builds | Price a single proposed cause by removing it or changing how it is lowered. Check that the intended work actually moved. | A cheaper diagnostic may break help or portability. Effects can overlap; do not add isolated savings or treat a one-sided build as a fair product comparison. | [Help sweep results and receipt](help-cost.md#results), [burst trial controls and dispatch](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#four-interventions-and-rejection-rules). |
+
+## Where the two cores spend CPU
+
+The [ten largest self shares per arm](../perf/prof-assert/self-shares-x86_64.tsv)
+are from 200,000 operations on one hosted Linux x86-64 runner ([capture](https://github.com/mkusaka/ritsu/actions/runs/53287986068), revision `0c26f4c6`).
+The two leaders in all ten profiles were `_raw_spin_unlock_irqrestore` and
+`finish_task_switch.isra.0`, in that order. Each pair below gives their
+percentages of **whole-process CPU-clock** (user plus kernel). The separately
+planned user-only catalog did not qualify. These are descriptive ranks,
+not a causal attribution to locks or switches, or a cross-host speed claim.
+In a VM, [interrupt re-enable can concentrate CPU-clock samples](prof-assert.md)
+at the unlock site; do not count that share as lock contention.
+The pinned [costgate CSV](https://github.com/mkusaka/ritsu/blob/e3da1d8125df037ea75bf113491922a29f5cfaed70c0b7da01c11bd04c64a76a/perf/baseline/costgate.csv)
+contains x86-64 Rust 1.101.0 minima from **different, instrumented 16-operation
+windows** (H1 reuse uses a 32-minus-16 slope).
+
+| Workload | Instructions / RMW: present → moving | Top two self shares: present → moving |
+| --- | ---: | ---: |
+| Spawn | 23,242 / 360 → 24,774 / 362 | 39.50%, 23.35% → 40.75%, 22.57% |
+| Wake | 5,001 / 104 → 5,907 / 106 | 39.82%, 23.82% → 41.64%, 19.79% |
+| H1 (gate: one field, reused) | 290,024 / 678 → 290,045 / 678 | 20.98%, 12.65% → 20.39%, 12.85% |
+| H2 (gate: one stream) | 210,715 / 6 → 211,217 / 8 | 18.73%, 12.19% → 23.49%, 9.62% |
+| WebSocket (gate: one message) | 320,386 / 104 → 321,076 / 106 | 21.92%, 13.26% → 23.95%, 12.64% |
 
 ## Patterns worth checking first
 
