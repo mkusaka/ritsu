@@ -526,9 +526,13 @@ impl Schedule for Header {
     }
 
     fn schedule(task: Runnable<Self>) {
-        // The clone keeps the runtime alive, because the task can end meanwhile.
-        let home = task.header().home.clone();
-        home.shared.schedule(task);
+        let home = &task.header().home;
+        if let Some(here) = current().filter(|c| Arc::ptr_eq(&c.home.shared, &home.shared)) {
+            here.home.shared.schedule(task, Some(&here));
+        } else {
+            // Outside its runtime the task can retire before schedule returns.
+            home.clone().shared.schedule(task, None);
+        }
     }
 
     fn finished(&self, retired: Retired) -> Later {
@@ -784,12 +788,11 @@ impl Shared {
             .fold(Later::default(), |later, driver| later.and(driver.close()))
     }
 
-    fn schedule(&self, task: Runnable<Header>) {
+    fn schedule(&self, task: Runnable<Header>, current: Option<&Current>) {
         #[cfg(feature = "metric-times")]
         task.header().stamp.publish();
         self.probe.gained();
-        let current = current().filter(|current| std::ptr::eq(&*current.home.shared, self));
-        let here = current.as_ref().map(|current| current.home.worker);
+        let here = current.map(|current| current.home.worker);
         if task.header().pinned {
             let home = task.header().home.worker;
             if let Some(current) = current.filter(|_| here == Some(home)) {

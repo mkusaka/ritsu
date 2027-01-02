@@ -156,6 +156,30 @@ fn nearest_owns_the_right_driver_in_nested_and_foreign_contexts() {
 }
 
 #[test]
+fn a_foreign_worker_cannot_lend_its_runtime_to_a_wake() {
+    let owner = Builder::new(1).build().unwrap();
+    let other = Builder::new(1).build().unwrap();
+    let home = owner.spawner();
+    let (send, receive) = mpsc::channel();
+    let mut first = Some(send);
+    let task = owner.spawn(poll_fn(move |cx| {
+        if let Some(send) = first.take() {
+            send.send(cx.waker().clone()).unwrap();
+            return Poll::Pending;
+        }
+        Poll::Ready(std::ptr::eq(
+            &*current().unwrap().home.shared,
+            home.shared(),
+        ))
+    }));
+    let wake = receive.recv_timeout(LONG).unwrap();
+    // The only worker has returned from the first poll before the wake.
+    block_on(owner.spawn(async {})).unwrap();
+    block_on(other.spawn(async move { wake.wake() })).unwrap();
+    assert!(block_on(task).unwrap());
+}
+
+#[test]
 fn concurrent_home_selection_returns_a_home_of_the_same_runtime() {
     let runtime = Builder::new(3).build().unwrap();
     let spawner = runtime.spawner();
@@ -267,7 +291,7 @@ fn is_left_at_the_deadline(end: fn(Runtime) -> Result<(), super::Stuck>) -> bool
     assert_eq!(error.tasks, 1);
     assert_eq!(gone.load(SeqCst), 0);
     let shared = task.header().home.shared.clone();
-    shared.schedule(task);
+    shared.schedule(task, None);
     assert_eq!(block_on(handle), Err(JoinError::Cancelled));
     assert_eq!(gone.load(SeqCst), 1);
     if !error.workers.is_empty() {
@@ -291,7 +315,7 @@ fn a_shutdown_waits_for_the_thread_that_destroys_the_last_task() {
         let count = gone.clone();
         let (first, _) = held(&runtime, move || {
             let shared = second.header().home.shared.clone();
-            shared.schedule(second);
+            shared.schedule(second, None);
             count.fetch_add(1, SeqCst);
         });
         let outside = thread::spawn(move || {
@@ -300,7 +324,7 @@ fn a_shutdown_waits_for_the_thread_that_destroys_the_last_task() {
             }
             // All workers leave now or have left.
             thread::sleep(SHORT);
-            spawner.shared().schedule(first);
+            spawner.shared().schedule(first, None);
         });
         runtime.shutdown(LONG).unwrap();
         assert_eq!(gone.load(SeqCst), 2);
@@ -317,7 +341,7 @@ fn a_drop_does_not_wait_for_a_thread_outside() {
         drop(runtime);
         assert!(gone.try_recv().is_err());
         let shared = task.header().home.shared.clone();
-        shared.schedule(task);
+        shared.schedule(task, None);
         gone.try_recv().unwrap();
     });
 }
@@ -345,7 +369,7 @@ impl Wake for Schedules {
     fn wake(self: Arc<Self>) {
         let task = self.0.lock().unwrap().take().unwrap();
         let shared = task.header().home.shared.clone();
-        shared.schedule(task);
+        shared.schedule(task, None);
     }
 }
 
@@ -383,7 +407,7 @@ fn a_destructor_outside_can_end_the_runtime() {
                 let waker = Waker::from(Arc::new(Schedules(task)));
                 spawner.announce([waker].into_iter().collect());
             } else {
-                spawner.shared().schedule(task);
+                spawner.shared().schedule(task, None);
             }
             ended.recv().unwrap();
         });

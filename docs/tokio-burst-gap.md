@@ -201,6 +201,21 @@ plant and throttling validity. The smaller host and held sample counts
 can find a problem, not certify a replacement. Report changes vs the
 unmodified shared core separately from comparisons with present and Tokio.
 
+### Portable changes under test
+
+1. **Notify task.** Borrow the worker's `Shared` during a same-runtime
+   schedule. `current()` already returns an owned `Rc<Current>` with an
+   owning home, not a TLS borrow. Even immediate retirement after publication
+   cannot end that borrow. Check the shared allocation, **not** worker
+   number or home (a moved task may have a different home). Foreign and
+   non-worker wakes still clone the target home. This removes one Arc
+   increment and decrement per local schedule, not the reference transferred
+   to the queue. A two-runtime regression rejects borrowing from any worker.
+   This is not a borrowed `Context` waker: safe `Waker::from` consumes an
+   Arc; an escaping clone must independently outlive the poll. Owner question:
+   accept a raw-waker dependency and its unsafe lifetime argument to save
+   that other pair? Not assumed here.
+
 ## Before measuring
 
 At `8e048a96` the question is **why the shared candidate costs more than
