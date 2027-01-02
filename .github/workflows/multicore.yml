@@ -5,14 +5,14 @@ on:
   workflow_dispatch:
     inputs:
       arm_mode:
-        description: Hosted ARM64 rehearsal or a non-qualifying many-core ARM64 pilot
+        description: Free rehearsal, non-qualifying pilot, or the receipt-gated paid qualification
         type: choice
-        options: [qualifying, pilot]
+        options: [qualifying, pilot, paid-qualifying]
         default: qualifying
       work:
         description: What to do. Rehearse on free runners, look at the machine, try the scripts, or measure a second worker, how a busy load is spread, the early set or the complete one
         type: choice
-        options: [rehearse, probe, test, second, spread, early, set]
+        options: [rehearse, probe, test, second, spread, early, set, qualify]
         default: rehearse
       machines:
         description: Architectures
@@ -20,7 +20,7 @@ on:
         options: [both, x64, arm64]
         default: both
       commit:
-        description: Full hash of the commit to measure, or nothing for the newest one. The scripts are always the newest
+        description: Full commit to measure (required exact public candidate for qualify)
         default: ''
       candidate:
         description: Use the replacement prototype arm (rehearse, spread, early or set)
@@ -31,6 +31,18 @@ on:
         type: choice
         options: [shared, owned]
         default: shared
+      present:
+        description: Exact reviewed predecessor for qualify
+        default: ''
+      free_runs:
+        description: JSON run IDs keyed by correctness, stage1 and stage2 from the checked-in free review
+        default: ''
+      paid_jobs:
+        description: Approve the fixed six-job combined reservation
+        default: '6'
+      paid_minutes:
+        description: Approve the fixed 255-machine-minute cap
+        default: '255'
 # One at a time, whatever it does.
 concurrency:
   group: multicore
@@ -42,20 +54,35 @@ env:
   ARM_MODE: ${{ inputs.arm_mode }}
 jobs:
   plan:
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.arm_mode == 'paid-qualifying' && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.authorize.outputs.matrix }}
+      approval: ${{ steps.authorize.outputs.approval }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.arm_mode == 'paid-qualifying' && '0' || '1' }}
       - name: State the rules before a paid machine starts
         env:
           MACHINES: ${{ inputs.machines }}
           WORK: ${{ inputs.work }}
           COMMIT: ${{ inputs.commit }}
         run: |
+          if [[ $ARM_MODE == paid-qualifying || $WORK == qualify ]]; then
+            if [[ $ARM_MODE != paid-qualifying || $WORK != qualify || $MACHINES != both ]]; then
+              echo 'Paid qualification requires arm_mode=paid-qualifying, work=qualify and machines=both.' >&2
+              exit 2
+            fi
+            python3 perf/multicore/test_qualification.py
+            exit 0
+          fi
           if [[ "$ARM_MODE" != pilot && "$MACHINES" != x64 && "$WORK" != rehearse ]]; then
-            echo 'No GitHub-hosted qualifying runner provides many-core ARM64 placement; select pilot for exploration only.' >&2
+            echo 'Use the receipt-gated combined qualification or select pilot for exploration only.' >&2
             exit 2
           fi
           set -o pipefail
@@ -67,7 +94,22 @@ jobs:
           python3 perf/multicore/measure.py plan | tee -a "$GITHUB_STEP_SUMMARY"
           python3 perf/multicore/second.py plan | tee -a "$GITHUB_STEP_SUMMARY"
           python3 perf/multicore/spread.py plan | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Authorize and price the combined reservation before allocation
+        if: inputs.arm_mode == 'paid-qualifying'
+        id: authorize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.commit }}
+          PRESENT: ${{ inputs.present }}
+          FREE_RUNS: ${{ inputs.free_runs }}
+          PAID_JOBS: ${{ inputs.paid_jobs }}
+          PAID_MINUTES: ${{ inputs.paid_minutes }}
+        run: |
+          set -o pipefail
+          python3 perf/multicore/qualification.py approve --candidate "$CANDIDATE" --present "$PRESENT" \
+            --free-runs "$FREE_RUNS" --jobs "$PAID_JOBS" --minutes "$PAID_MINUTES" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Try setup and probe before allocating a measurement runner
+        if: inputs.arm_mode != 'paid-qualifying'
         run: |
           perf/multicore/setup.sh
           python3 perf/multicore/measure.py probe
@@ -123,7 +165,7 @@ jobs:
         run: python3 perf/arm-host.py finish runner
   measure:
     needs: plan
-    if: inputs.work != 'probe' && inputs.work != 'rehearse'
+    if: inputs.work != 'probe' && inputs.work != 'rehearse' && inputs.work != 'qualify'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -184,6 +226,41 @@ jobs:
             second
             spread
             runner
+  qualify:
+    needs: plan
+    # A rerun can reuse successful prerequisites. Refuse it before queuing paid jobs.
+    if: inputs.arm_mode == 'paid-qualifying' && inputs.work == 'qualify' && github.run_attempt == 1 && needs.plan.outputs.approval != ''
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubicloud-standard-30${{ matrix.arch == 'arm64' && '-arm' || '' }}-ubuntu-2404
+    timeout-minutes: ${{ matrix.minutes }}
+    env:
+      BASELINE_RUST: ${{ matrix.arch == 'arm64' && '1.100.0' || '1.101.0' }}
+      REPLACEMENT_ATOMICS: ${{ matrix.arch == 'arm64' && '1' || '0' }}
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+      APPROVAL: ${{ needs.plan.outputs.approval }}
+      HOST_SLOT: ${{ matrix.host }}
+      HOST_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 perf/arm-host.py start result
+      - run: perf/multicore/setup.sh
+      - name: Measure the approved workloads on this reservation
+        run: python3 perf/multicore/qualified_run.py run --out result
+      - if: always()
+        run: python3 perf/arm-host.py finish result
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: qualification-${{ matrix.arch }}-${{ matrix.host }}
+          path: result
+          if-no-files-found: error
   report:
     needs: measure
     if: always() && needs.measure.result != 'skipped'

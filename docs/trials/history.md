@@ -234,9 +234,9 @@ ideas. 342 decision rows did not belong in this backfill:
 - 16: unpriced design, API or trivial optimization choices.
 - 66: untried proposals or public feature/API choices.
 
-The indexes contain 296 ideas (141 here, 155 on the current board) and
-363 counted rounds, including branch and progress evidence absent from the
-numbered log. Round count is not recorded for 1 other idea.
+At the end of that backfill, the indexes held 296 ideas (141 archived,
+155 on the board) and 363 counted rounds, including branch and progress
+evidence absent from the numbered log. Round count is not recorded for 1 other idea.
 Rounds count interventions or separate screens, not hosts or individual
 paired samples. The source pass also reviewed progress and linked
 reports, decisions and reports in the 82 unmerged remote refs, and trial-related

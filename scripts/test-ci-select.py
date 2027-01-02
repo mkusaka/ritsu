@@ -519,7 +519,7 @@ class Coverage(unittest.TestCase):
         workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
         job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
         self.assertIn('options: [protocol, protocol-controls, protocol-headroom, protocol-headroom-one, '
-                      'protocol-headroom-eight, protocol-headroom-tail, memory, overload, smoke, calibrate, protocol-stage2]\n        default: protocol', workflow)
+                      'protocol-headroom-eight, protocol-headroom-tail, memory, overload, smoke, calibrate, calibrate-split, calibrate-repair, protocol-stage2]\n        default: protocol', workflow)
         self.assertIn('calibration+=(--controls)', job)
         self.assertIn('protocol-headroom*) calibration+=(--controls --headroom)', job)
         self.assertIn('--only "$PROTOCOL_ONLY"', job)
@@ -528,6 +528,10 @@ class Coverage(unittest.TestCase):
         calibration = workflow.split('\n  protocol-calibration:\n')[1].split('\n  protocols:')[0]
         self.assertIn('runner: [ubuntu-24.04, ubuntu-24.04-arm]\n        host: [1, 2, 3, 4]', calibration)
         self.assertIn('inputs.protocol_candidate !=', calibration)
+        self.assertIn('loads=(moderate)', calibration)
+        self.assertIn('if [[ $RUNNER_ARCH == ARM64 ]]; then loads+=(capacity); fi', calibration)
+        self.assertIn('if [[ $PROTOCOL_WORK == calibrate-repair ]]; then extra+=(--repair); fi', calibration)
+        self.assertIn('perf/protocells.py --controls --calibration-load "$load" "${extra[@]}"', calibration)
         self.assertNotRegex(calibration, r'vars\.|ubicloud|--candidate')
         self.assertIn('timeout-minutes: 55', job)
         self.assertIn("inputs.protocol_work == 'memory' && '[2,8]'", job)
@@ -561,13 +565,14 @@ class Coverage(unittest.TestCase):
     def test_paid_runners(self):
         """Only multicore.yml names the largest runners, only a person can start it, and it cannot run for long.
 
-        Qualifying ARM timings use GitHub-hosted runners; only manual pilots use paid ARM timing."""
+        Paid ARM qualification needs the combined plan; the other workflows still use free hosted qualifying runners."""
         root = select["ROOT"]
         paid = [p.name for p in (root / ".github").rglob("*") if p.is_file() and "ubicloud-standard-30" in p.read_text(errors="replace").lower()]
         self.assertEqual(paid, ["multicore.yml"])
         for name in ('baseline', 'dissect', 'http1-cost', 'http2-cost', 'multicore', 'prototype', 'websocket-cost'):
             workflow = (root / f'.github/workflows/{name}.yml').read_text()
-            self.assertIn('options: [qualifying, pilot]\n        default: qualifying', workflow)
+            modes = 'qualifying, pilot, paid-qualifying' if name == 'multicore' else 'qualifying, pilot'
+            self.assertIn(f'options: [{modes}]\n        default: qualifying', workflow)
             self.assertIn('perf/arm-host.py', workflow)
             if name not in ('dissect', 'multicore'):
                 self.assertRegex(workflow, r'perf/arm-host\.py review[^\n]+--pilot')
@@ -592,12 +597,22 @@ class Coverage(unittest.TestCase):
         top = dict(re.findall(r"(?m)^(\w+):(.*(?:\n .*)*)", code))
         self.assertEqual(re.findall(r"(?m)^  ([\w-]+):", top["on"]), ["workflow_dispatch"])
         self.assertEqual(top["permissions"].split(), ["contents:", "read"])
-        self.assertEqual(code.count("permissions:"), 1)
-        self.assertNotRegex(code, r"secrets\b|github\.token")
+        self.assertEqual(code.count("permissions:"), 2)
+        plan, paid_job = code.split('\n  plan:', 1)[1].split('\n  qualify:')
+        self.assertNotRegex(code, r'\bsecrets\b')
+        self.assertEqual(code.count('github.token'), 1)
+        self.assertIn('actions: read', plan)
+        self.assertIn('qualification.py approve', plan)
+        self.assertIn('needs: plan', paid_job)
+        self.assertIn('needs.plan.outputs.approval', paid_job)
+        self.assertIn('github.run_attempt == 1', paid_job)
+        self.assertIn('fromJSON(needs.plan.outputs.matrix)', paid_job)
+        self.assertIn('timeout-minutes: ${{ matrix.minutes }}', paid_job)
         self.assertIn("group: multicore", top["concurrency"])
         limits = re.findall(r"(?m)^    timeout-minutes: (.*)$", code)
         self.assertEqual(len(limits), code.count("runs-on:"))
-        self.assertTrue(all(limit.isdigit() and int(limit) <= 60 for limit in limits), limits)
+        self.assertEqual(limits.count('${{ matrix.minutes }}'), 1)
+        self.assertTrue(all(limit.isdigit() and int(limit) <= 60 for limit in limits if limit != '${{ matrix.minutes }}'), limits)
 
     def test_paid_sample_cannot_qualify(self):
         review = runpy.run_path(str(select['ROOT'] / 'perf/arm-host.py'))['report']
