@@ -525,6 +525,9 @@ row itself only when new evidence confirms or refines it.
 | 0491 | 2027-01-02 | Split a TCP WebSocket without passing a splitter | adopted | The relay and client can use the owned TCP halves directly while TLS and custom streams retain the same generic splitting path. | [Loopback test](../crates/ritsu-ws/tests/loopback.rs), [candidates](feature-candidates.md#small-api-additions) |
 | 0492 | 2027-01-02 | Reject demo refill rates above one token per nanosecond | adopted | A rate of 1,000,000,001 per second rounded its period to zero and could panic on bucket construction, while zero still disables limiting. | [CLI regression](../crates/ritsu-demo/src/config.rs), [demo](demo.md#behavior) |
 | 0493 | 2027-01-02 | Refuse HTTP/1.1 response finish after cancelled output | adopted | A fixed write owed four bytes, sent two and was dropped after debiting all four, so a zero balance cannot certify completion. | [Cancellation cut](http-server-proof.md#dropping-a-suspended-connection) |
+| 0494 | 2027-01-02 | Warn on redundant and implicit clones in screened packages | adopted | Fourteen of fifteen redundant-clone sites and one implicit clone could lose the copy, but the cloned stale-handle control must remain. | [Source screen](copy-lints.md#source-screen) |
+| 0495 | 2027-01-02 | Gate on clone spelling or source layout as a copy limit | rejected | The 1,252 ref-pointer spelling hits report the same operation and four large test futures give no evidence of an avoidable release move. | [Source screen](copy-lints.md#source-screen) |
+| 0496 | 2027-01-02 | Count copy bytes and strong-reference traffic per hot operation | open | Existing release counts report instructions and RMWs but not lengths or strong-reference sites, so no trial can yet be ranked against the 1% bar. | [Measurement plan](copy-lints.md#work-the-source-screen-cannot-price) |
 
 ## Core experiment decisions by branch
 

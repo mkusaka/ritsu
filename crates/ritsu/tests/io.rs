@@ -41,7 +41,7 @@ fn cancellation_retains_buffer_until_driver_ack() {
     assert_eq!(Arc::strong_count(&buffer), 2);
     assert!(d.complete(id));
     assert_eq!(Arc::strong_count(&buffer), 1);
-    let (new_id, rx) = d.prepare(buffer.clone());
+    let (new_id, rx) = d.prepare(buffer);
     assert!(!d.complete(id));
     assert!(d.cancel(new_id));
     assert!(!d.submit(new_id));

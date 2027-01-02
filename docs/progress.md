@@ -5642,3 +5642,18 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Copy and clone source screen
+
+The [screen](copy-lints.md) found 14 removable clones in 15 nursery lint
+sites and one extra owned-buffer copy on stable 1.101.0, macOS arm64. It
+turned on package-local warnings for the cleaned scopes. Strict local
+Clippy on those packages, `ritsu` Clippy for `x86_64-unknown-linux-gnu`,
+and eleven selected tests passed (exit 0). The HTTP echo selector first
+failed without `hyper` (101), then exercised connection reuse and all
+four body sizes with it. The nightly move fixture warned twice during
+object generation but not metadata generation; Dylint refused to scan
+without a library (1). These are source/fixture observations and tests,
+not proofs or release measurements.
+No runtime code or unsafe sites changed. Next: calibrate copy length and
+strong-reference meters on Linux before ranking the hot-path candidates.

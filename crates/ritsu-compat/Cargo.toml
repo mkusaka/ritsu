@@ -13,6 +13,9 @@ keywords = ["async", "io", "ritsu", "compatibility"]
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", 'cfg(feature, values("scripted-peer"))'] }
 
+[lints.clippy]
+implicit_clone = "warn"
+
 [features]
 futures-io = ["dep:futures-io", "dep:ritsu"]
 tokio-io = ["dep:tokio", "dep:rustix", "dep:ritsu"]

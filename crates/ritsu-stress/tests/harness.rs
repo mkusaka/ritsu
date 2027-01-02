@@ -59,7 +59,7 @@ impl World<'static> for Gate {
                     let known = wakers.iter().position(|(other, _)| *other == id);
                     match known {
                         Some(_) if fault == Fault::StaleWaker => {}
-                        Some(index) => wakers[index].1 = cx.waker().clone(),
+                        Some(index) => wakers[index].1.clone_from(cx.waker()),
                         None => wakers.push_back((id, cx.waker().clone())),
                     }
                     Poll::Pending
