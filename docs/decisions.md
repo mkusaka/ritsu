@@ -543,6 +543,7 @@ row itself only when new evidence confirms or refines it.
 | 0509 | 2027-01-02 | Measure the observer wake budget at the overtaken retry cut | adopted | Restoring the old forwarding path spends one extra wake on each of two deterministic cuts, while the repaired queue tells the same observer once when its seat is actually free. | [Wake replay](finding-guards.md#observer-wake-budget) |
 | 0510 | 2027-01-02 | Lint every read without a leading empty-buffer return | rejected | The true historical file hit did not generalize: none of five sampled reports from 17 current candidates had a demonstrated action, and delegation can preserve the empty-read behavior. | [Source pilot](finding-guards.md#leading-empty-read-guard) |
 | 0511 | 2027-01-02 | Scope listener connections to the model-replay clock | adopted | The clock-identity assertion fails before propagation and the seven fixed-time fixtures pass after it without changing the protocol limits or the healthy peer's 32-reply and 500 ms checks. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
+| 0512 | 2027-01-02 | Release the fixture's SETTINGS acknowledgment only after complete server output | adopted | The planted partial-write check failed before sequencing and passed after it, so the budget replay no longer depends on whether the scheduler writes SETTINGS before reading the peer input. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
 
 ## Core experiment decisions by branch
 
