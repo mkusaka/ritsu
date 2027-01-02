@@ -17,9 +17,10 @@ for arm in old new "$@"; do
     sha=$(git rev-parse --verify --end-of-options "$ref^{commit}")
     printf '# %s %s %s\n' "$arm" "$sha" "$(rustc +"$compiler" -Vv | tr '\n' ' ')"
     mkdir "$work/source"
-    git archive "$sha" | tar -xf - -C "$work/source"
+    # Use extraction times so that Cargo detects changed sources in a reused target dir.
+    git archive "$sha" | tar -xmf - -C "$work/source"
     # All arms use the base benchmark and its lockfile.
-    git archive "$base" perf/connmem | tar -xf - -C "$work/source"
+    git archive "$base" perf/connmem | tar -xmf - -C "$work/source"
     for mode in cost-map cost-counts; do
         cargo +"$compiler" rustc --release --locked --no-default-features --features "$mode" \
             --manifest-path "$work/source/perf/connmem/Cargo.toml" --target-dir "$work/target-$compiler" \
@@ -28,6 +29,7 @@ for arm in old new "$@"; do
     done
     rm -rf "$work/source"
     strip -o "$work/stripped" "$work/$arm-cost-map"
+    printf '# stripped SHA-256: %s\n' "$(sha256sum "$work/stripped" | cut -d' ' -f1)"
     printf 'size\t%s\t%s\t%s\n' "$arm" "$(wc -c < "$work/stripped")" \
         "$(size -A "$work/stripped" | awk '$1 == ".text" {print $2}')"
 done
