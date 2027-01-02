@@ -535,6 +535,42 @@ fn old_pastes_expire() {
     });
 }
 
+#[cfg(feature = "unstable-h2")]
+#[test]
+fn websocket_upgrades_on_the_mixed_tls_listener_and_drains() {
+    use ritsu_tls::{rustls::pki_types::ServerName, Connector};
+    use std::sync::Arc;
+
+    let site = Site::new();
+    let mut server = site.start(&[]);
+    run(async {
+        let mut tls = site.tls();
+        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let tcp = TcpStream::connect(server.https).await.unwrap();
+        let io = Connector::new(Arc::new(tls))
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+            .unwrap();
+        assert_eq!(io.alpn_protocol(), Some(b"http/1.1".as_slice()));
+        let host = format!("localhost:{}", server.https.port());
+        let request = ClientRequest::new(host, "/chat?name=secure");
+        let mut ws = ritsu_ws::connect(io, &request, Config::default())
+            .await
+            .unwrap();
+        ws.send("hello").await.unwrap();
+        loop {
+            match ws.recv().await.unwrap() {
+                Some(Message::Text(text)) if text == "msg 1 secure hello" => break,
+                Some(Message::Text(text)) if text.starts_with("here ") => (),
+                other => panic!("unexpected chat message: {other:?}"),
+            }
+        }
+        server.signal("-TERM");
+        assert_eq!(ws.recv().await.unwrap(), None);
+    });
+    assert!(server.wait(LIMIT).success());
+}
+
 #[test]
 fn presence_and_binary_messages() {
     let site = Site::new();

@@ -5,7 +5,7 @@
 #[path = "../examples/kv_server.rs"]
 #[allow(dead_code)]
 mod kv_server;
-use kv_server::{config, handle, Store};
+use kv_server::{config, handle, serve, Store};
 use ritsu::{
     io::{TcpListener, TcpStream},
     stream,
@@ -15,7 +15,7 @@ use ritsu::{
 };
 use ritsu_http::{
     proto::{Headers, Method, Status},
-    serve, Body, Client, ClientConfig, Error, ServeReport, TcpConnector,
+    Body, Client, ClientConfig, Error, ServeReport, TcpConnector,
 };
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -92,7 +92,14 @@ async fn round(runtime: &Runtime, steps: u64) -> ServeReport {
     let shared = store.clone();
     let handler = move |exchange| handle(shared.clone(), exchange);
     let mut server = runtime.join_set();
-    let serving = serve(listener, runtime.spawner(), config, stop.clone(), handler);
+    let serving = serve(
+        listener,
+        runtime.spawner(),
+        config,
+        stop.clone(),
+        handler,
+        None,
+    );
     server.spawn(serving).ok().unwrap();
 
     let mut limits = ClientConfig::default();

@@ -1,4 +1,4 @@
-//! HTTP/1.1 over Ritsu byte streams.
+//! HTTP/1.1 over Ritsu byte streams, with an opt-in `unstable-h2` server.
 //!
 //! [proto] is a pure incremental parser and encoder without I/O.
 //! [ServerConnection] serves one stream of any type implementing

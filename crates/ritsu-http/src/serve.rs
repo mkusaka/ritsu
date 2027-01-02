@@ -41,6 +41,11 @@ pub struct ServeConfig {
     /// backlog before accept fails for lack of a descriptor, so such clients
     /// are lost instead of waiting.
     pub max_connections: usize,
+    /// Maximum admitted requests per connection for `requests::serve_requests`.
+    /// The last request can finish; HTTP/2 drains every admitted stream.
+    /// `None` (default) imposes no count limit. Does not count WebSocket messages.
+    #[cfg(feature = "unstable-h2")]
+    pub max_requests_per_connection: Option<std::num::NonZeroU64>,
     /// Shared protocol storage in bytes for `requests::serve_requests` only.
     /// Defaults to 512 MiB. Excludes handlers, tasks, sockets and TLS.
     #[cfg(feature = "unstable-h2")]
@@ -77,10 +82,16 @@ pub struct ServeConfig {
 }
 impl fmt::Debug for ServeConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ServeConfig")
-            .field("connection", &self.connection)
-            .field("max_connections", &self.max_connections)
-            .field("setup_timeout", &self.setup_timeout)
+        let mut f = f.debug_struct("ServeConfig");
+        f.field("connection", &self.connection)
+            .field("max_connections", &self.max_connections);
+        #[cfg(feature = "unstable-h2")]
+        f.field(
+            "max_requests_per_connection",
+            &self.max_requests_per_connection,
+        )
+        .field("protocol_budget", &self.protocol_budget);
+        f.field("setup_timeout", &self.setup_timeout)
             .field("grace", &self.grace)
             .field("cleanup", &self.cleanup)
             .field("aborted", &self.abort.is_cancelled())
@@ -95,6 +106,8 @@ impl Default for ServeConfig {
         Self {
             connection: ServerConfig::default(),
             max_connections: 1024,
+            #[cfg(feature = "unstable-h2")]
+            max_requests_per_connection: None,
             #[cfg(feature = "unstable-h2")]
             protocol_budget: 512 << 20,
             setup_timeout: Duration::from_secs(10),

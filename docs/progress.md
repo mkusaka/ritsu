@@ -5469,4 +5469,68 @@ The first full Checks caught three remaining arena-key annotations in
 `join_set_properties` (build exit 101 on Windows, stable, Ohm and ring).
 The follow-up changes only those types and the import; the property test
 passes locally (0) with its original history generator and assertions.
-Next: review the four changes separately before freezing signatures.
+[Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53220810737)
+passed on the follow-up.
+
+## 2027-01-02 — The larger HTTP/2 connection grant does not pass its gate
+
+A grant of 100 stream windows (`e39e8ae2`) gave the hundredth stream a full
+window beside 99 unread bodies, with the proof and a driver test. The [paired
+upload gate](http2-window-sharing.md#the-larger-grant-is-dropped) on hosted x86-64 and ARM64,
+two runs (53217068380, 53217513254), missed under the fixed rule: x86-64 p99 at
+100 streams, median ratio 0.897 and then 1.064, limit 1.05. No slowdown is shown.
+The tree keeps 1 MiB.
+Counted charges show 52 such connections fill the [server
+budget](http2-window-sharing.md#when-the-server-budget-is-full); about 111 to
+143 can do so at 1 MiB. The grant was later dropped.
+
+## 2027-01-02 — The oldest unread upload gives way to a waiting sibling
+
+The [larger grant is dropped](http2-window-sharing.md#the-larger-grant-is-dropped):
+52 instead of 111 connections would fill the server budget. Within 1 MiB, a
+[new rule](http2-window-sharing.md#what-ends-a-stall) cancels the oldest stream
+that has not been read for `body_timeout` once the connection's credit is all
+unread and another stream waits. The choice and the credit sum are proved on the
+running code, with six wrong edits refused; the scenarios are unit tests. Held
+streams can still fill the server budget: a [known
+limit](http2-api.md#held-streams-can-fill-the-servers-budget).
+
+## 2027-01-02 — One-server integration trial
+
+The [proposal](one-server.md) keeps the typed H1 server as control. On
+stable 1.101.0, macOS arm64, `cargo test --locked -p ritsu-compat --features
+hyper --test requests` passed 11 cases, including a 96 KiB record sent only
+after its predecessor was echoed, final trailers over both versions, two
+TLS handlers draining together, and a one-request retirement cut. The
+`ritsu-http` configured-header, request-body, idle-memory and KV soak tests
+passed with `unstable-h2`. All 16 demo service tests passed on the opt-in
+server, including an upgraded TLS chat that exchanges messages and drains. The [curl check](../scripts/one-server.py) passed all three HTTP
+examples and TLS paste round trips with H2, H1 and no ALPN. The h2spec gate
+matched its seven predefined differences (139/146 accepted, no skips), and
+its existing wrong-protocol and live-stream controls passed through the
+public feature as well as the replay tests.
+
+Trial misses: the first count-cut change kept a frame borrow live across a
+wire update; move the last frame use before that update. The first interactive
+client failed Hyper's H2 `Unpin` bound; pin the test body. One perf closure
+inferred only the TLS transport; give each arm a closure for the same generic
+handler. The TLS chat fixture initially passed the signal name without its
+required dash. The erased transport would need a second splitter; keep the typed
+transport instead. No limits or conformance expectations were relaxed.
+
+These checks trust the OS, scheduler and protocol dependencies, and are not
+end-to-end proofs or performance results. Next: decide the receive-window
+policy, strengthen the H2 child-cleanup boundary, and repeat the adoption
+screen on the replacement core before stabilizing the entry point.
+
+## 2027-01-02 — Accept the four API freeze changes
+
+The owner accepted [all four changes](api-review.md#accepted-for-the-10-freeze-2027-01-02).
+After merging the one-listener server and receive-window rule, three new
+call sites use `Phase::Body`; the shared TLS fixture now takes its error
+from the exported facade. On stable macOS arm64, `cargo +stable test --locked
+-p ritsu-compat --features hyper --test requests -- --test-threads=1` passed
+11 cases and `cargo +stable test --locked -p ritsu-http-proto --features
+unstable-h2 --lib h2::streams` passed 38 cases. These are tests of the merged
+code, not new scheduling proofs or timing results. Stabilizing the opt-in
+listener remains a separate decision.

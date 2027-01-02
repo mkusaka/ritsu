@@ -49,6 +49,23 @@ where
 }
 
 #[test]
+fn configured_header_deadline_caps_a_fragmented_field_block() {
+    for (finish_at, expected) in [(24, Ok(())), (25, Err(FULL))] {
+        let (_rt, mut d) = setup();
+        let mut config = ServeConfig::default();
+        config.connection.header_timeout = Duration::from_millis(25);
+        d.configure(&config.connection);
+        let h = Arc::new(hang);
+        // One valid request, split between HEADERS and CONTINUATION.
+        d.wire.io.frame(1, 1, 1, &GET[..3]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(9, 4, 1, &GET[3..]);
+        assert_eq!(d.turn(&mut cx(), finish_at, &h).map(drop), expected);
+        assert_eq!(d.tasks.len(), usize::from(expected.is_ok()));
+    }
+}
+
+#[test]
 fn connect_releases_its_head_after_the_501_flushes_without_a_child() {
     let (_rt, mut d) = setup();
     let base = d.budget.used.load(Relaxed);

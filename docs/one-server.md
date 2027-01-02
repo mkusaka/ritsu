@@ -1,0 +1,140 @@
+# One HTTP server: unstable integration proposal
+
+**Prototype the existing request facade, not a second HTTP/2 driver.** Keep the
+stable-shaped typed HTTP/1.1 entry points as the control. Enable
+`ritsu-http/unstable-h2` explicitly. One listener selects exactly one protocol
+per connection and uses one handler for ordinary requests and HTTP/1.1
+WebSocket upgrades. HTTP/2 extended CONNECT is not part of this trial.
+
+## Criteria before testing
+
+- Run the same application handler over HTTP/1.1, explicit HTTP/2 prior
+  knowledge and TLS with `h2`, `http/1.1` and no negotiated ALPN. A different
+  protocol or failed setup must not cause a retry as another parser.
+- Alternate upload and download before upload EOF; verify exact records and
+  final trailers. Keep a read or write pending when testing backpressure. Run
+  the existing peer and failed-body tests through the real package when they
+  already use the request facade. Keep the lower-layer replay controls.
+- Stop one listener while both versions have admitted work. Verify the existing
+  accept/cleanup report and that no request follows the configured count cut.
+- Run the demo's normal chat tests, including early bytes and shutdown where
+  covered, and check the HTTP examples with independent curl. A run without
+  curl HTTP/2 support does not establish interoperability.
+- No new production dependency or unsafe code, no widening existing wire limits,
+  and no default change to the stable HTTP/1.1 server. Do not infer a performance
+  win or an adoption verdict from these functional runs. Production migration
+  still requires the [predefined HTTP/2 gate](http2-design.md#is-it-worth-maintaining).
+
+The alternative is to return a streaming response from the handler, as hyper
+and axum do. That is convenient for a static reply but adds a second producer
+and lifecycle for an interleaved upload and download or a handoff. Another
+alternative is to erase the transport, then add a new splitter for upgrades.
+Instead carry the existing transport type on the exchange: users do not branch
+on HTTP version, and `ritsu-ws` can use the original TCP or TLS halves. Only the
+wire owner can switch protocols. The server does not take ownership of tasks
+that a handler explicitly starts independently.
+
+## Peer input and failure boundary
+
+Use the negotiated ALPN value after TLS, or an explicit fixed cleartext
+selection. Without ALPN use HTTP/1.1, not cleartext fallback or sniffing. Do not
+admit HTTP/1.0 or h2c Upgrade. HTTP/1.1 uses the existing validated request
+head and switch checks; the WebSocket adapter still owns its handshake,
+including Origin and advertised protocols. HTTP/2 reuses the already bounded
+frame, HPACK, stream and output machinery. Never interpret raw bytes from the
+wrong parser or offer extended CONNECT. Reserve connection and protocol seats
+before HTTP parsing; a held upgrade keeps its connection seat while the handler
+runs. Protocol budgets do not cover arbitrary handler memory, detached work,
+TLS internals or kernel buffers. One peer can still exhaust shared admission.
+
+## The application
+
+```rust
+use ritsu::{io::TcpStream, sync::CancellationToken};
+use ritsu_http::{requests::{serve_requests, Protocol, RequestExchange}, Error, Response, ServeConfig};
+async fn handle(mut x: RequestExchange<TcpStream>) -> Result<(), Error> {
+    x.respond(Response::text(ritsu_http::proto::Status::OK, "hello")).await
+}
+# async fn run(listener: ritsu::io::TcpListener, rt: &ritsu::Runtime) -> std::io::Result<()> {
+serve_requests(listener, rt.spawner(), ServeConfig::default(), CancellationToken::new(),
+    |tcp| async move { Ok((tcp, Protocol::Http11)) }, handle).await?;
+# Ok(()) }
+```
+
+With TLS, offer `h2` then `http/1.1` and return `(tls,
+Protocol::alpn(tls.alpn_protocol())?)` from setup. Check the negotiated value,
+not the list offered by the client. An HTTP/2-only TLS service should check
+for exactly `h2`. WebSocket routes call `ritsu_ws::http::accept_request` with
+`ritsu-ws/unstable-h2`. The route can use that call without testing the version
+itself; the adapter refuses HTTP/2. A successful upgrade receives the original
+transport and read-ahead bytes. Keep the session in the handler and observe
+`shutdown_token()`. Do not detach it and expect the listener to join it.
+
+## One policy, wire-specific enforcement
+
+Values are defaults for a single call to `serve_requests`. Do not translate a
+byte, timeout or seat from one row into a bound on an unrelated resource.
+
+| Limit | HTTP/1.1 | HTTP/2 | Once upgraded |
+| --- | --- | --- | --- |
+| Head size/count | 64 KiB wire head, 100 fields, 8 KiB per line; 8 KiB trailers, configurable `limits` | Fixed 64 KiB encoded and 64 KiB decoded budgets (decoded includes per-field overhead), 100 fields, 8 KiB per field; fixed frame and continuation caps | HTTP check completed before 101; WebSocket has no HTTP heads |
+| Head time: `header_timeout`, 10 s | From first request byte (skipped blank lines do not renew a partial head) | Also limits a fragmented field block from its first complete frame; fixed 10 s for each partial frame, preface and SETTINGS ACK. A larger setting cannot extend those bounds | The WS handshake uses the HTTP head and write limits; then no further handshake |
+| Body bytes: `max_body_bytes`, 1 MiB | Decode, count delivered body bytes, send 413 if possible | Same at the read API; independent 4 GiB − 1 wire ceiling even with no configured limit | No HTTP body. WS default is 16 MiB per frame and message, not cumulative session traffic |
+| Total body wait: `body_total_timeout`, 600 s | Cumulative read time, not handler pauses; already-buffered bytes can still be read | Cumulative application-read time; an earlier cap of 300 s is wall time for the whole stream including handler and response | Neither applies. WS has a separate 300 s wait budget for an unfinished message |
+| Slow request: `body_timeout` 30 s, `min_body_rate` 240 B/s with 30 s grace | Scope of a body read; rate allowance adds grace to earned time | Incomplete upload including an unread full window; grace gates an average from demand, not extra earned time; END_STREAM ends upload pacing | WS frame/message timing instead; not a sustained bytes/s limit |
+| Idle: `idle_timeout`, 60 s | Wait for next request; ready first byte may win the final poll | No live stream, including initial wait; checks before reading. A control frame does not buy another idle interval | WS has its own 60 s idle timeout for incoming frames |
+| Write: `write_timeout` 30 s and `min_response_rate` 240 B/s with 30 s grace | Stalled partial writes/flush or slow reads of the reply end the connection | Stalled transport/shared window may end the connection; a stall local to one stream resets that stream. Time includes pending wire demand | WS `send_timeout` defaults to 60 s per stalled wait, not a minimum response rate |
+| `max_connection_age`, 1 h | Stops reuse at a response boundary after age, never kills active work | Sends GOAWAY and a PING at age; final cut on ACK or 10 s, then existing streams drain under their own limits | Does not end an upgraded session |
+| `max_requests_per_connection`, unset | Close after the last admitted request if configured | Final GOAWAY at the admitted head that reaches the cap; no new stream is admitted, existing streams can finish. Classic CONNECT is handled by the protocol, not counted | Upgrade can be the last request. Messages are not requests |
+| `max_connections`, 1,024 | Seat before TCP accept; shared with HTTP/2 and TLS setup | Same semaphore; runtime must also fit HTTP/2 child tasks | Same seat while the handler owns the session; transferred/detached work is not covered after return |
+| Concurrent streams | One application exchange per connection | 100 protocol streams and 127 child/pending admission slots; may refuse earlier on memory or runtime exhaustion | One WebSocket on its TCP or TLS connection |
+| `protocol_budget`, 512 MiB shared, 16 MiB per connection | Up-front parser/transport charge (226,544 B by default); it is a reservation, not a measurement of all heap bytes | 448 KiB base plus charged field, page and output capacity; max 32 KiB queued output per stream and 1 MiB per connection | HTTP reservation ends at the switch. WS state and early bytes are outside it; there is no listener-wide WS memory ledger |
+
+The common body time is an application-read budget, not an end-to-end request
+clock. Per-version framing and multiplexed window pacing cannot be made the
+same by renaming fields. A configured smaller H1 `limits` does not lower the
+H2 codec caps in this trial. For a stable API, prefer common *application*
+limits plus separately documented fixed wire limits over exposing unrelated
+H1 and H2 builders. One peer can consume all admission seats; the deployment
+still needs [fair admission](fair-admission.md) if that matters.
+
+## Shutdown and errors
+
+One token closes the listener and notifies both versions' handlers. HTTP/1.1
+can finish the active request (or one already readable at stop), then closes
+without reuse. Unread bodies can drain at most 64 KiB in 1 s before reuse.
+HTTP/2 freezes admission with GOAWAY and drains admitted streams; after a final
+response flush, unread DATA is discarded and RST_STREAM(NO_ERROR) ends an
+open upload. Grace and cleanup default to 30 s and 5 s for the accept loop.
+The abort token cuts grace short. Active upgrades may send a close via their
+handler; the server does not synthesize a WebSocket close frame.
+
+`ServeReport` counts accepted connections, retryable accept errors, failed
+connections, drivers aborted by the supervisor and drivers still running
+at the cleanup deadline. HTTP/2 fatal errors report `Stage::Protocol` with
+`Error::Http2(code)`; an ordinary stream reset or a rejected stream is not a
+failed connection. Connection counters are not per-stream or task counters:
+if the supervisor drops a driver, its join set requests child cancellation
+but the report cannot identify each surviving child. Successful shutdown of
+a handler cannot preempt blocking code or destroy detached work. Never retry
+a cancelled write; visible bytes cannot be retracted. A completed flush is
+local only, and streaming handlers must explicitly finish on both versions.
+
+## Prior art at fixed revisions
+
+| Reference | A mistake the interfaces make easy | Ritsu's choice |
+| --- | --- | --- |
+| hyper [H1 builder](https://github.com/hyperium/hyper/blob/16ac4b5f42b0933d95ae9782c635d5d4c7173afc/src/server/conn/http1.rs#L351-L406) and [H2 builder](https://github.com/hyperium/hyper/blob/16ac4b5f42b0933d95ae9782c635d5d4c7173afc/src/server/conn/http2.rs#L205-L224) | Mistake a head timeout or stream ceiling for a listener-wide resource policy; the embedder must supply connection admission, timers and keep polling graceful shutdown | Put accept limits, setup time and drain on the listener; do not ask ordinary handlers to select a protocol |
+| axum [serve](https://github.com/tokio-rs/axum/blob/8762520da82cd99b78b35869069b36cfa305d4b9/axum/src/serve/mod.rs#L25-L30) and [body limit](https://github.com/tokio-rs/axum/blob/8762520da82cd99b78b35869069b36cfa305d4b9/axum-core/src/extract/default_body_limit.rs#L6-L25) | Assume an extractor's default protects raw body consumers, or look for transport policy in `serve` | Apply the same configured payload cap at either version's read method; keep a streaming reply inside the same async handler |
+| Go [`net/http`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3084-L3182) and [`Shutdown`](https://github.com/golang/go/blob/2aae1000ea1d4b28923b96db28acf4e3b99d6aff/src/net/http/server.go#L3252-L3274) | Assume H1 permits interleaved reads and writes without `EnableFullDuplex`, or that shutdown joins a hijacked socket | No duplex switch. Track a WebSocket while its original handler owns it, and explicitly exclude escaped work |
+| Deno [`serve`](https://github.com/denoland/deno/blob/7ab62a769be154c0926fe8be640d48674eb79614/ext/http/00_serve.ts#L398-L416) and [`shutdown`](https://github.com/denoland/deno/blob/7ab62a769be154c0926fe8be640d48674eb79614/ext/http/00_serve.ts#L1056-L1078) | Treat aborting the `AbortSignal` like graceful `shutdown()`, or assume an accepted upgrade is an ordinary response body | Name graceful stop and abort separately and report the driver cleanup bound; keep transfer of transport ownership explicit |
+
+## Owner decisions before stabilization
+
+| Question | Recommendation | Cost to change later |
+| --- | --- | --- |
+| Which handler and names? | Keep typed `RequestExchange<S>` and `serve_requests` experimental; do not replace typed H1. Settle names with the [API review](api-review.md#owner-choices) before freezing | Renaming or erasing `S` later changes annotations and WebSocket splitters |
+| What does absent ALPN mean? | HTTP/1.1 on mixed HTTPS only; use explicit h2-only setup when needed and never sniff | Changing the fallback disconnects older clients; a new explicit policy is additive |
+| Is HTTP/2 WebSocket a release condition? | No. Keep RFC 6455 on HTTP/1.1 and defer RFC 8441 until stream-backed upgrades have flow-control, cancellation and admission tests | Later support adds a stream session variant; promising a raw socket for every upgrade would block it |
+| How strict should common limits be? | Keep today's defaults, fixed codec caps and optional request count. Decide decoded header limits and unread-stream isolation with the [window trial](http2-window-sharing.md) before freezing | A new default changes which clients survive; changing accounting needs measured memory and executable checks |
+| What must the release report promise? | Keep driver counts now; require evidence for supervised H2 child cleanup and stream-local diagnostics before claiming complete shutdown reporting | Accurate stream totals/stragglers need retained identities beyond driver drop, not another error string |

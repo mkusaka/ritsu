@@ -37,7 +37,7 @@ use std::{
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ServerConfig {
-    /// Parser limits.
+    /// HTTP/1 parser limits. The HTTP/2 codec has separate fixed limits.
     pub limits: Limits,
     /// Longest wait for the first byte of a request.
     pub idle_timeout: Duration,
@@ -54,6 +54,8 @@ pub struct ServerConfig {
     /// Longest time from the first byte of a request to the end of its head.
     /// A lone CR is subject to this limit. If the next read completes only
     /// a skipped empty line, the connection returns to the idle wait.
+    /// In HTTP/2 this can shorten the 10 s field block deadline from the
+    /// first complete HEADERS frame, not the separate per-frame deadline.
     pub header_timeout: Duration,
     /// Largest request body, counted in decoded bytes, so without the sizes
     /// and extensions of chunks. The default is 1 MiB. A read that finds a
@@ -78,6 +80,7 @@ pub struct ServerConfig {
     /// Raise it together with the size limit. 1 GiB within 10 minutes needs
     /// about 14.3 Mbit/s. [Duration::MAX] disables only this total. The limit for
     /// each wait and [min_body_rate](Self::min_body_rate) still apply.
+    /// HTTP/2 also caps the whole stream at 300 s, independent of this limit.
     pub body_total_timeout: Duration,
     /// Slowest acceptable request body, against clients that send just
     /// enough to avoid the other timeouts. The default is

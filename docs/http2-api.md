@@ -1,13 +1,15 @@
 # One handler for HTTP/1.1 and HTTP/2
 
-**The native HTTP/2 interface is still private.** The earlier bulk paths did
+**The native HTTP/2 server is experimental.** See the [one-server proposal](one-server.md)
+for the public opt-in, WebSocket handoff, limits table and release questions.
+The earlier bulk paths did
 not clear the [bulk replay screen](http2-measure.md#bulk-replay) against hyper on
 Tokio. The later request-cost candidate passed its [paired screen](http2-measure.md#final-paired-screen-verdicts),
 which compared native versions, not Hyper. The combined integration branch was not timed.
-The [replay manifest](../perf/h2-server/Cargo.toml) builds the same server sources
-with HTTP/2 for tests and benchmarks. The user-facing `ritsu-http` manifest
-has no `unstable-h2` feature. The proposal would expose `ritsu_http::requests` on opt-in only.
-Use one owned `RequestExchange` per request
+The [replay manifest](../perf/h2-server/Cargo.toml) still builds the same server
+sources for internal peer tests and benchmarks. `ritsu-http/unstable-h2`
+exposes `ritsu_http::requests` for use by the prototype, not as a stable API.
+Use one owned `RequestExchange<S>` per request
 and keep `serve`, `serve_with`, `Exchange<S>` and typed upgrades as they are.
 The experiment succeeds if one service works over both protocols, the
 listener shares admission and shutdown, and existing HTTP/1.1 callers need
@@ -46,11 +48,14 @@ These values are **fixed**. No field changes them:
 | Queued output | 32 KiB per stream, 1 MiB per connection | The sender waits |
 | Protocol memory of a connection | 16 MiB | New work is refused |
 
-`body_total_timeout`, `header_timeout`, `max_drain_bytes` and the parser
-`limits` have no effect on HTTP/2.
+A smaller `header_timeout` shortens the wait from the first complete HEADERS
+frame to END_HEADERS, not the fixed per-frame or preface deadline. A smaller
+`body_total_timeout` bounds cumulative application read time; the 300 s cap
+still bounds the entire stream. `max_drain_bytes` and the H1 parser `limits`
+have no effect on HTTP/2.
 
 `max_connection_age` (one hour by default) means what it means on HTTP/1.1:
-the connection takes no new work after that age, and no running exchange is cut
+the connection starts retiring at that age, and no running exchange is cut
 for it. It counts from the driver's first turn, which starts with the connection, and no
 second setting exists.
 The driver follows the graceful shutdown of
@@ -83,10 +88,39 @@ Unlike HTTP/1.1, `body_timeout` and `min_body_rate` count real time, not just
 time in a read: a handler that leaves a full window unread for 30 s loses its
 stream by default. Relax both for such handlers. An already decoded END_STREAM
 ends upload pacing: buffered DATA and trailers remain readable after the former
-stall deadline, subject to the separate stream age limit. The rate check starts after
+stall deadline, subject to the separate stream age limit and to the rule for a used-up window below. The rate check starts after
 its grace but averages from the start of demand; grace is not added to time
 earned by transferring bytes as it is in HTTP/1.1. The driver truncates stall
 and rate grace durations to whole milliseconds with a minimum of one tick.
+
+**A used-up connection window.** The connection has 1 MiB of receive credit. When
+all of it is unread upload bytes and another stream could send, the oldest
+stream whose handler has taken nothing for `body_timeout` is reset with CANCEL.
+A handler that reads late keeps its body while credit is left, and one that reads
+at least once per `body_timeout` is not chosen. See [the
+rule](http2-window-sharing.md#what-ends-a-stall).
+
+### Held streams can fill the server's budget
+
+A known limit. `ServeConfig::protocol_budget` (512 MiB by default) holds the
+protocol storage of all connections, HTTP/1.1 ones too, and
+`max_connections` is 1024 by default. A handler that neither reads nor answers
+keeps its stream for up to 300 s. So about **143** connections of 100 such
+requests without a body, or **111** with 1 MiB of unread bodies each, fill the
+default budget (3.7 and 4.8 MB a connection, small heads; the first counted, the
+second calculated). Large request heads cost more, up to the cap of 16 MiB a
+connection, so **32** connections are the fewest that can fill it. Then new
+connections and streams are refused, uploads that need a page are reset and
+responses that need memory fail, until the streams are read, answered, closed or
+300 s old. A hostile client can repeat it.
+
+For an operator:
+
+- Only `protocol_budget` of at least `max_connections` × 16 MiB (16 GiB at 1024)
+  rules this out. With less, lower `max_connections` to `protocol_budget` / 16
+  MiB, or accept the risk and size for small heads: 4.8 MB a connection.
+- Limit connections per client in front of the server.
+- Give handlers their own deadline, and read or answer the body.
 
 ## Bulk results
 
@@ -148,10 +182,11 @@ are predictions, not measured savings. Keep the existing copy and charges.
 ## What the application writes
 
 ```rust
+use ritsu::io::{PollRead, PollWrite};
 use ritsu_http::{Error, Response, ServeConfig, proto::Status,
     requests::{serve_requests, Protocol, RequestExchange}};
 
-async fn echo(mut x: RequestExchange) -> Result<(), Error> {
+async fn echo<S: PollRead + PollWrite>(mut x: RequestExchange<S>) -> Result<(), Error> {
     if x.request().path() != "/echo" {
         return x.respond(Response::new(Status::NOT_FOUND)).await;
     }
@@ -184,15 +219,15 @@ TLS endpoint should require `Some(b"h2")` and reject absence in setup.
 
 For cleartext use `|tcp| async move { Ok((tcp, Protocol::Http11)) }`.
 Choose `Protocol::H2` explicitly on a prior-knowledge listener. No sniffing,
-HTTP/1.0 service, Upgrade (including h2c), CONNECT tunnel, server push or
-retry as the other protocol after a bad preface. The new H1 entry rejects
-Upgrade requests with 400; the existing typed API remains the place to
-upgrade. See the [runnable example](../crates/ritsu-http/examples/requests.rs):
+HTTP/1.0 service, h2c Upgrade, CONNECT tunnel, server push or retry as the
+other protocol after a bad preface. The facade allows the HTTP/1.1 WebSocket
+upgrade; the existing typed API remains the place for other upgrades. See the
+[runnable example](../crates/ritsu-http/examples/requests.rs):
 
 ```sh
-cargo +stable run -p ritsu-http --example requests
+cargo +stable run -p ritsu-http --features unstable-h2 --example requests
 # Or, on a separate run, prior knowledge only:
-cargo +stable run -p ritsu-http --example requests -- h2c
+cargo +stable run -p ritsu-http --features unstable-h2 --example requests -- h2c
 ```
 
 ## Why an exchange rather than a returned body?
@@ -225,11 +260,11 @@ The cost is an explicit finish and runtime checks for invalid call order.
 
 ## Handler contract
 
-- The handler is `Fn(RequestExchange) -> F + Send + Sync + 'static`, where
+- The handler is `Fn(RequestExchange<S>) -> F + Send + Sync + 'static`, where
   `F: Future<Output = Result<(), Error>> + Send + 'static`. H1 runs serially;
   H2 can call the same function concurrently on one connection. The H1 arm
-  boxes the poll transport once; the existing typed H1 entry does not. No
-  socket or connection-close operation escapes through this facade.
+  keeps the transport type and adapts polling to `AsyncRead` and `AsyncWrite`.
+  A validated HTTP/1.1 WebSocket upgrade can take that transport out of HTTP.
 - `request()` borrows validated method, raw target, path/query, optional
   request scheme, authority, regular headers, optional declared length and
   protocol. An origin-form H1 request need not carry a scheme. Scheme is not
@@ -525,7 +560,8 @@ setup, before parsing. It is not shared across separate calls/listeners.
   With any response unfinished, leaving cancels all handlers at once.
   `failed` counts a client that leaves a request unanswered or a frame or
   field block unfinished, a missed deadline and a protocol error. These still
-  share one coarse error; do not read it as a count of malformed requests.
+  share a connection count; do not read it as a count of malformed requests.
+  Fatal HTTP/2 failures carry the wire code and are reported at `Stage::Protocol`.
 
 ## Evidence and owner decisions
 
@@ -538,7 +574,7 @@ absent ALPN and two simultaneous TLS handlers finishing on shutdown.
 cargo +stable test --locked -p ritsu-compat --features hyper --test requests
 cargo +stable test --locked -p ritsu-compat --features hyper --test h2_driver
 cargo +stable test --locked -p ritsu-http --lib
-cargo +stable test --locked -p ritsu-http --test idle_memory -- --nocapture
+cargo +stable test --locked -p ritsu-http --features unstable-h2 --test idle_memory -- --nocapture
 ```
 
 `idle_admission_for_each_protocol` holds admission records, not sockets.
@@ -552,16 +588,5 @@ arm of the [CI upload comparison](http2-measure.md).
 These are tests, not proofs or timings. The [seven h2spec differences](http2-design.md#h2spec-differences)
 remain. No new runtime dependency, client, HTTP/3 support or change to the stable server.
 
-1. Replace typed exchanges? **No.** Keep this facade experimental until
-   migration, error reporting and H1 overhead are reviewed.
-2. Allow absent ALPN? **Yes for mixed HTTP endpoints only.** Require explicit
-   h2 for HTTP/2. Keep cleartext prior knowledge on a dedicated listener.
-3. Add RPC profiles? **Not yet.** Start with bounded web requests and test
-   saturation and idle timer cost in CI.
-4. Which H1 settings should H2 still follow? **Connection age settled; the
-   other settings are open.** `header_timeout` could replace the fixed 10 s,
-   but would then also bound control frames. `body_total_timeout` counts only
-   waiting, the 300 s lifetime everything. `body_timeout` could stop while a
-   full window waits for the handler.
-5. Is parity enough? **Only for a demonstrated resource guarantee.** Apply
-   the linked gate against both hyper arms and unchanged H1 before shipping.
+See the [five owner decisions](one-server.md#owner-decisions-before-stabilization)
+and apply the linked gate against both hyper arms and unchanged H1 before shipping.

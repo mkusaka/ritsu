@@ -12,9 +12,10 @@ suites a commit can affect and groups them by setup and duration.
 | `windows` | Clippy and tests on Windows, plus a build check for all `ritsu-compat` features |
 | `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
 | `Mini-Redis (native)` / `Mini-Redis (compat)` | Independent Linux checks of the [standalone port](../examples/mini-redis/README.md), outside the suite queue and pass cache |
+| `One server (curl)` | Runs the [unstable server trial](one-server.md) with an HTTP/2-capable curl, then the demo service tests on that build |
 
-A page in docs normally selects only `quick` among the suites. The Mini-Redis
-jobs run independently; suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
+A page in docs normally selects only `quick` among the suites. Mini-Redis and
+One server run independently; suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
 calls.
 

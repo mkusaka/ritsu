@@ -8,23 +8,29 @@ use crate::{
     },
     proto::{Framing, Headers, Method, Status, Version},
     serve::{accept_loop, prepare},
-    Error, Exchange, Response, ServeConfig, ServeReport, ServerConnection, Stage,
+    transport::Stopwatch,
+    Error, Exchange, Response, ServeConfig, ServeReport, ServerConfig, ServerConnection, Stage,
+    Upgraded,
 };
 use ritsu::{
     io::{AsyncRead, AsyncWrite, PollRead, PollState, PollWrite, TcpListener, TcpStream},
     runtime::Spawner,
     sync::CancellationToken,
-    time::Monotonic,
+    time::{timeout, Monotonic},
 };
 use ritsu_http_proto::target_path;
 use std::{
     future::{poll_fn, Future},
     io,
     net::SocketAddr,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    },
+    time::Duration,
 };
 
-/// Protocol chosen before parsing. No sniffing or upgrade.
+/// HTTP protocol chosen before parsing. No sniffing or HTTP protocol switching.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Protocol {
@@ -44,20 +50,18 @@ impl Protocol {
     }
 }
 
-// Erase only the new H1 path, not the existing typed server or each I/O future.
-trait Io: PollRead + PollWrite {}
-impl<S: PollRead + PollWrite> Io for S {}
-struct Transport {
-    io: Box<dyn Io>,
+// Keep the underlying transport type so an upgrade can take its original halves.
+struct Transport<S> {
+    io: S,
     _budget: Arc<Budget>,
 }
-impl AsyncRead for Transport {
+impl<S: PollRead> AsyncRead for Transport<S> {
     async fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
         let mut state = PollState::new();
         poll_fn(|cx| self.io.poll_read(&mut state, cx, dst)).await
     }
 }
-impl AsyncWrite for Transport {
+impl<S: PollWrite> AsyncWrite for Transport<S> {
     async fn write(&mut self, src: &[u8]) -> io::Result<usize> {
         let mut state = PollState::new();
         poll_fn(|cx| self.io.poll_write(&mut state, cx, src)).await
@@ -73,6 +77,7 @@ impl AsyncWrite for Transport {
 }
 
 /// Borrowed request metadata, without HTTP/1 framing or transport access.
+#[non_exhaustive]
 pub struct Request<'a> {
     /// Negotiated protocol.
     pub protocol: Protocol,
@@ -100,16 +105,18 @@ impl<'a> Request<'a> {
     }
 }
 
-enum Side {
-    One(Exchange<Transport>),
+enum Side<S> {
+    One(Exchange<Transport<S>>),
     Two(Endpoint),
 }
-/// One request. Calls for different streams may run concurrently.
-pub struct RequestExchange {
-    side: Side,
+/// One request over transport `S`, independent of the negotiated HTTP version.
+/// Calls for different HTTP/2 streams may run concurrently.
+pub struct RequestExchange<S> {
+    side: Side<S>,
     peer: SocketAddr,
     stop: CancellationToken,
     remaining: u64,
+    body_wait: Option<(Duration, Duration)>,
     body_failed: bool,
     continued: bool,
     streaming: bool,
@@ -118,13 +125,36 @@ pub struct RequestExchange {
 fn failed(_: ()) -> Error {
     Error::InvalidState("HTTP/2 stream closed or command refused")
 }
-impl RequestExchange {
-    fn new(side: Side, peer: SocketAddr, stop: CancellationToken, limit: Option<u64>) -> Self {
+async fn wait_body<T>(
+    wait: &mut Option<(Duration, Duration)>,
+    read: impl Future<Output = Result<T, ()>>,
+) -> Result<T, Error> {
+    let Some((total, spent)) = wait else {
+        return read.await.map_err(failed);
+    };
+    let left = total.saturating_sub(*spent);
+    let _clock = Stopwatch::start(spent);
+    timeout(left, read)
+        .await
+        .map_err(|_| Error::Timeout(Phase::Body))?
+        .map_err(failed)
+}
+
+impl<S: PollRead + PollWrite> RequestExchange<S> {
+    fn new(
+        side: Side<S>,
+        peer: SocketAddr,
+        stop: CancellationToken,
+        config: &ServerConfig,
+    ) -> Self {
         Self {
             side,
             peer,
             stop,
-            remaining: limit.unwrap_or(u64::MAX),
+            remaining: config.max_body_bytes.unwrap_or(u64::MAX),
+            // The driver already cuts off any stream by 300 s.
+            body_wait: (config.body_total_timeout < Duration::from_secs(300))
+                .then_some((config.body_total_timeout, Duration::ZERO)),
             body_failed: false,
             continued: false,
             streaming: false,
@@ -164,13 +194,32 @@ impl RequestExchange {
             }
         }
     }
-    /// Remote TCP address.
-    pub fn peer(&self) -> SocketAddr {
-        self.peer
+    /// Remote TCP address, as in [`Exchange::peer`]. A served exchange always has one.
+    pub fn peer(&self) -> Option<SocketAddr> {
+        Some(self.peer)
     }
     /// Cancelled when the listener begins draining.
     pub fn shutdown_token(&self) -> CancellationToken {
         self.stop.clone()
+    }
+    /// Switch an HTTP/1.1 WebSocket request after validating its handshake.
+    ///
+    /// Use `ritsu_ws::http::accept_request` to validate and construct the
+    /// response fields. This is not available over HTTP/2. The original
+    /// transport and buffered bytes are returned; HTTP limits no longer
+    /// apply. Keep the session inside the handler for server-owned shutdown.
+    pub async fn upgrade_websocket(self, headers: Headers) -> Result<Upgraded<S>, Error> {
+        let Side::One(x) = self.side else {
+            return Err(Error::Unsupported("WebSocket over HTTP/2"));
+        };
+        if !headers
+            .get_only("upgrade")
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+        {
+            return Err(Error::InvalidState("expected a WebSocket upgrade response"));
+        }
+        let (transport, early) = x.upgrade(headers).await?.into_parts();
+        Ok(Upgraded::new((transport.io, early)))
     }
     /// Lower the remaining request body allowance.
     pub fn limit_body(&mut self, bytes: u64) {
@@ -192,9 +241,9 @@ impl RequestExchange {
         };
         let result = match &mut self.side {
             Side::One(x) => x.read(buf).await,
-            Side::Two(x) => x.read(buf).await.map_err(failed),
+            Side::Two(x) => wait_body(&mut self.body_wait, x.read(buf)).await,
         };
-        let n = self.body_result(result)?;
+        let n = self.settle_read(result).await?;
         self.continued = true;
         if n > cap {
             return self.too_large().await;
@@ -208,8 +257,8 @@ impl RequestExchange {
         if self.remaining >= crate::h2::PAGE as u64 {
             self.prepare_read().await?;
             if let Side::Two(x) = &mut self.side {
-                let result = x.read_chunk().await.map_err(failed);
-                let chunk = self.body_result(result)?;
+                let result = wait_body(&mut self.body_wait, x.read_chunk()).await;
+                let chunk = self.settle_read(result).await?;
                 self.remaining -= chunk.len() as u64;
                 self.continued = true;
                 return Ok(chunk);
@@ -228,6 +277,19 @@ impl RequestExchange {
     }
     fn body_result<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
         self.body_failed |= result.is_err();
+        result
+    }
+    async fn settle_read<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        let result = self.body_result(result);
+        if matches!(result, Err(Error::Timeout(Phase::Body))) {
+            if let Side::Two(x) = &mut self.side {
+                if !x.started {
+                    x.respond(Response::new(Status::REQUEST_TIMEOUT), Headers::new())
+                        .await
+                        .map_err(failed)?;
+                }
+            }
+        }
         result
     }
     async fn prepare_read(&mut self) -> Result<(), Error> {
@@ -333,7 +395,11 @@ impl RequestExchange {
             return Err(Error::InvalidState("not streaming"));
         }
         match &mut self.side {
-            Side::One(x) => x.write(data.as_ref()).await?,
+            Side::One(x) => {
+                for piece in data.as_ref().chunks(crate::h2::PAGE) {
+                    x.write(piece).await?;
+                }
+            }
             Side::Two(x) if x.request.method != Method::Head => {
                 if let Some(left) = &mut self.left {
                     *left = left
@@ -395,7 +461,7 @@ where
     W: Fn(TcpStream) -> G + Send + Sync + 'static,
     G: Future<Output = io::Result<(S, Protocol)>> + Send + 'static,
     S: PollRead + PollWrite + 'static,
-    H: Fn(RequestExchange) -> F + Send + Sync + 'static,
+    H: Fn(RequestExchange<S>) -> F + Send + Sync + 'static,
     F: Future<Output = Result<(), Error>> + Send + 'static,
 {
     let shared = Arc::new((
@@ -418,11 +484,14 @@ where
                 Stage::Setup,
                 Error::InvalidState("server protocol budget exhausted"),
             );
-            let limit = config.connection.max_body_bytes;
             match protocol {
                 Protocol::Http11 => {
+                    let left = config
+                        .max_requests_per_connection
+                        .map(|n| AtomicU64::new(n.get()));
+                    let left = &left;
                     let transport = Transport {
-                        io: Box::new(io),
+                        io,
                         _budget: Budget::http1(server.clone(), config.connection.limits)
                             .ok_or(full)?,
                     };
@@ -434,18 +503,30 @@ where
                             let stop = closing.clone();
                             async move {
                                 if x.request().version != Version::Http11
-                                    || x.request().headers.contains("upgrade")
+                                    || (x.request().headers.contains("upgrade")
+                                        && !x.request().offers_upgrade("websocket"))
                                 {
                                     x.close();
                                     return x.respond(Response::new(Status::BAD_REQUEST)).await;
                                 }
-                                handler(RequestExchange::new(Side::One(x), peer, stop, limit)).await
+                                if left.as_ref().is_some_and(|n| n.fetch_sub(1, Relaxed) == 1) {
+                                    x.close();
+                                }
+                                handler(RequestExchange::new(
+                                    Side::One(x),
+                                    peer,
+                                    stop,
+                                    &config.connection,
+                                ))
+                                .await
                             }
                         })
                         .await
                 }
                 Protocol::H2 => {
-                    let driver = Driver::new(io, spawn.clone(), server.clone(), 1).ok_or(full)?;
+                    let mut driver =
+                        Driver::new(io, spawn.clone(), server.clone(), 1).ok_or(full)?;
+                    driver.requests_left = config.max_requests_per_connection.map(|n| n.get());
                     let stop = closing.clone();
                     let service = shared.clone();
                     let dispatch = move |mut x: Endpoint| {
@@ -465,9 +546,14 @@ where
                                     )
                                     .await;
                             }
-                            (service.1)(RequestExchange::new(Side::Two(x), peer, stop, limit))
-                                .await
-                                .map_err(|_| ())
+                            (service.1)(RequestExchange::new(
+                                Side::Two(x),
+                                peer,
+                                stop,
+                                &service.2.connection,
+                            ))
+                            .await
+                            .map_err(|_| ())
                         }
                     };
                     let (result, live) = driver
@@ -481,8 +567,7 @@ where
                     if live != 0 {
                         return Err((Stage::Handler, Error::Timeout(Phase::StreamCleanup)));
                     }
-                    result
-                        .map_err(|_| (Stage::Head, Error::InvalidState("HTTP/2 connection ended")))
+                    result.map_err(|code| (Stage::Protocol, Error::Http2(code)))
                 }
             }
         }

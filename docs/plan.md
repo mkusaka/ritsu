@@ -80,7 +80,7 @@ What is in work now is on the [status page](status.md). Each row starts when wha
 | Replacement of the present core | All of the above, and the owner | See the [plan](task-core-stage2.md) |
 | Admission, placement and cancellation ([API review](api-review.md), 1–3) | After the replacement; accepted by the owner on 2026-12-29 | Preserve fallible submission with future recovery, retire explicit worker placement in the runtime and hyper adapter together, and keep only `abort_handle` |
 | Opt-in limits for tasks, bytes, jobs and time per connection, if pursued | The replacement and a decision on [fair admission](fair-admission.md) | Bound explicitly charged work by the [rules for keys and refusals](security-design.md#limits-for-each-connection-and-tenants). The [accept-scope trial](accept-scope.md) is not planned as a default |
-| HTTP/2: a server that is switched on by hand | The replacement. The driver of step 6 exists before it, for tests only, as the owner accepted on 2026-12-29 | Step 7 of the [design](http2-design.md), including [age-based drain](http2-api.md#limits-that-applications-meet), then its gate against hyper |
+| HTTP/2: a server that is switched on by hand | The replacement before stable support; [unstable integration](one-server.md) is a prototype only | Step 7 of the [design](http2-design.md), including [age-based drain](http2-api.md#limits-that-applications-meet), then its gate against hyper |
 | Soak for 24 hours and more | The replacement | Place and cost are agreed with the owner first |
 
 ### After the task core
@@ -92,7 +92,7 @@ Directions that the owner settled on 2026-12-29. They change nothing in the orde
 | p50 under a busy load | About 505 µs with 8 busy workers is accepted as the price of even queues. It stays something to improve, by less CPU for each reply |
 | Unsafe code | As little as possible and still the fastest, ideally none. A trial of a completely safe task compares again, with reuse of its bookkeeping and fewer locks. It is a candidate within 3% on servers and 10% for spawn and join |
 | Zero-cost abstractions | A check in CI that they stay free. ir-assert, upper limits for instructions and allocations, and [same-code.sh](../scripts/same-code.sh) are compared in a small trial, and the owner sees the result first |
-| HTTP/2 | Written here after step 5, the server side first. Until then hyper through ritsu-compat. A change of `Exchange` before that must leave room for several requests at once on one connection, as HTTP/2 and HTTP/3 have |
+| HTTP/2 | Stable support after step 5, the server side first. Until then deploy hyper through ritsu-compat. A change of `Exchange` before that must leave room for several requests at once on one connection, as HTTP/2 and HTTP/3 have |
 | ritsu-compat | Keeps its form. Tuning if possible: reads without the copy ([0125](decisions.md)), and the futex calls of a large HTTP/2 download, counted again on the new core |
 | HTTP/3 | After HTTP/2. First examine quinn and h3 through ritsu-compat |
 | A pinned future in a shared cell | After the work on performance, a small component with a proof that the future does not move from its first poll to its drop, and a list of what is still assumed |
@@ -311,7 +311,7 @@ clients need a stable interface and its dependency direction is clear.
 | 3 Runtime performance | Parallel with phase 2. [Targeted wakes](fanout.md) and [metadata reuse](recycler.md) exist | Cold-path measurements, safe reclamation evidence and a documented keep or reject decision on each queue or storage candidate |
 | 4 Native I/O | Independent primary track. [Readiness](io.md), blocking pool, [simulation](completion.md) and optional [Linux ring](uring.md) exist | A common operation contract, native and fallback conformance, verified ownership through teardown |
 | 5 Runtime completeness | Owned task groups and basic timeouts exist | Cancellation-safe composition, timers, scopes, process and signal handling, diagnostics and clean shutdown under load |
-| 6 Protocols | HTTP/1.1, TLS and WebSocket exist; native HTTP/2 is private and HTTP/3 is experimental | [Protocol proofs](proof-roadmap.md#security-and-isolation-first) and [release gates](one-zero.md) |
+| 6 Protocols | HTTP/1.1, TLS and WebSocket exist; native HTTP/2 and HTTP/3 are experimental | [Protocol proofs](proof-roadmap.md#security-and-isolation-first) and [release gates](one-zero.md) |
 | 7 Production readiness | Collect evidence from phase 1 onward | Published support matrix, versioned APIs, reproducible application and soak results, explicit residual risks and proof coverage |
 
 ### Logical module boundaries

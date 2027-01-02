@@ -50,8 +50,9 @@ establish independent installation, every feature combination or fresh resolutio
   not make the prototype standalone. Keep `core_soak` and prototype tests in a
   private test package. Integrate the replacement rather than publishing both cores.
 - `ritsu-http-replay` has no independent library source. Its manifest compiles
-  the HTTP sources again with the private driver. Move `requests`, peer checks
-  and the versioned replay dev-dependencies of HTTP and compat to private tooling.
+  the HTTP sources again with scripted peer support. The `requests` example
+  now uses the real package with `unstable-h2`. Move the peer checks and the
+  HTTP crate's versioned replay dev-dependency to private tooling.
   Keep the test-only schedule generator from `ritsu-check` there too.
 - The runtime's `cfg(doctest)` includes `docs/guide.md` outside its archive.
   Keep running the separate guide check; move that include to a workspace test

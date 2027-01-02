@@ -9,7 +9,7 @@ state machine had three gaps, now fixed. No shipped server uses it yet, because
 `ritsu-http-proto::h2` has no driver. The later [design review](security-design.md) led to two gaps
 in the time limits of WebSocket connections and one in those of HTTP/1.1 connections, now fixed.
 
-The audit's no-driver status was superseded by the [private replay driver](http2-api.md); its public acceptance gate remains open.
+The audit's no-driver status was superseded by the [experimental HTTP/2 server](one-server.md); its stable acceptance gate remains open.
 
 | Verdict | Rows | Meaning |
 | --- | ---: | --- |
@@ -29,7 +29,7 @@ The audit's no-driver status was superseded by the [private replay driver](http2
 | `server_config` of ritsu-tls offers no ALPN | Set `alpn_protocols`, so that a client of another protocol fails the handshake |
 | hyper through ritsu-compat | Set the [limits for untrusted clients](../crates/ritsu-compat/README.md#limits-for-untrusted-clients). hyper has no limit for body size, slow bodies or connections |
 
-For later evidence, including tests of the replay-only HTTP/2 driver,
+For later evidence, including tests of the HTTP/2 driver, including tests predating the public opt-in,
 see the [two-year changelog comparison](upstream-fixes.md#http1-and-client-pools).
 
 ## HTTP/1.1

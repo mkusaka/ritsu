@@ -2,6 +2,13 @@
 
 HTTP/1.1 over Ritsu byte streams. Experimental, like the rest of Ritsu.
 
+Enable `unstable-h2` for `requests::serve_requests`: one handler for HTTP/1.1
+and HTTP/2. TLS setup passes the negotiated ALPN (`h2`, `http/1.1`, or absent
+for HTTP/1.1). Cleartext defaults to HTTP/1.1 in the examples and requires
+`--h2-prior-knowledge` to select HTTP/2 on `hello_server` or `kv_server`.
+HTTP/1.1 WebSocket upgrades are available through `ritsu-ws/unstable-h2`.
+There is no h2c Upgrade, extended CONNECT or HTTP/2 client in this crate.
+
 The `proto` module is a pure incremental parser and encoder. It is the crate
 `ritsu-http-proto`, which has no dependencies and no I/O. `ritsu-ws` reads its
 handshakes with it too.
