@@ -115,3 +115,11 @@ wake to the retained registration. On a miss, clone outside the lock and
 use the original locked sticky recheck. The runtime test polls both with an
 unchanged observer and with a replacement, then verifies exactly the live
 observer wakes. This does not pin a user callback to an executor worker.
+
+The driver uses the existing inline panic guard around the handler future
+inside the spawned task. Creation is still lazy: invocation happens on the
+first guarded poll. A panic or error takes the same mailbox return path;
+endpoint drop and terminal accounting do not change. This removes a box by
+source, not necessarily the linked 5.7–6.3 KiB move. The larger spawn future
+may put the move or allocation in a different place. The sibling-after-panic
+and ready and staggered upload tests passed.

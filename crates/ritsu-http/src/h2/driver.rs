@@ -1,5 +1,5 @@
 use super::{mail::*, *};
-use crate::{transport::guarded, BodyRate, ServeConfig, ServerConfig};
+use crate::{transport::guarded_inline, BodyRate, ServeConfig, ServerConfig};
 use ritsu::{
     runtime::{AbortHandle, JoinSet, Spawner},
     sync::CancellationToken,
@@ -503,7 +503,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 wait_for_page: Default::default(),
             };
             let task = self.tasks.spawn(async move {
-                if guarded(|| async move { handler(endpoint).await }).await != Some(Ok(())) {
+                if guarded_inline(|| async move { handler(endpoint).await }).await != Some(Ok(())) {
                     mail.lock().returned = true;
                     mail.signal();
                 }
