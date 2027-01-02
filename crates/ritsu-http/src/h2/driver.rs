@@ -247,6 +247,36 @@ impl<S: PollRead + PollWrite> Driver<S> {
         routes::reset_row(&mut self.live, id, false);
         self.wire.controls.push_back(Action::Reset(id, error));
     }
+    /// The configured limit that these trailers exceed, if any.
+    fn refused_trailers(
+        headers: &Option<HeaderPolicy>,
+        fields: &Option<Fields>,
+    ) -> Option<ritsu_http_proto::ParseError> {
+        match (fields, headers) {
+            (Some(Fields::Trailers(t)), Some(policy)) => policy.fields(t, 0, true).err(),
+            _ => None,
+        }
+    }
+
+    /// Discard the stream without publishing its trailers.
+    fn refuse_trailers(
+        &mut self,
+        key: Key,
+        error: ritsu_http_proto::ParseError,
+    ) -> Result<(), Error> {
+        let i = routes::keyed(&self.live, key).unwrap();
+        if let Some(policy) = &self.headers {
+            (policy.rejected)(key.id(), Some(error));
+        }
+        self.return_credit = true;
+        if let Action::Reset(id, e) = self.streams.discard_data(key)? {
+            self.reset(id, e);
+        } else {
+            routes::retire_row(&mut self.live, i);
+        }
+        Ok(())
+    }
+
     fn input(&mut self, cx: &mut Context<'_>, now: u64) -> Result<(), Error> {
         // Read a window remainder now, but keep the collection turn before a
         // large payload so consumed credit can go out before the next stall.
@@ -342,20 +372,13 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         }
                     }
                 }
+                Action::Trailers(key)
+                    if let Some(error) = Self::refused_trailers(&self.headers, &fields) =>
+                {
+                    self.refuse_trailers(key, error)?;
+                }
                 Action::Data(key, _, _) | Action::Trailers(key) => {
                     let i = routes::keyed(&self.live, key).unwrap();
-                    if let (Some(Fields::Trailers(t)), Some(policy)) = (&fields, &self.headers) {
-                        if let Err(error) = policy.fields(t, 0, true) {
-                            (policy.rejected)(key.id(), Some(error));
-                            self.return_credit = true;
-                            if let Action::Reset(id, e) = self.streams.discard_data(key)? {
-                                self.reset(id, e);
-                            } else {
-                                routes::retire_row(&mut self.live, i);
-                            }
-                            continue;
-                        }
-                    }
                     let s = &mut self.live[i];
                     let mut state = s.mail.lock();
                     if let Action::Data(_, b, end) = action {
