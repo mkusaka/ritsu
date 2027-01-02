@@ -6843,3 +6843,23 @@ fixture future. The linked book proof and nested manual-connection regression
 cover that boundary; socket-seat ownership is unchanged. Do not raise a ceiling
 for this padding or tighten a ceiling from these diagnostic changes. Next: check the repaired
 revision in full Checks, including the Linux budgets.
+
+## 2027-01-03 — Screen batching with paired medians and exact costs
+
+The [follow-up guard](http2-upload-2.md#follow-up-guard) treats the first
+pilot's duplicate p99 as underpowered, not as a batching regression. Compare
+`de355be0`, `d64f8e84` (batch), `4d089791` (batch plus cadence), `62926331`
+(batch plus 16 rows), the two matched Hyper runtimes, and a batch duplicate.
+Only the last two native interventions change the grant cadence or table,
+respectively. Their histories branch from batching so one never hides a
+regression in the other.
+
+Stable library tests covered 122 HTTP and 98 protocol cases on cadence.
+Both h2spec listeners matched all 146 cases including seven fixed differences
+and separate live reset checks. Verus checked 158 items in the stream proof
+and 12 in the linked delivery proof; the linked controls rejected forced
+deferral, loss and duplicate use of the returned-credit flag. These are
+transition and source-link checks, not network timing. The ready replay
+remained 17 wakes, 17 signals, 16 writes and 129 positive reads/MiB.
+Next: check the hosted sign intervals and costs, including the extra duplex
+allocation seen locally, before qualifying any arm.

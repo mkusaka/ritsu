@@ -28,7 +28,6 @@ REVISIONS = {
     'quiet': '2caeaba6e323d1913da17eb26949fcbb0397b5ee389f2c5673eb177436a6f0dd',
 }
 METER = 'b14fb5b626a0349c9f2ce15315f129e9c888cceca8d86926838d0c9047bd76b5'
-ARMS = (*REVISIONS, 'duplicate', 'compat', 'tokio')
 SETTLE = 2.1  # One second since last positive read plus one patrol.
 PORTABLE = shutil.which('taskset') is None
 
@@ -88,9 +87,9 @@ def instrument(src):
     main.write_text(swap(text, sig, sig + '\n    heap_probe::start();'))
 
 
-def prepare(tree, label, mode):
+def prepare(tree, label, mode, *, revisions=REVISIONS):
     tree.mkdir(parents=True, exist_ok=False)
-    rev = REVISIONS[label]
+    rev = revisions[label]
     if git('rev-parse', f'{rev}^{{commit}}').decode().strip() != rev:
         raise ValueError('subject did not match its pinned revision')
     with tempfile.TemporaryFile() as archive:
@@ -184,12 +183,13 @@ def summarize(rows, cell, tls):
             print(f'{cell} tls={int(tls)} {m} {a}/{b}: {vals} ({len(pairs)}/6)', flush=True)
 
 
-def run(binaries, output, mode, labels, wire):
+def run(binaries, output, mode, labels, wire, *, revisions=REVISIONS, control='quiet'):
     signal.signal(signal.SIGALRM, timeout)
     output.mkdir(parents=True, exist_ok=True)
     def binary(label, kind):
         return (binaries / kind / label / 'release/h2gate').resolve()
-    peer = binary('quiet', 'plain')
+    arms = (*revisions, 'duplicate', 'compat', 'tokio')
+    peer = binary(control, 'plain')
     if mode == 'heap':
         inconclusive = False
         with (output / 'heap.jsonl').open('w', buffering=1) as f:
@@ -210,11 +210,11 @@ def run(binaries, output, mode, labels, wire):
                 continue
             for tls in (False, True):
                 rounds = []
-                for i, order in enumerate(list(orders(ARMS))[:6]):
+                for i, order in enumerate(list(orders(arms))[:6]):
                     rows = {}
                     for label in order:
                         arm = label if label in ('compat', 'tokio') else 'h2'
-                        server = binary(label if label in REVISIONS else 'quiet', 'plain')
+                        server = binary(label if label in revisions else control, 'plain')
                         if cell == 'memory':
                             rows[label] = measured(lambda: plateau(server, peer, arm, tls, scenario[1], scenario[2], False))
                         else:
@@ -223,14 +223,15 @@ def run(binaries, output, mode, labels, wire):
                             rows[label] = measured(lambda: sample(peer, arm, scenario, tls, opts, server_binary=server))
                     print(json.dumps(dict(cell=cell, tls=tls, round=i, order=order, rows=rows)), file=f)
                     rounds.append(rows)
-                summarize(rounds, cell, tls)
+                if revisions is REVISIONS:
+                    summarize(rounds, cell, tls)
     if wire:
         with (output / 'wire.jsonl').open('w', buffering=1) as f:
-            for label in (*REVISIONS, 'compat', 'tokio'):
+            for label in (*revisions, 'compat', 'tokio'):
                 folder = output / f'wire-{label}'
                 folder.mkdir()
                 arm = label if label in ('compat', 'tokio') else 'h2'
-                server = binary(label if label in REVISIONS else 'quiet', 'plain')
+                server = binary(label if label in revisions else control, 'plain')
                 data = measured(lambda: replay(server, arm, 8, folder, 'wire'))
                 print(json.dumps(dict(arm=label, **data)), file=f)
     return 0

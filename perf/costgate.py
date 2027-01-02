@@ -165,7 +165,7 @@ def capture(binary, counted, code, scratch, op, core, phase, control=False):
              for unit in new})
 
 
-def sample(options, *, root=ROOT, compiler=RUST, revision=None):
+def sample(options, *, root=ROOT, compiler=RUST, revision=None, operation_cores=None):
     start = time.monotonic()
     arch = platform.machine()
     if platform.system() != "Linux" or arch not in ("x86_64", "aarch64"):
@@ -205,7 +205,7 @@ def sample(options, *, root=ROOT, compiler=RUST, revision=None):
             result["launches"].append(dict(started_ns=time.time_ns(), phase=phase))
             round_ = {}
             for op in ops:
-                for core in CORES:
+                for core in (operation_cores or {}).get(op, CORES):
                     values, profiles = capture(plain, counted_build, code, scratch, op, core, phase)
                     round_[f"{op}/{core}"] = [values, profiles]
             result["rounds"].append(round_)

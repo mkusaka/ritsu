@@ -173,7 +173,11 @@ windows** (H1 reuse uses a 32-minus-16 slope).
   counts](http2-upload-2.md#follow-up-guard); an underpowered duplicate is not
   evidence against the candidate.
 - [0616](decisions.md#decisions): reject the four-row start; it reduced idle
-  RSS but raised cleartext duplex CPU 4.8%. Test only a 16-row start.
+  RSS but raised cleartext duplex CPU 4.8%. The [16-row alternative](http2-upload-2.md#follow-up-guard)
+  targets 1,936 requested bytes through 16 streams without early growth.
+- [0622](decisions.md#decisions): test half-remaining credit and paired
+  output against batching alone. Keep the 1 MiB connection window and
+  immediate stall/discard credit. [Credit cadence](http2-upload-2.md#credit-cadence).
 - [0617](decisions.md#decisions): quiet buffers do not lower idle RSS in the
   isolated comparison; immediate parked RSS still crosses 3%.
   [Pilot and host counts](http2-upload-2.md#ten-host-verdict).

@@ -94,6 +94,23 @@ RSS limits and the ready replay limits (20 wakes, 20 signals, 20 grant writes,
 136 positive reads per MiB) stay in force. Keep separate replay targets and
 require old and new fixture markers on the corresponding binaries.
 
+The fixed dry windows run the actual native driver and mailbox with a scripted
+socket on one measuring thread. Duplex alternates two input pages with one
+output page; mixed keeps a parked sibling and serves a checked small reply
+beside the upload on each turn. Connection setup, pre-opened handlers, and
+validation of written frames are outside the measured window. These counts
+complement live timing; they do not price listener admission, TLS or peer
+scheduling. A local macOS ARM64 smoke found one extra duplex reallocation
+and 16,393 more allocated bytes for batching; the Linux comparison must
+report that metric rather than treating the upload CPU win as a waiver.
+
+Dispatch `dissect.yml` with `group=h2-upload-guard` and
+`hosts=[1,2,3,4,5]`. Keep raw per-host artifacts. If another cohort is needed,
+use IDs 6–10 per architecture on the same harness commit and combine the
+artifact directories with `python3 -B perf/h2_upload_guard.py summary HOSTS...`.
+The interval is exact for each fixed sample size, not a simultaneous or
+sequential confidence claim. Do not infer a pass from a missing receipt.
+
 ### Credit cadence
 
 Use `h2` 0.4.21's threshold: pending credit reaches half the remaining

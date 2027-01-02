@@ -654,6 +654,7 @@ row itself only when new evidence confirms or refines it.
 | 0620 | 2027-01-02 | Inline the guarded H2 handler only if its retained state qualifies | rejected | Saving 120 requested live bytes per parked stream and 30–33 allocations per window did not justify 111,870–221,192 extra instructions and a 14,104 B spawn-path frame. | [Arc pilot results](http2-upload-2.md#arc-pilot-results) |
 | 0621 | 2027-01-02 | Preserve the pending mailbox wait across unrelated driver turns | rejected | Arc and RMW deltas changed sign across three windows; two windows added instructions, so there is no repeatable win. | [Arc pilot results](http2-upload-2.md#arc-pilot-results) |
 | 0622 | 2027-01-03 | Pair due HTTP/2 receive grants with driver output | open | Isolate 32.1 versus 18.9 WINDOW_UPDATEs/MiB with Hyper's half-remaining threshold, a 1 MiB connection grant, and immediate stall or discard recovery. | [Credit cadence](http2-upload-2.md#credit-cadence) |
+| 0623 | 2027-01-03 | Trial a 16-row initial HTTP/2 stream table | open | Hold 1,936 requested bytes through 16 streams without growing, versus 12,100 bytes fixed; cap at 12,100 bytes and retain worst-case admission. | [Follow-up guard](http2-upload-2.md#follow-up-guard) |
 
 ## Core experiment decisions by branch
 
