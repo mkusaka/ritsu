@@ -525,7 +525,7 @@ where
                 }
             }
         };
-        let connection = Box::pin(connection);
+        // Submission already boxes the task; keep the connection in that box.
         // A full runtime delays the connection instead of losing it.
         match either(stop.requested(), tasks.spawn_wait(connection)).await {
             Either::Left(()) => break Ok(()),
