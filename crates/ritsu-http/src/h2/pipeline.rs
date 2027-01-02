@@ -1081,7 +1081,7 @@ fn warm_upload_counts() {
         io.reads, io.writes
     );
     assert!(locks <= 205);
-    assert_eq!((io.reads, io.writes, signals, updates), (131, 33, 65, 33));
+    assert_eq!((io.reads, io.writes, signals, updates), (131, 32, 65, 33));
     assert_eq!(io.frames().last().unwrap(), &(0, 1, 1, &[][..]));
     assert_eq!(d.budget.used.load(Relaxed), BASE);
 }

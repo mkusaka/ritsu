@@ -624,20 +624,33 @@ impl Streams {
         n
     }
 
-    /// Batch up to half a window, but signal a stall even before the first release.
+    /// Connection receive bytes still advertised to the peer.
+    pub fn connection_receive_room(&self) -> u32 {
+        self.receive.free
+    }
+
+    /// Whether the peer has spent all its advertised stream credit.
+    #[cfg_attr(verus_only, verus_spec(requires valid(*self), no_unwind))]
+    pub fn receive_stalled(&self, key: Key) -> bool {
+        let Some(i) = self.find(key) else { return false };
+        self.live[i].receive.free == 0
+    }
+
+    /// Batch until pending credit reaches half the remaining advertised window.
+    /// A spent window is due even before the first release.
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*self),
         ensures due(*self, key, r),
         no_unwind
     ))]
     pub fn grant_due(&self, key: Option<Key>) -> bool {
-        let (credit, window) = match key {
-            None => (&self.receive, MIB),
+        let credit = match key {
+            None => &self.receive,
             Some(k) => {
                 let Some(i) = self.find(k) else { return false };
-                (&self.live[i].receive, INITIAL)
+                &self.live[i].receive
             }
         };
-        rules::grant_due(credit, window)
+        rules::grant_due(credit)
     }
 
     /// Select a grant only when due or forced by a discard or a draining peer.

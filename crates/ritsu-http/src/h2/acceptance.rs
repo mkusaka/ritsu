@@ -1443,7 +1443,7 @@ fn d13_one_goaway_before_settings_ack_and_finish_admitted_requests() {
 }
 
 #[test]
-fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
+fn receive_grants_never_exceed_consumption_or_follow_stream_end() {
     let (rt, mut d) = setup();
     let (tx, rx) = std::sync::mpsc::channel();
     let h = Arc::new(move |x: Endpoint| {
@@ -1470,17 +1470,20 @@ fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
             );
         }
         d.turn(&mut cx(), 0, &h).unwrap();
-        assert!(d.wire.io.out.is_empty());
+        assert!(d.wire.io.frames().iter().all(|f| f.0 == 8 && f.2 == 0));
         let mut page = [0; PAGE];
         assert_eq!(rt.block_on(x.read(&mut page)), Ok(PAGE));
         assert_eq!(page, [i; PAGE]);
+        let writes = d.wire.io.writes;
         d.turn(&mut cx(), 0, &h).unwrap();
         let frames = d.wire.io.frames();
-        let conn = i % 32 == 0;
+        let conn = i % 22 == 0;
         let stream = i % 2 == 0 && i < 64;
         assert_eq!(frames.len(), usize::from(conn) + usize::from(stream));
         if conn {
-            assert!(frames.contains(&(8, 0, 0, &524288u32.to_be_bytes()[..])));
+            assert!(stream);
+            assert_eq!(d.wire.io.writes - writes, 1);
+            assert!(frames.contains(&(8, 0, 0, &(22 * PAGE as u32).to_be_bytes()[..])));
         }
         if stream {
             assert!(frames.contains(&(8, 0, 1, &32768u32.to_be_bytes()[..])));

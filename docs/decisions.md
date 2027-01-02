@@ -653,6 +653,7 @@ row itself only when new evidence confirms or refines it.
 | 0619 | 2027-01-02 | Keep the cancellation ticket when the waker is unchanged | rejected | Correctness survived the stale-ticket control, but the RMW gain did not consistently beat duplicate spread and one window added 148,352 instructions. | [Arc pilot results](http2-upload-2.md#arc-pilot-results) |
 | 0620 | 2027-01-02 | Inline the guarded H2 handler only if its retained state qualifies | rejected | Saving 120 requested live bytes per parked stream and 30–33 allocations per window did not justify 111,870–221,192 extra instructions and a 14,104 B spawn-path frame. | [Arc pilot results](http2-upload-2.md#arc-pilot-results) |
 | 0621 | 2027-01-02 | Preserve the pending mailbox wait across unrelated driver turns | rejected | Arc and RMW deltas changed sign across three windows; two windows added instructions, so there is no repeatable win. | [Arc pilot results](http2-upload-2.md#arc-pilot-results) |
+| 0622 | 2027-01-03 | Pair due HTTP/2 receive grants with driver output | open | Isolate 32.1 versus 18.9 WINDOW_UPDATEs/MiB with Hyper's half-remaining threshold, a 1 MiB connection grant, and immediate stall or discard recovery. | [Credit cadence](http2-upload-2.md#credit-cadence) |
 
 ## Core experiment decisions by branch
 

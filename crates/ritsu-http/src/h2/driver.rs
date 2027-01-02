@@ -212,7 +212,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             requests_left: None,
             ponged: false,
             alternate: false,
-            return_credit: false,
+            return_credit: true, // Publish the opening connection grant.
             frames: 0,
         })
     }
@@ -363,6 +363,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             };
             let reset = matches!(f.payload, Payload::Reset(_)).then_some(f.stream);
             let data = matches!(f.payload, Payload::Data(_));
+            let padded = data && f.flags & 8 != 0;
             self.ponged |=
                 f.flags & 1 != 0 && matches!(f.payload, Payload::Ping(b) if b == AGE_PING);
             let stream = f.stream;
@@ -443,8 +444,10 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     let mut state = s.mail.lock();
                     if let Action::Data(_, b, end) = action {
                         // After a stall, flush both releases until the peer resumes (D14).
-                        s.draining = self.streams.grant_due(Some(key));
-                        s.check_grant |= s.draining;
+                        s.draining = self.streams.receive_stalled(key);
+                        // Padding releases credit without a handler read.
+                        s.check_grant |=
+                            s.draining || (padded && self.streams.grant_due(Some(key)));
                         let len = b.len();
                         let stored = if direct && (len >= PAGE / 2 || state.needs_page()) {
                             state.install(&self.budget, &mut self.wire.buf, len, end)
@@ -551,7 +554,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let key = s.key;
             let mut state = s.mail.lock();
             if self.streams.consume(key, state.through) != 0 {
-                s.check_grant = true;
+                s.check_grant |= s.draining || self.streams.grant_due(Some(key));
                 self.return_credit |= s.draining;
             }
             let plan = routes::collect(s, &state.slot, now, state.returned, state.started);
@@ -600,18 +603,23 @@ impl<S: PollRead + PollWrite> Driver<S> {
             }
             routes::First::Data => (),
         }
-        let connection_grant = credit::grant(
-            &mut self.wire.codec,
-            &mut self.wire.selected,
-            &mut self.streams,
-            None,
-            std::mem::take(&mut self.return_credit),
-        );
+        // Wait for the next selected output unless the peer may be unable to fit a DATA frame.
+        let connection_grant = (self.return_credit
+            || ready.next(None).is_some()
+            || self.streams.connection_receive_room() < PAGE as u32)
+            && credit::grant(
+                &mut self.wire.codec,
+                &mut self.wire.selected,
+                &mut self.streams,
+                None,
+                std::mem::take(&mut self.return_credit),
+            );
         if connection_grant
             && (*remaining == 0 || self.goaway.is_some() || !self.wire.controls.is_empty())
         {
             return Ok(true);
         }
+        let mut selected_credit = connection_grant;
         let mut last = None;
         while let Some(i) = ready.next(last) {
             last = Some(i);
@@ -627,17 +635,15 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     s.draining,
                 )
             {
-                if connection_grant {
+                if selected_credit {
                     *remaining -= 1;
                 }
+                selected_credit = true;
                 ready.cursor = i;
                 ready.set(i, s.command.is_some());
-                return Ok(true);
-            }
-            // A stalled reader can reopen both windows in one write, without
-            // selecting a response ahead of the next control turn.
-            if connection_grant {
-                continue;
+                if s.draining || *remaining == 0 {
+                    return Ok(true);
+                }
             }
             let Some(cmd) = &s.command else {
                 ready.set(i, false);
@@ -651,7 +657,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 && self.streams.writable(key) >= 256
             {
                 ready.cursor = if i == 0 { self.live.len() - 1 } else { i - 1 };
-                return Ok(false);
+                return Ok(selected_credit);
             }
             let Some(mut terminal) = s.select(&mut self.wire, &mut self.streams, false) else {
                 // Windows cannot reopen before the next input turn. A full
@@ -662,6 +668,9 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 }
                 continue;
             };
+            if selected_credit {
+                *remaining -= 1;
+            }
             if s.command.is_none() && s.offset == 0 {
                 // Rotate after at most head, piece and finish even if a producer refills.
                 let stop = remaining.saturating_sub(2);
@@ -691,7 +700,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             ready.set(i, s.command.is_some());
             return Ok(true);
         }
-        Ok(connection_grant || self.wire.control(&mut self.streams))
+        Ok(selected_credit || self.wire.control(&mut self.streams))
     }
     // Give the next ready stream the second frame, including a second lap
     // of the same stream. Do not bypass a smaller frame to make a pair.

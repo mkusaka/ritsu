@@ -94,6 +94,18 @@ RSS limits and the ready replay limits (20 wakes, 20 signals, 20 grant writes,
 136 positive reads per MiB) stay in force. Keep separate replay targets and
 require old and new fixture markers on the corresponding binaries.
 
+### Credit cadence
+
+Use `h2` 0.4.21's threshold: pending credit reaches half the remaining
+advertised window (integer division), or the window is spent. Keep each
+window's trigger; sending a connection grant for every normal stream grant
+would hide the cadence being tested. Put simultaneously due grants in the
+same prefix, ahead of the next ready response when selection space permits.
+Defer routine connection-only writes until another selection unless the
+peer has less than one maximum DATA frame of room. Opening credit, discards
+and a stalled stream are not deferred. This changes selection, not credit
+conservation, the 1 MiB/65,535 B limits, or the h2spec recovery paths.
+
 ## Fixed criteria
 
 - Use stable 1.101.0; require exact replies and at least five of six valid

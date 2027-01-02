@@ -29,9 +29,9 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         cut) file=rules; old='if last < old_cut'; new='if last > old_cut'; expected='r <= old_cut' ;;
         release) file=rules; old='c.pending += n'; new='c.pending += 0'; expected='final(c).pending == old(c).pending + n' ;;
         grant) file=rules; old='c.pending = 0'; new='c.pending = n'; expected='final(c).pending == 0' ;;
-        exhausted) file=rules; old='c.free == 0 || 2 * c.pending as u64'; new='2 * c.pending as u64'; expected='due == (c.free == 0' ;;
-        threshold) file=rules; old='>= window as u64'; new='> window as u64'; expected='due == (c.free == 0' ;;
-        scope) file=machine; old='(&self.live[i].receive, INITIAL)'; new='(&self.live[i].receive, MIB)'; expected='due(*self, key, r)' ;;
+        exhausted) file=rules; old='c.free == 0 || (c.pending > 0 && c.pending >= c.free / 2)'; new='c.pending > 0 && c.pending >= c.free / 2'; expected='due == (c.free == 0' ;;
+        threshold) file=rules; old='c.pending >= c.free / 2'; new='c.pending > c.free / 2'; expected='due == (c.free == 0' ;;
+        scope) file=machine; old='&self.live[i].receive'; new='&self.receive'; expected='due(*self, key, r)' ;;
         force) file=machine; old='if force || self.grant_due(key)'; new='if self.grant_due(key)'; expected='coalesced(*old(self)' ;;
         defer) file=machine; old='if force || self.grant_due(key)'; new='if force'; expected='coalesced(*old(self)' ;;
         remote) file=machine; old='if self.live[i].ends.remote {'; new='if true {'; expected='granted(*old(self)' ;;

@@ -380,12 +380,13 @@ can fall back to the incremental codec. A partial `read` before `read_chunk`
 can require compaction. With less than one page of body allowance left,
 use `read` including its one-byte overflow probe.
 
-Release to pending credit as before. Normally select WINDOW_UPDATE at 32,768
-stream bytes or 524,288 connection bytes. Never wait for that threshold at
-zero credit. Flush both releases when draining a stalled stream until the
-peer resumes (D14), and return connection credit promptly after a failed
-page reservation or discarded DATA on a closed stream. When both grants are
-ready and no control is queued, select them into one write. A bounded ready
+Release to pending credit as before. In the cadence trial, WINDOW_UPDATE is
+due at half the remaining advertised window or when that window is spent.
+Flush both releases when draining a stalled stream until the peer resumes
+(D14), and return connection credit promptly after a failed page reservation
+or discarded DATA on a closed stream. Pair ready grants and the next ready
+response within the output selection limit; do not defer ordinary connection
+credit when the peer has less than one DATA frame of room. A bounded ready
 read batch marks each mailbox once; it never waits for a second page. The [verified
 selection](http2-proof.md#from-single-calls-to-histories) in `grant_coalesced`
 leaves all credit intact on deferral. Only `grant` moves pending credit to

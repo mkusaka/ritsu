@@ -757,8 +757,8 @@ def h2_delivery():
 
     # The connection's returned credit and the reaping of a handler's seat.
     select = body(source, "fn select(&mut self, remaining: &mut usize, ready: &mut Ready) -> Result<bool, Error>")
-    hand_over = select[select.index("let connection_grant = credit::grant("):
-                       select.index("if connection_grant &&")]
+    grant = select.index("&& credit::grant(") + len("&& ")
+    hand_over = "let connection_grant = " + select[grant:select.index("if connection_grant &&")]
     hand_over = replace(hand_over, "std::mem::take(&mut self.return_credit)", "take(&mut self.return_credit)")
     joined = body(source, "fn joined(&mut self, key: Key)")
     joined = replace(joined, "s.mail.revisit();", "s.mail.revisit(Ghost(()));")
@@ -768,10 +768,15 @@ def h2_delivery():
         ("Action::None if data => self.return_credit = true,", ("= true", "= false"),
          "DATA for a closed stream owes the connection its credit"),
         ("self.return_credit |= s.draining;", ("|=", "&="), "a draining reader's progress owes it too"),
+        ("let connection_grant = (self.return_credit || ready.next(None).is_some() "
+         "|| self.streams.connection_receive_room() < PAGE as u32)", ("self.return_credit ||", "false ||"),
+         "discard and stall credit do not wait for a response"),
         ("if connection_grant && (*remaining == 0 || self.goaway.is_some() || !self.wire.controls.is_empty()) "
          "{ return Ok(true); }", ("*remaining == 0", "*remaining > 0"), "a second grant needs a remaining selection"),
-        ("if connection_grant { *remaining -= 1; } ready.cursor", ("-= 1", "-= 0"),
+        ("if selected_credit { *remaining -= 1; } selected_credit = true; ready.cursor", ("-= 1", "-= 0"),
          "both grants spend their selection"),
+        ("if s.draining || *remaining == 0 { return Ok(true); }", ("s.draining || ", ""),
+         "a stalled stream does not defer its grant"),
         ("if let Ok(key) = result { self.joined(key); }", ("self.joined(key);", ""),
          "a joined handler releases its seat"),
         ("if let Poll::Ready(Some((_, Ok(key)))) = next { self.joined(key); }", ("self.joined(key);", ""),

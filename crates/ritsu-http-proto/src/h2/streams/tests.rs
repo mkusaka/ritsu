@@ -305,16 +305,14 @@ fn coalescing_keeps_small_releases_until_a_stall_or_forced_grant() {
     assert_eq!(s.grant_coalesced(Some(k), false), 0);
     assert_eq!(s.grant_coalesced(None, false), 0);
     assert_eq!(s.grant_coalesced(None, true), 1);
-    assert_eq!(s.consume(k, 32_768), 32_767);
-    assert_eq!(s.grant_coalesced(Some(k), false), 0);
-    assert_eq!(s.consume(k, 32_769), 1);
+    assert_eq!(s.consume(k, 32_769), 32_768);
     assert_eq!(s.grant_coalesced(Some(k), false), 32_768);
     s.cancel(k).unwrap();
     assert_eq!(s.grant_coalesced(Some(k), true), 0);
     assert_eq!(s.grant_coalesced(None, true), INITIAL - 1);
 }
 
-// Prototype only: enlarge the opening connection grant, not the batching threshold.
+// Prototype only: vary the opening connection grant for a cadence comparison.
 fn upload_connection(window: u32) -> Streams {
     let mut s = Streams::new(0);
     s.receive.pending += window - MIB;
@@ -538,7 +536,14 @@ fn upload_window_update_counts() {
             eprintln!(
                 "window={window}, uploads={count}: connection={connection}, stream={streams}"
             );
-            assert_eq!((connection, streams), (1 + 2 * count, 31 * count));
+            let pages_per_connection_grant = ((window / 3) as usize).div_ceil(chunk.len());
+            assert_eq!(
+                (connection, streams),
+                (
+                    1 + MIB as usize / chunk.len() * count / pages_per_connection_grant,
+                    31 * count
+                )
+            );
         }
     }
 }
