@@ -2,7 +2,7 @@
 
 What was tried in design and optimization, and why each idea was kept or dropped.
 Each row states one decision. The linked page has the evidence. This log does not
-repeat it.
+repeat it. See [feature candidates](feature-candidates.md) for optional public additions.
 
 | Status | Meaning |
 | --- | --- |
@@ -522,6 +522,11 @@ row itself only when new evidence confirms or refines it.
 | 0488 | 2027-01-02 | Lengthen the lookout period to meet CPU and 3 ms held help together | rejected | At fixed 3 ms held p99 was already about 6 ms; with regular looks off ARM64 burst still cost 1.116× present and 1.049× Tokio. The no-look floor does not price a new placement design. | [Cost curve](help-cost.md#results) |
 | 0489 | 2027-01-02 | Refuse HTTP/1.1 response finish after cancelled output | adopted | A fixed write owed four bytes, sent two and was dropped after debiting all four, so a zero balance cannot certify completion. | [Cancellation cut](http-server-proof.md#dropping-a-suspended-connection) |
 | 0490 | 2027-01-02 | Retain a bounded trace for fresh undivided WebSocket stress cases | open | A Linux reproduction's keepalive traffic obscured both peer phases, so retain separate tails of 300 entries and the replay settings without changing protocol limits. | [Stress replay](progress.md#2027-01-02--trace-the-undivided-websocket-stress-hang) |
+| 0489 | 2027-01-02 | Keep small conveniences off the 1.0 critical path | adopted | The owner chose to build only small additive changes with a repository caller and keep the remaining proposals in one inventory. | [Candidates](feature-candidates.md) |
+| 0490 | 2027-01-02 | Construct an HTTP JSON response from encoded bytes | adopted | Two repository callers can replace a fallible fixed header and body chain with one constructor without choosing a serializer or copying a moved buffer. | [Test](../crates/ritsu-http/tests/server.rs), [candidates](feature-candidates.md#small-api-additions) |
+| 0491 | 2027-01-02 | Split a TCP WebSocket without passing a splitter | adopted | The relay and client can use the owned TCP halves directly while TLS and custom streams retain the same generic splitting path. | [Loopback test](../crates/ritsu-ws/tests/loopback.rs), [candidates](feature-candidates.md#small-api-additions) |
+| 0492 | 2027-01-02 | Reject demo refill rates above one token per nanosecond | adopted | A rate of 1,000,000,001 per second rounded its period to zero and could panic on bucket construction, while zero still disables limiting. | [CLI regression](../crates/ritsu-demo/src/config.rs), [demo](demo.md#behavior) |
+| 0493 | 2027-01-02 | Refuse HTTP/1.1 response finish after cancelled output | adopted | A fixed write owed four bytes, sent two and was dropped after debiting all four, so a zero balance cannot certify completion. | [Cancellation cut](http-server-proof.md#dropping-a-suspended-connection) |
 
 ## Core experiment decisions by branch
 

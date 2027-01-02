@@ -16,8 +16,8 @@
 //! use ritsu_ws::{Error, WebSocket};
 //!
 //! async fn relay(a: WebSocket<TcpStream>, b: WebSocket<TcpStream>) -> Result<(), Error> {
-//!     let (mut ar, mut aw) = a.into_split(TcpStream::into_split);
-//!     let (mut br, mut bw) = b.into_split(TcpStream::into_split);
+//!     let (mut ar, mut aw) = a.into_tcp_split();
+//!     let (mut br, mut bw) = b.into_tcp_split();
 //!     let forward = async {
 //!         while let Some(msg) = ar.recv().await? { bw.send(&msg).await?; }
 //!         Ok(())

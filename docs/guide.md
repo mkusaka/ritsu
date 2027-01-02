@@ -373,6 +373,6 @@ waits for a slow reader.
   based on `async-io`.
 - [Adapters](coming-from-tokio.md#keep-a-library) support Tokio I/O traits, but
   code that starts Tokio tasks still needs a Tokio runtime.
-- No tracing integration. Metrics are limited to the [diagnostics](diagnostics.md) counters.
+- Use [diagnostics](diagnostics.md) counters for runtime metrics. See [feature candidates](feature-candidates.md) for proposed additions.
 - The proofs cover parts of the implementation. See
   [trusted boundaries](tcb.md) before relying on them.
