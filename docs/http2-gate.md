@@ -153,7 +153,7 @@ with a runnable TLS ALPN example, multiplexed senders and a
 not choose deadlines, budgets, retries or origin policy for the caller.
 
 The owner selected **Hyper through `ritsu-compat` for the supported 1.0 HTTP/2
-client** ([decision 0495](decisions.md#decisions)). Document and test it on the replacement: TLS
+client** ([decision 0496](decisions.md#decisions)). Document and test it on the replacement: TLS
 verify and ALPN with H1 fallback, prior knowledge if advertised, bounded
 multiplexing/pooling, duplex and trailers, stream reset/cancel, bounded total
 request and shutdown, and retry only where the GOAWAY cut or method/body

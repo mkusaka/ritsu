@@ -114,10 +114,10 @@ default; a pilot on it is not a result on released Ritsu.
 
 | Row | What it means for the next comparison |
 | --- | --- |
-| [Decision 0495](decisions.md#decisions) | Hyper through `ritsu-compat` is the supported 1.0 H2 client, not a native client requirement. |
-| [Decision 0496](decisions.md#decisions) | Reuse the isolated protocol pacer without relaxing lag or CPU cuts. Mixed recovered 248/252 samples; burst remains inconclusive. [Readout](http2-attribution.md#first-linux-readout). |
-| [Decision 0497](decisions.md#decisions) | Keep the 1 MiB grant. Test frame subdivision, stream-grant cadence and copying separately; hand driver delivery coalescing to the listener lane. [Handoff](http2-attribution.md#repairs-to-consider-in-order). |
-| [Decision 0498](decisions.md#decisions) | Reject the H2 packet counts that did not reconcile with verified bytes. Successful socket prefixes reconciled all three retry hosts before interpreting frame sizes or grants. |
+| [Decision 0496](decisions.md#decisions) | Hyper through `ritsu-compat` is the supported 1.0 H2 client, not a native client requirement. |
+| [Decision 0497](decisions.md#decisions) | Reuse the isolated protocol pacer without relaxing lag or CPU cuts. Mixed recovered 248/252 samples; burst remains inconclusive. [Readout](http2-attribution.md#first-linux-readout). |
+| [Decision 0498](decisions.md#decisions) | Keep the 1 MiB grant. Test frame subdivision, stream-grant cadence and copying separately; hand driver delivery coalescing to the listener lane. [Handoff](http2-attribution.md#repairs-to-consider-in-order). |
+| [Decision 0499](decisions.md#decisions) | Reject the H2 packet counts that did not reconcile with verified bytes. Successful socket prefixes reconciled all three retry hosts before interpreting frame sizes or grants. |
 | [Decisions 0500–0502](decisions.md#decisions) | Don't force stream credit or halve DATA subdivisions to fix native upload CPU. Both amplified frame/receive work on complete pairs. An added whole copy cost 2.6–3.9%, not the full gap. [Counts and exclusions](http2-attribution.md#upload-retry-settings-credit-and-subdivision). |
 
 ## Open questions
