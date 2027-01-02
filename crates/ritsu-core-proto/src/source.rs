@@ -136,9 +136,9 @@ mod accepted_tests {
         let held = readiness::Held(crate::net::Release::new(move || {
             *counted.lock().unwrap() += 1;
         }));
-        assert!(
-            matches!(Io::own_held(Refused, held), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
-        );
+        // Use a scoped driver, not the process fallback thread that never exits.
+        let result = crate::LocalExecutor::new().run_until(async { Io::own_held(Refused, held) });
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::PermissionDenied));
         assert_eq!(*releases.lock().unwrap(), 1);
     }
 }
