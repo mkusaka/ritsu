@@ -524,6 +524,7 @@ row itself only when new evidence confirms or refines it.
 | 0490 | 2027-01-02 | Allow paid ARM64 timing pilots, never qualification | adopted | A pilot can find an effect without taking a hosted slot, with at most five jobs of 60 minutes each and a recorded runner identity that keeps paid samples out of qualifying verdicts. | [ARM64 timing pilots](ci.md#arm64-timing-pilots) |
 | 0491 | 2027-01-02 | Check Mini-Redis expiration at lookup, not just at reclamation | adopted | At its exact one-second deadline a key could still be served until the next purge poll, so the lookup now rejects expired entries even if the purger is delayed. | [Mini-Redis checks](mini-redis-port.md#reproduction-and-limits) |
 | 0492 | 2027-01-02 | Drop the wide local check from working-branch pushes | adopted | The shared Mac became the bottleneck, so working branches get quick local checks and each candidate revision needs green full Checks on CI before landing. | [Push and landing rule](ci.md#before-pushing-and-landing) |
+| 0493 | 2027-01-02 | Keep listener budget replays on their stopped clock | adopted | The seven fixed-time fixtures need the same replay clock after disjoint connection spawning, without changing limits, the healthy peer's 32-reply check, or its 500 ms bound. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
 
 ## Core experiment decisions by branch
 

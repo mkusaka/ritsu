@@ -5615,3 +5615,10 @@ that case against a still-live stream on both entries and requires the exact
 reset. It accepts the known completed-reply observation only in the external
 case, which cannot force the live state. The seven baseline exceptions and all
 other gate results remain unchanged; there is no production change.
+
+The [next full run](https://github.com/mkusaka/ritsu/actions/runs/53280843684)
+failed earlier, at the public listener's fixed-time `FloodPing` replay (stable
+exit 100; Ohm passed). Use the [existing stopped-clock repair](https://github.com/mkusaka/ritsu/commit/5d320a8862eefc27c912b5ec9df9cd4c80eed9578d2861442eeb45cb6aca103b):
+propagate the test clock to the spawned connection and assert its identity
+before releasing the fixture. This preserves the fixture counts, the expected
+protocol error and the separate real-time neighbour and watchdog checks.
