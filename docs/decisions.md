@@ -522,6 +522,7 @@ row itself only when new evidence confirms or refines it.
 | 0488 | 2027-01-02 | Lengthen the lookout period to meet CPU and 3 ms held help together | rejected | At fixed 3 ms held p99 was already about 6 ms; with regular looks off ARM64 burst still cost 1.116× present and 1.049× Tokio. The no-look floor does not price a new placement design. | [Cost curve](help-cost.md#results) |
 | 0489 | 2027-01-02 | Proposal: a connection keeps its place in `max_connections` until its socket closes, also after an upgrade or handoff | open | Five WebSockets stayed open at a limit of two, and a permit that the application has to carry is easy to lose (it costs one allocation and about 110 bytes per HTTP connection and 32 bytes in the echo future, over seven count limits, so it waits for the owner). | [admission](fair-admission.md#a-limit-for-each-address) |
 | 0490 | 2027-01-02 | Proposal: an optional limit of connections for each peer address, IPv6 by /64, off by default | open | One address could take all 1,024 places, but behind a NAT or proxy one address is many users and none of the five servers compared limits it unasked. | [admission](fair-admission.md#a-limit-for-each-address) |
+| 0489 | 2027-01-02 | Refuse HTTP/1.1 response finish after cancelled output | adopted | A fixed write owed four bytes, sent two and was dropped after debiting all four, so a zero balance cannot certify completion. | [Cancellation cut](http-server-proof.md#dropping-a-suspended-connection) |
 
 ## Core experiment decisions by branch
 

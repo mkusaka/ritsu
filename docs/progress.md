@@ -5552,6 +5552,40 @@ This exercises the public facade and trusts the scheduler and loopback; it is
 not a proof or a timing comparison. The moving-core [diagnostics](task-core-swap-checks.md)
 land as documentation, not a core replacement.
 
+## 2027-01-02 — Protocol cancellation cuts
+
+The [inventory](protocol-cancellation.md) separates the public drop contracts
+from evidence. HTTP/1.1 `finish` previously reported success after a fixed
+write debited four bytes, sent two and was cancelled. The regression failed
+with `Ok(())` on the old code and passes with `InvalidState`; automatic finish
+uses the same gate. The wire stays truncated and cannot be returned to service.
+
+The executable checks compose the production body cursor with the idle return
+gate, two independent pool grant ledgers with their wake requests, and the
+WebSocket output offer with its commit. The verifier refuses early body End,
+retained tickets, lost origin returns, a skipped finish gate, replay of the
+WebSocket prefix and lost output commits. `cargo +stable test --locked` on
+macOS passed `-p ritsu-http --test client_cuts` (5), `--test server_cuts` (3),
+`--test server` (40, one ignored), `-p ritsu-ws --features test-clock --test
+write_order` (2), and `-p ritsu-tls --test cancellation` (9).
+
+Trial misses: alternating the script's write attempts let the client's timed
+fallback complete the write in the same poll as the one-shot look; the
+fixture now suspends before each actual I/O call. A ghost value in the
+no-refund control needed an explicit type so the verifier would reject the
+postcondition, not type checking. The first WebSocket projection needed
+variant tests on the nested result and extensional equality for an empty
+slice. Importing the whole client module into the reusable framing proof
+also broke type checking in the HTTP/3 proof that nests it; the refill
+composition now has its own root and imports framing in the other direction.
+The only runtime change is the HTTP finish gate.
+
+Tests cover generated Drop on named traces; Verus checks decisions at cuts.
+Neither proves native timer removal, destructor execution in arbitrary
+histories, foreign stream effects or unbounded wake delivery. Next: link
+actual wake registrations across cancellation and unlock, and extend replays
+from successful scripted fixtures to the remaining handoff and failure waits.
+
 ## 2027-01-02 — Consolidate performance diagnostics
 
 The [performance guide](performance-guide.md) links the diagnostic order,
