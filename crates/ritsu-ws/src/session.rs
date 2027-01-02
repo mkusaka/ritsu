@@ -9,7 +9,7 @@ use crate::{
 use ritsu::{
     coop::{self, unconstrained},
     io::{append_some, AsyncRead, AsyncWrite},
-    time::timeout_at,
+    time::{self, timeout_at},
 };
 use std::{
     collections::VecDeque,
@@ -139,13 +139,16 @@ pub struct Config {
     /// finds none. 60 seconds by default and at least 1 millisecond.
     /// Use a multiple of `ping_interval`, so that a live peer has answered.
     pub idle_timeout: Option<Duration>,
-    /// End the connection after waiting this long in total for the rest of a
-    /// message that has begun. Neither progress nor control frames between its
-    /// fragments extend it. Only the time in which a receive waits for input
-    /// counts, and that of a blocked send that also reads, see
-    /// [`Self::read_ahead`]. So an application that pauses takes nothing from the
-    /// peer. A send that detects expiry fails with [`Error::Closed`]. Receives
-    /// deliver complete queued messages before reporting [`Error::MessageTimeout`].
+    /// End the connection when a message is still unfinished this long after its
+    /// first byte or fragment arrived. This is elapsed time on the runtime clock:
+    /// neither progress nor control frames between its fragments extend it, and
+    /// time in which the application does not receive counts too. The limit is
+    /// checked when a receive, or a blocked send that also reads (see
+    /// [`Self::read_ahead`]), needs more input, which after each read includes a
+    /// peer whose input is always ready. One more read is then tried, so decoding
+    /// continues for at most two reads of [`Self::read_buffer`] after the limit.
+    /// A send that detects expiry fails with [`Error::Closed`]. Receives deliver
+    /// complete queued messages before reporting [`Error::MessageTimeout`].
     /// 5 minutes by default and at least 1 millisecond. A message of 16 MiB, the
     /// default of [`Limits::max_message`], then needs about 56 KB/s. Raise it for
     /// larger messages or slower peers.
@@ -249,7 +252,7 @@ impl Chunk {
         finish: impl FnOnce(&mut Self, Option<io::Result<Sent>>) -> T + Send,
     ) -> T {
         let result = if let Some(limit) = limit {
-            waits::arm(&mut self.deadline, limit, Instant::now);
+            waits::arm(&mut self.deadline, limit, time::now);
             loop {
                 // Each connection keeps room for this. Two steps one after the other share
                 // their memory, which `attempt` cannot do.
@@ -263,7 +266,7 @@ impl Chunk {
                     &mut self.late,
                     result.is_some(),
                     CHANCE,
-                    Instant::now,
+                    time::now,
                 ) {
                     break result;
                 }
@@ -317,7 +320,7 @@ fn invalid_write_counts_stop_without_replaying_the_prefix() {
 
 #[test]
 fn ping_and_message_deadlines_do_not_move_the_idle_limit() {
-    let start = Instant::now();
+    let start = time::now();
     let tick = Duration::from_secs(1);
     let ka = waits::KeepAlive {
         received: start,
@@ -342,22 +345,22 @@ fn ping_and_message_deadlines_do_not_move_the_idle_limit() {
 }
 
 #[test]
-fn buffered_data_resets_its_wait_but_interleaved_control_does_not() {
+fn a_message_ends_its_time_but_interleaved_control_does_not() {
     let config = Config::default();
     let mut out = Outbound::new(Role::Server, &config);
     // One byte of a fragmented UTF-8 scalar, masked with a zero key.
     let mut inbound = Inbound::new(Role::Server, &config, b"\x01\x81\0\0\0\0\xe2".to_vec());
     assert!(matches!(inbound.step(&mut out), Step::Again));
-    let waited = Duration::from_secs(1);
-    inbound.waited = waited;
+    let begun = inbound.begun;
+    assert!(begun.is_some());
     // Ping, final continuation, then a separate empty binary message in one read.
     inbound.input.bytes = b"\x89\x80\0\0\0\0\x80\x82\0\0\0\0\x82\xac\x82\x80\0\0\0\0".to_vec();
     inbound.input.start = 0;
     assert!(matches!(inbound.step(&mut out), Step::Again));
     assert!(out.pending());
-    assert_eq!(inbound.waited, waited);
+    assert_eq!(inbound.begun, begun);
     assert!(matches!(inbound.step(&mut out), Step::Message(Message::Text(text)) if text == "€"));
-    assert_eq!(inbound.waited, Duration::ZERO);
+    assert_eq!(inbound.begun, None);
     assert!(
         matches!(inbound.step(&mut out), Step::Message(Message::Binary(bytes)) if bytes.is_empty())
     );
@@ -410,7 +413,7 @@ fn interruption_does_not_renew_a_stalled_write_or_flush() {
                 bytes: vec![1],
                 sent,
                 unflushed: sent != 0,
-                deadline: Some(Instant::now()),
+                deadline: Some(time::now()),
                 late: true,
                 ..Chunk::empty()
             };
@@ -642,7 +645,7 @@ impl Outbound {
     /// same if a receive is dropped and repeated.
     fn end(&mut self, outcome: Outcome) {
         self.halt(Stop::Ended);
-        let least = Instant::now().checked_add(LEAVE);
+        let least = time::now().checked_add(LEAVE);
         self.shutdown
             .decide(outcome, least, self.closing.deadline());
     }
@@ -673,7 +676,7 @@ impl Outbound {
     }
 
     fn arm_close(&mut self) {
-        self.closing.start(self.close_timeout, Instant::now);
+        self.closing.start(self.close_timeout, time::now);
     }
 
     fn apply_control(&mut self, event: Event) {
@@ -724,9 +727,8 @@ pub(crate) struct Inbound {
     message_timeout: Option<Duration>,
     /// Bytes counted towards [`TURN`].
     work: usize,
-    /// How long receives and blocked sends that read waited for the rest of the
-    /// current frame or message.
-    waited: Duration,
+    /// When the first input of the unfinished frame or message arrived.
+    begun: Option<Instant>,
     /// The final attempt after an expired deadline was made.
     probed: bool,
     /// Complete messages that a blocked send received.
@@ -759,13 +761,13 @@ impl Inbound {
                 limit: config.read_buffer,
             },
             keepalive: waits::KeepAlive {
-                received: Instant::now(),
+                received: time::now(),
                 interval: config.ping_interval,
                 idle: config.idle_timeout,
             },
             message_timeout: config.message_timeout,
             work: 0,
-            waited: Duration::ZERO,
+            begun: None,
             probed: false,
             inbox: VecDeque::new(),
             inbox_bytes: 0,
@@ -796,7 +798,7 @@ impl Inbound {
             Ok(count) if count != self.input.bytes.len() => {
                 self.ended = Some(Outcome::Io(io::ErrorKind::InvalidData));
             }
-            Ok(_) => self.keepalive.received = Instant::now(),
+            Ok(_) => self.keepalive.received = time::now(),
             Err(error) => self.ended = Some(Outcome::Io(error.kind())),
         }
     }
@@ -809,11 +811,10 @@ impl Inbound {
         self.inbox_bytes < self.read_ahead && self.ended.is_none()
     }
 
-    /// Count the time of a blocked send for an unfinished message, unless the
-    /// send does not read.
-    pub(crate) fn clock(&mut self) -> Option<Stopwatch<'_>> {
-        let counts = self.unfinished() && self.reads_ahead();
-        counts.then(|| Stopwatch(&mut self.waited, Instant::now()))
+    /// How long ago the unfinished message began at `now`.
+    fn age(&self, now: Instant) -> Duration {
+        self.begun
+            .map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
     }
 
     /// Take input on behalf of a blocked send, waiting until `end` for a single
@@ -841,7 +842,9 @@ impl Inbound {
                         out.frames.closing,
                         self.unfinished(),
                         self.message_timeout,
-                        self.waited,
+                        self.begun.map_or(Duration::ZERO, |at| {
+                            time::now().saturating_duration_since(at)
+                        }),
                     );
                     if expired && self.probed {
                         self.ended = Some(Outcome::MessageTimeout);
@@ -852,12 +855,7 @@ impl Inbound {
                     }
                     may_read = false;
                     self.probed = expired;
-                    let result = {
-                        let start = self.unfinished().then(Instant::now);
-                        let _clock = start.map(|start| Stopwatch(&mut self.waited, start));
-                        attempt(end, || unconstrained(self.input.read(reader))).await
-                    };
-                    match result {
+                    match attempt(end, || unconstrained(self.input.read(reader))).await {
                         None => break,
                         Some(result) => self.received(result),
                     }
@@ -887,12 +885,16 @@ impl Inbound {
         match event {
             Ok(Some(Event::Message(message))) => {
                 // Delivery proves the decoder is between messages, even with unread input.
-                self.waited = Duration::ZERO;
+                self.begun = None;
                 Step::Message(message)
             }
             Ok(event) => {
+                // All input here came with the last read, so the message that
+                // this leaves unfinished began then.
                 if self.decoder.is_idle() {
-                    self.waited = Duration::ZERO;
+                    self.begun = None;
+                } else if self.begun.is_none() {
+                    self.begun = Some(self.keepalive.received);
                 }
                 if let Some(event) = event {
                     out.apply_control(event);
@@ -942,9 +944,9 @@ async fn wait_for_server<L: Link>(link: &mut L, input: &mut Input) {
     let end = link.with_out(|out| {
         let wait = out.role == Role::Client && !out.server_close_timeout.is_zero();
         out.closing
-            .server(wait, out.server_close_timeout, Instant::now)
+            .server(wait, out.server_close_timeout, time::now)
     });
-    while end.is_some_and(|end| Instant::now() < end) {
+    while end.is_some_and(|end| time::now() < end) {
         ritsu::coop::checkpoint().await;
         match link.wait(input, end).await {
             Waited::Read(Ok(0)) => return,
@@ -1004,23 +1006,14 @@ pub(crate) async fn receive<L: Link>(
     }
 }
 
-/// Adds the time until it is dropped, so that a dropped call counts as well.
-pub(crate) struct Stopwatch<'a>(&'a mut Duration, Instant);
-
-impl Drop for Stopwatch<'_> {
-    fn drop(&mut self) {
-        *self.0 = waits::charge(*self.0, self.1.elapsed());
-    }
-}
-
 /// Wait when there is nothing left to decode. Return an outcome only if input ended.
 async fn wait_for_input<L: Link>(link: &mut L, inbound: &mut Inbound) -> Option<Outcome> {
     if let Some(outcome) = inbound.ended {
         return Some(outcome);
     }
-    let now = Instant::now();
+    let now = time::now();
     let unfinished = inbound.unfinished();
-    let rest = waits::message(now, unfinished, inbound.message_timeout, inbound.waited);
+    let rest = waits::message(now, unfinished, inbound.message_timeout, inbound.age(now));
     let waits::Wait {
         wake,
         expired,
@@ -1043,11 +1036,7 @@ async fn wait_for_input<L: Link>(link: &mut L, inbound: &mut Inbound) -> Option<
         // extend the limit of a close.
         ritsu::coop::yield_now().await;
     }
-    let waited = {
-        let _clock = unfinished.then(|| Stopwatch(&mut inbound.waited, Instant::now()));
-        link.wait(&mut inbound.input, wake).await
-    };
-    match waited {
+    match link.wait(&mut inbound.input, wake).await {
         Waited::Read(result) => {
             inbound.probed = expired;
             inbound.received(result);

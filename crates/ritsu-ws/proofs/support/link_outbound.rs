@@ -504,7 +504,7 @@ fn message_len(message: &Message) -> (r: usize)
 // The receiving side: the decoder, unread input and the wait for a message.
 struct Input { bytes: Vec<u8>, start: usize }
 enum Step { Message(Message), Again, NeedInput }
-struct Inbound { decoder: Decoder, input: Input, work: usize, waited: Duration, received: Instant, ended: Option<Outcome> }
+struct Inbound { decoder: Decoder, input: Input, work: usize, begun: Option<Instant>, received: Instant, ended: Option<Outcome> }
 
 impl Inbound {
     spec fn wf(&self) -> bool {
@@ -539,7 +539,11 @@ impl Inbound {
             final(self).ended == old(self).ended, final(out).frames.queue == old(out).frames.queue,
             (r is NeedInput) == (old(self).input.start == old(self).input.bytes@.len()),
             r is NeedInput ==> *final(self) == *old(self) && *final(out) == *old(out),
-            final(self).waited == old(self).waited || (final(self).waited == 0 && final(self).decoder.idle()),
+            final(self).received == old(self).received,
+            // Input that leaves a message unfinished never moves its start.
+            final(self).decoder.failed() is None && !(r is NeedInput) ==> final(self).begun ==
+                if final(self).decoder.idle() { None::<Instant> }
+                else if old(self).begun is Some { old(self).begun } else { Some(old(self).received) },
             old(self).input.start <= final(self).input.start <= old(self).input.start + TURN,
             !(r is NeedInput) && final(self).decoder.failed() is None ==> final(self).input.start > old(self).input.start,
             final(self).work >= old(self).work,
@@ -558,7 +562,7 @@ impl Inbound {
     // A read is recorded only if its count is what was appended.
     fn received_read(&mut self, result: Result<usize, ErrorKind>)
         ensures final(self).input == old(self).input, final(self).decoder == old(self).decoder,
-            final(self).waited == old(self).waited,
+            final(self).begun == old(self).begun,
             match result {
                 Ok(n) if n == 0 => final(self).ended == Some(Outcome::Eof),
                 Ok(n) if n == old(self).input.bytes@.len() => final(self).ended == old(self).ended,

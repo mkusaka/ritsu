@@ -85,7 +85,7 @@ Tests are in [frame.rs](../crates/ritsu-ws/tests/frame.rs),
 | Many frames that contribute little message data | Fixed | Receives and blocked sends account for framing work separately from data bytes. `a_turn_takes_less_input_with_many_frames_than_with_much_payload` |
 | Invalid UTF-8 | Covered | Checked as it arrives. `malformed_corpus` |
 | Ping floods without reading | Covered | Only the latest 16 answers wait. `blocked_output_does_not_stop_input` |
-| An unfinished message kept open with single bytes or pings | Fixed | 5 minutes of waiting in receives and blocked sends, not extended by progress. `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished` |
+| An unfinished message kept open with single bytes, pings or empty fragments | Fixed | 5 minutes after its first byte, whatever arrives. `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished`, `input_that_is_always_ready_does_not_extend_the_time_of_a_message` |
 | Input that keeps a blocked write past `send_timeout` | Fixed | The limit holds whatever the peer sends. `input_does_not_extend_the_time_of_a_blocked_write` |
 | Output held by slow reading | Open | It stays as long as the peer takes some bytes within each `send_timeout` |
 | Close that never ends, EOF taken for a close | Covered | `close_is_bounded_and_eof_is_not_a_close` |
@@ -175,7 +175,7 @@ that only the code was read.
 | WebSocket pump inside a receive, and the finish before a close ends | Only its own task reads, so nothing is queued meanwhile. The close limit also applies | [Loop proved to end](websocket-proof.md#flush-loops-end) | Bounded |
 | Split receiver: flush whatever is left, while it waits for input | Each flush is bounded, input is polled first, a checkpoint per round | Same tests | Bounded |
 | WebSocket receive, and reading ahead in a blocked send | A turn of 16 KiB, then yield. One read per reading ahead. Limits of close, idle and message | Turn proved per step, [session links](websocket-proof.md#session-links) | Bounded per turn |
-| WebSocket message limit under a flood of empty fragments | It ends in `MessageTimeout`, but it counts time waited, not time spent decoding. In one run in memory 100 ms of limit took 7.4 s of a release build. Other tasks run at every turn | Measured once, no test kept | Bounded, as documented for [`message_timeout`](../crates/ritsu-ws/src/session.rs). Put `recv` into a timeout for a limit in elapsed time |
+| WebSocket message limit under a flood of empty fragments | The limit is elapsed time since the first fragment, checked after each read has been decoded, with one more read. With 100 ms of limit and 10 ms per read the message ends by the thirteenth read | `input_that_is_always_ready_does_not_extend_the_time_of_a_message` | Bounded: the limit plus two reads of `read_buffer` |
 | WebSocket handshakes | 16 KiB and 10 s | `handshakes_are_bounded` | Bounded |
 | HTTP/1.1 server: head, body, drain of a refused body, discard before close | One deadline around each whole wait; 64 KiB for a drain; each read spends budget. One empty line per head does not count as a head | `ready_fragments_do_not_extend_head_or_drain_deadlines`, `an_empty_line_after_a_request_leaves_the_connection_idle` | Bounded |
 | HTTP/1.1 client after the request is sent | One deadline per head or body piece; at most 16 interim responses | `ready_framing_cannot_outlive_the_response_deadline` | Bounded |

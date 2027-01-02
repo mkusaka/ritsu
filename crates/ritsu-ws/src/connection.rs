@@ -10,7 +10,7 @@ use crate::{
 use ritsu::{
     coop::unconstrained,
     io::{append_some, AsyncRead, AsyncWrite, OwnedReadHalf, OwnedWriteHalf, TcpStream, Transfer},
-    time::timeout_at,
+    time::{self, timeout_at},
 };
 use std::{
     fmt,
@@ -190,7 +190,7 @@ async fn open_client<S: AsyncRead + AsyncWrite>(
 }
 
 fn deadline(config: &Config) -> Option<Instant> {
-    Instant::now().checked_add(config.handshake_timeout?)
+    time::now().checked_add(config.handshake_timeout?)
 }
 
 async fn send<S: AsyncWrite>(stream: &mut S, head: &[u8]) -> io::Result<()> {
@@ -283,7 +283,7 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
             {
                 continue;
             }
-            let now = Instant::now();
+            let now = time::now();
             let deadline = self.link.out.output_deadline();
             if deadline.is_some_and(|end| end <= now) {
                 if probed {
@@ -302,15 +302,12 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
             match *self.link.turn.get_or_insert(first) {
                 Turn::Output { end, pause } => {
                     let end = deadline.map_or(end, |deadline| deadline.min(end));
-                    let step = {
-                        let _clock = self.inbound.clock();
-                        attempt(Some(end), || self.link.step()).await
-                    };
+                    let step = attempt(Some(end), || self.link.step()).await;
                     if let Some(result) = step {
                         result?;
                         self.link.turn = None;
                     } else {
-                        let now = Instant::now();
+                        let now = time::now();
                         let pause = (pause * 2).min(MAX_SLICE);
                         self.link.turn = Some(if self.read_ahead(now).await {
                             Turn::Input { end: now + SLICE }
@@ -331,7 +328,7 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
                         }
                     }
                     self.link.turn = self.read_ahead(end).await.then(|| Turn::Input {
-                        end: Instant::now() + SLICE,
+                        end: time::now() + SLICE,
                     });
                 }
             }
@@ -528,7 +525,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         if self.out.stopped() || !work {
             self.retry = None;
         } else {
-            let now = Instant::now();
+            let now = time::now();
             let pause = self.retry.map(|(_, pause)| pause);
             if self.retry.is_none_or(|(at, _)| at <= now) {
                 // Attempt what is possible now. Waiting for the write would keep
@@ -540,7 +537,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
                         Some(pause) if self.out.written == before => (pause * 2).min(SLICE),
                         _ => SHORT,
                     };
-                    (Instant::now() + pause, pause)
+                    (time::now() + pause, pause)
                 });
             }
         }
@@ -548,7 +545,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         let end = waits::earlier(wake, retry);
         match attempt(end, || unconstrained(input.read(&mut self.stream))).await {
             Some(result) => Waited::Read(result),
-            None if waits::receive_expired(wake, end, Instant::now) => Waited::Expired,
+            None if waits::receive_expired(wake, end, time::now) => Waited::Expired,
             None => Waited::Changed,
         }
     }

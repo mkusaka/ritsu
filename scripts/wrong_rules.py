@@ -9,6 +9,7 @@ VERUS = os.getenv("VERUS", ".tools/verus-x86-linux/verus")
 # A wrong rule and not a program that does not compile.
 REFUSED = "precondition not satisfied", "postcondition not satisfied", "invariant not satisfied", "assertion failed"
 
+
 def refuse(crate, production, proof, wrong, *options, also=(), expected=REFUSED):
     """`wrong` has a reason, a text that occurs once, and what replaces it. The proof reads `also` too."""
     source = (ROOT / crate / production).read_text()

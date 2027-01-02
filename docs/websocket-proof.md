@@ -27,13 +27,14 @@
 and `Inbound::{checkpoint,step,received}`, and the poll of
 `ritsu::coop::yield_now`, with foreign calls replaced by models, into
 [a template](../crates/ritsu-ws/proofs/support/link_outbound.rs) over the real
-frame queue, chunk, shutdown, waits and decoder, and requires 34 wrong edits
+frame queue, chunk, shutdown, waits and decoder, and requires 35 wrong edits
 to fail. It shows that a message is queued behind everything accepted before it
 or not at all, that nothing is loaded over an unsent suffix or an unfinished
 flush, that a completion moves the cursor by what the stream took, that a stop
 abandons unscheduled frames and keeps its first reason, that both kinds of
-close start the close limit, and that the time limit of a message is restarted
-only when the decoder is idle.
+close start the close limit, and that the time of a message starts at the read
+that left it unfinished, never moves while it stays unfinished and ends when
+the decoder is idle.
 
 For the turn bound it shows that one step offers the decoder at most 16 KiB,
 moves on or leaves the open phase, and adds at least what it took and did not
@@ -220,8 +221,8 @@ falls back for closing, outstanding read-ahead turns and
 unfinished input; the poll and the caller wiring
 are trusted. `quiet` proves that a ping
 uses the later of the last receive and last ping, does not move the idle
-limit, and that charging continuous waits preserves the message deadline
-until expiration. For an unfinished message outside closing, the blocked
+limit, and that the message deadline stays at its start plus the limit
+whatever the turns did. For an unfinished message outside closing, the blocked
 send's `ahead_expired` agrees with the receive deadline at every such cut.
 A poll after a limit is judged by `look`: pending counts as silence only if
 the poll did not wake its own task. Otherwise the call was interrupted or gave

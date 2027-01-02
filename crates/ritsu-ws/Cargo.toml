@@ -41,4 +41,4 @@ ritsu-http = { version = "0.1.0", path = "../ritsu-http", optional = true }
 proptest = { version = "1", default-features = false, features = ["std"] }
 ritsu-http = { version = "0.1.0", path = "../ritsu-http" }
 # Tests and examples of the feature run without a flag.
-ritsu-ws = { version = "0.1.0", path = ".", features = ["http"] }
+ritsu-ws = { version = "0.1.0", path = ".", features = ["http", "test-clock"] }

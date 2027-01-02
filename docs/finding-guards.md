@@ -88,7 +88,10 @@ refill can come from another task. What finds a recurrence:
   with its bound, then a measure, or a test whose peer never stops.
 - A time limit is the same trap when peer input restarts it. For the HTTP
   client's write limit the guard is `a_trickled_head_does_not_extend_a_stalled_upload`
-  in [duplex.rs](../crates/ritsu-http/tests/duplex.rs).
+  in [duplex.rs](../crates/ritsu-http/tests/duplex.rs). A WebSocket message's
+  limit counted waiting time only; the guard is
+  `input_that_is_always_ready_does_not_extend_the_time_of_a_message` in
+  [liveness.rs](../crates/ritsu-ws/tests/liveness.rs).
 
 ## State
 
