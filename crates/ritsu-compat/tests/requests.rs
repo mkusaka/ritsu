@@ -1,5 +1,7 @@
 //! Exercise the exported facade, not a copy of the private driver.
 mod common;
+#[path = "common/request_headers.rs"]
+mod request_headers;
 #[path = "common/request_supervision.rs"]
 mod supervision;
 #[path = "common/tls.rs"]

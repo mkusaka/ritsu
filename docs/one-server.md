@@ -77,7 +77,7 @@ byte, timeout or seat from one row into a bound on an unrelated resource.
 
 | Limit | HTTP/1.1 | HTTP/2 | Once upgraded |
 | --- | --- | --- | --- |
-| Head size/count | 64 KiB wire head, 100 fields, 8 KiB per line; 8 KiB trailers, configurable `limits` | Fixed 64 KiB encoded and 64 KiB decoded budgets (decoded includes per-field overhead), 100 fields, 8 KiB per field; fixed frame and continuation caps | HTTP check completed before 101; WebSocket has no HTTP heads |
+| Head size/count | 64 KiB wire head, 100 fields, 8 KiB per line; 8 KiB trailers, configurable `limits` | Same configurable sizes on normalized metadata, no wire delimiters. Independent fixed 64 KiB encoded/decoded caps, 100 decoded entries, 8 KiB per entry and trailer block, and frame/continuation caps | HTTP check completed before 101; WebSocket has no HTTP heads |
 | Head time: `header_timeout`, 10 s | From first request byte (skipped blank lines do not renew a partial head) | Also limits a fragmented field block from its first complete frame; fixed 10 s for each partial frame, preface and SETTINGS ACK. A larger setting cannot extend those bounds | The WS handshake uses the HTTP head and write limits; then no further handshake |
 | Body bytes: `max_body_bytes`, 1 MiB | Decode, count delivered body bytes, send 413 if possible | Same at the read API; independent 4 GiB − 1 wire ceiling even with no configured limit | No HTTP body. WS default is 16 MiB per frame and message, not cumulative session traffic |
 | Total body wait: `body_total_timeout`, 600 s | Cumulative read time, not handler pauses; already-buffered bytes can still be read | Cumulative application-read time; an earlier cap of 300 s is wall time for the whole stream including handler and response | Neither applies. WS has a separate 300 s wait budget for an unfinished message |
@@ -92,10 +92,11 @@ byte, timeout or seat from one row into a bound on an unrelated resource.
 
 The common body time is an application-read budget, not an end-to-end request
 clock. Per-version framing and multiplexed window pacing cannot be made the
-same by renaming fields. A configured smaller H1 `limits` does not lower the
-H2 codec caps in this trial. For a stable API, prefer common *application*
-limits plus separately documented fixed wire limits over exposing unrelated
-H1 and H2 builders. One peer can consume all admission seats; the deployment
+same by renaming fields. Smaller `limits` apply to H2 after decompression and
+validation; they do not lower the fixed codec caps. The decoded head counts
+method, target, scheme, authority, and regular names and values, with Cookie
+crumbs joined. A configured start-line limit counts method plus target, not
+a synthetic version or separators. H1 uses its actual wire lines. One peer can consume all admission seats; the deployment
 still needs [fair admission](fair-admission.md) if that matters.
 
 ## Shutdown and errors
@@ -152,9 +153,23 @@ when that driver is dropped or cannot be polled. Moving all H1 handlers into
 new tasks would add admission and context switches but would not distinguish
 half-close from full close.
 
+Use configured `limits` on decoded HTTP/2 metadata before handing it to the
+handler. Keep the fixed HPACK budget and wire caps, and do not stop HPACK
+mid-block on a narrower operator limit: sibling streams share the table.
+An oversized H2 head gets stream-local 431 (414 for the start line). An
+over-limit trailer discards that stream without publishing the trailers.
+`Monitor::stats().header_limit_rejections` counts reported H1 and H2 limit
+failures. H1 emits the existing `Failed` event; H2 emits `HeaderRejected`
+with peer, stream ID, and an error category, never field values. Exhausting an
+HPACK decoder budget emits that event and then the existing connection
+failure, since the decoder cannot resume on a sibling. The fixed encoded-size
+and CONTINUATION caps end the connection without that event or count; they
+show only as the existing connection failure.
+
 Acceptance gates: join cooperative handlers on stop, peer departure where
 observable and panic; block one poll and compare the reported identity with
-the admitted request, then release it. If
+the admitted request, then release it. Exercise configured header boundaries
+and prove continued service on the same connection in the wire test. If
 replaying existing peer cases alongside a separate healthy connection, require
 exact content for 32/32 serial probes, p99 at most 500 ms, and a bounded replay
 that reaches each named disposition. This is a responsiveness smoke gate, not

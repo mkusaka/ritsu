@@ -2,7 +2,7 @@
 //! The setup callback selects one protocol before any HTTP bytes are read.
 use crate::{
     h2::{
-        driver::Driver,
+        driver::{Driver, HeaderPolicy},
         mail::{block, Budget, Endpoint, Piece, Server, CHUNK},
     },
     handlers::ConnectionHandlers,
@@ -530,6 +530,19 @@ where
                         let mut driver =
                             Driver::new(io, spawn.clone(), server.clone(), 1).ok_or(full)?;
                         driver.requests_left = config.max_requests_per_connection.map(|n| n.get());
+                        let monitor = config.monitor.clone();
+                        driver.headers = Some(HeaderPolicy {
+                            limits: config.connection.limits,
+                            rejected: Box::new(move |stream, error| {
+                                use ritsu_http_proto::h2::streams::Error::EnhanceYourCalm;
+                                monitor.report(crate::Event::HeaderRejected {
+                                    peer,
+                                    stream,
+                                    error: error
+                                        .map_or(Error::Http2(EnhanceYourCalm), Error::Parse),
+                                });
+                            }),
+                        });
                         let stop = closing.clone();
                         let service = shared.clone();
                         let dispatch = move |mut x: Endpoint| {

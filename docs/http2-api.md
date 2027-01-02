@@ -51,8 +51,9 @@ These values are **fixed**. No field changes them:
 A smaller `header_timeout` shortens the wait from the first complete HEADERS
 frame to END_HEADERS, not the fixed per-frame or preface deadline. A smaller
 `body_total_timeout` bounds cumulative application read time; the 300 s cap
-still bounds the entire stream. `max_drain_bytes` and the H1 parser `limits`
-have no effect on HTTP/2.
+still bounds the entire stream. H2 applies [configured head and trailer limits](one-server.md#one-policy-wire-specific-enforcement)
+to validated metadata, after the fixed HPACK caps. H1 chunk limits and
+`max_drain_bytes` do not apply to H2.
 
 `max_connection_age` (one hour by default) means what it means on HTTP/1.1:
 the connection starts retiring at that age, and no running exchange is cut

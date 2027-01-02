@@ -298,6 +298,20 @@ fn observe(app: &App, event: &Event) {
             counter.add(1);
             (message, Some(peer), error)
         }
+        #[cfg(feature = "unstable-h2")]
+        Event::HeaderRejected {
+            peer,
+            stream,
+            error,
+        } => {
+            app.metrics.heads_failed.add(1);
+            log::event(
+                "warn",
+                "HTTP/2 header limit",
+                &[("peer", peer), ("stream", stream), ("error", error)],
+            );
+            return;
+        }
         Event::Aborted { peer } => ("connection cut off", Some(peer), &"deadline"),
         Event::AcceptFailed { error } => ("cannot accept", None, error),
         _ => return,

@@ -506,6 +506,7 @@ row itself only when new evidence confirms or refines it.
 | 0472 | 2027-01-02 | HTTP/1.1 without ALPN on the mixed listener; never sniff HTTP/2 | adopted | Use the TLS negotiation or an explicit cleartext prior-knowledge choice so older TLS clients retain HTTP/1.1 without enabling a second parser fallback. | [Peer input](one-server.md#peer-input-and-failure-boundary) |
 | 0473 | 2027-01-02 | Keep WebSocket over HTTP/2 out of 1.0 | adopted | Retain the existing HTTP/1.1 Upgrade without promising an HTTP/2 stream tunnel whose cancellation and flow-control contracts are not yet checked. | [One server](one-server.md#decisions-before-stabilization) |
 | 0474 | 2027-01-02 | Name unfinished handlers independently of their driver | adopted | Keep the 30 s grace and 5 s cleanup, count verified handler exits, and report the exact identities still outstanding rather than forgetting children of a destroyed driver. | [Supervision](one-server.md#supervision-and-header-policy-follow-up) |
+| 0475 | 2027-01-02 | Apply configured limits to decoded HTTP/2 metadata before delivery | open | The defaults (8 KiB start line and field, 100 fields, 64 KiB head, 8 KiB trailers) now refuse one stream after a complete HPACK decode with an event and a count, while the fixed decoder caps still end the connection. | [Limits](one-server.md#one-policy-wire-specific-enforcement) |
 
 ## Core experiment decisions by branch
 

@@ -11,6 +11,10 @@ use ritsu_http_proto::h2::{
 };
 use std::{future::Future, pin::pin, sync::Arc, time::Duration};
 
+#[path = "header_limits.rs"]
+mod header_limits;
+pub(crate) use header_limits::HeaderPolicy;
+
 // The replay clock counts milliseconds here, not the nanoseconds of time::Clock.
 pub(crate) trait Millis {
     fn ticks(&self) -> u64;
@@ -167,6 +171,7 @@ pub(crate) struct Driver<S> {
     streams: Streams,
     pace: (Pace, Pace),
     header_timeout: u64,
+    pub(crate) headers: Option<HeaderPolicy>,
     live: VecDeque<Stream>,
     pub tasks: JoinSet<Key>,
     goaway: Option<u32>,
@@ -190,6 +195,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             streams,
             pace: (PACE, PACE),
             header_timeout: 10_000,
+            headers: None,
             live: VecDeque::new(),
             tasks: spawner.join_set(),
             goaway: None,
@@ -277,7 +283,14 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let data = matches!(f.payload, Payload::Data(_));
             self.ponged |=
                 f.flags & 1 != 0 && matches!(f.payload, Payload::Ping(b) if b == AGE_PING);
-            let (action, fields) = self.streams.receive(f, charge.is_some())?;
+            let stream = f.stream;
+            let (action, fields) = self.streams.receive(f, charge.is_some()).inspect_err(|_| {
+                if let Some(policy) = &self.headers {
+                    if self.streams.decoded_budget_exhausted() {
+                        (policy.rejected)(stream, None);
+                    }
+                }
+            })?;
             match action {
                 Action::None if let Some(id) = reset => {
                     // The protocol can retire the ID at selection, before the terminal flush.
@@ -289,9 +302,25 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 Action::Pong(b) => self.wire.controls.push_back(Action::Pong(b)),
                 Action::Ack => self.wire.controls.push_back(Action::Ack),
                 Action::Open(key, _) | Action::NotImplemented(key) => {
-                    let request = match fields {
-                        Some(Fields::Head(r)) => Some(r),
-                        _ => None,
+                    let (request, command) = if let Some(Fields::Head(r)) = fields {
+                        let denied = self.headers.as_ref().and_then(|policy| {
+                            let error = policy.head(&r).err()?;
+                            (policy.rejected)(key.id(), Some(error));
+                            Some(Command::fixed(
+                                if error == ritsu_http_proto::ParseError::StartLineTooLong {
+                                    b"\x08\x03414"
+                                } else {
+                                    b"\x08\x03431"
+                                },
+                            ))
+                        });
+                        if denied.is_some() {
+                            (None, denied)
+                        } else {
+                            (Some(r), None)
+                        }
+                    } else {
+                        (None, Some(Command::fixed(b"\x08\x03501")))
                     };
                     let mail = Mail::new(
                         charge.take().unwrap(),
@@ -299,7 +328,6 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         matches!(action, Action::Open(_, true)),
                     );
                     let admitted = request.is_some();
-                    let command = (!admitted).then(|| Command::fixed(b"\x08\x03501"));
                     routes::admit(
                         &mut self.live,
                         routes::open(key, mail, request, command, now + 300000),
@@ -316,6 +344,18 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 }
                 Action::Data(key, _, _) | Action::Trailers(key) => {
                     let i = routes::keyed(&self.live, key).unwrap();
+                    if let (Some(Fields::Trailers(t)), Some(policy)) = (&fields, &self.headers) {
+                        if let Err(error) = policy.fields(t, 0, true) {
+                            (policy.rejected)(key.id(), Some(error));
+                            self.return_credit = true;
+                            if let Action::Reset(id, e) = self.streams.discard_data(key)? {
+                                self.reset(id, e);
+                            } else {
+                                routes::retire_row(&mut self.live, i);
+                            }
+                            continue;
+                        }
+                    }
                     let s = &mut self.live[i];
                     let mut state = s.mail.lock();
                     if let Action::Data(_, b, end) = action {
