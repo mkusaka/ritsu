@@ -5700,3 +5700,20 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Remove the standalone verdict trial
+
+The [consumer replay](paired-screen.md#consumer-replay-no-safe-replacement)
+ran 726 archived comparisons through the Rust CLI and its existing controls;
+`cargo +stable test --locked -p hostpair` passed before removal (four tests,
+exit 0). All 500 final HTTP and WebSocket host artifacts recorded different
+binary digests for the two control builds. The genuine repeats in the early
+HTTP and promotion rehearsals had only three hosts per architecture. Even
+pretending rebuilt controls had identical provenance would turn a recorded
+WebSocket miss into inconclusive. The replay trusts archive identities and
+workload checks; it is not new timing or a proof. The trial crate and its
+reference-tool runner were removed, and the original judges are unchanged.
+HTTP, WebSocket, readiness, and the archived promotion judge passed their
+26 targeted Python fixtures (exit 0). The [assertion-family survey](reusable-crates.md#one-small-test-crate-not-seven)
+recommends sharing a test-report contract before extracting a small scoped
+assertion crate; next establish independent consumers and backend limits.

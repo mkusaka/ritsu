@@ -1,6 +1,13 @@
-# A verdict for paired performance samples
+# Paired verdict trial: keep the existing judges
 
-**Adoption bar, set before the trials.** Compare against the same executable
+**The standalone judge was dropped.** It could not replace two consumers
+without changing which results pass, fail, or stay open. The historical
+results below stand. Use oha and the existing TCP load client rather than
+building a new generator.
+
+## Adoption bar
+
+**Set before the trials.** Compare against the same executable
 run twice, not against the noise of an unrelated host. Keep workload and build
 identity in the collector; the judge must receive those identities and know
 which host and round each result belongs to. A positive result from this pilot
@@ -16,12 +23,13 @@ The A fixture uses paired host-level jitter, a common slow host state and
 separately planted opposite shifts in the duplicate controls. Both sides of the
 2% budget are exercised; +3% is a detection point, not a decision boundary.
 A legacy attempt-1 replay is a separate experiment; its different limits and
-measurement rules do not tune these criteria. B starts with reference-tool
-probes; do not implement a generator until A's evidence supports adoption.
+measurement rules do not tune these criteria. B stopped after the
+reference-tool probes.
 
 ## A: tuning on planted samples
 
-Run `cargo +stable test --locked -p hostpair --test power -- --nocapture`.
+Reproduce at the [trial revision `dee0d930`](https://github.com/mkusaka/ritsu/tree/dee0d930eccc1b69f337265922e8188a13ac8b5c74821b7d98efc04ebda2547b/crates/hostpair)
+with `cargo +stable test --locked -p hostpair --test power -- --nocapture`.
 For each of eight cases, 200 fixed-seed screens vary host speed by ±40%,
 shared round jitter by ±1%, switching round state by +25%, and independent A/B
 noise. Candidate bias is ±0.3% by host, ±0.8% by round; duplicate noise is
@@ -57,7 +65,7 @@ and the reason for saturation or a late launch must be supplied by the caller.
 Downloaded the 40 artifacts (four files each) from the four raw runs linked
 in [the Attempt 1 report](task-core-swap-checks.md#stage-1-attempt-1-no-replacement).
 Run the original `perf/replacement_judge.py` at `a7e91fa6` against those
-four run directories: it exits 1. Replay with `python3 -B
+four run directories: it exits 1. At trial revision `dee0d930`, replay with `python3 -B
 crates/hostpair/trials/replay.py ARCHIVED_PERF HOSTPAIR RUN_DIR...`.
 The adapter reuses original artifact provenance and row-validity checks and
 maps the two historical controls into separate comparisons. Historic rate
@@ -76,14 +84,93 @@ record), and no strict passes. No historical loss is withdrawn. Do not use
 this replay to promote the crate into a gate: collect a genuine same-config
 repeat and permit the old and new judges to disagree until understood.
 
+## Consumer replay: no safe replacement
+
+Compared four judges, without changing their thresholds or the moving-core
+judge. For replacement, a new result must preserve any established loss,
+apply the original pass coverage, and reduce the total code after deleting
+the old readers. A stricter result must have a reason that applies to the
+original experiment, not merely reject its intended design.
+
+The exact replay used the archived executable digests and host rosters.
+`Invalid` below is the Rust trial rejecting input; it does **not** invalidate
+an archived verdict. The final HTTP and WebSocket runs used A/A/B/B at the
+**revision** level. The two builds deliberately use different paths and
+layouts: `present` and `present2` had different SHA-256s in all **500**
+artifacts. The older HTTP runs and the native H2 rehearsal did repeat an
+unchanged binary. Readiness shipped only two arms. Those exact archives
+have three hosts per architecture; `hostpair` requires at least five and
+does not combine architectures.
+
+| Judge and archive | Original result | Exact trial replay | Why every exact result differs | Revision-only diagnostic (pass / inconclusive) |
+| --- | --- | --- | --- | ---: |
+| HTTP/1 calibration [53091914667](https://github.com/mkusaka/ritsu/actions/runs/53091914667) | 36 pass (0) | 36 invalid (3) | Rebuilt controls, not the same executable | 9 / 27 |
+| HTTP/1 candidate [53091915366](https://github.com/mkusaka/ritsu/actions/runs/53091915366) | 36 pass (0) | 36 invalid (3) | Rebuilt controls | 9 / 27 |
+| HTTP/2 request-cost calibration [53006330866](https://github.com/mkusaka/ritsu/actions/runs/53006330866) + [53035291810](https://github.com/mkusaka/ritsu/actions/runs/53035291810) | 30 pass (0) | 30 invalid (3) | Rebuilt controls | 8 / 22 |
+| HTTP/2 request-cost candidate [53044209220](https://github.com/mkusaka/ritsu/actions/runs/53044209220) + [53089023203](https://github.com/mkusaka/ritsu/actions/runs/53089023203) | 30 pass (0) | 30 invalid (3) | Rebuilt controls | 6 / 24 |
+| WebSocket calibration [53089023210](https://github.com/mkusaka/ritsu/actions/runs/53089023210) | 15 pass (0) | 15 invalid (3) | Rebuilt controls | 1 / 14 |
+| WebSocket miss [53121573351](https://github.com/mkusaka/ritsu/actions/runs/53121573351) | 14 pass, 1 miss (1) | 15 invalid (3) | Rebuilt controls; the original single-host veto still stands | 1 / 14, including the miss |
+| WebSocket integration calibration [53139430200](https://github.com/mkusaka/ritsu/actions/runs/53139430200) | 15 pass (0) | 15 invalid (3) | Rebuilt controls | 1 / 14 |
+| WebSocket repaired [53148212025](https://github.com/mkusaka/ritsu/actions/runs/53148212025) | 15 pass (0) | 15 invalid (3) | Rebuilt controls | 1 / 14 |
+| Earlier HTTP/1 screen [52976760335](https://github.com/mkusaka/ritsu/actions/runs/52976760335) | 33 pass, 2 miss, 1 undecided (1) | 36 invalid (3) | Real repeat of `present`, but only three hosts per architecture | — |
+| Earlier HTTP/2 screen [52976756504](https://github.com/mkusaka/ritsu/actions/runs/52976756504) | 26 pass, 2 miss, 2 undecided (1) | 30 invalid (3) | Real repeat, same host-count limit | — |
+| Paired readiness [52795358973](https://github.com/mkusaka/ritsu/actions/runs/52795358973) | Both architectures mixed; no qualifying verdict | 60 diagnostic comparisons invalid (3) | Three hosts per architecture, no repeat, and original policy also requires a reproducible gain | — |
+| Native HTTP/2 promotion-gate rehearsal [53262806275](https://github.com/mkusaka/ritsu/actions/runs/53262806275) | Rehearsal only (0); all four transport/architecture plants found CPU and p99 losses on 3/3 hosts | 408 diagnostic comparisons invalid (3) | Three hosts per architecture, even with the real repeat; 64 memory comparisons also lack a repeat and the dedicated memory bound is additive | — |
+
+The table covers all 726 replay comparisons. Readiness has one original
+verdict per architecture; the 60 rows projected for the trial are its
+diagnostic metrics. The HTTP/2 rehearsal has no adoption verdict to match.
+The later attribution-only jobs on `perf/http2-gate` are not another
+promotion-gate matrix, and no dedicated release run was used.
+
+For the last column only, label the two rebuilt controls with the same
+revision and use the geometric mean of the two candidate builds in each
+complete round. Preserve the existing CPU and launch-lag exclusions and the
+metric budget (reciprocal for rate). This is a sensitivity probe, **not** a
+claim of same-binary provenance. The 155 original passes that become
+inconclusive miss the clean-vote quorum: 153 have at least one noisy host,
+60 have an incomplete host and 19 have split round votes (overlapping counts).
+The same probe turns the WebSocket fragment p99 miss into inconclusive: the
+old x86-64 host maximum was 1.397 against a 1.20 veto despite a 1.005 median;
+the new vote rule has no worst-host cap. On this cell it found no loss votes
+and only one clean vote across both architectures. That is not merely a
+stricter gate. The earlier misses were HTTP/1 CPU at `get1-paced`
+and `post1k-paced`, and HTTP/2 `post16k-paced` p99 and `reply1k-paced` CPU.
+The original failed screens still exit 1.
+
+To reproduce, download each linked run into its own directory. Use
+`perf/http1_screen.py judge` (add `--h2` for HTTP/2) or
+`perf/ws_screen.py judge` on `*/samples.csv`, keeping the linked continuation
+files in the same invocation and using the cases from those receipts. The two
+earlier HTTP runs use judge revision `47fe71a6`; use `perf/paired_readiness.py
+report` for readiness and `perf/h2_gate.py judge` at `573e7c92` for `*/gate/samples.csv`.
+Build the CLI at the pinned trial revision above. For each case, metric and
+architecture, feed `host<TAB>round<TAB>arm<TAB>digest<TAB>value` with one-based
+host and round IDs, and flag refused samples as `!peer-limit`. In the final
+screens use `present`, `present2` and the two-candidate projection for `a`,
+`repeat` and `b`, retaining both control digests in the exact run. Use the
+planned host roster for each cell, including intended repeated runs as
+separate hosts. For the earlier HTTP runs, use `present`, `duplicate` and
+`candidate`; for readiness use `control` and `trial` without a fake repeat;
+for the promotion rehearsal use `h2`, `duplicate` and each reported peer arm.
+All three-host trials refuse the roster before reading values. For higher-is-
+better metrics use `100 * (1 / rate_floor - 1)` as the cost budget.
+
+Retrofitting the archive-specific rules into Rust would keep the collectors
+and add duplication: the HTTP and WebSocket verdict sections together are
+147 lines (including CSV loading), against 357 lines for the trial library and
+command before adapters. Keep the current gates; a future consolidation can
+first share identical Python parsing and pairing without combining policies.
+
 ## Reference-tool probes
 
 The pinned releases are Criterion 0.8.2, Tango 0.9.0, Divan 0.1.21 and
 Gungraun 0.20.2 for the CPU-loop plants; oha 1.17.0, wrk2 at
 `44a94c17d8e6a0bac8559b53da76848e430cb7a7`, and k6 2.4.0 for loopback HTTP.
-Use the opt-in `paired-reference` input of Full Checks. It saves raw stdout,
+The archived `paired-reference` input on the trial revision saved raw stdout,
 exit codes, server arrival traces and a `/proc` busiest-thread CPU estimate
-sampled separately from tool latency. These are single-host reference probes,
+sampled separately from tool latency. The runner and its reference harness
+have been removed from the current tree. These are single-host reference probes,
 not multi-host power estimates. Counted-instruction loss and elapsed-time
 loss are intentionally not treated as the same observation.
 
@@ -133,10 +220,9 @@ reported correction did not preserve the pre-suspension schedule in this
 configuration. The server counts and gaps are a cross-check, not per-request
 launch timestamps; oha and wrk2 did not independently verify response bodies
 in this probe. No tool met B without additional instrumentation and refusal
-logic. This establishes the gap, not readiness for a new generator. B remains
-unimplemented until A is validated with unchanged repeated controls.
+logic. Retain oha for general HTTP loads and the [existing TCP client](../perf/multicore/client.rs)
+when the workload needs pace and busiest-thread headroom together; B was dropped.
 
-The crate's working name is `hostpair`; `roundverdict` and `trialverdict` are
-alternatives. The crates.io API returned 404 for all three on 2027-01-02.
-That verifies only that no listed crate occupied the names then; nothing is
+The trial used `hostpair`, with `roundverdict` and `trialverdict` considered.
+The crates.io API returned 404 for all three on 2027-01-02. Nothing was
 published or reserved.
