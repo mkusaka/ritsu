@@ -228,3 +228,96 @@ fn every_head_limit_refuses_its_stream_and_keeps_the_connection() {
         assert_eq!((report.failed, report.panicked_handlers), (0, 0));
     });
 }
+
+#[test]
+fn open_request_heads_past_one_mib_refuse_only_the_new_stream() {
+    let rt = Runtime::new(2, 256).unwrap();
+    let executor = HyperExecutor::new(rt.spawner());
+    let (listener, addr) = bind();
+    let stop = CancellationToken::new();
+    let mut config = ServeConfig::default();
+    let (monitor, mut events) = Monitor::with_events(8);
+    config.monitor = monitor.clone();
+    let release = CancellationToken::new();
+    let gate = release.clone();
+    let serve = serve_requests(
+        listener,
+        rt.spawner(),
+        config,
+        stop.clone(),
+        |io| async move { Ok((io, Protocol::H2)) },
+        move |mut x| {
+            let gate = gate.clone();
+            async move {
+                if x.request().path() == "/hold" {
+                    gate.cancelled().await;
+                }
+                x.respond(Response::text(Status::OK, "ok")).await
+            }
+        },
+    );
+    let server = rt.spawner().spawn(serve).ok().unwrap();
+    within(async {
+        let peer = common::connect(addr, &executor).await;
+        // About 56 KiB of fields, so that fewer than 20 heads fit in 1 MiB.
+        let large = |path: &str| {
+            let mut request = Request::get(format!("http://localhost{path}"));
+            for i in 0..7 {
+                request = request.header(format!("x-{i}"), "v".repeat(8000));
+            }
+            request.body(Full::new(Bytes::new())).unwrap()
+        };
+        let send = |request| {
+            let mut peer = peer.clone();
+            let (done, reply) = ritsu::channel::bounded(1);
+            executor.execute(async move {
+                let response = peer.send_request(request).await;
+                let _ = done.send(response).await;
+            });
+            reply
+        };
+        let mut held = Vec::new();
+        let refused = loop {
+            let reply = send(large("/hold"));
+            let admitted = held.len() + 1;
+            common::until("admission or refusal", || {
+                monitor.stats().requests == admitted || monitor.stats().header_limit_rejections == 1
+            })
+            .await;
+            if monitor.stats().header_limit_rejections == 1 {
+                break reply.recv().await.unwrap();
+            }
+            held.push(reply);
+            assert!(held.len() < 20, "the open heads have no limit");
+        };
+        assert!(held.len() > 16, "{}", held.len());
+        let error = format!("{:?}", refused.unwrap_err());
+        assert!(error.contains("REFUSED_STREAM"), "{error}");
+        assert!(matches!(
+            events.recv().await,
+            Some(Event::HeaderRejected {
+                error: Error::Http2(code),
+                ..
+            }) if format!("{code:?}") == "Refused"
+        ));
+        // The connection and its other streams go on.
+        let small = Request::get("http://localhost/")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let response = send(small).recv().await.unwrap().unwrap();
+        assert_eq!(response.status(), 200);
+        release.cancel();
+        for reply in held {
+            let response = reply.recv().await.unwrap().unwrap();
+            assert_eq!(response.status(), 200);
+            response.into_body().collect().await.unwrap();
+        }
+        // The heads are released, so the refused request now goes through.
+        let response = send(large("/")).recv().await.unwrap().unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(monitor.stats().header_limit_rejections, 1);
+        stop.cancel();
+        let report = server.await.unwrap().unwrap();
+        assert_eq!((report.failed, report.panicked_handlers), (0, 0));
+    });
+}

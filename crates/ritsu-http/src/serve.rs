@@ -180,6 +180,13 @@ pub struct ServeReport {
 /// Dropping this future closes the listener and cancels every connection
 /// without waiting.
 ///
+/// # A client that leaves
+/// An HTTP/1.1 handler that waits on something other than its exchange is not
+/// told that the client has gone, because a client that only closes its write
+/// side looks the same and still waits for the reply. It holds its place in
+/// [max_connections](ServeConfig::max_connections) until it returns, so give
+/// such a wait a deadline of its own.
+///
 /// # Limits of the bound
 /// A task cannot be dropped while it blocks its thread in a poll or a
 /// destructor. Remaining drivers appear in [ServeReport::running], and
@@ -242,7 +249,7 @@ where
                 .peer(peer)
                 .shutdown(closing)
                 .monitor(config.monitor.clone())
-                .run_staged(handler)
+                .run_staged_inner::<_, _, true>(handler)
                 .await
         }
     };

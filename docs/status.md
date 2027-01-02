@@ -1,7 +1,7 @@
 # Where the work stands
 
-Updated 2027-01-03. The main baseline is `4297a1fc`; the combined night and
-morning train below is a candidate, not yet on `main`.
+Updated 2027-01-03. The main baseline is `4297a1fc`; the integration
+trains below are candidates, not yet on `main`.
 See the [roadmap](plan.md) for order and the [1.0 checklist](one-zero.md) for release gates.
 
 ## Landed on 2027-01-02
@@ -33,11 +33,11 @@ before selecting anything for the joint hash. Neither branch is a pass.
 | Subject | Next step |
 | --- | --- |
 | HTTP/2 upload | [`perf/http2-upload`](https://github.com/mkusaka/ritsu/blob/36b4b857f976ed75a72353c28b630877315ae7d50ca3cbb159b15b7ab87589b4/docs/http2-repair.md) measures upload batching and idle TLS memory; the replay is not an adoption verdict. |
-| HTTP/1.1 direct body | [`perf/h1-direct-body`](https://github.com/mkusaka/ritsu/blob/ea6b90a3dcdeb3b45ab300f7ed1b79ea8a1606e7e156a3d/docs/h1-direct-body.md#screen-fixed-before-dispatch) measures direct payload reads against the existing refill path. |
 | HTTP/1.1 allocations | [`perf/h1-allocations`](https://github.com/mkusaka/ritsu/blob/c530ee097ffb35ad79b5d363b818448f705db87a97f81266fadde50e3e17fb6b/docs/http1-allocations.md) has local counts and diagnostics; use paired hosted measurements for a timing verdict. |
 | Adaptive lookout and retained readiness | Run the [Linux holds](lookout-hold.md) with the proved look budget; the [retained-readiness trial](readiness-loop.md#result-of-the-screen) needs controls that agree before adoption. |
 | Protocol and core proofs | The [proof roadmap](proof-roadmap.md) tracks suspended cancellation and wakes. For the core, native delivery, registration credits and shutdown links remain open; see the [assumption audit](proof-assumptions.md). |
 | Native HTTP/2 | The train includes the public [measurement and attribution tools](http2-gate.md), not a passing adoption verdict. Run the dedicated gate on the exact [opt-in listener](one-server.md) and again on the replacement. Hyper through `ritsu-compat` remains the supported 1.0 client. |
+| Handler-book CPU | The listener book exceeded the 1% per-cell rule (up to 2.4% on ARM64, 1.7% on x86-64 after retiming). Registration redesign is open in the book lane; merging the correctness repair does not accept the cost. |
 | Release preparation | Validate the Rust 1.95 floor on the remaining targets and with fresh downstream resolution. Registry rights and helper delivery stay on the [release checklist](one-zero.md). |
 
 ## Integration trains
@@ -60,6 +60,16 @@ before selecting anything for the joint hash. Neither branch is a pass.
   uses `TCP_NODELAY` without changing its deadlines. The runtime-debug build
   repairs preserve unambiguous HTTP/2 assertions and the ordinary timer size
   bound. The TLS borrowed-waker patch remains documentation-only.
+  [Afternoon Checks](https://github.com/mkusaka/ritsu/actions/runs/53305729686)
+  was dispatched at `e262820b`.
+- Evening starts at `e262820b`, adds the listener's 1 MiB open-head limit,
+  ALPN ordering and handler-book repair alongside socket-owned seats. It
+  includes the paced recorder screen and only the direct-body trial's
+  [rejection record](h1-direct-body.md). It takes the afternoon's faster WebSocket
+  flush and qualified monitor and spawn costs. The hosted count screen isolated
+  an extra HTTP/1.1 configuration byte charge; registration now selects at the
+  listener call sites without a stored flag. Full Checks of the repaired train
+  remain the landing gate.
 
 ## Known problems
 

@@ -6297,6 +6297,15 @@ With eight to twelve copies in parallel on one Apple M1 Max, on sources with the
 
 The server's GOAWAY was not involved, since the test reads the server's events. After a connection error the server closes its write side and discards input until the peer's end or `drain_timeout`, so a peer that still sends does not reset the connection under the GOAWAY within that time. The GOAWAY gets one write attempt: a socket that takes none or part of it gets no more.
 
+## 2027-01-02 — Floods from real sockets, the open-head limit
+
+The three replays the entry above left out, and the floods whose fixture transport took every byte at once, now run from real sockets against `serve_requests` beside a healthy neighbour: PING, SETTINGS, reset, empty DATA, refused streams, 12,288 unknown frames, and two ways to the control queue. The queue fills only behind a peer that reads nothing: the kernel buffers are small, a 1 MiB reply blocks, and rounds that stay within every allowance end the connection once more than 128 replies wait, after two rounds of 72 or six of 24. All end with ENHANCE_YOUR_CALM; 32 of 32 probes stayed under 500 ms, for the two queue cases also 32 after each round, while replies waited. Command: `cargo +stable test -p ritsu-compat --features hyper --test h2_driver floods_from_real` (one shared Apple M1 Max; a test, not a timing).
+
+The open request heads of one HTTP/2 connection stop at 1 MiB (decision 0479). The existing replay of 100 held replies used 100 heads of 64 KiB, which no longer fit, and ended with ENHANCE_YOUR_CALM after 64 refusals: it now uses heads of 10 KiB.
+
+The header-limit test that had failed once, with its message lost, passed 300 runs of 300 on `35cc82c8` (debug build, Apple M1 Max). With the `peer.ready()` before its HTTP/1.1 sends taken out again it failed 9 of 300 with `hyper::Error(Canceled, "connection was not ready")`: a fault of the test, since repaired.
+
+
 h2spec then failed twice in CI the same way, on 6.1/2 and on 5.1/5 against `serve_requests`: WINDOW_UPDATE where it expects a reset. The case sends its bad frame in its own write, and the five-byte reply had retired the stream before it arrived. The gate accepts that only beside a replay with zero stream credit that requires RST_STREAM, as for 6.3/2, now for 5.1/5, 5.1/6, 6.1/2 and 6.3/2. The seven standing differences are all of Ritsu's own driver, none of Hyper, and stay as decided in 0216.
 
 ## 2027-01-02 — Move untimed CI away from the hosted queue
@@ -7537,6 +7546,44 @@ ambiguity in the supervisor example is avoided by explicitly summing `u32`.
 keeps unpublished diagnostics out of the publish dry run while making them
 available to the isolated reader workspace.
 
+## 2027-01-02 — The handler book misses the CPU rule for plain serve
+
+Under the rule fixed before the first run, at most 1.01 in CPU per request in every cell, the [request-cost screen](one-server.md#cost-of-the-handler-book-for-plain-serve) puts the listener's handler book over it: up to 1.024 on ARM64 and, after removing an unneeded signal, still 1.017 on x86-64. p99 stayed within 1.05. Registration under a listener-wide lock for each HTTP/1.1 request is the likely cost (inferred, not counted in `serve` mode: the workflow's instruction counts run the single-connection server). The open question is whether to accept it or to redesign the registration.
+
+## 2027-01-02 — The recorder's client, not its qualification, hit a limit
+
+[Screen 53299809911](runtime-debug.md) reported nine raw ratios above 1.05×
+but no valid host/profile/workload cell: all 24 client CPU peaks exceeded
+85%, and one ARM64 sampled echo duplicate also exceeded 5% drift. This
+cannot distinguish clock costs from other recorder costs. Release IR shows
+the clock dispatch and lock paths, not a sampled Linux attribution. The
+follow-up keeps the recorder unchanged, paces eight validated replies per
+2 ms slot and rejects runs with at least 1% late slots. A stopped-clock
+pacing test checks lost slots and no catch-up; local socket smokes exercise
+both transports, not a performance result. Next: read the one paced Linux
+screen before changing recorder timing or reporting a qualified price.
+
+## 2027-01-03 — Evening: socket seats and the accept-loop handler book
+
+Merged `d8bf9125` (upstream [full Checks](https://github.com/mkusaka/ritsu/actions/runs/53303972239)),
+retaining socket-owned seats and restricting the handler book to accepted
+connections. `python3 scripts/http-links.py` passed both sets of proof links
+and their negative controls. The links trust Rust's drop order and the
+standard synchronization primitives; they do not prove the runtime socket
+model. The HTTP and Compat tests exercised the 1 MiB head cap and its refunds,
+real-socket floods beside a healthy peer, and the ALPN matrix. The release
+listener census read 33,234 B for idle H1 and 58,987 B for idle H2 per
+connection on macOS (charges 226,544 B and 458,752 B); the mixed H2 census
+returned the same live bytes and objects after 55 and 550 connections. These
+are local checks, not the Linux baseline counts gate for this combined train.
+
+Decision 0216 and best-effort connection-error GOAWAY stay; refusals keep
+`HeaderRejected`. The handler book still misses the 1% CPU bar: the book lane
+will redesign registration. Added the three pacing controls from `5430788d`;
+the paced Linux recorder cost is not qualified. The direct-body trial is
+[recorded](h1-direct-body.md), not merged. Next: qualify the exact train's
+Linux counts and run full Checks when requested.
+
 ## 2027-01-03 — Attribute the afternoon cost gate failures
 
 [Checks 53305729686](https://github.com/mkusaka/ritsu/actions/runs/53305729686)
@@ -7582,6 +7629,23 @@ byte rows and the x86-64 spawn instruction row were copied from those
 qualified results, in separate commits with reasons and unchanged zero
 tolerances. The WebSocket exit has its own paired screen and retains its
 existing ceiling. The final integrated revision still needs full Checks.
+
+## 2027-01-03 — Remove the listener book flag's configuration padding
+
+The evening [hosted count screen](https://github.com/mkusaka/ritsu/actions/runs/53312378235)
+at `9cd2b223` measured 128 extra requested bytes per 16 connections in each
+H1 first-request window, with unchanged allocation counts. One x86-64 and two
+ARM64 receipts agreed across all 11 launches per host, with no other deny miss.
+The equivalent macOS release IR shows the configuration allocation grows from
+256 to 264 B. The extra bytes also affect standalone
+connections that never use the book. Select registration statically at the two
+listener call sites instead, leaving public methods and the registration policy
+unchanged. The macOS allocation returns to 256 B with the original 1,392 B
+fixture future. The linked book proof and nested manual-connection regression
+cover that boundary; socket-seat ownership is unchanged. Do not raise a ceiling
+for this padding or tighten a ceiling from these diagnostic changes. Next: check the repaired
+revision in full Checks, including the Linux budgets.
+
 
 
 ## 2027-01-03 — Select the sleep floor for candidate 3

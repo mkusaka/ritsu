@@ -55,6 +55,8 @@ pub enum Event {
         peer: SocketAddr,
     },
     /// An HTTP/2 header budget rejected a field block. No field values are included.
+    /// With the REFUSED_STREAM code the request head did not fit beside the other
+    /// open heads of its connection, which may hold 1 MiB; the client may retry.
     /// For a hard decoder budget this precedes the connection failure event.
     #[cfg(feature = "unstable-h2")]
     HeaderRejected {
@@ -102,7 +104,8 @@ pub struct Stats {
     pub aborted: u64,
     /// Accept errors reported for retry, excluding a terminal listener error.
     pub accept_errors: u64,
-    /// Field sections rejected by a reported size or count limit.
+    /// Field sections rejected by a reported size or count limit, the limit on the
+    /// open heads of an HTTP/2 connection among them.
     pub header_limit_rejections: u64,
     /// Connections closed at once by
     /// [ServeConfig::max_connections_per_peer](crate::ServeConfig::max_connections_per_peer).
