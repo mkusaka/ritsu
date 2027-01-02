@@ -5664,7 +5664,11 @@ host test compilation found three unimported stderr macro calls. In the
 [first full Checks](https://github.com/mkusaka/ritsu/actions/runs/53281297947),
 the trusted-boundary scan refused `verus_only` on feature-gated executable
 items (1). A host build script now selects the core-only items without a
-verifier condition; the unchanged source scan passes.
+verifier condition; the unchanged source scan passes. The
+[second full Checks](https://github.com/mkusaka/ritsu/actions/runs/53282241318)
+found that a top-level build script made Cargo Shear scan the standalone
+proofs as Cargo targets (1). Put the build entry point in its own directory
+rather than exempting any files from the check.
 
 The optimized [allocator link trial](no-alloc-protocol.md#link-refusal-trial)
 failed both refusal links, even the empty cut, and a vtable branch hid the

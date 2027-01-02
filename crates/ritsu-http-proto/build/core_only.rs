@@ -1,5 +1,5 @@
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build/core_only.rs");
     println!("cargo:rustc-check-cfg=cfg(ritsu_http_core_only)");
     // Standalone proof roots include the same source files without Cargo.
     // In that case they must see the default (owned) bodies.
