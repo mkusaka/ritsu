@@ -5575,7 +5575,12 @@ the fixed controls passed (0). Those are bounded models, not native delivery
 or memory proofs. The first affected run stopped at the shelf proof-gap
 inventory (1): the new `prepare()` callback name collided with a shared
 step. The inventory now tracks `poll_take` as the same unproved transition.
-The source scanner trusts lexical scope and recognizable call shapes; it
-does not infer a scheduler role or a transport receipt.
+The next affected run passed the source gate but stopped for missing
+Verus (1); the repository bootstrap provisioned Verus and Kani in the
+checkout (0). When the static-cost branch became available, the defect
+check switched to the same pinned Tree-sitter frontend. It kept the archive
+signals, added a sixth planted fault for a shadowed guard, refused an
+unparsed Rust candidate, and ran in 0.60 s locally. The scanner still does
+not infer a scheduler role or a transport receipt.
 Next: check the exact branch in full Checks and find a type-level boundary
 for callbacks and in-flight I/O rather than expanding the lexical rules.

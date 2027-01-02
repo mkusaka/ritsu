@@ -22,7 +22,8 @@ alarms on the fixed sites and current tree, at most 10% across all judged
 reports, and diagnostics with the place, reason and next edit. Unknown is
 not a pass. The scan must take at most 5 s per workspace, excluding builds,
 on macOS and Linux, x86-64 and ARM64. Compiler trials use stable 1.101.0 or
-state the pinned nightly; the source check needs only repository Python.
+state the pinned nightly; the source scan runs in a checkout-local Python
+venv with the same Tree-sitter frontend pinned by the cost lane.
 
 ## What failed
 
@@ -81,7 +82,8 @@ behavior and its distinguishing assertion is not evidence of detection.
 | 0: same function text | Waker and lock words deliberately over-approximated lifetime | 16/16 false: eight ordinary block-scope cases, five lock temporaries ending at `;`, two explicit unlocks, and one batch callback after extracting its batch. No `Interrupted => Ok` hit on the current tree. | 0.94 s; reject same-function coincidence. |
 | 1: lexical guard lifetime | `accc8b1b` timer and the three guarded-clone sites removed in `2ef58df7`; `e9348ad1` and its preceding `ca460e80` form | Three hits: `runtime/reply.rs::begin` and `runtime.rs::dispatch` use internal wakers; `ritsu-check::Held::take` really prepared a foreign waker while locked. | 1.21 s; fix the shelf separately, narrow clone findings. |
 | 2: narrow clones and keep real releases | Same four pairs in a set of 43 archived fix comparisons (six disappearing reports); `ca460e80` moves the same mistaken success to a new form, so is not a second solved defect. `2ef58df7` also moves the sender poll; the checker does not diagnose that poll. | 5/5 required corpus findings, no extra reports; zero reports on current source after the separate shelf repair. The three earlier hits were judged individually, not silently put on an allowlist. | 2.30 s once; retained candidate. |
-| 3: cheap file prefilter; timeout trial in parallel | Retained rules unchanged. Timeout trial caught `d8625f91` but also flagged the recomputed remaining duration at `b194286d`; it missed `b0126937` where resetting progress was in another function. | Retained corpus and current output unchanged. Timeout trial: one actionable of two reports (50% false), no current hits. A variable-name exception would not recognize residual time. | Source scan 0.45–0.56 s in three runs on macOS ARM64; stop tuning the two rules locally. Cross-platform timing waits for full Checks. |
+| 3: cheap file prefilter; timeout trial in parallel | Retained rules unchanged. Timeout trial caught `d8625f91` but also flagged the recomputed remaining duration at `b194286d`; it missed `b0126937` where resetting progress was in another function. | Retained corpus and current output unchanged. Timeout trial: one actionable of two reports (50% false), no current hits. A variable-name exception would not recognize residual time. | Lexical scan 0.45–0.56 s in three runs on macOS ARM64. |
+| 4: use the cost lane's Tree-sitter frontend | The same archived target diagnostics, now with a distinct binding for a shadowed guard. | Six planted reports and no extra reports; zero current-tree reports. An unparsed candidate outside a macro is a separate failure, not a pass. | 0.60 s on macOS ARM64 before hosted timing. Stop tuning locally; cross-platform timing waits for full Checks. |
 
 The shelf repair (`81d97236`) is in the model/test support crate, not a
 network path. Its test substitutes an ordinary closure and asserts that it
@@ -94,15 +96,17 @@ proof about scheduler callbacks.
 For the historical scan, take each named fix's version and its first parent
 with `git show REV:PATH` into scratch files; use the changed production `.rs`
 paths from `git diff-tree --no-commit-id --name-only -r REV`. Run
-`python3 scripts/defect-lints.py` on each side, compare the rule plus source
-line (not line number), and judge the vanished report against the actual fix.
+`.tools/source-lints/bin/python scripts/defect-lints.py` on each side after
+`bash scripts/bootstrap.sh --source-lints`, compare the rule plus source line
+(not line number), and judge the vanished report against the actual fix.
 For example, use `crates/ritsu-core-proto/src/timers.rs` at `accc8b1b` and
 `crates/ritsu-ws/src/session.rs` at `e9348ad1`. Do not run the reverted
 network code. To reproduce the current gate and timings run
 `bash scripts/check.sh defect-lints`. A full manual Checks dispatch runs
-that command with a 5 s deadline on all four host labels. The same source lexing helper as the
-existing [source checks](../scripts/rust_source.py) is used; no second
-source-lint crate or cost-lint policy is introduced here.
+that command with a 5 s deadline on all four host labels after setup. The
+[optional cost screen](https://github.com/mkusaka/ritsu/blob/bffb3334275f6983c1ccf3d326bc334e0c054d162e9c1e96a44b7936aed9cb1c/docs/static-cost-checks.md#replay)
+uses the same Tree-sitter 0.25.2 and Rust grammar 0.24.2; no second
+source-lint crate, artifact decoder or cost policy is introduced here.
 
 ## Prefer a type when it can say more
 
@@ -119,6 +123,7 @@ infer limits from container names. No new public type ships in this lane.
 
 The source rules deliberately do not resolve arbitrary types, aliases,
 trait callbacks, indirect call graphs, Rust macro expansion or control flow.
+Macro token trees are opaque, including Verus specification syntax.
 They can miss private clones, role transfers, temporary/special locks,
 implicit destruction, and errors converted through wrapper dataflow.
 Do not promote a broader gate until another concrete historical pair and

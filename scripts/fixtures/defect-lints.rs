@@ -31,6 +31,13 @@ fn wakes_under_outer_lock(first: &Mutex<()>, second: &Mutex<()>, observer: Waker
     drop(first);
 }
 
+fn shadowing_does_not_unlock(lock: &Mutex<()>, observer: Waker) {
+    let guard = lock.lock().unwrap();
+    let guard = String::new();
+    drop(guard);
+    observer.wake(); // guarded-waker
+}
+
 pub fn scope_then_wake(lock: &Mutex<Option<Waker>>) {
     let observer = {
         let mut guard = lock.lock().unwrap();

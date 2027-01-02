@@ -524,6 +524,7 @@ row itself only when new evidence confirms or refines it.
 | 0490 | 2027-01-02 | Check explicit Interrupted-to-success match arms | adopted | The source rule catches both historical forms of the WebSocket defect and the two planted variants without a current-tree report or new dependency. | [Defect lint screen](defect-lints.md#tuning-and-disposition) |
 | 0491 | 2027-01-02 | Flag any relative timeout next to an interrupted retry loop | rejected | The rule caught one of two target timeout histories but its second diagnostic reports a correctly recomputed remaining duration. | [Defect lint screen](defect-lints.md#tuning-and-disposition) |
 | 0492 | 2027-01-02 | Enable the optional Clippy group or a Semgrep gate for these defect patterns | rejected | Six historical Clippy builds found zero target sites and 11 registry Rust rules missed both pairs, while the custom Semgrep trial either missed guarded calls or flagged a fixed site. | [Tool comparison](defect-lints.md#compare-tools-on-the-same-question) |
+| 0493 | 2027-01-02 | Use the static-cost lane's Rust syntax frontend for defect rules | adopted | Pinned Tree-sitter preserves the historical reports, detects a shadowed guard in a sixth control and rejects unsupported source syntax outside macros, with a 0.60 s local scan. | [Defect lint screen](defect-lints.md#tuning-and-disposition) |
 
 ## Core experiment decisions by branch
 

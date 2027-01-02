@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import runpy
+from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parent
@@ -15,11 +16,17 @@ class DefectLints(unittest.TestCase):
                     for number, line in enumerate(fixture.read_text().splitlines(), 1)
                     if (match := re.search(r'// (guarded-waker|interrupted-success)$', line))]
         hits = list(LINT(fixture))
-        self.assertGreaterEqual(len(expected), 5)
+        self.assertGreaterEqual(len(expected), 6)
         self.assertEqual(expected, [(line, rule) for line, rule, _ in hits])
         for _, rule, message in hits:
             self.assertIn({'guarded-waker': 'after unlocking', 'interrupted-success': 'propagate'}[rule],
                           message)
+
+    def test_unparsed_candidate_is_not_silent(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'bad.rs'
+            path.write_text('fn item() { let lock = ; /* waker */ }')
+            self.assertEqual([rule for _, rule, _ in LINT(path)], ['unparsed-source'])
 
 
 if __name__ == '__main__':

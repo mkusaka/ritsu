@@ -43,8 +43,10 @@ case "${1:-all}" in
     bash "$0" defect-lints
     ;;
   defect-lints)
-    python3 scripts/test-defect-lints.py
-    time -p python3 scripts/defect-lints.py
+    python=.tools/source-lints/bin/python
+    [[ -x $python ]] || bash scripts/bootstrap.sh --source-lints
+    "$python" scripts/test-defect-lints.py
+    time -p "$python" scripts/defect-lints.py
     ;;
   shear)
     bash scripts/shear.sh
