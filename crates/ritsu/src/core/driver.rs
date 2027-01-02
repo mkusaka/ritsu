@@ -142,6 +142,7 @@ pub(crate) struct Driver {
     sources: Mutex<Sources>,
     timers: Timers<Use>,
     bells: Box<[OwnLine<Bell>]>,
+    lookout_calling: AtomicBool,
     closed: AtomicBool,
     /// Where sources went on after this was closed, by their keys here.
     moved: Mutex<BTreeMap<u64, Arc<Place>>>,
@@ -205,6 +206,7 @@ impl Driver {
                 .map(|_| Bell::new().map(OwnLine))
                 .collect::<io::Result<_>>()?,
             alarm_lookout: None,
+            lookout_calling: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             moved: Mutex::default(),
         })
@@ -222,6 +224,7 @@ impl Driver {
     /// a lock.
     pub(crate) fn deliver(&self, scratch: &mut Scratch) {
         self.collect(scratch, false);
+        self.attend_if_calling();
         let _delivery = crate::moving_core::runtime::delivering(&scratch.wakers);
         crate::moving_core::task::deliver(&mut scratch.wakers);
     }
@@ -296,6 +299,22 @@ impl Driver {
             self.wait(0, true, None, scratch);
         }
         self.deliver(scratch);
+    }
+
+    pub(crate) fn lookout_calling(&self, calling: bool) {
+        self.lookout_calling
+            .store(calling, sys::sync::atomic::Ordering::Release);
+        if calling {
+            // Either attendance sees the released role/search, or its holder sees this store.
+            sys::sync::atomic::fence(SeqCst);
+            self.attend(None);
+        }
+    }
+
+    pub(crate) fn attend_if_calling(&self) {
+        if self.lookout_calling.load(SeqCst) {
+            self.attend(None);
+        }
     }
 
     /// Call a sleeper if there can be events and nobody waits for them. `by` comes from the one

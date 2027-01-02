@@ -109,15 +109,24 @@ fn a_blocked_alarm_callback_still_lets_later_timers_call_a_sleeper() {
     }
 }
 
-// Audit. Two callbacks block, a third thread is idle, and a timer waits for nobody:
-// 1. Both workers are busy. The lookout takes alarm A0 and blocks in its waker.
-// 2. A1 (+50 ms, a blocking waker) and T (+100 ms) are armed. Then both workers sleep.
-// 3. One waits in the event queue, one on its bell. The queue waiter detaches A1, records T's
-//    deadline with the blocked lookout, wakes nobody to wait and blocks in A1's waker.
-// 4. Nobody waits in the queue and no patrol runs. The other worker sleeps past T.
 #[test]
-#[ignore = "audit: T waits as long as both callbacks block, see docs/audit-candidate-3.md"]
 fn a_blocked_event_waiter_and_lookout_leave_no_timer_unattended() {
+    blocked_pair(false, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_blocked_event_waiter_and_lookout_leave_no_socket_unattended() {
+    blocked_pair(true, false);
+}
+
+#[test]
+fn a_blocked_event_waiter_after_a_remote_wake_hands_off_the_timer() {
+    blocked_pair(false, true);
+}
+
+// A0 blocks the lookout. A1 blocks the event waiter, on expiry or a remote wake.
+fn blocked_pair(socket: bool, remote: bool) {
     if thread::available_parallelism().map_or(1, usize::from) < 2 {
         return;
     }
@@ -155,14 +164,28 @@ fn a_blocked_event_waiter_and_lookout_leave_no_timer_unattended() {
     let (go, wait) = mpsc::channel::<()>();
     let other_up = up.clone();
     let (other_go, other_wait) = mpsc::channel::<()>();
+    let (a0, on_a0, release_a0) = blocks();
+    let (a1, on_a1, release_a1) = blocks();
+    let (post, wake) = mpsc::channel();
+    let block = a1.clone();
     let other = runtime
         .spawn(async move {
             other_up.send(()).unwrap();
             let _ = other_wait.recv_timeout(LIMIT);
+            if remote {
+                let mut post = Some(post);
+                std::future::poll_fn(move |cx| {
+                    if let Some(post) = post.take() {
+                        post.send(cx.waker().clone()).unwrap();
+                        return std::task::Poll::Pending;
+                    }
+                    block.wake_by_ref();
+                    std::task::Poll::Ready(())
+                })
+                .await;
+            }
         })
         .unwrap();
-    let (a0, on_a0, release_a0) = blocks();
-    let (a1, on_a1, release_a1) = blocks();
     let (fired, t_fired) = mpsc::channel();
     let (keep, kept) = mpsc::channel();
     let (next, arm_next) = mpsc::channel::<()>();
@@ -171,12 +194,20 @@ fn a_blocked_event_waiter_and_lookout_leave_no_timer_unattended() {
             let a0 = arm(Duration::from_millis(20), a0);
             up.send(()).unwrap();
             arm_next.recv_timeout(LIMIT).unwrap();
-            let a1 = arm(Duration::from_millis(50), a1);
-            let t = arm(
-                Duration::from_millis(100),
-                Waker::from(Arc::new(Signal(fired))),
-            );
-            keep.send((a0, a1, t)).unwrap();
+            let a1 = (!remote).then(|| arm(Duration::from_millis(50), a1));
+            let signal = Waker::from(Arc::new(Signal(fired)));
+            let listener = socket.then(|| {
+                let listener = ritsu::io::TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+                let address = listener.local_addr().unwrap();
+                let mut accept = Box::pin(async move { listener.accept().await });
+                assert!(accept
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&signal))
+                    .is_pending());
+                (address, accept)
+            });
+            let t = (!socket).then(|| arm(Duration::from_millis(250), signal));
+            keep.send((a0, a1, t, listener)).unwrap();
             let _ = wait.recv_timeout(LIMIT);
         })
         .unwrap();
@@ -185,15 +216,28 @@ fn a_blocked_event_waiter_and_lookout_leave_no_timer_unattended() {
     assert!(on_a0.recv_timeout(LIMIT).unwrap().ends_with("-lookout"));
     next.send(()).unwrap();
     let timers = kept.recv_timeout(LIMIT).unwrap();
-    go.send(()).unwrap();
     other_go.send(()).unwrap();
+    if remote {
+        // After two submissions the next remote wake targets worker zero. Park it first.
+        let waker = wake.recv_timeout(LIMIT).unwrap();
+        thread::sleep(Duration::from_millis(30));
+        go.send(()).unwrap();
+        thread::sleep(Duration::from_millis(30));
+        waker.wake();
+    } else {
+        go.send(()).unwrap();
+    }
     let second = on_a1.recv_timeout(LIMIT).unwrap();
     assert!(!second.ends_with("-lookout"));
+    let _peer = timers
+        .3
+        .as_ref()
+        .map(|(addr, _)| std::net::TcpStream::connect(addr).unwrap());
     let seen = t_fired.recv_timeout(Duration::from_secs(1));
     release_a1.send(()).unwrap();
     release_a0.send(()).unwrap();
     runtime.block_on(first).unwrap();
     runtime.block_on(other).unwrap();
     drop(timers);
-    assert!(seen.is_ok(), "T did not fire while {second} was blocked");
+    assert!(seen.is_ok(), "no delivery while {second} was blocked");
 }

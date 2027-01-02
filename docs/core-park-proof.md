@@ -159,6 +159,32 @@ protocol is modeled separately, not included in the queue-waiter theorem.
 The source checks pin the add, retry, fresh scan and fallback calls; they
 do not transfer the tracked borrow between proof roots.
 
+### Attendance across callbacks
+
+`watch.rs` does **not** prove [attendance across two blocked wakers](audit-candidate-3.md#attendance-invariant).
+Its `Sleeper::deliver` contract starts after the role is released. It neither models
+the lookout calling user code nor obliges the adapter to call `attend` again. No duty
+transition or theorem changed. The source checks pin both callback sites, the worker
+recheck and the order of search release; they do not prove the adapter.
+
+In [lookout_park](../crates/ritsu-core-proto/tests/lookout_park.rs), Shuttle DFS transfers
+a deferred self alarm to `AlarmLook`, races a peer parking on its bell against role
+release, and stops both callers inside wakers. The lookout blocks either before the
+transfer or after taking the next alarm during handoff. Removing the worker check
+leaves a sleeper idle. This SC model abstracts a successful call as ending the idle
+interval, not kernel delivery, and assumes the task identity check and fresh scan.
+Loom separately checks the queue-waiter race with the actual gate order: release
+the role before `Asleep::kept` locks the gate; publish callback entry before dropping it.
+
+A nonblocking look or search need not cross the gate on release. These rely on the
+SC order: if the worker reads the old false flag, its SC load must precede the
+lookout's SC fence following the true store. Its earlier SC role/search release then
+precedes the lookout's attendance loads. A successor holder owes the same check.
+This is an ordering argument, not a weak-memory proof. An ungated two-word Loom
+0.7.3 trial allowed both stale reads even with **all** accesses SeqCst; its SC access
+model does not impose that total order. Do not infer the ungated case from the
+locked test. As elsewhere, progress requires scheduled helpers, lock service and rings.
+
 ## Rest and rescue on the shared event queue
 
 The lookout is not a worker seat. The `asleep` bits cannot count sleepers

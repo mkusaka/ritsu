@@ -7709,3 +7709,15 @@ an unused initial attendance obligation in the new test (stable and
 features, exit 101). The fixture now checks that no sleeper was present and
 the first obligation was consumed. Targeted Clippy with warnings denied and
 both test targets passed again, exit 0.
+
+## 2027-01-03 — Hand off service before a second callback can block
+
+[Decision 0689 and reproduction](audit-candidate-3.md#repair-and-checks): six native
+failures on the old runtime, six passes on both repaired cores combined. Public library
+and alarm tests passed (200 + 4), candidate library and lookout tests passed (122 + 17).
+Shuttle caught the planted rule; Loom checks the gated race. `scripts/duty-proof.py`
+rejected 48 mutations and `scripts/premise-links.py watch help-claim` verified 66 + 8
+items. [Neither proves callback attendance](core-park-proof.md#attendance-across-callbacks).
+Assume SC ordering, service of calls and kernel delivery. Local macOS medians were
+1.132 / 1.154 calls per public / prototype sleep and 5.334 per HTTP request. Do Linux
+counts on the combined candidate stay within the same ceilings?
