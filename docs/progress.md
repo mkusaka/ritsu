@@ -7294,3 +7294,18 @@ No hosted workflow was dispatched. The slot cap relies on Actions'
 workflow concurrency and matrix scheduling; the Linux memory scope was not
 exercised locally. Next: check the first scheduled Linux artifacts for new
 survivors and timeouts without masking unknown edits.
+
+## 2027-01-05 — Assemble the second train
+
+From `8acbd124`, merge the native and bounded model checks at `c09f6356`,
+qualification routing at `4bdcc9d3`, and the weekly protocol mutation schedule
+at `42e4c4bb`. On the train, TLC and Apalache passed the two bounded models and
+rejected their planted faults. The selected native, Loom and Shuttle tests
+passed on macOS. Two adjacent listed shards per protocol were nonempty and
+disjoint; this is not a completed mutation run or a hosted Linux result.
+
+Keep `test/core-mutants` out: the pushed triage at `e541d8ce` still lists
+open live-path gaps and includes the separate replacement candidate as its
+base. The free protocol calibration routes measurements only and does not
+qualify that candidate or authorize a new paid scope. Next: full Checks on
+the assembled train, then review the remaining mutation work separately.
