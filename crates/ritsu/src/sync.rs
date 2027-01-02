@@ -125,6 +125,17 @@ impl Future for WaitCancelled<'_> {
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
+        if let Some(ticket) = this.ticket {
+            let queue = this.flag.waiting.lock().unwrap();
+            if read_token(&this.flag.cancelled) {
+                return Poll::Ready(());
+            }
+            if queue.wakes(ticket, cx.waker()) {
+                return Poll::Pending;
+            }
+        }
+        // A foreign clone can call back into the token. Retry the sticky
+        // check after cloning, under the registration lock as before.
         let observer = cx.waker().clone();
         let (ready, retired) = {
             let mut queue = this.flag.waiting.lock().unwrap();

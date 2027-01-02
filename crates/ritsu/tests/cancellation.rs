@@ -46,6 +46,10 @@ fn repoll_replaces_observer_and_drop_unregisters_before_broadcast() {
         .is_pending());
     assert!(task
         .as_mut()
+        .poll(&mut Context::from_waker(&w))
+        .is_pending());
+    assert!(task
+        .as_mut()
         .poll(&mut Context::from_waker(&later))
         .is_pending());
     {
