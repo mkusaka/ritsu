@@ -241,21 +241,26 @@ fn status_line(line: &[u8]) -> Result<(Version, Status), ParseError> {
 /// Host as a name or bracketed IPv6 address without a zone, with an optional decimal port.
 pub fn valid_host(host: &[u8]) -> bool {
     let name = |b: &u8| b.is_ascii_alphanumeric() || b"-._~!$&'()*+;=%".contains(b);
-    if let Some(rest) = host.strip_prefix(b"[") {
-        let Some((address, port)) = rest.split_once(|&b| b == b']') else {
+    let (host, port) = if let Some(rest) = host.strip_prefix(b"[") {
+        let Some(end) = rest.iter().position(|&b| b == b']') else {
             return false;
         };
+        let (address, port) = rest.split_at(end);
         let parsed = std::str::from_utf8(address).map(str::parse::<Ipv6Addr>);
-        matches!(parsed, Ok(Ok(_)))
-            && match port {
-                [] => true,
-                [b':', digits @ ..] => digits.iter().all(u8::is_ascii_digit),
-                _ => false,
-            }
+        if !matches!(parsed, Ok(Ok(_))) {
+            return false;
+        }
+        (&[][..], &port[1..])
     } else {
-        let (host, digits) = host.split_once(|&b| b == b':').unwrap_or((host, &[]));
-        host.iter().all(name) && digits.iter().all(u8::is_ascii_digit)
-    }
+        let end = host.iter().position(|&b| b == b':');
+        host.split_at(end.unwrap_or(host.len()))
+    };
+    host.iter().all(name)
+        && match port {
+            [] => true,
+            [b':', digits @ ..] => digits.iter().all(u8::is_ascii_digit),
+            _ => false,
+        }
 }
 
 fn check_host(target: &str, version: Version, headers: &Headers) -> Result<(), ParseError> {
