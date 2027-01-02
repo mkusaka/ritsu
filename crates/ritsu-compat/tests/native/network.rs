@@ -278,6 +278,12 @@ impl PollRead for ReplayIo {
                     }
                     *start = None;
                 }
+                // The input acknowledges the server's SETTINGS, which is only legal
+                // once they are written. The first turn reads before it writes.
+                if io.out.is_empty() {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
                 io.poll_read(s, cx, dst)
             }
         }
@@ -357,11 +363,14 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
                     "FloodSettings" => 1,
                     _ => 0,
                 };
-                // The model spends its burst at one instant; here the allowance
-                // refills while empty DATA is read, so send it twice.
-                let again = (name == "FloodEmpty").then(|| tests::acceptance::model_burst(name, 0));
-                for (ty, id, body) in tests::acceptance::model_burst(name, spent).chain(again.into_iter().flatten()) {
-                    wire.frame(ty, if ty == 1 { 4 } else { 0 }, id, body);
+                // The model spends its burst at one instant. Here the allowance refills
+                // while the server reads, so send several times the burst.
+                for round in 0..4 {
+                    for (ty, id, body) in tests::acceptance::model_burst(name, if round == 0 { spent } else { 0 }) {
+                        // Every refused request needs a new stream.
+                        let id = if name == "FloodRefused" { id + 130 * round } else { id };
+                        wire.frame(ty, if ty == 1 { 4 } else { 0 }, id, body);
+                    }
                 }
             }
         }
@@ -395,9 +404,10 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
             if case == "DecoderLimit" {
                 assert!(matches!(events.recv().await, Some(Event::HeaderRejected { stream: 1, .. })));
             }
-            assert!(matches!(events.recv().await, Some(Event::Failed {
+            let event = events.recv().await;
+            assert!(matches!(event, Some(Event::Failed {
                 stage: Stage::Protocol, error: HttpError::Http2(Error::EnhanceYourCalm), ..
-            })), "{case}");
+            })), "{case} {event:?}");
             stop.cancel();
         }));
         let report = report.unwrap();
