@@ -45,6 +45,16 @@ class Gaps(unittest.TestCase):
         self.results([first, "a.rs:2:13: replace | with ^ in f"])
         self.assertEqual(self.judge(text)[1], [(first, ("a.rs", "replace | with ^ in f", "a [|] b | c"))])
 
+    def test_an_open_baseline_entry_does_not_allow_a_new_deleted_operator(self):
+        mutation = "delete ! in f"
+        text = f"open 2027-01-03  a.rs  {mutation}  [!]a & !b  observed in the baseline\n"
+        (self.root / "a.rs").write_text("\n   !a & !b\n")
+        first, other = (f"a.rs:2:{column}: {mutation}" for column in (4, 9))
+        self.results([first])
+        self.assertEqual(self.judge(text)[1], [])
+        self.results([first, other])
+        self.assertEqual(self.judge(text)[1], [(other, ("a.rs", mutation, "!a & [!]b"))])
+
     def test_a_swap_with_context_does_not_allow_another_identical_line(self):
         mutation = "swap with the statement after in f"
         text = f"same  a.rs  {mutation}  drop(gate); [let n = count;]  local copy\n"
@@ -52,6 +62,20 @@ class Gaps(unittest.TestCase):
         other = f"a.rs:5:1: {mutation}"
         self.results([f"a.rs:2:1: {mutation}", other])
         self.assertEqual(self.judge(text)[1], [(other, ("a.rs", mutation, "drop(gate); [deliver();]"))])
+
+    def test_an_ordinary_baseline_key_can_distinguish_repeated_lines(self):
+        mutation = "replace - with / in f"
+        text = f"open 2027-01-03  a.rs  {mutation}  n [-] 1 [send(); }} alarm();]  observed in the baseline\n"
+        (self.root / "a.rs").write_text("n - 1\nsend();\n}\nalarm();\nn - 1\nsend();\n}\npark();\n")
+        first, other = (f"a.rs:{line}:3: {mutation}" for line in (1, 5))
+        self.results([first, other])
+        self.assertEqual(self.judge(text)[1], [(other, ("a.rs", mutation, "n [-] 1"))])
+
+    def test_a_body_starting_on_a_blank_line_uses_its_first_source_line(self):
+        (self.root / "a.rs").write_text("fn f() {\n\n    x > 0\n}\n")
+        self.results(["a.rs:2:1: replace f -> bool with true"])
+        text = "open 2027-01-03  a.rs  replace f -> bool with true  x > 0  observed in the baseline\n"
+        self.assertEqual(self.judge(text)[1], [])
 
     def test_a_new_survivor_or_a_changed_line_fails(self):
         self.assertEqual(len(self.judge("# nothing\n")[1]), 1)

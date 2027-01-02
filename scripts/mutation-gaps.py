@@ -6,11 +6,12 @@
 A line of the list holds, separated by two spaces, a verdict, a file, the mutation, the
 source line and a reason. The line stands in for its number, which changes too often.
 Mark an operator as [op] to distinguish it from another identical operator on the line.
-For repeated swap lines, append the next non-comment source line in [brackets] to narrow the key.
+For repeated swap lines, append the next non-comment source line in [brackets]. For other
+repeated lines, append the next three non-comment source lines together in [brackets].
 
     same             The behavior that anyone can observe is the same.
     accepted         A difference that is not worth a test. The reason says why.
-    open YYYY-MM-DD  Nobody has looked at it yet, since this day.
+    open YYYY-MM-DD  An exact known survivor that still needs triage or a test. Not an acceptance.
 
 A survivor that is not in the list fails. A mutation that makes the tests hang counts as
 noticed, if the log shows a test that did not end. Otherwise the run was only too slow, and
@@ -44,20 +45,25 @@ def listed(text):
     return known, wrong
 
 
-def survivor(line, root=ROOT, mark=False):
-    """Identify a mutant by source, optionally marking the changed operator."""
+def survivor(line, root=ROOT, mark=False, context=False):
+    """Identify a mutant by source, optionally marking the operator or its context."""
     path, number, column, mutation = re.fullmatch(r"(.+?):(\d+):(\d+): (.+)", line).groups()
     lines = (root / path).read_text().splitlines()
-    source = lines[int(number) - 1]
     at = int(column) - 1
-    if mark and (match := re.match(r"replace ([^\w\s]+) with ", mutation)):
+    index = int(number) - 1
+    # A whole-body mutation can start on a blank line before the first expression.
+    while not lines[index].strip():
+        index += 1
+    source = lines[index]
+    if mark and (match := re.match(r"(?:replace|delete) ([^\w\s]+) (?:with|in) ", mutation)):
         op = match[1]
         if source.startswith(op, at):
             source = f"{source[:at]}[{op}]{source[at + len(op):]}"
-    elif mark and mutation.startswith("swap with the statement "):
-        next_code = next((s for line in lines[int(number):] if (s := line.strip()) and not s.startswith("//")), "")
-        if next_code:
-            source = f"{source.rstrip()} [{next_code}]"
+    if context or (mark and mutation.startswith("swap with the statement ")):
+        length = 1 if mutation.startswith("swap with the statement ") else 3
+        following = [s for line in lines[index + 1:] if (s := line.strip()) and not s.startswith("//")]
+        if following:
+            source = f"{source.rstrip()} [{' '.join(following[:length])}]"
     return path, mutation, re.sub(r"\s+", " ", source.strip())
 
 
@@ -112,7 +118,8 @@ def judge(outputs, known, root=ROOT):
     new = []
     for line, key in missed:
         if key not in known and (precise := survivor(line, root, mark=True)) not in known:
-            new.append((line, precise))
+            if survivor(line, root, mark=True, context=True) not in known:
+                new.append((line, precise))
     share = f"{100 * noticed / total:.0f}%" if total else "none"
     report = [
         f"{noticed} of {total} mutations noticed, {share}, {count['timeout']} of them by a hang",
@@ -128,7 +135,7 @@ def main(outputs):
     if wrong:
         raise SystemExit("\n".join(wrong))
     waiting = sum(verdict.startswith("open") for verdict in known.values())
-    report = [f"{len(known)} accepted survivors in the list, {waiting} not looked at yet"]
+    report = [f"{len(known)} baseline entries: {len(known) - waiting} resolved, {waiting} open"]
     lacks = [reason for out in outputs if (reason := unfinished(out))]
     report += [f"NO VERDICT: {reason}" for reason in lacks]
     new = []

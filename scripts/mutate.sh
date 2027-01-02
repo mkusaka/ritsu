@@ -2,7 +2,7 @@
 # Run cargo-mutants for the night job on Linux with systemd, in a group of processes with a
 # limit of memory. Names each mutation when it starts.
 #
-#     scripts/mutate.sh SOURCES TESTS PART/PARTS
+#     scripts/mutate.sh SOURCES TESTS PART/PARTS [--list]
 #
 # SOURCES is a space-separated list of source roots or exact .rs paths. MUTATION_FEATURES is
 # passed to Cargo for both the unmutated tests and the mutants. mutation-gaps.py judges mutants.out.
@@ -24,6 +24,15 @@ for source in "${sources[@]}"; do
         files+=(-f "$source.rs" -f "$source/**/*.rs")
     fi
 done
+# Kani-only and #[path] imports outside the source roots do not belong to this area.
+args=(--no-shuffle --sharding "${MUTATION_SHARDING:-slice}" --shard "$3"
+      "${files[@]}" -e 'kani_*.rs' -e '**/../**' --test-package "$2"
+      "${features[@]}" --cargo-arg=--locked)
+case "${4:-}" in
+    --list) exec cargo mutants "${args[@]}" --list --json ;;
+    '') ;;
+    *) echo 'Expected --list or no fourth argument' >&2; exit 2 ;;
+esac
 
 # Everything that starts in here counts together. The kernel ends the largest process, which
 # is the test, and the others go on.
@@ -78,9 +87,6 @@ trap 'kill $watcher' EXIT
 
 # All tests need up to 180 seconds. A limit close to that would hide survivors as hangs.
 code=0
-# Kani-only and #[path] imports outside the source roots do not belong to this area.
-limited cargo mutants --no-shuffle --sharding "${MUTATION_SHARDING:-slice}" --shard "$3" \
-    "${files[@]}" -e 'kani_*.rs' -e '**/../**' \
-    --test-package "$2" "${features[@]}" --cargo-arg=--locked --timeout 400 || code=$?
+limited cargo mutants "${args[@]}" --timeout 400 || code=$?
 # 2 and 3 are survivors and hangs, which the list decides about.
 case $code in 0 | 2 | 3) ;; *) exit "$code" ;; esac
