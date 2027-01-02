@@ -329,12 +329,16 @@ invalid operation that the optimizer removes can go unseen there.
 
 ### Unsafe inventory
 
-The lexical [source gate](unsafe-sites.txt) finds eight unsafe operations or
+The lexical [source gate](unsafe-sites.txt) finds thirteen unsafe operations or
 impls (the other lines are lint declarations). List each here; logical
 ownership, pinning and scheduling are not consequences of a CBMC pass.
 
 | Site | Check or reason it is not a Kani claim |
 | --- | --- |
+| `ritsu-core-proto/src/runtime/queue/access.rs` `Sync for Access<T>` | [Exclusive visits](core-park-proof.md#queue-ownership): weak view transfer, concrete fence control and Loom. Key uniqueness and fairness are not Kani claims. |
+| `ritsu-core-proto/src/runtime/queue/access.rs` `Deref` and `DerefMut` | Two cell pointer reborrows. Both Miri borrow models reject the earlier by-value reference guard and accept immediate reentry with the pointer. |
+| `ritsu-core-proto/src/task/poll_waker.rs` `ptr::read` | [Poll borrow](tokio-burst-gap.md#poll-reference): Verus checks counts, Miri checks unwind and last owner, Loom checks an escaping clone. No provenance theorem. |
+| `ritsu-core-proto/src/room.rs` `Waker::from_raw` | Test-only thread-local probe of reentry on clone and drop, including a refund during registration. |
 | `ritsu-core-proto/src/task/cell.rs` `Owned::with` | `replace_one_waker_slot`: arbitrary values in two real native cells, sequential exclusive access; shifted-pointer control. Does not establish the right to obtain the cell. |
 | `ritsu-core-proto/src/task/cell.rs` `Sync for Cell<T>` | Cross-thread uniqueness and visibility are premises of the sequential check; use the task rights proof, Loom and Miri. It is not possible to check weak-memory thread interleavings by checking one sequential `Sync` instance. |
 | `ritsu-core-proto/src/task.rs` `Pin::new_unchecked` | The [task projection harness](../crates/ritsu-core-proto/src/task/kani_pin.rs) checks the real projection and destruction on one unmoved native slot, with two polls under one execution right. Arc lifetime, handoffs, arbitrary future layout and unwinding are outside this cut. |
@@ -442,6 +446,7 @@ on LLVM 23.1.8, not counts of all possible thread schedules.
 | Name | RC11 / IMM | Cut and observation | Relaxed control |
 | --- | --- | --- | --- |
 | `park` | 3 / 3 | One armed worker, one publisher. `Queued`, `sleep::tell`, set, bed, park CAS, optional ring lookup and take. A park that lost the CAS must see the notification; a ring selects the right bed and a notified take sees the publisher's byte. A timeout can precede the set. | `token::take` swap: `stale token` |
+| `reserve` | 7 / 7 | One queue owner and one peer. Each successful visitor must still see its own relaxed marker before release. No retry or pointer access in this cut. | Omit owner SC fence: `duplicate front` |
 | `seat` | 2 / 2 | One empty `room::Part`, one `give_back_at` through `cache_credit` and one `Part::take`. Success consumes the unit, preserves the high return count and sees the returner's byte. This tests a visibility edge, not a claim that admission requires that byte. | Return CAS: `stale seat` |
 | `oneshot` | 4 / 4 | One `complete(7)` and one `poll_once` on the shared slot with a unit observer. A poll sees empty or 7. The publication edge belongs to the mutex, **not** a separate atomic slot. | Linux std mutex unlock swap: non-atomic race |
 
@@ -463,7 +468,7 @@ RC11 and IMM, and both rejected the control. Two threads, no wrap or retry:
   concurrent unguarded sample can be stale and fields need not agree.
   These checks do not prove the existence of that handoff in callers.
 
-`sites` also checks the 162 test-only accesses as 19 **instrumentation**
+`sites` also checks the 172 test-only accesses as 20 **instrumentation**
 cuts, not additional runtime protocols. The inventory scanner groups source
 operations by method, ordering and reviewed atomic type. One update changes
 zero to one (or the reverse for subtraction and flag swaps). For a load,
@@ -508,7 +513,7 @@ cmake -S "$src" -B "$src/RelWithDebInfo" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$(llvm-config-23 --prefix)" -DBUILD_TESTS=ON
 cmake --build "$src/RelWithDebInfo" -j2
 export GENMC="$src/RelWithDebInfo/bin/genmc"
-for model in park seat oneshot sites; do python3 scripts/checkers/genmc.py "$model" || exit 1; done
+for model in park seat oneshot reserve sites; do python3 scripts/checkers/genmc.py "$model" || exit 1; done
 ctest --test-dir "$src/RelWithDebInfo" --output-on-failure
 ```
 

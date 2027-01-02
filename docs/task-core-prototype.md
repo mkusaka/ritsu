@@ -100,8 +100,10 @@ driver and the channels, and is examined with them.
 ### Unsafe code and its alternatives
 
 **In use: typed rights.** Who may touch a cell of a task is a value. The native Send
-path uses three unsafe sites by design, not because Rust requires three. The trusted
-boundary is larger than those sites:
+path uses three unsafe sites for the cell, `Sync` and pinning. The burst trial
+adds a [poll borrow](tokio-burst-gap.md#poll-reference) and a separate
+[queue adapter](core-park-proof.md#queue-ownership). The trusted boundary
+is larger than those sites:
 
 | Trusted | What it has to do | Covered by |
 | --- | --- | --- |

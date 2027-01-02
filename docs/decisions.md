@@ -543,6 +543,7 @@ row itself only when new evidence confirms or refines it.
 | 0509 | 2027-01-02 | Leave direct LSE to applications with an explicit CPU floor | open | Selecting 2 worker loops cannot specialize foreign wakes or prebuilt std, and even matched rebuilt binaries missed 1.03 on all 5 hosts. | [Deployment](tokio-burst-gap.md#direct-lse) |
 | 0510 | 2027-01-02 | Attribute paced replies to the actual launch cohort | open | Binning by finish admitted 1 warm reply into 50,000 sends; keep the drain, exact sequence, latency origin and closed-loop throughput checks. | [Boundary test](tokio-burst-gap.md#launch-cohort) |
 | 0511 | 2027-01-02 | Store a mutable queue reference in the visit until release | rejected | Both Miri borrow models found that a by-value drop argument can outlive release, so store a pointer and borrow only through the guard. | [Handoff regression](core-park-proof.md#queue-ownership) |
+| 0512 | 2027-01-02 | Let every contending queue peer retry independently | rejected | The shutdown/spawn test hit 20,000 Loom branches and stable timed out after 2,700 s. Admit one retrying thread at a time without holding a peer reservation on entry. | [Retry schedule](core-park-proof.md#queue-ownership) |
 
 ## Core experiment decisions by branch
 

@@ -125,7 +125,10 @@ For an LSE-only application fleet see [the two-build deployment](tokio-burst-gap
 keep generic controls and prebuilt std distinct. Count [paced completions](tokio-burst-gap.md#launch-cohort)
 by send cohort through drain, not by finish time.
 Discard timing from [a guard rejected by Miri](core-park-proof.md#queue-ownership)
-even if the memory-order checks passed.
+even if the memory-order checks passed. In a queue trial, include a
+[third contender](core-park-proof.md#queue-ownership): owner versus thief
+alone misses two waiters repeatedly yielding to each other. Count the
+retry gate and abandoned claims separately from completed batch visits.
 
 ## Open questions
 

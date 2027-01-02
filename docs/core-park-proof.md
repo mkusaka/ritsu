@@ -453,6 +453,16 @@ forces it in one thread. Store the cell pointer, not a Rust reference, in
 lifetimes end before the guard can be consumed. Keep the Loom tracker
 until those accesses have ended but drop it before clearing the flag.
 
+**Retry schedule.** At `69101aef`, a spawner and a closer can both retry
+while a worker holding the visit is descheduled. Yielding can pass the CPU
+between waiters. [The shutdown/spawn model](https://github.com/mkusaka/ritsu/actions/runs/53290188306/job/165032934641)
+hit 20,000 branches on Ohm, and stable timed out at 2,700 s. This does not
+by itself demonstrate a production deadlock. Serialize only slow retries;
+never stand in line holding either flag. Otherwise a contender could hold
+the retry mutex waiting for the very peer queued behind it. Require the
+unchanged Loom bounds and the same full pilot gates as before, including
+all failed CAS attempts and any new mutex traffic.
+
 [The checked operations](../crates/ritsu-core-proto/src/runtime/queue.rs)
 count occurrences of the runnable itself, not a task ID or a length hint.
 The invariant is the sum of movable, pinned and latest-slot multisets plus

@@ -1,7 +1,10 @@
 //! Preserve the queue proof's exclusive visit, without an owner RMW.
 #![allow(unsafe_code)]
 use crate::sys::{
-    sync::atomic::{fence, AtomicBool, Ordering::*},
+    sync::{
+        atomic::{fence, AtomicBool, Ordering::*},
+        Mutex,
+    },
     thread,
 };
 #[cfg(ritsu_model = "loom")]
@@ -20,6 +23,7 @@ use reserve::Claims;
 
 pub(super) struct Access<T> {
     claims: Claims,
+    retry: Mutex<()>,
     key: OnceLock<Arc<()>>,
     data: UnsafeCell<T>,
 }
@@ -87,6 +91,19 @@ fn release_allows_reentry_before_the_call_returns() {
 
 #[cfg(all(test, not(ritsu_model)))]
 #[test]
+fn a_retry_cannot_block_the_peer_ahead_of_it() {
+    let q = Access::new(0);
+    let owner = q.bind();
+    let first = q.local(&owner, || panic!());
+    let last = q.peer(|| {
+        drop(first);
+        *q.try_lock().expect("the retry must hold no reservation") = 1;
+    });
+    assert_eq!(*last, 1);
+}
+
+#[cfg(all(test, not(ritsu_model)))]
+#[test]
 fn local_visits_exclude_foreign_keys_reentry_and_peers() {
     use std::panic::{catch_unwind, AssertUnwindSafe};
     let q = Access::new(0);
@@ -109,6 +126,7 @@ impl<T> Access<T> {
                 local: AtomicBool::new(false),
                 peer: AtomicBool::new(false),
             },
+            retry: Mutex::new(()),
             key: OnceLock::new(),
             data: UnsafeCell::new(data),
         }
@@ -135,21 +153,21 @@ impl<T> Access<T> {
     }
 
     pub(super) fn peer(&self, busy: impl FnOnce()) -> Visit<'_, T> {
-        let mut reserved = self.claims.reserve();
-        if !reserved || !self.claims.ready() {
-            busy();
-            while !reserved {
-                thread::yield_now();
-                reserved = self.claims.reserve();
-            }
-            while !self.claims.ready() {
-                thread::yield_now();
-            }
+        if let Ok(visit) = self.try_lock() {
+            return visit;
+        }
+        busy();
+        // Only one waiter retries. Never wait for this gate with a reservation.
+        let _retry = self.retry.lock().unwrap();
+        while !self.claims.reserve() {
+            thread::yield_now();
+        }
+        while !self.claims.ready() {
+            thread::yield_now();
         }
         self.visit(None)
     }
 
-    #[cfg(not(ritsu_model))]
     pub(super) fn try_lock(&self) -> Result<Visit<'_, T>, ()> {
         if !self.claims.reserve() {
             return Err(());
