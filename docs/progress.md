@@ -5893,3 +5893,19 @@ trace of a passing path, not an explanation of the reported hang. Linux
 kernel stack access is opportunistic and user stacks are not captured.
 Next: see a failing TLS schedule under observation and repeat the cost/stack
 screen on the supported Linux runner shapes before considering adoption.
+
+## 2027-01-02 — Where a task's time went
+
+The [debug crate and tracing bridge](runtime-debug.md) split a stopped-clock
+190 µs lifetime into 90 running, 60 ready and 40 suspended (test), and found
+three planted delays in a real loopback HTTP/1.1 server but none in its
+clean control. The published Perfetto processor, with networking denied,
+imported the faulty capture as 134 slices and six flow arrows. The normalized
+feature-off echo executable matched 268,161 instruction lines on stable.
+The tracing tests exercised both cores, actual migration, cancellation and a
+planted entered guard across await. The 1.95 library check passed; the active
+application bridge costs six allocations per span in the local microprobe,
+so it is not default telemetry. These are tests and local observations, not
+scheduler proofs or Linux throughput evidence. Next: read the six paired
+Linux hosts, including the sampled fallback if necessary; do not infer that
+an active bridge meets the runtime-only CPU target.

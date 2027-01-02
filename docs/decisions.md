@@ -553,6 +553,7 @@ row itself only when new evidence confirms or refines it.
 | 0519 | 2027-01-02 | Pilot an opt-in moving-core task dump and bounded event rings | open | With 4,096 task slots and 1,024 events per ring the pilot identified three planted faults and left default echo instructions identical, but the 0.964× CPU ratio is single-host evidence and the historical TLS hang did not recur. | [Runtime debug profiler](runtime-debug.md) |
 | 0520 | 2027-01-02 | Own task timelines and reports in an unpublished debug crate | open | The stopped-clock control partitions 190 µs exactly and the HTTP case finds three planted delays, while 268,161 feature-off echo instructions match and hosted active costs remain open. | [Timeline evidence](runtime-debug.md) |
 | 0521 | 2027-01-02 | Bridge tracing instead of defining another span API | open | Disabled spans cost about 3 ns without allocations and context survives actual migration and cancellation, while the privacy-filtered bridge remains opt-in because each recorded span boundary currently allocates. | [Application spans](runtime-debug.md#use-tracing-not-a-second-span-api) |
+| 0522 | 2027-01-02 | Screen full recording and one-in-ten spawn-site sampling on paired Linux hosts | open | A 5% CPU-per-reply bar on both echo and HTTP needs three valid comparisons per architecture, and a four-burst local smoke validated replies but had 7.9% duplicate drift. | [CPU qualification](runtime-debug.md#prior-art-and-qualification) |
 
 ## Core experiment decisions by branch
 
