@@ -55,6 +55,7 @@ default; a pilot on it is not a result on released Ritsu.
 | Role traces | Join registration, waiter, expiry and next poll by thread and operation. For p99, join `sched_waking`, `sched_wakeup`, switch-in and driver/user marks; validate with a planted delay. | Do not infer the actor from a role bit or impute missing joins. Tracing and marks perturb timing; guest events do not reveal physical CPU sleep or hypervisor delay. | [Single-tail trace dispatch](single-tail.md#before-tracing); [marked sleep trial collector](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/perf/sleep_attribution.py). |
 | Allocation counts | Tell allocation churn from retained live blocks/bytes. Count setup, steady work and return from idle separately. | Rust global allocator counts are not RSS, all libc allocations or allocator time. A smaller idle footprint may move work to the next request. | `python3 perf/cost-map.py` (separate instrumented allocator run); [idle census and reuse](connection-memory.md), [gate inputs](../perf/baseline/limits.csv). |
 | Intervention builds | Price a single proposed cause by removing it or changing how it is lowered. Check that the intended work actually moved. | A cheaper diagnostic may break help or portability. Effects can overlap; do not add isolated savings or treat a one-sided build as a fair product comparison. | [Help sweep results and receipt](help-cost.md#results), [burst trial controls and dispatch](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#four-interventions-and-rejection-rules). |
+| DHAT live-at-exit and copy stacks | Diff retained bytes and counts by symbolized allocation stack at controlled plateaus; measure intercepted copies separately. | Requested heap bytes are not RSS; allocator, kernel and inlined copy effects can remain unnamed. `tb` and `eb` answer different questions. | [HTTP/2 TLS heap and upload diagnostics](http2-attribution.md#criteria-fixed-before-attribution). |
 
 ## Patterns worth checking first
 
@@ -108,6 +109,14 @@ default; a pilot on it is not a result on released Ritsu.
 | Ring peers only after delivery | Trial rejection 0493: below duplicate CPU spread, higher user cycles and can strand work behind a blocking callback ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
 | Pad readiness records to 128 bytes | Trial rejection 0494: fewer L1D refills did not reliably save CPU ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
 | Require inline LSE in the candidate | Trial rejection 0495: real saving, not portable and still over the CPU limit ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
+
+## HTTP/2 diagnostic decisions
+
+| Row | What it means for the next comparison |
+| --- | --- |
+| [0490](decisions.md#decisions) | Hyper through `ritsu-compat` is the supported 1.0 H2 client, not a native client requirement. |
+| [0491](decisions.md#decisions) | Reuse the isolated protocol pacer without relaxing lag or CPU cuts; do not infer server p99 from late client releases. [Rehearsal readout](http2-attribution.md#what-sent-us-here). |
+| [0492](decisions.md#decisions) | Keep the 1 MiB grant. Test frame subdivision, stream-grant cadence and copying separately; hand driver delivery coalescing to the listener lane. [Handoff](http2-attribution.md#repairs-to-consider-in-order). |
 
 ## Open questions
 

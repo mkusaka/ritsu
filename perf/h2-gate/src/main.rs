@@ -104,9 +104,17 @@ fn consume(left: &mut usize, bytes: &[u8]) -> bool {
     false
 }
 
+#[inline(never)]
+fn added_copy(bytes: &[u8]) {
+    let mut scratch = [0; DATA.len()];
+    scratch[..bytes.len()].copy_from_slice(bytes);
+    std::hint::black_box(&scratch[..bytes.len()]);
+}
+
 async fn native<S: PollRead + PollWrite>(
     mut x: RequestExchange<S>,
     plant: bool,
+    copy: bool,
 ) -> std::result::Result<(), Error> {
     let invalid = Error::InvalidState;
     if x.request().path() == "/duplex" {
@@ -136,6 +144,11 @@ async fn native<S: PollRead + PollWrite>(
         let chunk = x.read_chunk().await?;
         if chunk.is_empty() || !consume(&mut input, &chunk) {
             return Err(invalid("bad upload"));
+        }
+        if copy {
+            for piece in chunk.chunks(DATA.len()) {
+                added_copy(piece);
+            }
         }
     }
     if x.read(&mut [0]).await? != 0 {
@@ -302,6 +315,7 @@ fn server(arm: &str, cert: &str, workers: usize) -> Result<()> {
             let listener = ritsu::io::TcpListener::from_std(listener)?;
             let stop = CancellationToken::new();
             let plant = arm == "plant";
+            let copy = std::env::var_os("H2_GATE_ADD_COPY").is_some();
             let config = ServeConfig::default();
             if let Some(tls) = tls {
                 let accept = ritsu_tls::Acceptor::new(tls);
@@ -323,7 +337,7 @@ fn server(arm: &str, cert: &str, workers: usize) -> Result<()> {
                             Ok((io, protocol))
                         }
                     },
-                    move |x| native(x, plant),
+                    move |x| native(x, plant, copy),
                 ))?;
             } else {
                 rt.block_on(serve_requests(
@@ -335,7 +349,7 @@ fn server(arm: &str, cert: &str, workers: usize) -> Result<()> {
                         socket.set_nodelay(true)?;
                         Ok((socket, if h1 { Protocol::Http11 } else { Protocol::H2 }))
                     },
-                    move |x| native(x, plant),
+                    move |x| native(x, plant, copy),
                 ))?;
             }
             Err("native listener exited".into())

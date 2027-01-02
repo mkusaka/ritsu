@@ -5580,3 +5580,17 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Pin the 1.0 HTTP/2 client and the upload attribution
+
+The owner chose Hyper through `ritsu-compat` for the supported 1.0 client;
+a native client remains a feature candidate. No server feature is promoted.
+The [attribution plan](http2-attribution.md) records the three x86-64
+rehearsals, paced exclusions, separate counting windows, and diagnostic
+interventions with the existing 1 MiB grant. The repaired fixture reuses the
+core's isolated pacer; the first compile needed an explicit `Instant` channel
+item type. The public-listener smoke passed on macOS ARM64 and the diagnostic
+parser, profile and judge checks passed. These are fixture tests, not Linux
+performance or proof evidence. Next: inspect the Linux artifacts for credit,
+copy and frame-size sensitivity and send any delivery change to the listener
+lane.

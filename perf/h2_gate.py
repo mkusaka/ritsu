@@ -80,6 +80,21 @@ def digest(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
+def pin_pacer(pid, cpu):
+    tasks = Path(f'/proc/{pid}/task')
+    for _ in range(50):
+        tids = [int(p.name) for p in tasks.iterdir() if (p / 'comm').read_text().strip() == 'protocol-pacer']
+        if len(tids) == 1:
+            break
+        time.sleep(.001)
+    else:
+        raise RuntimeError('expected one protocol-pacer thread')
+    tid = tids[0]
+    os.sched_setaffinity(tid, {cpu})
+    if os.sched_getaffinity(tid) != {cpu}:
+        raise RuntimeError('pacer affinity did not stick')
+
+
 def resident(pid):
     stats = []
     for _ in range(3):
@@ -104,8 +119,11 @@ def sample(binary, arm, scenario, tls, args):
         cert = str(Path(folder) / 'peer.der') if tls else '-'
         with process(server_binary, args.server_cpus, 'server', server_arm, cert, str(args.workers)) as server:
             port = str(int(server.stdout.readline()))
-            with process(binary, args.peer_cpus, 'client', proto, port, cert, name, str(conns),
-                         str(slots), str(repeats), str(gap), str(args.peer_workers)) as client:
+            command = [binary, 'client', proto, port, cert, name, str(conns),
+                       str(slots), str(repeats), str(gap), str(args.peer_workers)]
+            if gap and not smoke:
+                command = ['bash', '-ec', 'printf "1\\n" > /proc/self/timerslack_ns; exec "$@"', 'paced-client', *command]
+            with process(command[0], args.peer_cpus, *command[1:]) as client:
                 if name == 'memory':
                     data = []
                     for label in ('empty', 'idle', 'held', 'drained'):
@@ -121,7 +139,8 @@ def sample(binary, arm, scenario, tls, args):
                                         f'{tag}_stream': (active - idle) / (conns * slots),
                                         f'{tag}_retained': (drained - idle) / conns})
                 else:
-                    before = barrier(client, 'ready', server, smoke)
+                    pin = (lambda pid: pin_pacer(pid, args.pacer_cpu)) if gap and not smoke else None
+                    before = barrier(client, 'ready', server, smoke, on_ready=pin)
                     after = barrier(client, 'done', server, smoke)
                     n, elapsed, p50, p99, p999, lag = map(int, client.stdout.readline().split(','))
                     if n != conns * slots * repeats or not (elapsed > 0 and 0 < p50 <= p99 <= p999 and lag >= 0):
@@ -156,6 +175,8 @@ def run(args):
         server, peer = cpuset(args.server_cpus), cpuset(args.peer_cpus)
         if server & peer or len(server) < args.workers or len(peer) < args.peer_workers:
             raise SystemExit('provide disjoint CPU sets large enough for the requested workers')
+        if not args.smoke and (args.pacer_cpu is None or args.pacer_cpu in server | peer):
+            raise SystemExit('provide a spare --pacer-cpu outside the worker CPU sets')
     if args.tier == 'rehearsal' and (args.workers != 1 or args.rtt != 0 or args.h1_baseline):
         raise SystemExit('rehearsal uses 1 server worker, 0 ms added RTT and same-tree arms only')
     if args.tier == 'dedicated' and not (args.h1_baseline and args.h1_revision and args.workers in (1, 8, 12)):
@@ -186,10 +207,12 @@ def run(args):
             arch=arch, cpus=cpu_models, compiler=checked_command('rustc', '+' + compiler, '-V'),
             binary=digest(binary), h1_binary=digest(args.h1_baseline) if args.h1_baseline else None,
             h1_revision=args.h1_revision, workers=args.workers, rtt=args.rtt, tier=args.tier,
-            server_cpus=args.server_cpus, peer_cpus=args.peer_cpus,
+            server_cpus=args.server_cpus, peer_cpus=args.peer_cpus, pacer_cpu=args.pacer_cpu,
             page=os.sysconf('SC_PAGE_SIZE')), indent=2) + '\n')
     signal.signal(signal.SIGALRM, timeout)
     cells = QUICK + (BUSY if args.tier == 'dedicated' else ())
+    if args.cells:
+        cells = tuple(s for s in cells if s[0] in args.cells)
     arms = ARMS + (('h1-base',) if args.h1_baseline else ())
     with args.output.joinpath('samples.csv').open('w', newline='') as out:
         writer = csv.DictWriter(out, ('cell', 'tls', 'round', 'arm', *FIELDS))
@@ -389,6 +412,8 @@ def main():
     measure.add_argument('--rtt', type=int, choices=(0, 20), default=0, help='externally verified RTT on dedicated hosts')
     measure.add_argument('--server-cpus')
     measure.add_argument('--peer-cpus')
+    measure.add_argument('--pacer-cpu', type=int)
+    measure.add_argument('--cells', nargs='+', choices=sorted({s[0] for s in QUICK + BUSY}))
     measure.add_argument('--h1-baseline', type=Path)
     measure.add_argument('--h1-revision')
     read = sub.add_parser('judge')

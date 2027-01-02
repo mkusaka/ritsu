@@ -7,6 +7,7 @@ struct Peer {
     port: u16,
     tls: Option<TlsConnector>,
     bulk: bool,
+    short_upload_frames: bool,
 }
 
 enum Sender {
@@ -110,9 +111,15 @@ impl Peer {
             return self.duplex(tx).await?.finish().await;
         }
         let (input, mut left) = size(path).ok_or("unknown workload")?;
-        let mut response = tx
-            .send(self.request(path, body(input), input != 0)?)
-            .await?;
+        let body = if input == MIB && self.short_upload_frames {
+            StreamBody::new(futures_util::stream::iter(
+                (0..MIB / (8 * KIB)).map(|_| Ok(Frame::data(Bytes::from_static(&DATA[..8 * KIB])))),
+            ))
+            .boxed_unsync()
+        } else {
+            body(input)
+        };
+        let mut response = tx.send(self.request(path, body, input != 0)?).await?;
         while let Some(frame) = response.frame().await {
             if !consume(
                 &mut left,
@@ -250,16 +257,30 @@ async fn memory(peer: &Peer, s: Script) -> Result<()> {
     Ok(())
 }
 
-async fn pace(due: Instant, previous: Instant) {
-    // Tokio's millisecond timer alone is not accurate enough for the lag cut.
-    let target = due.max(previous);
-    let sleep = target - Duration::from_micros(1000);
-    if sleep > Instant::now() {
-        tokio::time::sleep_until(sleep.into()).await;
+type PacerStart = (Instant, Vec<mpsc::Sender<Instant>>);
+
+fn release_batches(
+    start: Instant,
+    gap: Duration,
+    repeats: usize,
+    queues: &[mpsc::Sender<Instant>],
+) -> Result<()> {
+    // Same isolated pacer as the core protocol control, with a cohort per deadline.
+    let spin = Duration::from_micros(25);
+    for i in 0..repeats {
+        let due = start + gap * u32::try_from(i)?;
+        std::thread::sleep(
+            due.saturating_duration_since(Instant::now())
+                .saturating_sub(spin),
+        );
+        while Instant::now() < due {
+            std::hint::spin_loop();
+        }
+        for queue in queues {
+            queue.try_send(due)?;
+        }
     }
-    while Instant::now() < target {
-        std::hint::spin_loop();
-    }
+    Ok(())
 }
 
 pub(super) async fn run(h1: bool, port: u16, cert: &str, s: Script) -> Result<()> {
@@ -281,6 +302,7 @@ pub(super) async fn run(h1: bool, port: u16, cert: &str, s: Script) -> Result<()
         port,
         tls,
         bulk: s.path == "/bulk",
+        short_upload_frames: std::env::var_os("H2_GATE_SHORT_UPLOAD").is_some(),
     });
     if s.memory {
         return memory(&peer, s).await;
@@ -323,6 +345,21 @@ pub(super) async fn run(h1: bool, port: u16, cert: &str, s: Script) -> Result<()
             drivers.push(driver);
         }
     }
+    let (control, pace) = std::sync::mpsc::channel::<PacerStart>();
+    let pacer = (!s.gap.is_zero())
+        .then(|| {
+            let (gap, repeats) = (s.gap, s.repeats);
+            std::thread::Builder::new()
+                .name("protocol-pacer".into())
+                .spawn(move || -> Result<()> {
+                    let (start, queues) = pace.recv()?;
+                    release_batches(start, gap, repeats, &queues)?;
+                    // Keep the pacer in both CPU snapshots, including after its last send.
+                    let _ = pace.recv();
+                    Ok(())
+                })
+        })
+        .transpose()?;
     gate("ready")?;
     let start = Instant::now()
         + if s.gap.is_zero() {
@@ -331,19 +368,26 @@ pub(super) async fn run(h1: bool, port: u16, cert: &str, s: Script) -> Result<()
             Duration::from_millis(50)
         };
     let mut tasks = JoinSet::new();
+    let mut queues = Vec::new();
     for mut tx in channels {
+        let mut queue = if pacer.is_some() {
+            let (send, recv) = mpsc::channel::<Instant>(s.repeats);
+            queues.push(send);
+            Some(recv)
+        } else {
+            None
+        };
         let peer = peer.clone();
-        let (path, repeats, gap) = (s.path, s.repeats, s.gap);
+        let (path, repeats) = (s.path, s.repeats);
         tasks.spawn(async move {
             let mut times = Vec::with_capacity(repeats);
             let mut previous = start;
-            for i in 0..repeats {
-                let (due, lag) = if gap.is_zero() {
-                    (Instant::now(), 0)
-                } else {
-                    let due = start + gap * u32::try_from(i)?;
-                    pace(due, previous).await;
+            for _ in 0..repeats {
+                let (due, lag) = if let Some(queue) = &mut queue {
+                    let due = queue.recv().await.ok_or("pacer ended early")?;
                     (due, due.max(previous).elapsed().as_nanos())
+                } else {
+                    (Instant::now(), 0)
                 };
                 if let Some(tx) = &mut tx {
                     peer.service(tx, path).await?;
@@ -359,6 +403,9 @@ pub(super) async fn run(h1: bool, port: u16, cert: &str, s: Script) -> Result<()
             Ok::<_, Fault>((tx, times))
         });
     }
+    if pacer.is_some() {
+        control.send((start, queues))?;
+    }
     let mut senders = Vec::new();
     let mut lat = Vec::new();
     let mut lag = Vec::new();
@@ -372,6 +419,10 @@ pub(super) async fn run(h1: bool, port: u16, cert: &str, s: Script) -> Result<()
     }
     let elapsed = start.elapsed().as_nanos();
     gate("done")?;
+    drop(control);
+    if let Some(pacer) = pacer {
+        pacer.join().map_err(|_| "pacer panicked")??;
+    }
     for driver in drivers {
         retire(driver, false).await?;
     }

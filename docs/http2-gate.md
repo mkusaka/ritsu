@@ -55,8 +55,9 @@ provider and certificate shape and checks the exact negotiated ALPN. No
 protocol credit is increased on native. The perf lockfile pins hyper/h2.
 
 Use one fresh server and independent peer per sample on four available Linux
-CPUs (one server CPU, one reserved, two peer CPUs; keep physical siblings
-separate where topology permits). Seven rotating and reversed blocks on each
+CPUs (one server CPU, one reserved, and one each for the peer and its isolated
+[pacer](http2-attribution.md#peer-and-invocation); keep physical siblings separate
+where topology permits). Seven rotating and reversed blocks on each
 of three fresh x86-64 and three ARM64 runners, by transport; save raw data and
 pair before taking host medians. Run the same native H2 binary a second time,
 without a rebuild, in every block. Run a separate native H2 arm on the small
@@ -120,7 +121,7 @@ python3 -B perf/h2_gate.py judge runs/h2-gate-*/gate/samples.csv
 For a future dedicated candidate, build the same fixture against the agreed
 unchanged public-listener H1 reference and retain its binary and SHA; use
 `run --tier dedicated --h1-baseline PATH --h1-revision SHA --workers N --rtt MS
---server-cpus LIST --peer-cpus LIST --output DIR` on each independently
+--server-cpus LIST --peer-cpus LIST --pacer-cpu CPU --output DIR` on each independently
 identified host. The H1 baseline arm uses only H1 from that binary; the
 same-tree H1 comparison alone is not a no-regression check. Verify CPU topology
 and the configured RTT outside the fixture before each run. The 20 ms cells
@@ -151,14 +152,13 @@ with a runnable TLS ALPN example, multiplexed senders and a
 [hyper-util pool test](../crates/ritsu-compat/tests/pool.rs). The adaptor does
 not choose deadlines, budgets, retries or origin policy for the caller.
 
-The roadmap says server first, not native client by 1.0. Recommend documenting
-and testing the Compat client as the 1.0 client path on the replacement: TLS
+The owner selected **Hyper through `ritsu-compat` for the supported 1.0 HTTP/2
+client** ([decision 0490](decisions.md#decisions)). Document and test it on the replacement: TLS
 verify and ALPN with H1 fallback, prior knowledge if advertised, bounded
 multiplexing/pooling, duplex and trailers, stream reset/cancel, bounded total
 request and shutdown, and retry only where the GOAWAY cut or method/body
 semantics make it safe. Verify origin isolation and do not pool across an
-unvalidated second origin. A native client would additionally need its own
-state machine and limits for peer SETTINGS, PUSH_PROMISE refusal, reconnect,
-retry, cancellation and proof/conformance evidence. Do not infer any of that
-from the native server. The owner must choose the supported client policy and
-confirm Compat is enough; no feature is stabilized by this work.
+unvalidated second origin. A native client is a feature candidate, not a 1.0
+condition. It would need its own state machine and limits for peer SETTINGS,
+PUSH_PROMISE refusal, reconnect, retry, cancellation and proof/conformance
+evidence. Do not infer any of that from the native server.
