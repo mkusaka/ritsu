@@ -1,5 +1,9 @@
 //! Exercise the exported facade, not a copy of the private driver.
 mod common;
+#[path = "common/request_headers.rs"]
+mod request_headers;
+#[path = "common/request_supervision.rs"]
+mod supervision;
 #[path = "common/tls.rs"]
 mod tls;
 #[path = "common/tls_requests.rs"]
@@ -363,7 +367,10 @@ fn http2_body_read_uses_the_configured_total_before_the_stall_limit() {
                 x.read_chunk().await,
                 Err(Error::Timeout(Phase::Body))
             ));
-            assert!(x.read(&mut [0; 1]).await.is_err());
+            assert!(matches!(
+                x.read(&mut [0; 1]).await,
+                Err(Error::InvalidState(_))
+            ));
             Ok(())
         },
     );

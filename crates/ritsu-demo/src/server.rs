@@ -242,7 +242,7 @@ async fn serve(
         let mut outcome = Outcome::Clean;
         for (listener, report) in [("http", &plain), ("https", &secure)] {
             let Ok(report) = report else { continue };
-            if report.aborted > 0 {
+            if report.aborted > 0 || !report.running_handlers.is_empty() {
                 outcome = Outcome::Forced;
             }
             if !report.running.is_empty() {
@@ -297,6 +297,20 @@ fn observe(app: &App, event: &Event) {
             };
             counter.add(1);
             (message, Some(peer), error)
+        }
+        #[cfg(feature = "unstable-h2")]
+        Event::HeaderRejected {
+            peer,
+            stream,
+            error,
+        } => {
+            app.metrics.heads_failed.add(1);
+            log::event(
+                "warn",
+                "HTTP/2 header limit",
+                &[("peer", peer), ("stream", stream), ("error", error)],
+            );
+            return;
         }
         Event::Aborted { peer } => ("connection cut off", Some(peer), &"deadline"),
         Event::AcceptFailed { error } => ("cannot accept", None, error),

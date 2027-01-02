@@ -50,7 +50,7 @@ test-clock = ["ritsu/test-clock"]
 [dependencies]
 ritsu = "0.1"
 ritsu-http-proto = "0.1"
-ritsu-http = "0.1"
+ritsu-http = { version = "0.1", features = ["unstable-h2"] }
 ritsu-tls = "0.1"
 ritsu-ws = { version = "0.1", features = ["http"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
@@ -67,7 +67,8 @@ def reader(root):
     src = root / 'src'
     src.mkdir()
     shutil.copy('scripts/consumer.rs', src / 'main.rs')
-    pages = [Path(shutil.copy(f'docs/{name}', root)) for name in ('guide.md', 'coming-from-tokio.md')]
+    pages = [Path(shutil.copy(f'docs/{name}', root))
+             for name in ('guide.md', 'coming-from-tokio.md', 'serve-both.md')]
     docs = [*pages, *(root / 'crates' / n / 'README.md' for n in USERS)]
     with (src / 'lib.rs').open('w') as lib, (src / 'snippets.rs').open('w') as snippets:
         for index, doc in enumerate(docs):

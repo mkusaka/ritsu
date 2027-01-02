@@ -189,14 +189,12 @@ def main():
             with listener(binary, mode) as port:
                 reject(port, head + b'\r\n')
                 reject(port, head + b'Connection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABk\r\n\r\n')
-                if mode == 'public-prior-knowledge':
-                    check_priority(port)
-            print(f'D10 cleartext checks passed ({mode})', flush=True)
-        with listener(binary, 'prior-knowledge') as port:
-            REPORT.parent.mkdir(exist_ok=True)
-            REPORT.unlink(missing_ok=True)
-            result = subprocess.run([tool, *COUNTS, '-p', str(port), '-j', REPORT], timeout=90)
-            check(REPORT, result.returncode, port)
+                print(f'D10 cleartext checks passed ({mode})', flush=True)
+                report = REPORT if mode == 'prior-knowledge' else REPORT.with_stem('h2spec-public')
+                report.parent.mkdir(exist_ok=True)
+                report.unlink(missing_ok=True)
+                result = subprocess.run([tool, *COUNTS, '-p', str(port), '-j', report], timeout=90)
+                check(report, result.returncode, port)
 
 
 if __name__ == '__main__':

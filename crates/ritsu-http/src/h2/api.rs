@@ -3,16 +3,18 @@
 use crate::Phase;
 use crate::{
     h2::{
-        driver::Driver,
+        driver::{Driver, HeaderPolicy},
         mail::{block, Budget, Endpoint, Piece, Server, CHUNK},
     },
+    handlers,
     proto::{Framing, Headers, Method, Status, Version},
     serve::{accept_loop, prepare},
-    transport::Stopwatch,
-    Error, Exchange, Response, ServeConfig, ServeReport, ServerConfig, ServerConnection, Stage,
-    Upgraded,
+    transport::{guarded_inline, Stopwatch},
+    Error, Exchange, HandlerStream, Response, ServeConfig, ServeReport, ServerConfig,
+    ServerConnection, Stage, Upgraded,
 };
 use ritsu::{
+    future::{either, Either},
     io::{AsyncRead, AsyncWrite, PollRead, PollState, PollWrite, TcpListener, TcpStream},
     runtime::Spawner,
     sync::CancellationToken,
@@ -527,11 +529,26 @@ where
                     let mut driver =
                         Driver::new(io, spawn.clone(), server.clone(), 1).ok_or(full)?;
                     driver.requests_left = config.max_requests_per_connection.map(|n| n.get());
+                    let monitor = config.monitor.clone();
+                    driver.headers = Some(HeaderPolicy {
+                        limits: config.connection.limits,
+                        rejected: Box::new(move |stream, error| {
+                            use ritsu_http_proto::h2::streams::Error::EnhanceYourCalm;
+                            monitor.report(crate::Event::HeaderRejected {
+                                peer,
+                                stream,
+                                error: error.map_or(Error::Http2(EnhanceYourCalm), Error::Parse),
+                            });
+                        }),
+                    });
+                    let handlers = handlers::current(|h| h.share())
+                        .expect("the accept loop polls its connections");
                     let stop = closing.clone();
                     let service = shared.clone();
                     let dispatch = move |mut x: Endpoint| {
                         let service = service.clone();
                         let stop = stop.clone();
+                        let handlers = handlers.share();
                         async move {
                             let _request = service.2.monitor.request();
                             if x.request
@@ -546,14 +563,27 @@ where
                                     )
                                     .await;
                             }
-                            (service.1)(RequestExchange::new(
-                                Side::Two(x),
-                                peer,
-                                stop,
-                                &service.2.connection,
-                            ))
-                            .await
-                            .map_err(|_| ())
+                            let active = handlers
+                                .admit(peer, HandlerStream::Http2(x.stream_id))
+                                .ok_or(())?;
+                            // Destroy the user future before dropping its registration.
+                            let request = guarded_inline(|| async {
+                                (service.1)(RequestExchange::new(
+                                    Side::Two(x),
+                                    peer,
+                                    stop,
+                                    &service.2.connection,
+                                ))
+                                .await
+                            });
+                            match either(active.cancelled(), request).await {
+                                Either::Left(()) => Err(()),
+                                Either::Right(Some(result)) => result.map_err(|_| ()),
+                                Either::Right(None) => {
+                                    active.panicked();
+                                    Err(())
+                                }
+                            }
                         }
                     };
                     let (result, live) = driver

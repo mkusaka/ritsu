@@ -344,6 +344,9 @@ fn main() -> std::io::Result<()> {
 
 ## Networking
 
+For a TLS service, see the [compiled HTTP/1.1 and HTTP/2 listener](serve-both.md),
+including ALPN, a memory budget and the shutdown report.
+
 The [counter example](../crates/ritsu/examples/counter.rs) is a
 small server with a bounded queue. [I/O and cancellation](io.md) describes
 partial transfers, UDP and Unix sockets.

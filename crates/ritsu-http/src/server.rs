@@ -1,6 +1,7 @@
 //! One server connection. Requests are handled strictly in order.
 use crate::Phase;
 use crate::{
+    handlers::Registered,
     monitor::{Monitor, Stage},
     proto::{
         encode_chunk, encode_interim, encode_last_chunk, encode_response, BodyDecoder, BodyLength,
@@ -1073,7 +1074,14 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             };
             // Before the next wait, so that the connection does not keep the outcome too.
             let failure = steps::failure(
-                guarded(|| async { handler(exchange).await }).await,
+                guarded(|| async {
+                    // Refused only once the listener has cut this connection off.
+                    let Some(_registered) = Registered::enter(exchange.peer) else {
+                        return Ok(());
+                    };
+                    handler(exchange).await
+                })
+                .await,
                 Error::HandlerPanicked,
             );
             let returned = desk.collect().await;

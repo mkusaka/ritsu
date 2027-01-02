@@ -51,8 +51,9 @@ These values are **fixed**. No field changes them:
 A smaller `header_timeout` shortens the wait from the first complete HEADERS
 frame to END_HEADERS, not the fixed per-frame or preface deadline. A smaller
 `body_total_timeout` bounds cumulative application read time; the 300 s cap
-still bounds the entire stream. `max_drain_bytes` and the H1 parser `limits`
-have no effect on HTTP/2.
+still bounds the entire stream. H2 applies [configured head and trailer limits](one-server.md#one-policy-wire-specific-enforcement)
+to validated metadata, after the fixed HPACK caps. H1 chunk limits and
+`max_drain_bytes` do not apply to H2.
 
 `max_connection_age` (one hour by default) means what it means on HTTP/1.1:
 the connection starts retiring at that age, and no running exchange is cut
@@ -109,7 +110,9 @@ keeps its stream for up to 300 s. So about **143** connections of 100 such
 requests without a body, or **111** with 1 MiB of unread bodies each, fill the
 default budget (3.7 and 4.8 MB a connection, small heads; the first counted, the
 second calculated). Large request heads cost more, up to the cap of 16 MiB a
-connection, so **32** connections are the fewest that can fill it. Then new
+connection, so **32** connections are the fewest that can fill it; 100 heads at
+the 64 KiB decoded cap cost 10,277,452 bytes (counted), which is 52
+connections. Then new
 connections and streams are refused, uploads that need a page are reset and
 responses that need memory fail, until the streams are read, answered, closed or
 300 s old. A hostile client can repeat it.
@@ -119,8 +122,20 @@ For an operator:
 - Only `protocol_budget` of at least `max_connections` × 16 MiB (16 GiB at 1024)
   rules this out. With less, lower `max_connections` to `protocol_budget` / 16
   MiB, or accept the risk and size for small heads: 4.8 MB a connection.
+- Lower `ServerConfig::limits.head_bytes` to what your clients send. A refused
+  head keeps only the fixed 32 KiB of its stream until its reply is flushed.
 - Limit connections per client in front of the server.
 - Give handlers their own deadline, and read or answer the body.
+
+**Proposed, not built: 1 MiB for the open heads of one connection.** Count what
+the open heads of a connection keep beyond the fixed 32 KiB a stream, and
+refuse a stream past 1 MiB. One connection of 100 requests then costs at most
+about 4.8 MB without bodies instead of 10.3 MB, so about 112 connections of
+large heads fill the budget instead of 52 (calculated). The 32 above would rise
+too, but other storage still counts against the 16 MiB and it was not
+recalculated. It is not the default because a client within today's limits would
+be refused: 17 concurrent heads at the 64 KiB cap already exceed 1 MiB. A client
+whose heads average at most 10 KiB on 100 streams would not notice.
 
 ## Bulk results
 
@@ -548,9 +563,10 @@ setup, before parsing. It is not shared across separate calls/listeners.
 - Shutdown stops acceptance and cancels `shutdown_token()` for both arms.
   H1 stops reuse; H2 stops admitting streams and sends GOAWAY. The outer
   loop enforces one grace period (30 s), then aborts and allows 5 s cleanup;
-  `ServeConfig::abort` cuts grace short. `ServeReport` describes connections,
-  not individual streams. The driver aborts children on teardown. It cannot
-  interrupt blocking user code or join arbitrary tasks started by a handler.
+  `ServeConfig::abort` cuts grace short. `ServeReport` distinguishes unfinished
+  drivers from admitted handlers still being destroyed, named by connection and
+  stream. Dropping a driver cannot lose an active handler's identity. The
+  listener cannot preempt user code or join arbitrary tasks started by it.
   As on H1, a client that leaves between requests did not fail, nor did an
   idle connection that times out: it ends with GOAWAY(NO_ERROR). If every
   response was flushed, handlers that are still busy may finish within
@@ -588,5 +604,6 @@ arm of the [CI upload comparison](http2-measure.md).
 These are tests, not proofs or timings. The [seven h2spec differences](http2-design.md#h2spec-differences)
 remain. No new runtime dependency, client, HTTP/3 support or change to the stable server.
 
-See the [five owner decisions](one-server.md#owner-decisions-before-stabilization)
-and apply the linked gate against both hyper arms and unchanged H1 before shipping.
+See the [integrator's decisions](one-server.md#decisions-before-stabilization)
+and the [compiled TLS example](serve-both.md). Apply the gate against both
+hyper arms and unchanged H1 before shipping.

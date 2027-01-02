@@ -22,7 +22,7 @@ Three smaller findings below are closed. `Limited` now propagates through `?` wi
 
 ## Accepted for the 1.0 freeze: 2027-01-02
 
-The owner accepted [decisions 0475–0478](decisions.md#decisions): distinct
+The owner accepted [decisions 0480–0483](decisions.md#decisions): distinct
 owned and borrowed file writes, typed HTTP timeout phases, the HTTP client's
 `write_stall_timeout`, and opaque `runtime::JoinKey` on both cores. These
 changes do not wait for the core replacement.

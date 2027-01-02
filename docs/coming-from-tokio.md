@@ -28,6 +28,11 @@ Paths without a crate name start at `ritsu`.
 
 ## First programs
 
+To move an HTTP service without preserving the Hyper stack, start with the
+[compiled dual-version TLS listener](serve-both.md). It keeps one handler for
+HTTP/1.1 and HTTP/2, with explicit connection, body and memory budgets. This
+is an unstable native alternative, not a requirement for migration.
+
 - **TCP chat:** call `subscribe()` for each peer; decide whether to disconnect a lagging reader. Race whole read and write loops, not a fresh `read_until` against each outgoing message.
 - **HTTP JSON:** set `max_connections` on a mutable `ServeConfig` before `serve`. Its `setup_timeout` does not bound handlers. Label a handler deadline with `Error::Timeout(Phase::Application("lookup"))`. See the `ritsu_http` crate docs for a timed blocking lookup that sends a 504 response.
 - **HTTPS:** enable `http` on **ritsu-tls**, not ritsu-http. See `ritsu_tls::http` for a bounded batch. Pool slots count connections, not unfinished application work.
