@@ -6205,3 +6205,15 @@ opt-in (`--test offer_shuttle confirmation_notice_and_park_all_race --
 between notices after the park. These are finite cuts, not a search of
 all scheduler histories or proof of victim-specific handoff. Both earlier
 callback tests stay.
+
+## 2027-01-02 — Stage 2 attribution fixture
+
+Keep `b49c2505` immutable and retain the rehearsal as a historical target,
+not as a measurement of this commit. The [attribution report](stage2-attribution.md)
+records the duplicate timing, request-join, and checked-byte rules before
+measurement. The product tree diff is empty. Stable 1.101.0 protocol fixture
+smoke checked 720 replies, two Rust fixture tests passed, and the Python
+socket, PMU and stack parser checks passed. These tests do not measure
+Linux counters, show their coverage or prove any scheduler result. Next:
+check the duplicate spread and trace perturbation before pricing any fresh
+lifecycle phase or claiming the busy tail is runtime-side.
