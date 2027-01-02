@@ -40,7 +40,7 @@ A batch of one is not enough to justify a private handoff. A [forwarding waker](
 **Elsewhere.** The marker of V8 has the same limit and says so: [work that is not published](https://github.com/v8/v8/blob/ad1a65ec399380e298e2f84ae6b04e574762cff8/src/heap/base/worklist.h#L59)
 from a local list is invisible to other threads (read).
 
-**Next places:** the loops of the present core that notify one source after the other, and every destructor that runs under a lock (idea).
+**Next places:** the loops of the present core that notify one source after the other, and every destructor that runs under a lock (idea). A [source lint](defect-lints.md) catches some direct waker calls under a named guard; the callback tests are still needed for roles, indirect calls and destructors.
 
 ## 2. Do not wait for the slowest of a group
 

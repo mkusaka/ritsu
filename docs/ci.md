@@ -7,7 +7,7 @@ suites a commit can affect and groups them by setup and duration.
 | Job | What it does |
 | --- | --- |
 | `first` | [Decides](../scripts/ci-select.py) which checks to start |
-| `quick` | Selection tests, proof coverage, the decision log and local Markdown links, unused dependencies, copied functions, and advisories if a manifest changed |
+| `quick` | Selection tests, proof coverage, the decision log and local Markdown links, [source defect lints](defect-lints.md), unused dependencies, copied functions, and advisories if a manifest changed |
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
 | `windows` | Clippy and tests on Windows, plus a build check for all `ritsu-compat` features |
 | `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
@@ -529,7 +529,7 @@ notes what happened to each launcher call.
 
 | Workflow | What |
 | --- | --- |
-| Checks | Every suite, without earlier passes and stored answers. If one fails although its inputs had passed, the report says that selection would have skipped it. Then an input is missing in the script or the check is unstable |
+| Checks | Every suite, without earlier passes and stored answers. If one fails although its inputs had passed, the report says that selection would have skipped it. Then an input is missing in the script or the check is unstable. A full manual dispatch also runs the source defect checks on Linux and macOS, on x86-64 and ARM64. |
 | macOS readiness | The macOS suite |
 | [Fuzzing](../.github/workflows/fuzz.yml) | 20 minutes for each target. A push takes one. On Saturday also 45 minutes for each on a free runner |
 | [TLS duplex progress](../.github/workflows/duplex.yml) | 6 minutes for each case. A push takes one |

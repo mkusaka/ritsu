@@ -5560,3 +5560,19 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Test lint rules against historical defects
+
+The [defect lint screen](defect-lints.md) counts 50 historical obligations,
+compares archived parent/fix sources without running broken network paths,
+and retains two conventions with a five-fault compile-only corpus. The
+stable compiler comparisons found none of the target sites. The source gate
+passed locally and ran in 0.45–0.56 s on macOS ARM64; Linux and macOS x86-64
+are separate full Checks jobs. The model shelf regression failed at its lock
+assertion before repair (101), then passed (0). The historical alarm predicate
+and idle-probe controls failed their Loom and Shuttle assertions (101) and
+the fixed controls passed (0). Those are bounded models, not native delivery
+or memory proofs. The source scanner trusts lexical scope and recognizable
+call shapes; it does not infer a scheduler role or a transport receipt.
+Next: check the exact branch in full Checks and find a type-level boundary
+for callbacks and in-flight I/O rather than expanding the lexical rules.

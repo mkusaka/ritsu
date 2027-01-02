@@ -40,6 +40,11 @@ case "${1:-all}" in
     python3 scripts/test-decisions.py
     python3 scripts/decisions.py
     python3 scripts/checkers/modules.py
+    bash "$0" defect-lints
+    ;;
+  defect-lints)
+    python3 scripts/test-defect-lints.py
+    time -p python3 scripts/defect-lints.py
     ;;
   shear)
     bash scripts/shear.sh
@@ -219,6 +224,7 @@ case "${1:-all}" in
     python3 scripts/test-audit-tests.py
     python3 scripts/audit-tests.py
     python3 scripts/decisions.py
+    bash "$0" defect-lints
     bash scripts/packages.sh
     echo 'Not run here, only in CI: herd7, genmc, weak-loom, Flux, Prusti, Aeneas and Creusot. See docs/checkers.md'
     python3 scripts/run-proofs.py --changed "${@:2}"
