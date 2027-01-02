@@ -1,6 +1,12 @@
 # ARM64 burst CPU with two work-sharing runtimes
 
-**Keep the present core.** The [owner queue, idle and waker trial](#serialized-retry-pilot)
+**Keep the present core.** On the [moving base](#round-four-where-the-cpu-goes),
+user instructions cost more cycles, especially at shared atomic helpers.
+Pinning connections saved 18.5% CPU at 64 connections but raised echo p99
+24% and left a short pinned task waiting 100 ms at p99. Tokio moves work
+just as often. Neither pinning nor accepting a fixed tax for mobility follows.
+
+The [owner queue, idle and waker trial](#serialized-retry-pilot)
 cut RMW attempts from **36.62 to 26.97** per reply, below Tokio's 28.10.
 Yet ARM64 burst CPU was **1.050× Tokio and 1.115× present**, above both
 1.03 limits. Neither start passed both controls on any ARM host. A Xeon
@@ -18,6 +24,248 @@ user cycles. Disabling regular help removed the switch excess but left
 [equal builds](#equal-arm64-targeting), [sampled functions](#where-user-cycles-land)
 and a [portable pilot](#portable-pilot-results).
 They use new hosts, not one additive breakdown.
+
+## Round four: where the CPU goes
+
+[Five GitHub ARM64 hosts](https://github.com/mkusaka/ritsu/actions/runs/53314051854),
+four Neoverse N2 and one V3. **The largest repeatable excess is in
+user-space synchronization, not instruction volume or an accept thread.**
+Against present, the kernel also does more work per instruction despite
+fewer calls. Against Tokio, CPU changes per socket and the two main data
+syscalls nearly match. Neither the number of times a connection moves nor
+the number of atomics explains why the work is expensive.
+
+| Connections | Moving CPU / present | / Tokio | One worker / moving | Pinned / moving | Pinned p99 / moving | Pinned saving, µs/reply |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 1.113 | 1.063 | 0.683 | 0.815 | 1.242 | 2.064 |
+| 1,000 | 1.103 | 1.062 | 0.696 | 0.814 | 1.232 | 2.195 |
+
+Ratios are medians of within-host paired round medians. Savings and the
+budgets below use mean paired differences with equal host weights, not a
+ratio of medians. Every host missed both 1.03 limits at both depths. Pinning
+recovered **173% / 269%** of the mean gaps to present / Tokio at 64, and
+**200% / 293%** at 1,000. That is not uniform: at 64 the four N2s saved
+17.8–21.0% but the V3 saved only 4.2% and still cost 1.125× present. At
+1,000 the V3 saved 8.0%, still 1.037× present. Echo p99 got worse on every
+host at both depths. One worker increased paired p99 by 2.7% / 2.5% and
+removes the second worker that could help.
+
+**The help loss is decisive.** In a separate two-worker `probe help`,
+only the short child took the same pinned route as the connection. Its
+spawning worker then blocked for 50 ms beside a computing peer. Host p99s
+were 1.984–2.002 ms moving and **100.119–100.143 ms pinned**, with pinned
+medians 50.058–50.067 ms. There were no losses in 1,000 blocks per arm;
+disabling regular help on moving gave medians ≥50.057 ms in 40 controls
+per host. These are held-child results, not blocked TCP measurements.
+
+### Non-overlapping self samples
+
+Moving minus each reference, **ns per reply**, first / second profile.
+Multiply each arm's fraction of all sampled cycles in a group by that
+arm's own mean *unprofiled* CPU on the same host and depth, then subtract
+and average hosts. The two allocations share the same native denominator.
+Negative entries are offsets, not savings available to another edit.
+
+| Self location | 64 vs present | 64 vs Tokio | 1,000 vs present | 1,000 vs Tokio |
+| --- | ---: | ---: | ---: | ---: |
+| User outlined atomics | +818 / +794 | +492 / +508 | +651 / +716 | +507 / +520 |
+| User runtime, fixture, syscall and clock wrappers | −140 / −145 | −27 / −35 | −242 / −238 | −110 / −129 |
+| Kernel network and socket path | +270 / +274 | +191 / +92 | +443 / +405 | +211 / +346 |
+| Kernel scheduling, futex, timer and event wait | +230 / +214 | +61 / +81 | +130 / +146 | +39 / +1 |
+| **Named net / native gap** | **98.6% / 95.1%** | **93.6% / 84.2%** | **89.4% / 93.6%** | **86.5% / 98.8%** |
+| Other and unresolved, net | +17 / +58 | +49 / +121 | +116 / +70 | +101 / +9 |
+| **Native gap** | **1,196** | **767** | **1,099** | **748** |
+
+The [screen](#round-four-attribution-plan) clears 80% as a **location
+estimate**, not a causal decomposition. Profiles increased moving CPU to
+1.64× / 1.67× native; PMU counting alone to 1.25× / 1.26×. The allocation
+assumes self shares transfer, not that instrumented absolute costs transfer.
+At 64 vs Tokio, for example, native user/system accounting gives +323/+444 ns,
+while whole-process cycle shares give +402/+365 ns on the first pass.
+The split is noisy: the five native user deltas range from −269 to +952 ns.
+Do not use the residual to bound the error, sum it with a pinning saving,
+or claim 80% of the gap is removable.
+
+- The `__aarch64_*` total is higher on **every host in both captures**.
+  At 64 vs Tokio the first pass puts +165 ns at `cas4_acq`, +150 at
+  `swp4_rel`, +163 at `cas4_acq_rel` but −230 at `cas8_acq_rel`. The
+  [earlier source counts](#operations-by-reply-step) and release IR support
+  mutex and readiness paths. `ir-debug.py` finds the acquired mutex CAS at
+  `runtime.rs:1061` and two lock sites in `Shared::steal` (288 static asm
+  instructions), not a dynamic price for a steal. Shared helper PCs cannot
+  identify the caller, contention, or a cache-line owner. In particular
+  [removing RMWs](#round-three-counts) didn't remove exclusive entries.
+- The network group includes TCP, socket buffers, IP and connection tracking
+  (`tcp_rcv_established`, `skb_release_data`, `__nf_conntrack_find_get`).
+  The next group includes `finish_task_switch`, `futex_wake`, `ep_poll`
+  and timers. Keep IRQ/spin leaves **outside** both groups. A pending
+  interrupt can sample at `_raw_spin_unlock_irqrestore` (+264/+275 ns at
+  64 vs present); this is not proof of lock contention. Offsetting leaves
+  such as `el0_svc` (−156/−140 ns) also remain in the residual.
+- The 100 profiles contain 2,905,337 cycle samples, no reported loss,
+  ≥10,967 samples per profile, ≤3.50% unresolved by weight and count.
+  Of 47,873 unresolved, 27,361 are in vDSO and 20,469 in libc. The
+  **whole-process** self rule passes; filtering to user mode alone leaves
+  more than 5% unresolved in every profile. No user-only ranking, stack
+  inference or calibrated regression assertion follows.
+
+### Untraced measurements
+
+Means per reply except the last column, the mean of window p99s in µs.
+CPU is the sum of server thread `schedstat` deltas. An unlimited cgroup
+containing only that server supplied user/system µs; total usage agreed
+within 0.0022 µs/reply. Switches and migrations come from per-thread
+`status` and `sched`. A thread moving CPUs is not a task changing workers.
+
+| Connections | Arm | CPU µs | User | System | Voluntary | Involuntary | CPU migrations | p99 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | Present | 10.473 | 1.673 | 8.800 | .4542 | .00001 | .00121 | 40.03 |
+| 64 | Moving | 11.669 | 2.537 | 9.132 | .4283 | .00013 | .00127 | 41.04 |
+| 64 | Tokio | 10.902 | 2.214 | 8.688 | .4084 | .00017 | .00095 | 44.36 |
+| 64 | One | 8.021 | 1.436 | 6.585 | .2206 | .00002 | .00076 | 42.46 |
+| 64 | Pin | 9.605 | 1.537 | 8.067 | .5993 | .00004 | .00120 | 50.07 |
+| 1,000 | Present | 11.582 | 1.830 | 9.752 | .4698 | .00002 | .00122 | 46.15 |
+| 1,000 | Moving | 12.681 | 1.919 | 10.762 | .4315 | .00011 | .00132 | 46.74 |
+| 1,000 | Tokio | 11.933 | 1.785 | 10.148 | .4112 | .00013 | .00092 | 50.83 |
+| 1,000 | One | 8.824 | 1.251 | 7.574 | .2211 | .00003 | .00078 | 47.95 |
+| 1,000 | Pin | 10.486 | 1.487 | 8.999 | .5691 | .00005 | .00147 | 55.99 |
+
+**No caller handoff.** In [server.rs](../perf/baseline/src/bin/server.rs)
+present spawns `accept` on worker 0 and distributes connections in turn;
+moving and Tokio spawn `accept` on the pool. The main thread waits on
+stdin in `commands`, not `block_on(serve)`. Its timed CPU delta was zero
+in all 900 echo windows. No acceptance syscall appeared in the trace
+windows. The fourth thread is moving's lookout or present's `ritsu-epoll`,
+not a connection supervisor. Each took <0.6% of samples on its two-worker
+arm; this says nothing about work they induce on workers.
+
+### Wakes, socket placement and calls
+
+`bpftrace` records **actual** `sched_wakeup` targets. Sort by monotonic
+ns, join by TID to the next switch-in and follow the run across preemptions
+until blocking. Of 1,226,459 wakes, six lacked a unique complete episode.
+Service means a successful 64-byte transfer before the next sleep; event
+only means positive epoll return without service. A futex return alone
+counts as neither. This detects useful echo work, not every useful runtime poll.
+Short counts blocking switch-out to wake <50 µs. Wait is total wake-to-run
+µs/reply, not CPU; the parenthesis is mean µs/wake. Last columns are the
+percent of successive 64-byte sends on a socket changing TID / CPU. Use
+entry CPU, require a successful return, include the previous warm send.
+
+| Connections | Arm | Wakes/reply | Service | Event only | Neither | Short | Wait (per wake) | TID % | CPU % |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | Present | .421 | .401 | 0 | .020 | .0008 | 1.78 (4.23) | 0 | 1.3 |
+| 64 | Moving | .510 | .488 | .0004 | .022 | .0901 | 1.89 (3.78) | 50.2 | 50.5 |
+| 64 | Tokio | .476 | .475 | .0002 | .001 | .0765 | 1.72 (3.69) | 50.1 | 50.1 |
+| 64 | One | .220 | .200 | 0 | .020 | .0001 | 1.26 (5.72) | 0 | 2.9 |
+| 64 | Pin | .446 | .222 | .204 | .020 | .0747 | 1.52 (3.42) | 0 | 3.5 |
+| 1,000 | Present | .421 | .401 | 0 | .020 | .0012 | 1.67 (3.96) | 0 | 14.1 |
+| 1,000 | Moving | .485 | .463 | .0003 | .021 | .0645 | 1.75 (3.71) | 50.1 | 50.2 |
+| 1,000 | Tokio | .455 | .454 | .0000 | .001 | .0550 | 1.57 (3.50) | 49.7 | 49.1 |
+| 1,000 | One | .220 | .200 | 0 | .020 | .0001 | 1.19 (5.43) | 0 | 25.0 |
+| 1,000 | Pin | .435 | .215 | .200 | .020 | .0854 | 1.46 (3.35) | 0 | 33.4 |
+
+Syscall entries per reply in the same traces, including failures. One
+`mprotect` on moving at 1,000 (0.000003/reply) is the only other kind.
+The trace boundaries captured 2,999,491 full sends for 3,000,000 timed
+replies; timing counts by launch through drain, tracing by timestamp.
+
+| Connections | Arm | `recvfrom` | `sendto` | `epoll_pwait` | `futex` | `write` | Total |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | Present | 3.000 | 1.000 | .862 | 0 | 0 | 4.861 |
+| 64 | Moving | 2.000 | 1.000 | .413 | .577 | .0119 | 4.001 |
+| 64 | Tokio | 2.000 | 1.000 | .416 | .559 | .0022 | 3.977 |
+| 64 | One | 2.000 | 1.000 | .401 | .020 | 0 | 3.421 |
+| 64 | Pin | 2.000 | 1.000 | .526 | .326 | .0003 | 3.852 |
+| 1,000 | Present | 2.999 | 1.000 | .867 | 0 | 0 | 4.866 |
+| 1,000 | Moving | 2.000 | 1.000 | .416 | .522 | .0137 | 3.951 |
+| 1,000 | Tokio | 2.000 | 1.000 | .419 | .511 | .0032 | 3.933 |
+| 1,000 | One | 2.000 | 1.000 | .412 | .020 | 0 | 3.432 |
+| 1,000 | Pin | 2.000 | 1.000 | .538 | .281 | .0002 | 3.819 |
+
+**More sleeps are only a partial explanation.** Moving costs about .020
+extra native voluntary switches per reply versus Tokio, but fewer than
+present. Tracing raised moving CPU to 1.44× / 1.37× native and even
+reversed the comparison with present by wake count. Don't turn a short
+traced sleep into a native cost. Pinning cuts CPU despite *more* native
+switches. With the shared driver a peer can deliver readiness but cannot
+run the pinned task: about .20 event-only wakes per reply and a slower tail.
+
+### Instructions, cycles and cache state
+
+Separate `perf stat` windows, all events 100% scheduled. User / kernel
+means per reply; CPI is the mean of window ratios. `03` and `17` are
+ARM L1D and L2D refills, not direct observations of cache-line transfers.
+Only V3 supplied usable `17`; all N2 values were zero. Effective GHz is
+counted cycles divided by scheduler CPU ns, **not** a frequency sensor.
+
+| Connections | Arm | Instructions U/K | Cycles U/K | CPI U/K | L1D U/K | V3 L2D U/K | Effective GHz |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | Present | 3,522 / 27,075 | 4,850 / 28,355 | 1.38 / 1.04 | 48.4 / 309.5 | 2.7 / 101.1 | 2.470 |
+| 64 | Moving | 3,151 / 25,912 | 6,317 / 29,120 | 2.01 / 1.12 | 55.8 / 327.0 | 19.1 / 119.7 | 2.443 |
+| 64 | Tokio | 3,206 / 25,828 | 5,271 / 28,494 | 1.65 / 1.10 | 53.8 / 323.6 | 13.7 / 119.6 | 2.446 |
+| 64 | One | 2,643 / 24,112 | 2,858 / 23,533 | 1.08 / .98 | 25.4 / 259.4 | 1.5 / 89.1 | 2.711 |
+| 64 | Pin | 2,916 / 25,743 | 4,604 / 25,103 | 1.57 / .97 | 42.7 / 292.4 | 14.0 / 103.8 | 2.403 |
+| 1,000 | Present | 3,544 / 32,594 | 5,554 / 33,699 | 1.57 / 1.03 | 49.4 / 321.7 | 21.1 / 197.3 | 2.586 |
+| 1,000 | Moving | 3,218 / 31,187 | 6,487 / 33,945 | 2.02 / 1.09 | 56.7 / 338.2 | 26.8 / 200.2 | 2.525 |
+| 1,000 | Tokio | 3,270 / 31,339 | 5,568 / 33,643 | 1.70 / 1.07 | 54.1 / 339.7 | 17.8 / 210.7 | 2.524 |
+| 1,000 | One | 2,677 / 29,437 | 3,140 / 27,796 | 1.17 / .94 | 26.6 / 268.2 | 8.2 / 181.2 | 2.791 |
+| 1,000 | Pin | 2,904 / 30,724 | 4,240 / 28,803 | 1.46 / .94 | 39.3 / 297.5 | 13.7 / 193.9 | 2.528 |
+
+Moving uses **55 / 52 fewer user instructions** than Tokio but **1,046 /
+918 more user cycles**; user CPI was higher on every host than either
+reference. Versus present, pinning and one worker both support a locality
+cost, but switching TIDs also changes which queue, wake and publication
+paths execute. At 1,000 even fixed-worker tasks change CPUs frequently.
+Neither connection movement nor the extra ~2–3 user refills versus Tokio
+identifies the expensive shared line. Effective rates match Tokio within
+1% on every host; moving was up to 2.8% below present. One worker has a
+higher effective rate as well as less work. No guest exported the sampled
+`cpufreq` or `cpuidle` files. Host power states remain unmeasured.
+
+### What to investigate, not adopt
+
+1. **Prefer the previous poller without pinning** (large, high risk).
+   The entire pin control saved 2.06–2.19 µs, not a forecast for a hint.
+   A helper must still see the task immediately, even if the next callback
+   blocks. Reject a hint that reproduces the event-only handoff or tail.
+2. **Avoid repeated ownership changes on the ready-to-queue path** (medium,
+   high correctness risk). Look for a publication and queue inspection
+   that can share an exclusive visit, not another cheaper lock operation.
+   The entire helper excess versus Tokio is about 0.5 µs; not all belongs
+   to that path. Preserve the post-arm recheck, immediate rings and 3 ms
+   rescue. Neither proposal is implemented or priced independently.
+
+### Reproduction and attribution boundaries
+
+Dispatch `prototype.yml`, `groups=[]`, `checks=false`,
+`replacement_pilot=tokio-attribution` at `63e88a73`. The
+[collector](../perf/tokio_attribution.py) builds archived `417b11f3`,
+not the moving branch tip today, on official stable 1.101.0. It uses the
+[fixed client](#launch-cohort) and keeps sockets open 250 ms after the
+window. Only the disposable pin build exposes `start_pinned` and routes
+connection and short-probe spawns there. Servers share CPUs 0–1, client
+2–3. All 500 timing and 400 separate 6 s diagnostic windows passed
+(25 million timed and 12 million diagnostic echoes, worst launch p99
+68.9 µs, minimum close share .795). Each diagnostic has two passes. The
+`samples.jsonl` keys `tool-conns-arm-n` identify the corresponding files.
+
+Use `scripts/prof-assert.py` at `30b2aa37` (`perf_samples` with `cycles`,
+`quality` and `shares` on `profile-*.txt.gz`); period 40,009, no stacks.
+Use `perf/costgate.py::print_growth` on the resulting per-symbol ns maps.
+Its fixed-clock ARM `echo-script` instruction map is for present only;
+it shares symbols such as the atomic helpers, not counts or call sites.
+`ir.json` is a separate `scripts/ir-debug.py` release build. For the
+allocation above, match physical leaves once, in this order within mode:
+
+- User: `__aarch64_` prefix; then names containing `ritsu_core_proto::`,
+  `ritsu::`, `tokio::`, `mio::`, `server::`, `epoll`, `futex`, `syscall`,
+  `sendto`, `recvfrom`, `_send`, `_recv`, `clock_gettime`, `gettimeofday`
+  or exactly `send`, `recv`, `read`, `write`.
+- Kernel network: `(^|_)(tcp|ip_|ip6|ipv[46]|net|sk|sock|inet|dev_|nf|dst|route|napi|udp|loopback|gro_|xfrm|neigh|gso|qdisc|sendto|recvfrom|sendmsg|recvmsg|csum|checksum)`.
+  Then wait/scheduler: `epoll|(^|_)epi?_|eventfd|pollwake|poll_wait|futex|sched|_task_|task_tick|wake_up|wake_q|wakeup|ttwu|pick_next|switch_to|try_to_wake|runqueue|check_preempt|update_curr|update_load|update_rq|update_cfs|hrtimer|timerqueue|do_nanosleep`.
+- Everything else remains in the denominator and residual. These groups
+  describe where samples landed, not which higher-level operation caused them.
 
 ## Round four: attribution plan
 

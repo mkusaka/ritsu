@@ -547,6 +547,7 @@ row itself only when new evidence confirms or refines it.
 | 0513 | 2027-01-02 | Scope listener connections to the model-replay clock | adopted | Backport the fixed clock from `5d320a88` after the reset fixture missed its disposition despite 32 healthy responses, retaining all seven budgets. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
 | 0514 | 2027-01-02 | Release the fixture's SETTINGS acknowledgment only after complete server output | adopted | Backport the sequencing and partial-write test from `4297a1fc` so a 1-byte-short frame still cannot release the acknowledgment. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
 | 0515 | 2027-01-02 | Promote the visible owner queue, idle cuts and borrowed waker together | rejected | RMWs fell 36.62 to 26.97 per reply, but ARM64 burst CPU was 1.050× Tokio and 1.115× present against 1.03 and a repeatable Xeon single tail cost 5.54× present. | [Paired pilot](tokio-burst-gap.md#serialized-retry-pilot) |
+| 0516 | 2027-01-03 | Pin echo tasks to the accepting worker to reclaim ARM64 burst CPU | rejected | Pinning saved 18.5% / 18.6% CPU at 64 / 1,000 connections but raised echo p99 by 24% / 23% and held-child p99 to 100 ms against 3 ms. | [Attribution controls](tokio-burst-gap.md#round-four-where-the-cpu-goes) |
 
 ## Core experiment decisions by branch
 

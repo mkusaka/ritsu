@@ -138,6 +138,17 @@ Reject the [combined trial](tokio-burst-gap.md#serialized-retry-pilot):
 1.115× present on ARM64). Check the number of exclusive visits and the
 Xeon tail separately; one Xeon voted 5.54× present and another could not vote.
 
+For [paced ARM64 bursts](tokio-burst-gap.md#round-four-where-the-cpu-goes),
+count **thread migration**, **worker changes per socket** and **CPU changes
+per socket** separately. Moving and Tokio both changed workers on about half
+of successive replies. Moving paid 1,046 more user cycles at 64 connections
+with 55 fewer instructions. Pinning saved 18.5% CPU but raised echo p99 24%
+and held p99 to 100 ms. A pinned worker can still migrate. Count event-only
+wakes separately from successful transfers, and never add off-CPU delay to
+CPU. [Self shares](tokio-burst-gap.md#non-overlapping-self-samples) locate
+costs, not removable savings: normalize to native CPU, keep signed offsets
+and unresolved samples, and report how much the observer changed the run.
+
 ## Open questions
 
 - Can the moving core avoid unnecessary peer wakes and still cover foreign
