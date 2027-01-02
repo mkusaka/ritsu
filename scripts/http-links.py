@@ -419,8 +419,10 @@ def server():
         "let mut open = self.0.lock().unwrap(); let (count, _) = open.get_mut(&key)"
         '.expect("an open socket is counted"); count_out(count);',
         ("count_out(count);", "std::hint::black_box(count);"), "a closed socket gives its count back")
-    cut(serve, "let peer = seat.peer; seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); });",
+    cut(serve, "let peer = seat.peer; seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); };",
         ("drop(seat)", "std::mem::forget(seat)"), "the connection task destroys its seat")
+    cut(serve, "let connection = Box::pin(connection); match either(stop.requested(), tasks.spawn_wait(connection)).await {",
+        ("tasks.spawn_wait(connection)", "tasks.spawn_wait(other)"), "the accept loop submits that connection")
     dropped = body("h2/charges.rs", "fn drop(&mut self)")
     cut(dropped, "settlement::refund( &mut Tally(&self.budget.server.0), &mut Tally(&self.budget.used), "
         "&mut Tally(&self.budget.output), &mut self.amount, );", ("&mut self.amount", "&mut other"),

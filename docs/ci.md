@@ -7,16 +7,16 @@ suites a commit can affect and groups them by setup and duration.
 | Job | What it does |
 | --- | --- |
 | `first` | [Decides](../scripts/ci-select.py) which checks to start |
-| `quick` | Selection tests, proof coverage, the decision log and local Markdown links, unused dependencies, copied functions, and advisories if a manifest changed |
+| `quick` | Selection tests, proof coverage, the decision log and local Markdown links, [source defect lints](defect-lints.md), unused dependencies, copied functions, and advisories if a manifest changed |
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
 | `windows` | Clippy and tests on Windows, plus a build check for all `ritsu-compat` features |
 | `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
 | `Mini-Redis (native)` / `Mini-Redis (compat)` | Independent Linux checks of the [standalone port](../examples/mini-redis/README.md), outside the suite queue and pass cache |
 | `One server (curl)` | Runs the [unstable server trial](one-server.md) with an HTTP/2-capable curl, then the demo service tests on that build |
-| `Rust 1.95 (locked libraries)` | Checks the six user libraries on Linux with representative stable features, within a five-minute job budget. Not an MSRV promise or a fresh registry resolution. |
+| `Rust 1.95 (locked libraries)` | Checks the six user libraries on Linux with representative stable features at [the 1.95 floor](rust-version.md), within a five-minute job budget. It does not check fresh registry resolution. |
 
 A page in docs normally selects only `quick` among the suites. Mini-Redis,
-One server and the Rust 1.95 job run independently. The stable suite runs the
+One server and Rust 1.95 run independently. The stable suite runs the
 [archive rehearsal](package-delivery.md#what-the-archive-test-establishes).
 Suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
@@ -49,9 +49,10 @@ only if it takes over five minutes.
 
 ## The scarce resource
 
-GitHub's pool of 40 jobs (five on macOS) is shared across repositories.
-Ubicloud jobs don't use those slots. Keep `counts` on its own short runner
-and keep audit mode on GitHub's Linux runners. A slow mirror or a queued
+This repository shares an account pool of 20 concurrent GitHub-hosted jobs.
+Configured Ubicloud and Instabox jobs do not use those slots. Audit runs and
+fork pull requests stay on GitHub-hosted runners. A manual dispatch can also
+set `hosted=true` without changing the repository variables. A slow mirror or a queued
 tracing job must not delay the start of stress and duplex tests.
 
 - Groups that share builds or proof answers fill a job up to 4.5 minutes of
@@ -86,25 +87,21 @@ tracing job must not delay the start of stress and duplex tests.
 - Before suites took turns separately, the first job waited 215 minutes for
   the run before and 44 for a runner (2026-12-27 20:35 to 2026-12-28 16:43 UTC).
   [The next sample](#time-to-a-result) shows more time waiting for runners.
-- Two repository variables name the machines: `SHORT_RUNNER` for the
-  decisions, quick checks, Checks `counts`, compiled-memory checks and standalone
-  `uring` (Ubicloud Ubuntu 24.04 x64, 2 CPUs), `LONG_RUNNER` for other Linux suites,
-  fuzzing and the demo load (Ubicloud Ubuntu 24.04 x64, 8 CPUs).
-  The fallback is `ubuntu-24.04`.
-  If jobs stay queued, delete both, cancel the run and start it again.
-  These machines cost money by the second. For a manual full run without
-  using them, dispatch Checks with `full=true` and `hosted=true`. This leaves
-  repository variables alone and runs the same suites on GitHub's runners.
-- Measurements on x64, Windows and macOS stay on GitHub's runners, so that results
-  remain comparable with earlier ones. Those on ARM ([dissect.yml](../.github/workflows/dissect.yml),
-  [prototype.yml](../.github/workflows/prototype.yml)) use the machine named by the
-  variable `ARM_RUNNER`, since 2026-12-30 four virtual CPUs of Ubicloud
-  (`ubicloud-standard-4-arm-ubuntu-2404`), and GitHub's `ubuntu-24.04-arm` without it.
-  The processor is another one, so compare arms only within a run, and never
-  with a run from before.
+- `SHORT_RUNNER` is Ubicloud Ubuntu 24.04 x64 (2 vCPUs) for selection,
+  planning, reports, quick checks and small Linux suites. `LONG_RUNNER` is
+  `instabox-large` for longer suites and x64 benchmark builds. Both fall back
+  to `ubuntu-24.04` (workflow lint falls back to `ubuntu-latest`). `ARM_RUNNER`
+  is Ubicloud Ubuntu 24.04 ARM64 (4 vCPUs) for builds, instruction counts and
+  plumbing smoke, with `ubuntu-24.04-arm` as fallback. No new repository secrets
+  or token permissions are needed.
+- Qualifying Linux comparisons use the GitHub-hosted runners on both architectures.
+  Ubicloud ARM64 runs are exploratory; do not combine them with qualification
+  data. Report and judge jobs still wait for their
+  own inputs, but no longer compete for a hosted slot when those inputs arrive.
 - In [prototype.yml](../.github/workflows/prototype.yml), five variants and
-  Miri run separately on `LONG_RUNNER` beside `counts` on GitHub's
-  `ubuntu-24.04`. All must pass before using the timings. The four busy
+  Miri run separately on `LONG_RUNNER` beside the mixed `counts` job on GitHub's
+  `ubuntu-24.04`. That job includes timed counters and bpftrace. All must pass
+  before using the timings. The four busy
   variants each repeat both programs 300 times, including the blocking
   waker every tenth round. The wake-slot job runs both counter builds.
   In [run 52554814218](https://github.com/mkusaka/ritsu/actions/runs/52554814218),
@@ -116,12 +113,117 @@ tracing job must not delay the start of stress and duplex tests.
   allocation accounting and Callgrind workloads do not change with the
   runner; confirm the syscall limits too, since kernel behavior and scheduling
   can change those counts.
-- Measurements run beside each other, at most three jobs each. Their arms
-  alternate on one host, so another run elsewhere does not disturb them.
+- Measurements run beside each other with their existing matrix limits (three
+  for most comparisons, six for the protocol screens). Their arms alternate on
+  one host. Strict native endurance and recovery keep the GitHub-hosted kernel;
+  recovery records worst-case time. Explicit free fuzzing keeps its hosted
+  runner budget.
 - Only [multicore.yml](../.github/workflows/multicore.yml) may use the largest
   runners of Ubicloud, for [measurements with many workers](multicore.md). It
   starts only by hand, one run at a time, with at most 60 minutes for a job and
   no secrets. A quick check fails if another workflow names these runners.
+
+## ARM64 timing pilots
+
+Workflows with Linux ARM64 timing accept `arm_mode=pilot`; the default is
+`qualifying` on GitHub-hosted runners. Stage 1, stage 2 and adoption cannot use
+pilot results. A judge requires the recorded Actions runner environment
+(`github-hosted`) beside every sample set it considers, independent of dispatch
+inputs. Pilot summaries report machine minutes and link to raw artifacts, not
+qualifying verdicts. x64-only, Windows and macOS workflows do not switch OS or
+architecture. Many-core ARM64 work requires a pilot because the ordinary hosted
+rehearsal has too few CPUs for the 8/12-worker placement.
+
+The ordinary ARM64 pilot uses `ubicloud-standard-4-arm-ubuntu-2404`. A
+2-vCPU machine cannot run the fixed screens' server CPU, spare CPU and two
+separate peer CPUs, or the baseline's two-plus-two placement. The
+[Ubicloud published standard pricing](https://www.ubicloud.com/use-cases/github-actions)
+comparison lists $0.0012/min for 2 vCPUs and $0.0025/min for 4 vCPUs
+(checked 2027-01-02; excluding credits). Three 60-minute timing hosts would
+cost at most $0.45 at the displayed 4-vCPU rate, before a build or judge.
+Every pilot dispatch has at most five jobs, each capped at 60 minutes or less.
+The screen build is ARM64-only in pilot mode. Prototype measures the first
+requested group or the selected protocol work, not both, and does not repeat
+its qualification checks. Existing larger many-core pilot rates are separate.
+
+Calibrate the pilot runner with `gh workflow run dissect.yml -f group=arm-host
+-f arm_mode=pilot` (pass both flags in one command). It records topology,
+clock source, actual hardware `perf` counters, syscall bpftrace and five paired
+same-binary repeats for burst and single echo. The [hosted ARM64 depth control](task-core-swap-checks.md#arm64-depth-calibration)
+used three hosts and ten valid pairs per cell for closed connections, not this
+short burst/single fixture. Neither that comparison nor one pilot host estimates
+between-host spread for this fixture. No timing threshold changes with the pilot.
+
+The [first pilot](https://github.com/mkusaka/ritsu/actions/runs/53271335339)
+used a Neoverse-N1 VM (4 cores, 1 thread per core, `arch_sys_counter`), with
+server CPUs 0–1 and client CPUs 2–3. It used 3.12 machine minutes by Actions
+job timestamps (2.93 between the workflow's recorder steps). Five of five
+same-binary pairs were valid. B/A min / median / max was 0.672 / 0.934 / 1.344
+for burst-last p99, 0.950 / 1.101 / 2.007 for single p99, and 0.952 / 1.033 /
+1.336 for single CPU/reply. This much spread on identical inputs is not a
+candidate effect. The first tool probe missed the installed `perf` symlink
+and counted a zero-event bpftrace output as success; neither claim counts.
+The probe now requires numeric hardware counts and a nonzero traced event
+from the intended child.
+
+The corrected runs used the same revision and placement, and both recorded
+nonzero cycles and instructions and one syscall from the traced child.
+Both VMs reported four cores, one thread per core, and `arch_sys_counter`.
+Machine minutes are measured between recorder steps; five of five pairs
+were valid on each host. Entries are B/A min / median / max.
+
+| Runner | CPU | Minutes | Burst-last p99 | Single p99 | Single CPU/reply |
+| --- | --- | ---: | --- | --- | --- |
+| [Ubicloud ARM64 pilot](https://github.com/mkusaka/ritsu/actions/runs/53275345630) | Neoverse-N1 | 3.07 | 0.686 / 0.981 / 1.146 | 0.135 / 1.117 / 1.282 | 0.755 / 0.969 / 1.158 |
+| [GitHub-hosted ARM64 control](https://github.com/mkusaka/ritsu/actions/runs/53275349173) | Neoverse-N2 | 2.89 | 0.946 / 1.038 / 1.109 | 0.928 / 1.007 / 1.194 | 0.958 / 0.994 / 1.071 |
+
+The N1 repeat was more variable in each of these cells. This is one VM per
+provider, not a provider-wide variance estimate or evidence for promotion.
+The 4-vCPU size remains the smallest that runs the unchanged CPU placement.
+
+## Hosted minutes moved in January 2027
+
+The latest successful runs with matching jobs give the gross hosted minutes
+moved below. Reproduce them with `gh api repos/mkusaka/ritsu/actions/runs/ID/jobs`:
+subtract `started_at` from `completed_at` for the listed jobs or build steps,
+without rounding each job, and do not include queue time. For large downloads,
+use the `Finished release profile` durations in the seven measurement job logs.
+
+| Workflow and prior run | Hosted job minutes moved | Hosted build minutes moved |
+| --- | ---: | ---: |
+| [Baseline](https://github.com/mkusaka/ritsu/actions/runs/52795358973), plan and report | 0.18 | — |
+| [Checks](https://github.com/mkusaka/ritsu/actions/runs/53262809192), Mini-Redis twice and One server | 2.45 | — |
+| [Core soak](https://github.com/mkusaka/ritsu/actions/runs/53216493092), short rollback run | 0.52 | — |
+| [Default driver](https://github.com/mkusaka/ritsu/actions/runs/52174509635) | 0.18 | 3.18 |
+| [Dissect](https://github.com/mkusaka/ritsu/actions/runs/53229490637), H2 instruction counts | 2.75 | — |
+| [TLS duplex](https://github.com/mkusaka/ritsu/actions/runs/53232238482) | 36.70 | — |
+| [HTTP/1.1](https://github.com/mkusaka/ritsu/actions/runs/53091915366) | 0.12 | 147.28 |
+| [HTTP/2](https://github.com/mkusaka/ritsu/actions/runs/53089023203) | 0.15 | 160.58 |
+| [Many workers](https://github.com/mkusaka/ritsu/actions/runs/53146531245), rehearsal plan | 0.85 | — |
+| [Prototype](https://github.com/mkusaka/ritsu/actions/runs/53258258965), report | 0.12 | — |
+| [Large downloads](https://github.com/mkusaka/ritsu/actions/runs/52182849848) | 4.00 | 7.38 |
+| [WebSocket](https://github.com/mkusaka/ritsu/actions/runs/53148212025), judge (counts skipped) | 0.17 | 152.10 |
+| [Workflow lint](https://github.com/mkusaka/ritsu/actions/runs/53232814052) | 0.42 | — |
+
+About **519 hosted minutes** move off GitHub across these sample runs, before
+artifact transfer and with runner variables configured. This is not a net
+forecast: the same baseline run spent 25.43 minutes timing on Ubicloud ARM64,
+which will now use hosted slots. A full 9,000-second [core soak](https://github.com/mkusaka/ritsu/actions/runs/53191658549)
+would move about 151 minutes instead of the short run's 0.52. There is no prior
+function-cost-map run, or matching sample here for every mode or report; these
+do not count toward the total. None of these figures estimates the runner bill.
+
+The five build splits target workloads whose build step crossed 25% of hosted
+job time: 5 of 50 HTTP/1.1 jobs, 50 of 50 HTTP/2, 34 of 50 WebSocket and both
+Default driver task jobs. Six of seven large-download jobs crossed the limit
+(the listed build minutes include all seven). The HTTP and WebSocket screens
+use one build job per architecture, not one executable layout per architecture:
+reuse of one layout would remove a control. The same four independent builds
+per host are compiled, packaged once per architecture, and checked against the
+producer's SHA-256 manifest by the timing job before execution. Compiler and
+revisions come from the builder; topology comes from the timing host. Default
+driver and large downloads share the same checked binaries across all x64 jobs.
+The comparison inputs, thresholds and number of hosts are unchanged.
 
 ## Parallel I/O controls
 
@@ -467,22 +569,38 @@ each target, and macOS has no leak check.
 and chunk sizes of more than 16 digits with leading zeros. RFC 9110, section 2.5 and RFC 9112,
 section 7.1 allow both.
 
-## Before a branch lands
+## Before pushing and landing
 
-Several branches land one after another behind one lock. So the slow checks run
-before that, with [landing.py](../scripts/landing.py) in the checkout of the
-branch:
+The shared Mac became the bottleneck. Before pushing a working branch, check
+formatting, run `python3 scripts/decisions.py`, scan the staged index for
+secrets, and run targeted tests or the proof module changed. Do not wait for
+the local-check lock. `bash scripts/check.sh affected` remains an optional
+diagnostic; it is not required before a branch push or before landing.
+
+After pushing, dispatch full Checks on the branch with the normal runner
+policy. Only an exact candidate revision with green full Checks may land on
+main. If CI fails, read the failed job log and repair the cause before pushing
+again. A local result does not replace full Checks.
+
+```sh
+gh workflow run ci.yml --ref "$BRANCH" -f full=true
+```
+
+### Optional local landing diagnostics
+
+[landing.py](../scripts/landing.py) can diagnose what a change reaches, but
+its local runs and lock do not gate a push or landing:
 
 ```sh
 python3 scripts/landing.py                 # what the commits since origin/main can affect
 python3 scripts/landing.py --pending       # only name what has not passed
 ```
 
-- **What has to pass:** the tests, examples and doc examples of `stable`, for the
+- **What the script runs:** the tests, examples and doc examples of `stable`, for the
   changed packages first and then for those that build on them, and `models`.
   Each runs only if a file that it reads has changed. The files come from the
   same rules as in CI. The first failure ends the run.
-- **Controls that must pass even under load:** a change to a suite command,
+- **Controls that the script runs even under load:** a change to a suite command,
   a script it calls or an input named by that script requires the suite.
   Removing or moving any possible input also requires it, because scripts
   can build paths from variables. This applies to `liveness`, `runtime-controls`,
@@ -534,7 +652,7 @@ notes what happened to each launcher call.
 
 | Workflow | What |
 | --- | --- |
-| Checks | Every suite, without earlier passes and stored answers. If one fails although its inputs had passed, the report says that selection would have skipped it. Then an input is missing in the script or the check is unstable |
+| Checks | Every suite, without earlier passes and stored answers. If one fails although its inputs had passed, the report says that selection would have skipped it. Then an input is missing in the script or the check is unstable. A full manual dispatch also runs the source defect checks on Linux and macOS, on x86-64 and ARM64. These jobs and the quick job pin Python 3.13 for the source parser wheels. |
 | macOS readiness | The macOS suite |
 | [Fuzzing](../.github/workflows/fuzz.yml) | 20 minutes for each target. A push takes one. On Saturday also 45 minutes for each on a free runner |
 | [TLS duplex progress](../.github/workflows/duplex.yml) | 6 minutes for each case. A push takes one |
@@ -571,7 +689,7 @@ A new suite needs a part in `check.sh` and a row in `ci-select.py` with its
 group, its inputs and its usual minutes.
 [scripts/test-ci-select.py](../scripts/test-ci-select.py) holds a table of
 example changes and the suites that they must select. Add a line there with
-every new rule. It runs before each push and in `quick`. It also fails if
+every new rule. Run it locally when editing selection; CI runs it in `quick`. It also fails if
 a file with code for macOS does not start the macOS workflow.
 
 ### Why not an existing tool

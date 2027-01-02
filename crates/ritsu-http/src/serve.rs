@@ -510,7 +510,7 @@ where
             _keep: keep,
         };
         let (connect, closing) = (connect.clone(), closing.clone());
-        let connection = Box::pin(async move {
+        let connection = async move {
             // Made here, so that the task has room for it only once.
             // Locals drop in reverse order: the future and its handler go before the entry.
             let mut home = Some(connection_handlers);
@@ -528,7 +528,19 @@ where
                 seat.monitor.report(Event::Failed { peer, stage, error });
             }
             drop(seat);
-        });
+        };
+        #[cfg(feature = "test-clock")]
+        let connection = {
+            // The replay clock does not otherwise follow a separately spawned connection.
+            let clock = ritsu::internal::test_clock::current();
+            async move {
+                match clock {
+                    Some(clock) => clock.scope(connection).await,
+                    None => connection.await,
+                }
+            }
+        };
+        let connection = Box::pin(connection);
         // A full runtime delays the connection instead of losing it.
         match either(stop.requested(), tasks.spawn_wait(connection)).await {
             Either::Left(()) => break Ok(()),
