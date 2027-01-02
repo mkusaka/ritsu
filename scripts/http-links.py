@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from rust_source import Source, blank, close
-from wrong_rules import REFUSED, ROOT
+from wrong_rules import REFUSED, ROOT, refuse
 
 HTTP = ROOT / "crates/ritsu-http"
 
@@ -59,7 +59,7 @@ def cut(text, expected, wrong, label):
     print(f"Pinned: {label}", flush=True)
 
 
-def verify(name, parts, controls, crate=HTTP):
+def verify(name, parts, controls, crate=HTTP, refused=REFUSED):
     layout = (crate / "proofs/support" / f"link_{name}.rs").read_text()
     for key, part in parts.items():
         layout = replace(layout, "/* " + key + " */", part)
@@ -75,7 +75,7 @@ def verify(name, parts, controls, crate=HTTP):
             result = subprocess.run([verus, proof, "--triggers-mode", "silent"], text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT)
             if result.returncode != 1 or "verification results::" not in result.stdout or not any(
-                    message in result.stdout for message in REFUSED):
+                    message in result.stdout for message in refused):
                 raise SystemExit(f"not refused: {label}\n{result.stdout}")
             print(f"Rejected: {label}", flush=True)
 
@@ -234,7 +234,8 @@ def exchange():
     reader = body(client, "fn read_message<T>( &mut self, start: Option<Instant>, limit: Duration, timeout_phase: TimeoutPhase, "
                   "mut parse: impl FnMut(&mut Self, bool) -> Result<Option<T>, Error>, ) -> Result<T, Error>")
     cut(reader, "if let Some(value) = parse(self, false)? { return Ok(value); } "
-        "if self.upload.ended().is_some() && !self.io.is_unflushed() { break; } match self.receive(true).await?",
+        "if self.upload.ended().is_some() && !self.io.is_unflushed() { break; } "
+        "match self.receive(true, &mut moved).await?",
         ("return Ok(value);", "drop(value);"), "a duplex wait follows only a request for more input")
     cut(reader, "if let Some(value) = parse(self, eof)? { return Ok(value); } if eof { return Err(Error::UnexpectedEof); }",
         ("if eof {", "if false {"), "a plain refill follows only an incomplete parse without EOF")
@@ -263,9 +264,10 @@ def exchange():
         check = replace(check, old, new)
 
     receive = body("duplex.rs", "fn receive<S: AsyncRead + AsyncWrite>( io: &mut Transport<S>, upload: &mut Upload, "
-                   "reading: &mut bool, read: bool, write_timeout: Duration, ) -> Result<Option<usize>, Error>")
+                   "reading: &mut bool, read: bool, write_timeout: Duration, moved: &mut Option<Instant>, ) "
+                   "-> Result<Option<usize>, Error>")
     blocked = receive[receive.index("if written.is_none() {") + len("if written.is_none() {"):].strip()
-    first = blocked[:blocked.index("let left =")]
+    first = blocked[blocked.index("if look {"):blocked.index("let hold")]
     last = group(blocked, "if left.is_zero() {")
     first = replace(first, "now(|| io.fill()).await", "io.fill_now()")
     for old, new in [("now(|| io.fill()).await", "io.fill_now()"),
@@ -299,7 +301,7 @@ def exchange():
         ("reuse after a failed read", read, replace(read, "self.phase = advance(self.phase, Event::Fail);", "")),
         ("send the rest before the response is read", "|| !self.body.done", ""),
         ("accept a probe that saw input", "if !checked.is_idle() {", "if false {"),
-        ("drop the retry of the last look", last, replace(last, "if read { if let Some(filled) = io.fill_now() "
+        ("drop the retry of the last look", last, replace(last, "if look { if let Some(filled) = io.fill_now() "
          "{ *reading = true; return Ok(Some(filled?)); } }", "")),
     ])
 
@@ -387,8 +389,8 @@ def server():
     text = flat((HTTP / "src" / source).read_text().split("#[test]")[0])
     for name in ["self.received = ", "self.waited = "]:
         cut(text, name, (name, name.replace("self", "other")), f"one reset of {name.split()[0]}")
-    run = body(source, "fn run_staged<H, F>(self, handler: &H) -> Result<(), (Stage, Error)> "
-               "where H: Fn(Exchange<S>) -> F, F: Future<Output = Result<(), Error>>,")
+    run = body(source, "fn run_supervised<H, F, G>( self, handler: &H, register: impl Fn() -> Option<G> + Copy, ) "
+               "-> Result<(), (Stage, Error)> where H: Fn(Exchange<S>) -> F, F: Future<Output = Result<(), Error>>,")
     cut(run, "core.prepare(&head);", ("&head", "&previous"), "every request is prepared")
     cut(run, "let Some(next) = core.conclude(Some(clean)).await? else { return Ok(()); }; permit = next;",
         ("permit = next;", "permit = wait::first();"), "the next head needs the permit of conclude")
@@ -400,15 +402,61 @@ def server():
     # Places and byte charges are returned by ownership. Pin who owns them.
     serve = body("serve.rs", "fn accept_loop<A: Accept, C, F>( listener: A, spawner: Spawner, config: ServeConfig, "
                  "shutdown: CancellationToken, connect: C, ) -> io::Result<ServeReport> where "
-                 "C: Fn(A::Stream, SocketAddr, CancellationToken) -> F + Clone + Send + 'static, "
+                 "C: Fn(A::Stream, ConnectionHandlers, CancellationToken) -> F + Clone + Send + 'static, "
                  "F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,")
     cut(serve, "Err(error) => { drop(permit);", ("drop(permit)", "std::mem::forget(permit)"),
         "a failed accept returns its place")
-    cut(serve, "ended: false, _permit: permit, };", ("_permit: permit", "_permit: other"),
-        "the seat of a connection owns its place")
-    cut(serve, "seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); };",
+    admit = body("serve.rs", "fn admit(&self, peer: IpAddr, permit: OwnedPermit) -> Option<Release>")
+    cut(admit, "Some((addresses, limit)) => addresses.join(peer, *limit, &self.seats), "
+        "None => Some(self.any.clone()), }; seat(&mut self.seats.lock().unwrap(), permit, release)",
+        ("permit, release", "permit, Some(self.any.clone())"), "a refused address takes no place")
+    cut(serve, "let admit = |peer: SocketAddr| admission.admit(peer.ip(), permit.take()?);",
+        ("permit.take()?", "permit.as_ref()?.clone()"), "one accepted socket takes the permit of the turn")
+    cut(serve, "_keep: keep, };", ("_keep: keep", "_keep: ()"), "the connection task holds the place too")
+    cut(body("serve.rs", "fn give_back(seats: &Seats)"), "let permit = unseat(&mut seats.lock().unwrap()); drop(permit);",
+        ("drop(permit)", "std::mem::forget(permit)"), "a closed socket returns one place")
+    cut(body("serve.rs", "fn join(self: &Arc<Self>, peer: IpAddr, limit: NonZeroUsize, seats: &Seats) -> Option<Release>"),
+        "count_in(count, limit.get()).then(|| release.clone())", ("limit.get()", "usize::MAX"),
+        "an address is counted under the limit and the lock")
+    cut(body("serve.rs", "fn leave(&self, key: IpAddr)"),
+        "let mut open = self.0.lock().unwrap(); let (count, _) = open.get_mut(&key)"
+        '.expect("an open socket is counted"); count_out(count);',
+        ("count_out(count);", "std::hint::black_box(count);"), "a closed socket gives its count back")
+    cut(body("serve.rs", "fn leave(&self, key: IpAddr)"), "if vacant(*count) {", ("*count", "0"),
+        "an entry goes with its last socket")
+    cut(body("pool_open.rs", "fn count_in(count: &mut usize, limit: usize) -> bool"),
+        "reserve(count, limit, || None::<()>), capacity::Reservation::Fresh", ("limit,", "usize::MAX,"),
+        "an address is reserved under its limit")
+    cut(body("monitor.rs", "fn peer_limit_rejected(&self)"), "peer_limit_rejections.fetch_add(refusal(), Relaxed);",
+        ("refusal()", "0"), "a refusal is counted once")
+
+    # A handed-on socket keeps its place: the stream and the task share the registration,
+    # and only its last owner runs the release.
+    io = "crates/ritsu/src/io.rs"
+    cut(flat((ROOT / io).read_text()), "let keep = Keep(stream.keep()); (TcpStream(stream), keep)",
+        ("stream.keep()", "Default::default()"), "the task shares the registration of its socket")
+    cut(flat((ROOT / io).read_text()), "impl Drop for Held { fn drop(&mut self) { self.0.run() } }",
+        ("self.0.run()", ""), "the last owner runs the release")
+    for driver in ("linux", "kqueue"):
+        cut(body(f"crates/ritsu/src/io/{driver}.rs", "fn keep(&self) -> Kept"), "self.interest.clone()",
+            ("self.interest.clone()", "Default::default()"), f"{driver} keeps that registration")
+
+    capacity = "ritsu-http/src/capacity_steps.rs"
+    seat_steps = "ritsu-http/src/seat_steps.rs"
+    seats = "ritsu-http/proofs/seats.rs"
+    refuse("crates", seat_steps, seats, [
+        ("give back twice", "    seats.pop()\n", "    let _ = seats.pop();\n    seats.pop()\n"),
+        ("forget the place of an admitted socket", "        seats.push(permit);\n", ""),
+        ("keep the place of a refused connection", "    if release.is_some() {", "    if true {"),
+        ("drop an entry with a socket left", "    count == 0\n", "    count <= 1\n"),
+        ("count a refusal twice", "    1\n}", "    2\n}"),
+    ], also=[capacity])
+    refuse("crates", capacity, seats, [
+        ("admit one over the limit", "counter.read() < limit", "counter.read() <= limit"),
+    ], also=[seat_steps])
+    cut(serve, "let peer = seat.handlers.peer(); seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); };",
         ("drop(seat)", "std::mem::forget(seat)"), "the connection task destroys its seat")
-    cut(serve, "let connection = Box::pin(connection); match either(stop.requested(), tasks.spawn_wait(connection)).await {",
+    cut(serve, "match either(stop.requested(), tasks.spawn_wait(connection)).await {",
         ("tasks.spawn_wait(connection)", "tasks.spawn_wait(other)"), "the accept loop submits that connection")
     dropped = body("h2/charges.rs", "fn drop(&mut self)")
     cut(dropped, "settlement::refund( &mut Tally(&self.budget.server.0), &mut Tally(&self.budget.used), "
@@ -747,6 +795,78 @@ def h2_delivery():
          "let s = &mut self.live[0]; let (next"),
     ])
 
+def handler_book():
+    source = "handlers.rs"
+    lock = ("let mut state = self.shared.state.lock().unwrap();", "let state = &mut self.shared.state;")
+    insert = body(source, "fn insert(&self, peer: SocketAddr, stream: HandlerStream) -> bool")
+    for old, new in [lock, ('assert!(old.is_none(), "a handler identity is used only once");',
+                            "assert(old.is_none());")]:
+        insert = replace(insert, old, new)
+    remove = body(source, "fn remove(&self, key: &(u64, HandlerStream))")
+    for old, new in [("let mut state = self.state.lock().unwrap();", "let state = &mut self.state;"),
+                     ("if empty { self.changed.notify_one(); }", "")]:
+        remove = replace(remove, old, new)
+    announce = body(source, "fn announce(&self) -> Option<u64>")
+    announce = replace(announce, "self.entry.phase.load(Relaxed)", "self.entry.phase")
+    announce = replace(announce, "self.entry.phase.store(phase, Relaxed);", "self.entry.phase = phase;")
+    capture = body(source, "fn capture(&self, cut: &mut BTreeMap<u64, u64>)")
+    capture = replace(capture, "let phase = self.phase.swap(CUT, SeqCst);",
+                      "let phase = self.phase; self.phase = CUT;")
+    unfinished = body(source, "fn unfinished(&self) -> bool")
+    unfinished = replace(unfinished, "self.phase.fetch_or(0, Relaxed)", "self.phase")
+    registered = body(source, "fn drop(&mut self)", after="impl Drop for Registered")
+    registered = replace(registered,
+                         "if std::thread::panicking() { self.handlers.shared.panicked.fetch_add(1, Relaxed); }", "")
+    registered = replace(registered, "self.handlers.entry.phase.store(self.phase + 1, Relaxed);",
+                         "own.phase = self.phase + 1;")
+    active = body(source, "fn drop(&mut self)", after="impl Drop for ActiveHandler")
+
+    # The projections treat atomics as single steps, not a proof of Rust memory ordering.
+    book = flat((HTTP / "src" / source).read_text())
+    if book.count("active.remove(") != 1 or book.count("shared.remove(") != 1:
+        raise ValueError("review who takes an HTTP/2 identity out of the book")
+    for path, expected, wrong, label in [
+        ("h2/api.rs", "let active = handlers .admit(peer, HandlerStream::Http2(x.stream_id)) .ok_or(())?; "
+         "let request = guarded_inline(", ("let active =", "let _ ="),
+         "an HTTP/2 handler is declared after its entry"),
+        ("server.rs", "let Some(_registered) = register() else { return Ok(()); }; handler(exchange).await",
+         ("_registered", "_"), "an HTTP/1.1 handler runs while its own entry is held"),
+        ("server.rs", "self.run_supervised(handler, || Some(())).await", ("|| Some(())", "ambient"),
+         "a hand-served connection cannot use the surrounding entry"),
+        ("serve.rs", ".run_supervised(handler, || handlers.enter())", ("|| handlers.enter()", "|| Some(())"),
+         "the H1 listener passes its own row"),
+        ("h2/api.rs", "}, || handlers.enter(), ) .await", ("|| handlers.enter()", "|| Some(())"),
+         "the mixed listener passes its own H1 row"),
+        ("serve.rs", "handlers: handlers.connection(entry.clone()), ended: false, _keep: keep, };",
+         ("entry.clone()", "Arc::new(ConnectionEntry::new(id, peer))"),
+         "the connection seat shares the listener's peer row"),
+        ("serve.rs", "let result = connect(stream, seat.handlers.clone(), closing).await;",
+         ("seat.handlers.clone()", "other"), "the driver uses the seat's row"),
+        ("serve.rs", "Either::Right(Ok(key)) => { peers.insert(key, entry); }",
+         ("peers.insert(key, entry)", "peers.insert(key, other)"), "the listener retains the submitted driver's row"),
+        (source, "state.sealed = true; self.0.sealed.store(true, SeqCst); for entry in entries { entry.capture(&mut state.cut); }",
+         ("entry.capture(&mut state.cut);", ""), "the seal captures each driver row by identity"),
+        (source, "let phase = self.announce()?; fence(SeqCst); if self.shared.sealed.load(SeqCst) && !self.captured(phase)",
+         ("fence(SeqCst);", ""), "announcement orders the phase before checking the seal"),
+        ("serve.rs", "handlers.seal(peers.values()); report.aborted = tasks.len(); tasks.abort_all();",
+         ("peers.values()", "[]"), "the force cut names the driver rows before abort"),
+        ("serve.rs", "report.running_handlers = handlers.remaining(peers.values());",
+         ("peers.values()", "[]"), "the deadline uses the remaining driver rows"),
+    ]:
+        cut(flat((HTTP / "src" / path).read_text()), expected, wrong, label)
+
+    verify("handler_book", {"INSERT": insert, "REMOVE": remove, "ANNOUNCE": announce, "CAPTURE": capture,
+                            "UNFINISHED": unfinished, "REGISTERED": registered, "ACTIVE": active}, [
+        ("admit an HTTP/2 stream after the seal", "if state.sealed {", "if false {"),
+        ("remove nothing", "state.active.remove(key);", ""),
+        ("leave the HTTP/2 task's entry", "self.shared.remove(&self.key);", ""),
+        ("leave a stale HTTP/1 entry", "own.phase = self.phase + 1;", ""),
+        ("remove another connection's HTTP/1 entry", "own.phase = self.phase + 1;", "other.phase = self.phase + 1;"),
+        ("omit a running HTTP/1 handler at the cut", "cut.insert(self.connection, phase);", ""),
+        ("hide a captured HTTP/1 handler in the report", "        self.phase == CUT\n", "        false\n"),
+    ])
+
+
 if __name__ == "__main__":
     checkout()
     exchange()
@@ -754,3 +874,4 @@ if __name__ == "__main__":
     h2_wire()
     h2_mail()
     h2_delivery()
+    handler_book()

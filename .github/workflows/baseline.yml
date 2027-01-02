@@ -2,11 +2,19 @@ name: Baseline against Tokio, smol and Go
 on:
   workflow_dispatch:
     inputs:
+      counts_only:
+        description: Run the same Linux counts suite as Checks, without timing screens
+        type: boolean
+        default: false
       arm_mode:
         description: Hosted qualifying evidence or a three-host ARM64 readiness pilot
         type: choice
         options: [qualifying, pilot]
         default: qualifying
+      runtime_debug:
+        description: Pair runtime debug echo and HTTP CPU on three free hosts per architecture
+        type: boolean
+        default: false
       readiness:
         description: Pair retained readiness against control (five fixed rounds, both architectures)
         type: boolean
@@ -14,16 +22,37 @@ on:
       rounds:
         description: Rounds of all runtimes for each scenario
         default: '5'
-# Measurements take turns, so that they do not hold all slots of the account.
+# Timing screens take turns; the isolated counts suite uses one runner.
 concurrency:
-  group: measurements
+  group: ${{ inputs.counts_only && format('baseline-counts-{0}', github.ref) || 'measurements' }}
   queue: max
 permissions:
   contents: read
 env:
   BASELINE_RUST: 1.101.0
 jobs:
+  counts:
+    if: inputs.counts_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.24.3
+          cache: false
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal --component clippy,rustfmt
+      - run: |
+          sudo apt-get install -qy --no-install-recommends valgrind strace || {
+            sudo apt-get update -q
+            sudo apt-get install -qy --no-install-recommends valgrind strace
+          }
+      - run: bash scripts/check.sh counts
   plan:
+    if: ${{ !inputs.counts_only && !inputs.runtime_debug }}
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
@@ -98,7 +127,7 @@ jobs:
           if-no-files-found: ignore
   report:
     needs: measure
-    if: always()
+    if: always() && !inputs.counts_only && !inputs.runtime_debug
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
@@ -128,3 +157,93 @@ jobs:
           name: summary
           path: baseline.csv
           if-no-files-found: ignore
+  runtime-debug:
+    if: inputs.runtime_debug && !inputs.counts_only
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        arch: [x86_64, aarch64]
+        host: [1, 2, 3]
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - name: Compare full and sampled recording, with and without locks, on the same host
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$ARCH"
+          python3 perf/test_runtime_debug.py
+          mkdir -p results binaries
+          { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; lscpu; } > results/environment.txt
+          export CARGO_TARGET_DIR="$PWD/target"
+          for arm in off on; do
+            features=proto
+            http=()
+            if [[ "$arm" == on ]]; then
+              features=proto-runtime-debug
+              http=(--features runtime-debug)
+            fi
+            cargo "+$BASELINE_RUST" build --locked --release --manifest-path perf/baseline/Cargo.toml --features "$features" --bin server
+            cp target/release/server "binaries/echo-$arm"
+            cargo "+$BASELINE_RUST" build --locked --release -p ritsu-core-proto --example debug_http "${http[@]}"
+            cp target/release/examples/debug_http "binaries/http-$arm"
+          done
+          for protocol in echo http; do
+            python3 perf/runtime_debug.py "binaries/$protocol-off" "binaries/$protocol-on" --protocol "$protocol" --compare-locks --json "results/$protocol.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 perf/runtime_debug.py "binaries/$protocol-off" "binaries/$protocol-on" --protocol "$protocol" --every 10 --compare-locks --json "results/$protocol-sampled.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: runtime-debug-${{ matrix.arch }}-${{ matrix.host }}
+          path: results
+          if-no-files-found: error
+  runtime-debug-result:
+    needs: runtime-debug
+    if: always() && inputs.runtime_debug
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: runtime-debug-results
+          pattern: runtime-debug-*
+      - run: |
+          set -o pipefail
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+
+          root = Path('runtime-debug-results')
+          passed = []
+          for suffix, locks in (('', False), ('-sampled', False), ('', True), ('-sampled', True)):
+              rows = []
+              label = ('sampled' if suffix else 'full') + (' + locks' if locks else '')
+              for arch in ('x86_64', 'aarch64'):
+                  for protocol in ('echo', 'http'):
+                      cell = []
+                      for host in (1, 2, 3):
+                          path = root / f'runtime-debug-{arch}-{host}' / f'{protocol}{suffix}.json'
+                          if not path.is_file():
+                              cell.append('missing')
+                              rows.append(False)
+                              continue
+                          r = json.loads(path.read_text())
+                          if locks:
+                              r = r['locks']
+                          extra = f", vs recorder {r['incremental_ratio']:.3f}" if locks else ''
+                          cell.append(f"{r['ratio']:.3f} ({r['status']}; drift {r['drift']:.1%}, "
+                                      f"client {r['client_share']:.1%}, late {r['late_share']:.2%}{extra})")
+                          rows.append(r['status'] == 'pass')
+                      print(f"{arch} {protocol} {label}: {', '.join(cell)}")
+              if all(rows):
+                  passed.append(label)
+          print('Qualified CPU profiles:', ', '.join(passed) if passed else 'none')
+          raise SystemExit(0 if passed else 1)
+          PY

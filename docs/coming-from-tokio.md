@@ -36,7 +36,7 @@ These four changes are already on main. They do not require the moving core.
 | `file.write_all(bytes).await?` with an owned `Vec<u8>` | `file.write_all_owned(bytes).await?` moves the same buffer without a copy. For a slice use `file.write_all(&buf[..n]).await?`, which copies for the cursor job. Positional writes and socket writes are unchanged. |
 | `ritsu_http::Error::Timeout("metadata")` | `ritsu_http::Error::Timeout(ritsu_http::Phase::Application("metadata"))`. Use `Application` for your own labels even if they match a protocol phase. |
 | `matches!(err, Error::Timeout("connect"))` | `matches!(err, Error::Timeout(Phase::Connect))`. `Timeout(_)` still works. When matching the non-exhaustive `Phase`, include a wildcard. |
-| `cfg.write_timeout = limit` on `ritsu_http::ConnectionConfig` | `cfg.write_stall_timeout = limit`. Progress in either direction resets the stall timer; its default and behavior did not change. Keep the server's `write_timeout` and WebSocket's `send_timeout`. |
+| `cfg.write_timeout = limit` on `ritsu_http::ConnectionConfig` | `cfg.write_stall_timeout = limit`. The default did not change. Output that the stream takes resets the stall timer; response input does so only between calls that read the body. Keep the server's `write_timeout` and WebSocket's `send_timeout`. |
 | `let key: verus_memory::Key = jobs.spawn(work())?;` | `let key: ritsu::runtime::JoinKey = jobs.spawn(work())?;`. Update annotations on spawn, join, and abort paths or let Rust infer the key. Do not substitute `future::Key`; the runtime key is opaque. |
 
 The phase labels `connection limit`, `connect`, `connection setup`, `request head`,
@@ -44,6 +44,11 @@ The phase labels `connection limit`, `connect`, `connection setup`, `request hea
 `ConnectionLimit`, `Connect`, `ConnectionSetup`, `RequestHead`, `ResponseHead`,
 `Body`, `Write` and `StreamCleanup`. Their display strings are unchanged. A
 handler timeout does not send a 504 by itself.
+
+An accepted socket now counts toward `ServeConfig::max_connections` (default
+1,024) until it is closed, also after a handler handed it on as a WebSocket or
+another upgraded stream. A server that keeps more sockets than that open has to
+raise the limit, and reports `Event::ConnectionLimit` when it is full.
 
 ## First programs
 

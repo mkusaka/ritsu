@@ -87,6 +87,39 @@ pub enum IoDriver {
     Worker,
 }
 
+/// Called once when an accepted socket and its [Keep] are both gone.
+///
+/// Hidden and outside the stable promise, like [TcpListener::accept_held]. It
+/// is how the server of ritsu-http counts a connection while it is open.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct Release(std::sync::Arc<Box<dyn Fn() + Send + Sync>>);
+
+impl Release {
+    /// One release for as many sockets as share a clone of it. A thin pointer,
+    /// so that a socket pays one word for it.
+    pub fn new(release: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(Box::new(release)))
+    }
+
+    /// Run it, as the last owner of a socket does.
+    pub fn run(&self) {
+        (self.0)()
+    }
+}
+
+/// Calls its release when dropped.
+pub(crate) struct Held(Release);
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.run()
+    }
+}
+
+/// A share in the release of an accepted socket, for the task that serves it.
+#[doc(hidden)]
+pub struct Keep(#[allow(dead_code)] driver::Kept);
+
 /// A TCP socket that accepts connections. Dropping it closes the socket.
 /// Connections that were not accepted yet are then reset.
 ///
@@ -153,6 +186,26 @@ impl TcpListener {
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
         let (stream, addr) = self.0.accept().await?;
         Ok((TcpStream(stream), addr))
+    }
+}
+impl TcpListener {
+    /// [accept](Self::accept) for a server that counts its sockets. `admit` sees
+    /// the peer before the socket is registered, and None closes it at once.
+    /// Otherwise the release runs once, after the stream (wherever it moved:
+    /// TLS, WebSocket, split halves) and the [Keep] are gone, or when
+    /// [into_std](TcpStream::into_std) takes the socket out of Ritsu.
+    #[doc(hidden)]
+    pub async fn accept_held(
+        &self,
+        admit: impl FnOnce(SocketAddr) -> Option<Release>,
+    ) -> io::Result<(Option<(TcpStream, Keep)>, SocketAddr)> {
+        let admit = |peer| admit(peer).map(|release| Some(Held(release)));
+        let (stream, addr) = self.0.accept_held(admit).await?;
+        let kept = stream.map(|stream| {
+            let keep = Keep(stream.keep());
+            (TcpStream(stream), keep)
+        });
+        Ok((kept, addr))
     }
 }
 impl TcpStream {

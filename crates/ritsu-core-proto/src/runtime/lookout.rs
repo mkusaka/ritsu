@@ -4,6 +4,8 @@ use super::{
     arming::{waiting_work, Action, Cadence, State, Work},
     *,
 };
+#[cfg(feature = "runtime-debug")]
+use crate::debug::locks::{self, Class};
 use crate::sys::sync::Condvar;
 
 // Only the baseline builder sets this at compile time; no runtime knob.
@@ -43,13 +45,13 @@ impl Lookout {
     pub(super) fn enter(&self) {
         #[cfg(feature = "counters")]
         crate::metrics::add(67, 1);
-        self.state.lock().unwrap().enter();
+        runtime_lock!(&self.state, LookoutGate).enter();
     }
 
     pub(super) fn leave(&self) {
         #[cfg(feature = "counters")]
         crate::metrics::add(67, 1);
-        let mut state = self.state.lock().unwrap();
+        let mut state = runtime_lock!(&self.state, LookoutGate);
         if state.leave() {
             #[cfg(feature = "counters")]
             crate::metrics::add(68, 1);
@@ -58,7 +60,7 @@ impl Lookout {
     }
 
     pub(super) fn stop(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = runtime_lock!(&self.state, LookoutGate);
         state.stop();
         self.bell.notify_one();
     }
@@ -68,6 +70,8 @@ impl Shared {
     pub(super) fn keep_watch(&self) {
         #[cfg(feature = "counters")]
         let _metrics = crate::metrics::register(usize::MAX);
+        #[cfg(feature = "runtime-debug")]
+        locks::watcher();
         let Lookout { state, bell } = &self.lookout;
         let mut scratch = None;
         let mut before = vec![0; self.workers.len()];
@@ -75,7 +79,7 @@ impl Shared {
         let mut first = true;
         let mut cadence = Cadence::new(true);
         let adaptive = lookout_watches(self.watch);
-        let mut gate = state.lock().unwrap();
+        let mut gate = runtime_lock!(state, LookoutGate);
         let mut start = Instant::now();
         loop {
             let interval = Duration::from_millis(cadence.millis());
@@ -85,7 +89,11 @@ impl Shared {
                 if left.is_zero() {
                     break;
                 }
+                #[cfg(feature = "runtime-debug")]
+                locks::condvar_park(Class::LookoutGate);
                 gate = bell.wait_timeout(gate, left).unwrap().0;
+                #[cfg(feature = "runtime-debug")]
+                locks::condvar_acquire(Class::LookoutGate);
                 #[cfg(feature = "counters")]
                 crate::metrics::Lookout::Wake.record();
             }
@@ -107,7 +115,11 @@ impl Shared {
                     crate::metrics::Lookout::Rest.record();
                     cadence.sampled(false, false, FAST_LOOKS);
                     while gate.resting {
+                        #[cfg(feature = "runtime-debug")]
+                        locks::condvar_park(Class::LookoutGate);
                         gate = bell.wait(gate).unwrap();
+                        #[cfg(feature = "runtime-debug")]
+                        locks::condvar_acquire(Class::LookoutGate);
                         #[cfg(feature = "counters")]
                         crate::metrics::Lookout::Wake.record();
                     }
@@ -139,14 +151,17 @@ impl Shared {
                         self.offer(Pile::behind(worker, 1));
                     }
                     self.driver.attend(None);
-                    gate = state.lock().unwrap();
+                    gate = runtime_lock!(state, LookoutGate);
                 }
                 Action::Collect if !first && self.driver.duty.is_used() => {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
-                    let wakers = self.driver.rescue(batch);
+                    let _wakers = self.driver.rescue(batch);
                     drop(gate);
-                    task::deliver(wakers);
-                    gate = state.lock().unwrap();
+                    #[cfg(feature = "runtime-debug")]
+                    batch.deliver_traced();
+                    #[cfg(not(feature = "runtime-debug"))]
+                    task::deliver(_wakers);
+                    gate = runtime_lock!(state, LookoutGate);
                 }
                 _ => {}
             }

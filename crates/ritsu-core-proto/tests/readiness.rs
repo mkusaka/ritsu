@@ -2,10 +2,9 @@
 use ritsu_core_proto::readiness::{Readiness, Side, Signs, Ticket};
 use std::task::Waker;
 
-#[path = "../../ritsu-check/tests/memory_support/mod.rs"]
-mod memory;
+use scopebudget::{assert_heap, heap, Level, Scope};
 #[global_allocator]
-static ALLOCATOR: memory::heap::Allocator = memory::heap::Allocator;
+static ALLOCATOR: heap::Allocator = heap::Allocator;
 
 fn wait(readiness: &Readiness<&'static str>, name: &'static str) -> Option<Ticket> {
     let mut ticket = None;
@@ -103,9 +102,11 @@ fn a_single_waiter_of_each_side_allocates_nothing() {
     };
     // Some systems allocate a mutex at its first use.
     round();
-    memory::assert_no_alloc!("100 warmed readiness rounds", {
-        (0..100).for_each(|_| round())
-    });
+    assert_heap!(
+        Scope::new("100 warmed readiness rounds", Level::Deny),
+        heap::Limits::NO_ALLOC,
+        { (0..100).for_each(|_| round()) }
+    );
 }
 
 /// Keep the original Linux budget (32 + 64). The macOS standard mutex costs 8 more.
@@ -122,5 +123,13 @@ fn a_source_takes_no_more_bytes_than_with_one_waiter() {
     #[cfg(target_os = "macos")]
     const _: () = assert!(IO + READINESS <= 104);
     #[cfg(all(target_pointer_width = "64", not(feature = "test-clock")))]
-    const _: () = assert!(SLEEP <= 56);
+    const _: () = {
+        // The opt-in recorder adds just its caller-location pointer.
+        let diagnostic_bytes = if cfg!(feature = "runtime-debug") {
+            8
+        } else {
+            0
+        };
+        assert!(SLEEP <= 56 + diagnostic_bytes);
+    };
 }

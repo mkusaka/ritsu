@@ -66,3 +66,15 @@ ritsu-http-proto/incoming.rs:new ~ ritsu-ws/shutdown.rs:new
 # Header lookup and origin checks both prove ASCII case-insensitive equality.
 # Sharing the private comparison across crates would add a public function.
 ritsu-http-proto/packed.rs:matches_name ~ ritsu-http/origin_steps.rs:matches
+
+# The mutex owns a box with a reservation; the reader/writer lock owns an Arc and shares.
+# The guard transfers take those distinct payloads before disarming the borrowed shell.
+ritsu/sync/locks.rs:into_value ~ ritsu/sync/locks.rs:into_value
+ritsu/sync/locks.rs:new ~ ritsu/sync/locks.rs:new
+
+# Separate assembly loops preserve and restore the stack pointer on ARM64 and x86-64.
+scopebudget/stack.rs:scan ~ scopebudget/stack.rs:scan
+
+# Both forward to System, but the scoped allocator holds an address ledger across
+# realloc while the quiet process meter only updates atomic totals on success.
+scopebudget/heap.rs:realloc ~ scopebudget/process.rs:realloc

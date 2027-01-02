@@ -1,5 +1,6 @@
 use super::*;
 use crate::Method;
+use alloc::{format, vec};
 
 const HEAD: &[(&str, &str)] = &[
     (":method", "POST"),

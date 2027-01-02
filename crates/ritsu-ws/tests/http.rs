@@ -5,6 +5,7 @@ use ritsu::{
     future::{join, race},
     io::{TcpListener, TcpStream, Transfer},
     sync::CancellationToken,
+    time::timeout,
     Runtime,
 };
 use ritsu_http::{
@@ -19,6 +20,8 @@ use ritsu_ws::{
 };
 use std::{
     net::SocketAddr,
+    num::NonZeroUsize,
+    pin::pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -107,68 +110,97 @@ fn an_endpoint_echoes_and_says_goodbye_on_shutdown() {
     assert_eq!(failed, 0);
 }
 
+/// A handed-out socket holds its place, whole or split, until it is dropped.
+/// With one address the limit for each address and the limit for all are alike,
+/// but what happens to the next client is not: refused at once, or left waiting.
 #[test]
-fn handed_out_websockets_outlive_the_http_admission_seat() {
-    let runtime = Runtime::new(2, 16).unwrap();
-    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut config = ServeConfig::default();
-    let limit = 2;
-    let held = 2 * limit + 1;
-    config.max_connections = limit;
-    let monitor = config.monitor.clone();
-    let stop = CancellationToken::new();
-    let kept = Arc::new(Mutex::new(Vec::new()));
-    let handoff = kept.clone();
-    let handler = move |exchange: Exchange<TcpStream>| {
-        let handoff = handoff.clone();
-        async move {
-            let Ok(socket) =
-                http::accept(exchange, &ServerOptions::default(), Config::default()).await?
-            else {
-                return Err(HttpError::InvalidState("upgrade refused"));
-            };
-            handoff.lock().unwrap().push(socket);
-            Ok(())
+fn a_handed_out_websocket_holds_its_place_until_it_is_dropped() {
+    for per_peer in [false, true] {
+        let runtime = Runtime::new(2, 16).unwrap();
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut config = ServeConfig::default();
+        if per_peer {
+            config.max_connections_per_peer = NonZeroUsize::new(2);
+        } else {
+            config.max_connections = 2;
         }
-    };
-    run(async {
-        let serving = serve(listener, runtime.spawner(), config, stop.clone(), handler);
-        let clients = async {
-            let mut clients = Vec::new();
-            let request = ClientRequest::new(address.to_string(), "/echo");
-            for _ in 0..held {
-                let tcp = TcpStream::connect(address).await.unwrap();
-                clients.push(connect(tcp, &request, Config::default()).await.unwrap());
+        let monitor = config.monitor.clone();
+        let stop = CancellationToken::new();
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let handoff = kept.clone();
+        let handler = move |exchange: Exchange<TcpStream>| {
+            let handoff = handoff.clone();
+            async move {
+                let Ok(socket) =
+                    http::accept(exchange, &ServerOptions::default(), Config::default()).await?
+                else {
+                    return Err(HttpError::InvalidState("upgrade refused"));
+                };
+                handoff.lock().unwrap().push(socket);
+                Ok(())
             }
-            while monitor.stats().connections != 0 {
-                ritsu::time::sleep(Duration::from_millis(1)).await;
-            }
-            assert_eq!(monitor.stats().total_connections, held as u64);
-            stop.cancel();
-            clients
         };
-        let (report, mut clients) = join(serving, clients).await;
-        let report = report.unwrap();
-        assert_eq!(
-            (report.accepted, report.failed, report.aborted),
-            (held as u64, 0, 0)
-        );
-        assert_eq!(monitor.stats().connections, 0);
-        let mut sockets = std::mem::take(&mut *kept.lock().unwrap());
-        assert_eq!(sockets.len(), held);
-        for client in &mut clients {
-            // Ordering is irrelevant: every handed-out socket still carries data.
-            client.send(&Message::Text("held".into())).await.unwrap();
-        }
-        for socket in &mut sockets {
-            assert_eq!(
-                socket.recv().await.unwrap(),
-                Some(Message::Text("held".into()))
-            );
-        }
-        println!("max_connections={limit}; handed-out live WebSockets={held}; HTTP connections=0");
-    });
+        run(async {
+            let serving = serve(listener, runtime.spawner(), config, stop.clone(), handler);
+            let clients = async {
+                let request = ClientRequest::new(address.to_string(), "/echo");
+                let open = || async {
+                    let tcp = TcpStream::connect(address).await.unwrap();
+                    connect(tcp, &request, Config::default()).await
+                };
+                let _first = open().await.unwrap();
+                let _second = open().await.unwrap();
+                while monitor.stats().connections != 0 {
+                    ritsu::time::sleep(Duration::from_millis(1)).await;
+                }
+                // Both tasks ended, and both places are still taken.
+                let mut third = pin!(open());
+                if per_peer {
+                    assert!(third.as_mut().await.is_err());
+                    assert_eq!(monitor.stats().peer_limit_rejections, 1);
+                } else {
+                    let short = Duration::from_millis(100);
+                    assert!(timeout(short, third.as_mut()).await.is_err());
+                }
+                // One half of a split socket keeps the place of the whole.
+                let socket = kept.lock().unwrap().remove(0);
+                let (receiver, sender) = socket.into_split(|stream| stream.into_split());
+                drop(sender);
+                if per_peer {
+                    assert!(open().await.is_err());
+                } else {
+                    let short = Duration::from_millis(100);
+                    assert!(timeout(short, third.as_mut()).await.is_err());
+                }
+                drop(receiver);
+                // Taking the stream back keeps it too.
+                let stream = kept.lock().unwrap().remove(0).into_inner();
+                let _third = if per_peer {
+                    open().await.unwrap()
+                } else {
+                    third.await.unwrap()
+                };
+                let mut fourth = pin!(open());
+                if per_peer {
+                    assert!(fourth.as_mut().await.is_err());
+                } else {
+                    let short = Duration::from_millis(100);
+                    assert!(timeout(short, fourth.as_mut()).await.is_err());
+                }
+                drop(stream);
+                let _fourth = if per_peer {
+                    open().await.unwrap()
+                } else {
+                    fourth.await.unwrap()
+                };
+                stop.cancel();
+            };
+            let (report, ()) = join(serving, clients).await;
+            let report = report.unwrap();
+            assert_eq!((report.accepted, report.failed, report.aborted), (4, 0, 0));
+        });
+    }
 }
 
 #[test]

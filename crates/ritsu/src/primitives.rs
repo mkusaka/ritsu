@@ -457,7 +457,25 @@ struct Pool {
     queue: RegisteredTickets,
 }
 
-type Shared = Arc<Mutex<Pool>>;
+#[cfg(feature = "runtime-debug")]
+use crate::runtime_debug::locks::{Attempt, Hold, Kind, Resource};
+
+#[cfg(not(feature = "runtime-debug"))]
+type PoolCell = Mutex<Pool>;
+#[cfg(feature = "runtime-debug")]
+struct PoolCell {
+    inner: Mutex<Pool>,
+    debug: Option<Resource>,
+}
+#[cfg(feature = "runtime-debug")]
+impl std::ops::Deref for PoolCell {
+    type Target = Mutex<Pool>;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+type Shared = Arc<PoolCell>;
 
 #[inline]
 fn release(pool: &Shared) {
@@ -511,12 +529,19 @@ pub struct Semaphore(Shared);
 impl Semaphore {
     /// Create a semaphore with this many permits. With zero permits no
     /// acquisition ever completes.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn new(permits: usize) -> Self {
-        Self(Arc::new(Mutex::new(Pool {
+        let pool = Mutex::new(Pool {
             coalesce: false,
             free: permits,
             queue: RegisteredTickets::default(),
-        })))
+        });
+        #[cfg(feature = "runtime-debug")]
+        let pool = PoolCell {
+            inner: pool,
+            debug: Some(Resource::new(Kind::Semaphore)),
+        };
+        Self(Arc::new(pool))
     }
 
     /// Number of free permits. Excludes permits already handed to waiters that
@@ -527,9 +552,23 @@ impl Semaphore {
 
     /// Take a permit if one is free. This never overtakes queued waiters, because
     /// a permit is only free when nobody is queued.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn try_acquire(&self) -> Option<OwnedPermit> {
         let mut state = self.0.lock().unwrap();
-        take_signal(&mut state.free).then(|| OwnedPermit(self.0.clone()))
+        #[cfg(not(feature = "runtime-debug"))]
+        return take_signal(&mut state.free).then(|| OwnedPermit(self.0.clone()));
+        #[cfg(feature = "runtime-debug")]
+        {
+            if !take_signal(&mut state.free) {
+                return None;
+            }
+            drop(state);
+            let hold = match &self.0.debug {
+                Some(resource) => resource.acquired(),
+                None => Hold::default(),
+            };
+            Some(OwnedPermit(self.0.clone(), hold))
+        }
     }
 
     /// Wait for a permit. The future joins the queue when a poll registers
@@ -538,10 +577,13 @@ impl Semaphore {
     /// A permit that is given back goes to the oldest waiter. If that future is then only
     /// kept, neither polled nor dropped, nobody else gets the permit. Drop a pending
     /// acquire, instead of keeping it across other work.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn acquire(&self) -> Acquire {
         Acquire {
             pool: Some(self.0.clone()),
             ticket: None,
+            #[cfg(feature = "runtime-debug")]
+            attempt: Some(Attempt::new(std::panic::Location::caller())),
         }
     }
 }
@@ -551,10 +593,12 @@ impl Semaphore {
 /// Dropping it returns the permit to the oldest queued acquisition. Forgetting
 /// it removes the permit permanently.
 #[must_use]
-pub struct OwnedPermit(Shared);
+pub struct OwnedPermit(Shared, #[cfg(feature = "runtime-debug")] Hold);
 
 impl Drop for OwnedPermit {
     fn drop(&mut self) {
+        #[cfg(feature = "runtime-debug")]
+        self.1.release();
         release(&self.0);
     }
 }
@@ -570,13 +614,37 @@ impl Drop for OwnedPermit {
 pub struct Acquire {
     pool: Option<Shared>,
     ticket: Option<Ticket>,
+    #[cfg(feature = "runtime-debug")]
+    attempt: Option<Attempt>,
 }
 
 impl Future for Acquire {
     type Output = OwnedPermit;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<OwnedPermit> {
-        self.poll_grant(cx).map(OwnedPermit)
+        #[cfg(not(feature = "runtime-debug"))]
+        return self.poll_grant(cx).map(OwnedPermit);
+        #[cfg(feature = "runtime-debug")]
+        {
+            let this = self.get_mut();
+            let result = Pin::new(&mut *this).poll_grant(cx);
+            if this.ticket.is_some() {
+                let resource = this.pool.as_ref().and_then(|pool| pool.debug.as_ref());
+                if let Some((attempt, resource)) = this.attempt.as_mut().zip(resource) {
+                    attempt.pending(resource);
+                }
+            }
+            result.map(|pool| {
+                let hold = this
+                    .attempt
+                    .as_mut()
+                    .zip(pool.debug.as_ref())
+                    .map_or_else(Hold::default, |(attempt, resource)| {
+                        attempt.acquired(resource)
+                    });
+                OwnedPermit(pool, hold)
+            })
+        }
     }
 }
 

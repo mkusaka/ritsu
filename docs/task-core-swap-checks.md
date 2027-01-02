@@ -2,7 +2,23 @@
 
 Keep the present core until the [six conditions](task-core.md#conditions-for-replacing-the-present-core) and the blocking rows below pass on the exact replacement. None of the rehearsals is that candidate. The replacement is authorized once all agreed conditions pass; decisions on changed contracts or defaults must still be settled as part of those conditions. Passing a smoke, a name inventory or a proof of a model does not pass an adoption row. The six conditions and their rules are unchanged.
 
-**Comparison rules, set before running:** Use stable 1.101.0, the same workload and client, equal worker and resource limits, separate client/server CPUs, fresh processes and rotating order within each round. Screen on free Linux x64 and ARM64 runners; judge performance on at least three hosts per judged architecture, five complete rounds per host. Pair within host, report host medians and median of those medians against **both** controls. Below, “present +10%” means at most 1.10 times the same-host present median on every valid host (for throughput, at least 0.90 times); compare to Tokio in the same rounds but do not make Tokio's absolute result an extra gate here. Hard resource/correctness bounds apply to every valid repetition. For a timing verdict keep all raw results; fewer than five common valid rounds on any host, client CPU above 90% of one assigned CPU for a non-spinning client, client p99 launch lag over 100 µs where paced, or reference interquartile spread over 10% makes the cell inconclusive. The spinning paced client needs a dedicated physical core; its near-100% CPU is intentional, not proof of a bottleneck. Use the stricter validity rules of an existing experiment when applicable; record missing fields rather than treating them as zero. A missing or inconclusive blocking result keeps that row open. No timing verdict from a smoke, this Mac, a loopback client bottleneck or a different scheduler revision.
+**Comparison rules, set before running:** Use the compiler rules below, the same workload and client, equal worker and resource limits, separate client/server CPUs, fresh processes and rotating order within each round. Screen on free Linux x64 and ARM64 runners; judge performance on at least three hosts per judged architecture, five complete rounds per host. Pair within host, report host medians and median of those medians against **both** controls. Below, “present +10%” means at most 1.10 times the same-host present median on every valid host (for throughput, at least 0.90 times); compare to Tokio in the same rounds but do not make Tokio's absolute result an extra gate here. Hard resource/correctness bounds apply to every valid repetition. For a timing verdict keep all raw results; fewer than five common valid rounds on any host, client CPU above 90% of one assigned CPU for a non-spinning client, client p99 launch lag over 100 µs where paced, or reference interquartile spread over 10% makes the cell inconclusive. The spinning paced client needs a dedicated physical core; its near-100% CPU is intentional, not proof of a bottleneck. Use the stricter validity rules of an existing experiment when applicable; record missing fields rather than treating them as zero. A missing or inconclusive blocking result keeps that row open. No timing verdict from a smoke, this Mac, a loopback client bottleneck or a different scheduler revision.
+
+**Compiler rule:** Keep the existing x64 stable pin (1.101.0). For ARM64
+qualification, build the exact candidate and each control with official
+Rust **1.100.0**, portable GNU targeting, and the same linker and flags.
+Require equal executed atomic modes; an unknown receipt is not a match.
+Repeat once with both arms on the then-current official stable and report
+that run beside the pinned result, including its executed modes. The
+confirmation does not replace the pinned verdict or change any limit.
+Symmetric `+lse` remains diagnostic. See the [native matrix](rust-version.md#native-matrix-results).
+The ARM64 comparison harness records `replacement-atomics.json`: checkout,
+compiler, measured binary hashes, and the GDB-observed add/CAS/swap path in
+each binary. This verifies the probe path, not the number of timed atomics.
+`arm_stable_confirmation=true` takes the separate current-stable baseline
+receipt. The full candidate judge and dispatch plan stay with the opt-in
+core, its queue layouts and the candidate-specific fixtures; the protocol
+control judge does not import those features.
 
 Before the switch use `ritsu` (present), `tokio` and the prototype configuration on the candidate, with identical protocol code for the two Ritsu arms. After wiring the replacement into public `ritsu`, rebuild the controls from its actual predecessor and use `fixed, tokio, ritsu` (see [rollback](#rollback)). A prototype-only run can reject an idea; it cannot pass the public replacement. Non-performance rows instead compare the candidate to the fixed revision and the documented public contract; Tokio is not an oracle for Ritsu behavior.
 
@@ -122,6 +138,50 @@ python3 perf/h2.py --smoke --native
 
 ### Protocol cells
 
+#### Controls-only protocol calibration
+
+The [headroom trial](trials/protocol-control-headroom.md) registers the 39
+outstanding cells and acceptance rule. It does not build a candidate: the
+three arms are present, a new process of the same executable, and Tokio.
+Eight free jobs cover three hosts per architecture at the original worker
+widths, plus one extra paced host per architecture. A smaller closed client
+placement is a scout, not a pass for the wider placement. The
+[8/12-worker ARM64 gate](multicore.md#owner-options-for-the-arm64-812-worker-gate)
+is separate and remains open.
+
+#### Stage 2 checklist: the calibrated protocol slice
+
+- [ ] After Stage 1 and Deep pass on the reviewed exact candidate, review the
+  focused controls replay. It must reproduce the usable ARM64 paced
+  `ws-tls/download` placement. Keep the other 38 cells open; do not schedule
+  them on the same free topology. The first calibration could not establish
+  90% unconditional detection on the 15-host plan, so check that risk before
+  paying for a full candidate screen.
+- [ ] Budget **15 free ARM64 measurement jobs + 1 free report job**, zero x64
+  jobs for these 39 cells, ten two-second rounds per host. At three jobs in
+  parallel, five waves at a budgeted 4–6 minutes per job are **20–30 minutes
+  plus queue and report**. The controls-only ARM job measured 2m51s of runner
+  steps; the budget includes a cold candidate archive build. The unchanged
+  nonprotocol Stage 2 planner adds **190 free measurement jobs** and **20
+  report jobs** (the reports follow ordinary runner policy). Thus the
+  eligible measurement budget is **205 jobs**. At the six-slot cap, a
+  provisional mean of 14–24 job-minutes gives **8–14 hours plus queue and
+  report time** for those measurements, not an observed end-to-end bound.
+- [ ] Dispatch only on the checked predecessor ref with this harness and a
+  published exact `SHA`. Keep the two server cores, separate I/O and pacer
+  cores, 175 µs lead, 16 lanes, compiler and atomic receipts. Retain at least
+  eight common valid rounds on at least 14 of the 15 hosts. Use the candidate
+  acceptance rules and raw replies, not the report job's success or the
+  calibration comparison against Tokio.
+
+```sh
+gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=[]' \
+  -f protocol_work=protocol-stage2 -f runner=github-arm64 -f rounds=10 \
+  -f 'hosts=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]' -f protocol_candidate="$SHA"
+```
+
+The general protocol workflow below is useful for plumbing and diagnosis.
+It is not a substitute for the calibrated placement on the 39-cell backlog.
 From the reviewed **present/predecessor** tree that contains the harness, set `REF`
 to its published ref and `SHA` to a reviewed, published replacement commit that
 is reachable in the workflow checkout. The second and third rehearsals can
@@ -253,20 +313,15 @@ gh workflow run recovery-soak.yml --ref "$REF"
 
 ### WebSocket handoff limit
 
-`cargo +stable test --locked -p ritsu-ws --test http handed_out_websockets_outlive_the_http_admission_seat -- --nocapture`
-checks the present behavior: with `max_connections = 2`, five upgrades remain
-open and carry frames after the handlers return, while the HTTP monitor counts
-zero current HTTP connections. Five is a demonstrated lower bound, not a
-limit on the number of handed-out sockets. Handlers that keep running instead
-of handing off a socket still occupy their HTTP seats.
-
-Proposed application limit (no public contract change): acquire a separate
-bounded WebSocket permit before sending 101, decline the upgrade (for example,
-with 503) if no permit is available, and move the permit with the socket to
-its new owner. Release it on drop and leave file-descriptor headroom for both
-limits. If the owner wants one combined HTTP-plus-upgrades limit, review a
-transferable admission permit at the handoff boundary separately; the current
-HTTP shutdown and reporting behavior must not change implicitly.
+`cargo +stable test --locked -p ritsu-ws --test http a_handed_out_websocket_holds_its_place_until_it_is_dropped`
+checks that a socket handed on by its handler keeps its place in
+`max_connections`, and of its address, until it is dropped, split or not. The
+place [moves with the socket](fair-admission.md#a-limit-for-each-address). HTTP
+shutdown and `ServeReport` still cover connection tasks only. The stream of the
+new core has no `accept_held` yet. The swap has to add it to its listener: run a
+release once, after the accepted stream (wherever it moved) and the `Keep` of
+its task are both gone, without an allocation for each connection, and keep this
+test passing.
 
 ## Public switch counts and coverage
 

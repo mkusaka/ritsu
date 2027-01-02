@@ -1,17 +1,20 @@
 //! Write only validated fields. Date generation is supplied by the clock adapter.
+use super::packed::{matches_name, Entries};
 #[cfg(verus_only)]
 use super::{
     collect::text_value,
     framing::length_line,
     packed::{fields as records, same, valid},
 };
+#[cfg(not(ritsu_http_core_only))]
 use super::{
     collect::valid_value,
     field_line::write_field,
     framing::{write_length, BodyLength},
-    packed::{matches_name, Entries},
     InvalidHeader,
 };
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
@@ -142,6 +145,7 @@ fn check(entries: Entries<'_>, switching: bool) -> bool {
     true
 }
 
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_spec(requires valid(entries.0@), ensures final(out)@ == old(out)@ + serialized(records(entries.0@))))]
 pub(super) fn fields(out: &mut Vec<u8>, entries: Entries<'_>) {
     let mut rest = entries;
@@ -152,6 +156,10 @@ pub(super) fn fields(out: &mut Vec<u8>, entries: Entries<'_>) {
     while !rest.0.is_empty() {
         #[cfg(verus_only)]
         proof_decl! { let ghost r = records(rest.0@); }
+        #[expect(
+            clippy::unwrap_used,
+            reason = "fields' invariant makes each nonempty suffix start with a full entry"
+        )]
         let (_, name, value) = rest.split().unwrap();
         write_field(out, name, value);
         #[cfg(verus_only)]
@@ -173,6 +181,7 @@ pub(super) fn fields(out: &mut Vec<u8>, entries: Entries<'_>) {
             final(out)@ == old(out)@ + method@ + b" "@ + target@ + b" HTTP/1.1"@ + b"\r\n"@
                 + serialized(records(entries.0@)) + connection_line(connection) + length_line(length) + seq![13u8,10u8],
 ))]
+#[cfg(not(ritsu_http_core_only))]
 pub(super) fn write_request(
     out: &mut Vec<u8>,
     method: &[u8],
@@ -211,6 +220,7 @@ pub(super) fn write_request(
                 else { final(out)@ == prefix + tail }
         }),
 ))]
+#[cfg(not(ritsu_http_core_only))]
 pub(super) fn write_head(
     out: &mut Vec<u8>,
     start: [&[u8]; 5],

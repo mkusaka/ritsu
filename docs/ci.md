@@ -7,16 +7,17 @@ suites a commit can affect and groups them by setup and duration.
 | Job | What it does |
 | --- | --- |
 | `first` | [Decides](../scripts/ci-select.py) which checks to start |
-| `quick` | Selection tests, proof coverage, the decision log and local Markdown links, [source defect lints](defect-lints.md), unused dependencies, copied functions, and advisories if a manifest changed |
+| `quick` | Selection tests, proof coverage, the decision log and local Markdown links, [source defect lints](defect-lints.md), the [profile-rule](prof-assert.md#evidence-and-tuning) and [compiler-artifact](ir-debug.md) corpora, unused dependencies, copied functions, and advisories if a manifest changed |
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
 | `windows` | Clippy and tests on Windows, plus a build check for all `ritsu-compat` features |
-| `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
+| `api` | [Informational public API comparison](#public-api) and unmeasured operation inventory, outside the suite queue and pass cache |
+| `Deterministic operation costs` | [Fixed-window costs](zero-cost-checks.md#fixed-window-operation-costs) on standard Linux x86-64 and ARM64 runners, capped at four minutes per job |
 | `Mini-Redis (native)` / `Mini-Redis (compat)` | Independent Linux checks of the [standalone port](../examples/mini-redis/README.md), outside the suite queue and pass cache |
 | `One server (curl)` | Runs the [unstable server trial](one-server.md) with an HTTP/2-capable curl, then the demo service tests on that build |
-| `Rust 1.95 (locked libraries)` | Checks the six user libraries on Linux with representative stable features at [the 1.95 floor](rust-version.md), within a five-minute job budget. It does not check fresh registry resolution. |
+| `Rust 1.95 (locked libraries)` | Checks the six user libraries on Linux at [the 1.95 floor](rust-version.md) with representative stable features and [the core-only HTTP wire code](no-alloc-protocol.md) on `thumbv7em-none-eabi`, within a five-minute job budget. It does not check fresh registry resolution. |
 
 A page in docs normally selects only `quick` among the suites. Mini-Redis,
-One server and Rust 1.95 run independently. The stable suite runs the
+One server, deterministic costs and Rust 1.95 run independently. The stable suite runs the
 [archive rehearsal](package-delivery.md#what-the-archive-test-establishes).
 Suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
@@ -35,7 +36,9 @@ previous main SHA. If that SHA is outside the shallow checkout, run rather
 than skip. Daily and manual runs always compare, against the first parent on
 main or `origin/main` on a branch. The separate read-only job records both
 SHAs, [breaks and rustls changes](one-zero.md#api-comparison) or errors in
-the step summary. Neither a finding nor a failed job blocks Checks.
+the step summary. The stable rustdoc inventory also lists functions and
+methods without recorded operation costs. Neither a finding nor a failed
+job blocks Checks.
 
 With Python 3.11+, Rust 1.101.0 and `cargo-semver-checks` 0.52.0 on PATH,
 run `RUSTUP_TOOLCHAIN=1.101.0 python3 scripts/api-diff.py origin/main`.
@@ -113,6 +116,7 @@ tracing job must not delay the start of stress and duplex tests.
   allocation accounting and Callgrind workloads do not change with the
   runner; confirm the syscall limits too, since kernel behavior and scheduling
   can change those counts.
+- The [cost-map workflow](../.github/workflows/cost-map.yml) accepts `lineage` (space-separated hexadecimal commits, or `REV+FIX` for a recorded WebSocket borrow-scope overlay) to archive echo/notify receipts, linked assembly, and IR source ranges on one pinned x86-64 runner without updating limits.
 - Measurements run beside each other with their existing matrix limits (three
   for most comparisons, six for the protocol screens). Their arms alternate on
   one host. Strict native endurance and recovery keep the GitHub-hosted kernel;
@@ -535,7 +539,8 @@ of the last scheduled run. A cache cannot do that, because LONG_RUNNER keeps its
 and interpret none; their tests cover short, late and vectored calls. HPACK is also
 compared with the h2 crate in [a test](../crates/ritsu-compat/tests/hpack.rs). The
 HTTP/3 targets cover the protocol code only, because no QUIC driver exists yet. There
-is no HTTP/2 client. The accept loops in `serve.rs` and `h2/api.rs` choose a handler
+is no native HTTP/2 client; [hyper through Compat](http2-gate.md#client-for-10) is the
+application path. The accept loops in `serve.rs` and `h2/api.rs` choose a handler
 before any byte is read. `HttpsStream` in `ritsu-tls/src/http.rs` only forwards calls.
 
 **What the stored inputs reach.** On 2026-12-31 the 22 targets before `compat_budget` ran only their inputs
@@ -571,23 +576,36 @@ section 7.1 allow both.
 
 ## Before pushing and landing
 
-The shared Mac became the bottleneck. Before pushing a working branch, check
-formatting, run `python3 scripts/decisions.py`, scan the staged index for
-secrets, and run targeted tests or the proof module changed. Do not wait for
-the local-check lock. `bash scripts/check.sh affected` remains an optional
-diagnostic; it is not required before a branch push or before landing.
+Before a branch enters a train: run `cargo +stable fmt --all --check`,
+`python3 scripts/decisions.py`, a staged secret scan, targeted tests and
+proofs, and `bash scripts/check.sh defect-lints`. For WebSocket changes,
+include all three regressions:
 
-After pushing, dispatch full Checks on the branch with the normal runner
-policy. Only an exact candidate revision with green full Checks may land on
-main. If CI fails, read the failed job log and repair the cause before pushing
-again. A local result does not replace full Checks.
+```sh
+cargo +stable test --locked -p ritsu-ws --features test-clock --test write_order --test liveness --test connection
+```
 
-The memory job tests the [recorded heap sites](memory-assertions.md#heap-sites-on-hot-paths)
-and optimized poll fixtures on Linux x86-64 and ARM64, and checks release erasure.
+Do not wait for the local-check lock. `bash scripts/check.sh affected` is an
+optional diagnostic, not an entry or landing requirement.
+
+A working branch does not need its own full dispatch when it goes into a
+[train](way-of-working.md#people-and-trains). The integrator dispatches full
+Checks on the combined integration branch with the normal runner policy.
+Only the exact green candidate may land on main. For a failed run, use
+`python3 scripts/ci-jobs.py RUN_ID` to list all unsuccessful jobs with their
+first decisive lines, and repair the whole list before pushing again. Pass
+`--expect 'JOB NAME'` for each expected matrix job in the dispatch ledger to
+also flag skipped or absent jobs; the API cannot infer those names. This is
+one paginated snapshot, not a poll. A local result does not replace full Checks.
+If a cost changes, walk the train's first-parent merges and compare each
+merge to its first parent with [`perf/costgate.py compare`](zero-cost-checks.md#compare-revisions-without-updating-limits)
+to attribute it to a branch before accepting or rejecting it.
 
 ```sh
 gh workflow run ci.yml --ref "$BRANCH" -f full=true
 ```
+
+The Linux memory jobs check [recorded heap sites](memory-assertions.md#heap-sites-on-hot-paths), optimized poll fixtures, and release erasure.
 
 ### Optional local landing diagnostics
 

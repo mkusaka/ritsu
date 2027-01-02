@@ -1,4 +1,7 @@
 //! Open-loop overload, either one request per connection or direct CPU dispatch.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[path = "../lse-probe.rs"]
+mod lse_probe;
 mod overload_cpu;
 use ritsu_core_proto as proto;
 use std::{
@@ -129,6 +132,11 @@ fn run(
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    if std::env::args().nth(1).as_deref() == Some("--lse-receipt") {
+        lse_probe::run();
+        return;
+    }
     let mut args = std::env::args().skip(1);
     let arm = args.next().unwrap();
     let workers: usize = args.next().unwrap().parse().unwrap();

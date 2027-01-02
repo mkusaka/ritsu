@@ -13,7 +13,7 @@ use ritsu::{
     future::{either, Either},
     io::{AsyncRead, AsyncWrite},
     stream,
-    time::timeout,
+    time::{self, timeout},
 };
 use std::{
     collections::VecDeque,
@@ -95,7 +95,7 @@ impl Upload {
             }
         }
         if self.failure.is_some() {
-            self.ended = Some(ritsu::time::now());
+            self.ended = Some(time::now());
         }
     }
 
@@ -149,7 +149,7 @@ impl Upload {
         if !out.is_empty() {
             self.queue.push_back(Arc::new(out));
         } else if self.is_over() {
-            self.ended = Some(ritsu::time::now());
+            self.ended = Some(time::now());
         }
         Ok(())
     }
@@ -189,6 +189,10 @@ async fn push_through<S: AsyncRead + AsyncWrite>(
 /// Continue sending until some input arrives, and return its length. Zero is
 /// EOF; None means the upload ended. The input buffer must be empty.
 ///
+/// `moved` is when the upload last moved. A caller passes the same one again
+/// while the input it has is not yet progress, so that such input cannot extend
+/// `write_timeout`. None means the last look for input after it has been taken.
+///
 /// Both directions borrow the whole stream, so only one can wait at a time.
 /// Each is first tried once without waiting. If neither can proceed, wait
 /// in the direction that moved last, for a short time that doubles while
@@ -204,8 +208,8 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
     reading: &mut bool,
     read: bool,
     write_timeout: Duration,
+    moved: &mut Option<Instant>,
 ) -> Result<Option<usize>, Error> {
-    let mut moved = Instant::now();
     let mut slice = SLICE;
     loop {
         checkpoint().await;
@@ -226,7 +230,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
                 next.await
             };
             upload.accept(piece)?;
-            moved = Instant::now();
+            *moved = Some(time::now());
             continue;
         }
         // Without queued data, the stream still has to be flushed.
@@ -235,19 +239,24 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             .map(|piece| steps::offer(piece, upload.sent));
         let mut written = now(|| push(io, data)).await.filter(moved_on);
         if written.is_none() {
-            if read {
+            let left = moved.map_or(Duration::ZERO, |at| {
+                write_timeout.saturating_sub(time::now().saturating_duration_since(at))
+            });
+            let look = read && moved.is_some();
+            // After the limit, input gets one more look and no later one.
+            moved.take_if(|_| left.is_zero());
+            if look {
                 if let Some(filled) = now(|| io.fill()).await {
                     *reading = true;
                     return Ok(Some(filled?));
                 }
             }
-            let left = write_timeout.saturating_sub(moved.elapsed());
             let hold = slice.min(left);
             slice = (slice * 2).min(MAX_SLICE);
             if left.is_zero() {
                 // The nonblocking look may have been interrupted. Retry once
                 // without waiting or starting another timeout race.
-                if read {
+                if look {
                     if let Some(filled) = now(|| io.fill()).await {
                         *reading = true;
                         return Ok(Some(filled?));
@@ -270,7 +279,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             match written {
                 Ok(_) if data.is_none() => {
                     if upload.is_over() {
-                        upload.ended = Some(ritsu::time::now());
+                        upload.ended = Some(time::now());
                     }
                 }
                 written => upload.settle(written),
@@ -279,7 +288,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
                 io.forget_flush();
             }
             *reading = false;
-            moved = Instant::now();
+            *moved = Some(time::now());
             slice = SLICE;
             // Do not let a fast upload hold back an answer.
             if read && !upload.is_over() {

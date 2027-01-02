@@ -149,6 +149,11 @@ impl CloseCode {
     }),
     no_unwind
 ))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "close_prefix proves the two-byte code path does not unwind"
+)]
 pub(super) fn close_prefix(payload: &[u8]) -> Result<Option<(CloseCode, &[u8])>, ProtocolError> {
     if payload.is_empty() {
         return Ok(None);
@@ -344,6 +349,10 @@ pub(super) fn start(first: u8, open: bool) -> Result<(bool, Opcode), ProtocolErr
     &&& r.is_ok() ==> r.unwrap().0 == (role == Role::Server) && r.unwrap().1 == n &&
         r.unwrap().2 == (if n == 126 { 4usize } else if n == 127 { 10 } else { 2 })
 }), no_unwind))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "layout verifies that the extension has at most eight bytes"
+)]
 fn layout(second: u8, role: Role, opcode: Opcode) -> Result<(bool, u8, usize), ProtocolError> {
     let masked = second & 0x80 != 0;
     match (role, masked) {
@@ -394,6 +403,10 @@ fn admit(
     if length > usize::MAX as u64 {
         return Err(ProtocolError::FrameTooBig);
     }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "admit checks length <= usize::MAX before converting"
+    )]
     let length = length as usize;
     if !opcode.is_control() {
         if length > max_frame {
@@ -427,6 +440,10 @@ pub(crate) struct Frame {
         *final(received) == length || *final(used) == available,
     no_unwind
 ))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "consume proves both cursors stay within their original bounds"
+)]
 pub(super) fn consume(
     received: &mut usize,
     length: usize,
@@ -520,6 +537,11 @@ verus! {
     clippy::question_mark,
     reason = "FromResidual lacks the no_unwind guarantee checked here"
 )]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "header proves the header cut, mask offsets and message bound without unwind"
+)]
 fn header(
     h: &[u8; 14],
     filled: usize,
@@ -608,6 +630,10 @@ fn header(
     }),
     no_unwind
 ))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "short_masked checks the six-byte prefix before reading the key"
+)]
 pub(super) fn short_masked(
     input: &[u8],
     role: Role,
@@ -676,6 +702,11 @@ pub(super) fn short_masked(
         }),
     no_unwind
 ))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "read_header proves the copied prefix and both cursor bounds without unwind"
+)]
 pub(super) fn read_header(
     input: &[u8],
     h: &mut [u8; 14],

@@ -58,6 +58,8 @@ DEMO = {"demo-2", "demo-4"}
 WATCHING = {s for s in SUITES if "watches" in select["SUITES"][s]}
 WHOLE = {"stable", "features", "macos"}
 STRESS = {"stress-thread", "stress-worker", "worker-stress"}
+# The moving core's HTTP debug fixture adds a dev dependency on these libraries.
+DEBUG_HTTP = {"miri-proto", "weak-loom"}
 RITSU = {"fuzz", "uring", "comparison", "windows", "counts"} | DEMO | MIRI - {"miri-memory"} | WHOLE | STRESS
 
 
@@ -87,7 +89,7 @@ class Table(unittest.TestCase):
         # These pages are included in the crate documentation, so they hold doc tests.
         # The counts measure the HTTP and WebSocket crates.
         both = WHOLE | STRESS | DEMO | {"counts", "fuzz", "windows"}
-        self.check(both | {"miri-io"}, edit=["crates/ritsu-http/README.md"])
+        self.check(both | DEBUG_HTTP | {"miri-io"}, edit=["crates/ritsu-http/README.md"])
         self.check(both, edit=["crates/ritsu-ws/README.md"])
         self.check(WHOLE | STRESS | DEMO | {"fuzz", "windows"}, edit=["crates/ritsu-tls/README.md"])
         self.check({"stable"}, edit=["docs/unsafe-sites.txt"])
@@ -98,8 +100,8 @@ class Table(unittest.TestCase):
         http = WHOLE | STRESS | DEMO | {"counts", "fuzz", "windows"}
         http_links = {"library-proofs", "runtime-proofs"}
         self.check(WHOLE | http_links | {"fuzz", "windows"}, edit=["crates/ritsu-compat/src/tokio_io.rs"])
-        self.check(http | http_links | {"miri-io"}, edit=["crates/ritsu-http/src/serve.rs"])
-        self.check(http | http_links | {"miri-io"}, edit=["crates/ritsu-http/src/h2/pipeline.rs"])
+        self.check(http | http_links | DEBUG_HTTP | {"miri-io"}, edit=["crates/ritsu-http/src/serve.rs"])
+        self.check(http | http_links | DEBUG_HTTP | {"miri-io"}, edit=["crates/ritsu-http/src/h2/pipeline.rs"])
         # The suite selector conservatively matches the HTTP server.rs by basename.
         self.check(WHOLE | DEMO | http_links, edit=["crates/ritsu-demo/src/server.rs"])
         self.check(WHOLE | STRESS, edit=["crates/ritsu-stress/tests/runtime.rs"])
@@ -108,7 +110,7 @@ class Table(unittest.TestCase):
             self.check(WHOLE | {"fuzz", "miri-io"}, edit=[f"crates/ritsu-http/tests/common/{name}.rs"])
         self.check(WHOLE | {"fuzz", "miri-io", "windows"}, edit=["fuzz/corpus/compat_budget/closed"])
         # A proof and a benchmark include this file.
-        self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io", "kani"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
+        self.check(http | VERIFIED | DEBUG_HTTP | {"comparison", "autobahn", "miri-io", "kani"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
         self.check(http | http_links | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
         tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz", "windows"}
         # The TLS link checks read wire.rs and loan.rs as well as the proof bodies.
@@ -200,6 +202,8 @@ class Table(unittest.TestCase):
         self.check({"liveness"}, edit=["scripts/temporal.sh"], add=["scripts/brand-new.py"],
                    texts={"scripts/temporal.sh": "python3 scripts/brand-new.py"})
         self.check({"stable"}, edit=["scripts/tcb.py"])
+        # The artifact corpus always runs in quick, not in a cached workspace build.
+        self.check(NONE, edit=["scripts/test-ir-debug.py"])
         self.check(WEAK, edit=["scripts/weak-parallel.sh"])
         self.check(WEAK | {"models", "genmc"}, edit=["scripts/memory.sh"])
         self.check({"fuzz"}, edit=["scripts/fuzz.sh"])
@@ -514,7 +518,13 @@ class Coverage(unittest.TestCase):
     def test_connection_census_dispatch(self):
         workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
         job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
-        self.assertIn('options: [protocol, memory, overload, smoke]\n        default: protocol', workflow)
+        self.assertIn('options: [protocol, memory, overload, smoke, calibrate, protocol-stage2]\n        default: protocol', workflow)
+        self.assertIn("inputs.protocol_work == 'protocol-stage2' && 'ubuntu-24.04-arm'", job)
+        self.assertIn('python3 perf/protocells.py "${args[@]}" --stage2-paced', job)
+        calibration = workflow.split('\n  protocol-calibration:\n')[1].split('\n  protocols:')[0]
+        self.assertIn('runner: [ubuntu-24.04, ubuntu-24.04-arm]\n        host: [1, 2, 3, 4]', calibration)
+        self.assertIn('inputs.protocol_candidate !=', calibration)
+        self.assertNotRegex(calibration, r'vars\.|ubicloud|--candidate')
         self.assertIn('timeout-minutes: 55', job)
         self.assertIn("inputs.protocol_work == 'memory' && '[2,8]'", job)
         self.assertIn('memory|overload)', job)

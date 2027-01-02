@@ -217,28 +217,43 @@ import runpy
 helpers = runpy.run_path("scripts/future-cuts.py")
 body, compact = helpers["body"], helpers["compact"]
 locks = helpers["source"]("crates/ritsu/src/sync/locks.rs")
-for name, expected in (
-    ("fn lock_owned(", "let lock=GuardOwner(Some(self));async move{let value=lock.lock().await.into_value();OwnedMutexGuard{lock,value}}"),
-    ("fn try_lock_owned(", "let lock=GuardOwner(Some(self));let value=lock.try_lock()?.into_value();Some(OwnedMutexGuard{lock,value})"),
-    ("fn into_value(", "let value=lock_steps::withdraw(&mut self.value);std::mem::forget(self);value"),
-    ("fn into_shared(", "let value=lock_steps::withdraw(&mut self.0.value);std::mem::forget(self);value"),
-    ("fn into_unique(", "let value=lock_steps::withdraw(&mut self.0.value);std::mem::forget(self);value"),
-    ("fn read_owned(", "let lock=GuardOwner(Some(self));async move{let value=lock.read().await.into_shared();OwnedRwLockReadGuard{lock,value}}"),
-    ("fn try_read_owned(", "let lock=GuardOwner(Some(self));let value=lock.try_read()?.into_shared();Some(OwnedRwLockReadGuard{lock,value})"),
-    ("fn write_owned(", "let lock=GuardOwner(Some(self));async move{let value=lock.write().await.into_unique();OwnedRwLockWriteGuard{lock,value}}"),
-    ("fn try_write_owned(", "let lock=GuardOwner(Some(self));let value=lock.try_write()?.into_unique();Some(OwnedRwLockWriteGuard{lock,value})"),
+debug = '#[cfg(feature = "runtime-debug")]'
+for name, access, owned in (
+    ("lock_owned", f"lock_at({debug} site,).await", "OwnedMutexGuard"),
+    ("try_lock_owned", "try_lock()?", "OwnedMutexGuard"),
+    ("read_owned", f"access(false,{debug} site,).await", "OwnedRwLockReadGuard"),
+    ("try_read_owned", "try_access(false)?", "OwnedRwLockReadGuard"),
+    ("write_owned", f"access(true,{debug} site,).await", "OwnedRwLockWriteGuard"),
+    ("try_write_owned", "try_access(true)?", "OwnedRwLockWriteGuard"),
 ):
-    if body(locks, name) != compact(expected):
+    acquire = f"let (value,_debug)=lock.{access}.into_value();"
+    shell = f"{owned}{{lock,value,{debug} debug:_debug,}}"
+    transfer = (acquire + f"Some({shell})" if name.startswith("try_") else
+                f"{debug} let site=std::panic::Location::caller(); async move{{{acquire}{shell}}}")
+    if body(locks, "fn " + name + "(") != compact("let lock=GuardOwner(Some(self));" + transfer):
         raise SystemExit(f"review ownership transfer in {name}")
+for shell in ("impl<'a, T> MutexGuard<'a, T>", "impl<T> Share<'_, T>"):
+    if body(body(locks, shell), "fn into_value(") != compact(f"""
+        let value=lock_steps::withdraw(&mut self.value);
+        {debug} let debug=std::mem::take(&mut self.debug);
+        std::mem::forget(self);
+        {debug} return (value,debug);
+        #[cfg(not(feature = "runtime-debug"))] (value,())
+    """):
+        raise SystemExit(f"review ownership transfer in {shell}")
 # The critical sections of RwLock are checked in scripts/observer-cuts.py.
 for guard, write in (("OwnedRwLockReadGuard<T>", "false"), ("OwnedRwLockWriteGuard<T>", "true")):
-    if body(body(locks, "impl<T> Drop for " + guard), "fn drop(") != f"self.lock.leave({write},&mutself.value);":
+    expect = f"{debug} self.debug.release(); self.lock.leave({write},&mut self.value);"
+    if body(body(locks, "impl<T> Drop for " + guard), "fn drop(") != compact(expect):
         raise SystemExit(f"review guard return in {guard}")
 future = body(locks, "impl<'a,T> Future for Lock<'a,T>")
 fast = """
     if this.ticket.is_none()&&!crate::coop::exhausted(){
-        if let Some(guard)=this.lock.try_lock(){
-            this.done=true;crate::coop::spend();return Poll::Ready(guard);
+        if let Some(guard)=this.lock.try_lock_raw(){
+            this.done=true;crate::coop::spend();
+            #[cfg(feature="runtime-debug")]
+            let guard=guard.observed(this.attempt.acquired(&this.lock.2));
+            return Poll::Ready(guard);
         }
     }
     let result=this.contended(cx);
@@ -253,6 +268,8 @@ decision = """
         return crate::coop::defer(cx);
     }
     let (value,old)=queue.poll_lock(data,reserved,&mut this.ticket,next);
+    #[cfg(feature="runtime-debug")]
+    if value.is_some(){this.lock.debug_owner(crate::runtime_debug::current_task());}
     drop(state);
 """
 contended = body(locks, "fn contended(")
@@ -260,7 +277,7 @@ if compact(decision) not in contended or contended.count("crate::coop::spend();"
     raise SystemExit("review contended admission against metered_observe")
 for guard in ("MutexGuard<'_, T>", "OwnedMutexGuard<T>"):
     destructor = body(locks, "impl<T> Drop for " + guard)
-    if body(destructor, "fn drop(") != "self.lock.release(&mutself.value);":
+    if body(destructor, "fn drop(") != compact(f"{debug} self.debug.release(); self.lock.release(&mut self.value);"):
         raise SystemExit(f"review guard return in {guard}")
 PY
 sed -e "s|include!(\"mutex.rs\");|include!(\"$PWD/crates/ritsu/proofs/mutex.rs\");|" \

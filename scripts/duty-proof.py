@@ -188,22 +188,28 @@ def check_delivery():
         ],
         "runtime/lookout.rs": [
             "if adaptive { elapsed.as_millis().min(u8::MAX.into()) as u8 } else { u8::MAX }",
-            "let mut state = self.state.lock().unwrap(); if state.leave() { #[cfg(feature = \"counters\")] "
+            "let mut state = runtime_lock!(&self.state, LookoutGate); if state.leave() { #[cfg(feature = \"counters\")] "
             "crate::metrics::add(68, 1); self.bell.notify_one(); }",
-            "let mut state = self.state.lock().unwrap(); state.stop(); self.bell.notify_one();",
+            "let mut state = runtime_lock!(&self.state, LookoutGate); state.stop(); self.bell.notify_one();",
             "let mut first = true; let mut cadence = Cadence::new(true); let adaptive = lookout_watches(self.watch); "
-            "let mut gate = state.lock().unwrap(); let mut start = Instant::now(); loop { "
+            "let mut gate = runtime_lock!(state, LookoutGate); let mut start = Instant::now(); loop { "
             "let interval = Duration::from_millis(cadence.millis()); while !gate.stopped { "
             "let left = interval.saturating_sub(start.elapsed()); if left.is_zero() { break; } "
-            'gate = bell.wait_timeout(gate, left).unwrap().0; #[cfg(feature = "counters")] '
+            '#[cfg(feature = "runtime-debug")] locks::condvar_park(Class::LookoutGate); '
+            'gate = bell.wait_timeout(gate, left).unwrap().0; '
+            '#[cfg(feature = "runtime-debug")] locks::condvar_acquire(Class::LookoutGate); '
+            '#[cfg(feature = "counters")] '
             "crate::metrics::Lookout::Wake.record(); } start = Instant::now(); "
             "for (turn, worker) in now.iter_mut().zip(&self.workers) { "
             "*turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now); "
             '#[cfg(feature = "counters")] if action != Action::Stop { crate::metrics::Lookout::Look.record(); } '
             "let mut help = 0u64; let mut retry = false; match action { Action::Stop => return, Action::Rest => { "
             '#[cfg(feature = "counters")] crate::metrics::Lookout::Rest.record(); '
-            "cadence.sampled(false, false, FAST_LOOKS); while gate.resting { gate = bell.wait(gate).unwrap();",
-            'gate = bell.wait(gate).unwrap(); #[cfg(feature = "counters")] crate::metrics::Lookout::Wake.record(); } '
+            'cadence.sampled(false, false, FAST_LOOKS); while gate.resting { '
+            '#[cfg(feature = "runtime-debug")] locks::condvar_park(Class::LookoutGate); '
+            'gate = bell.wait(gate).unwrap(); '
+            '#[cfg(feature = "runtime-debug")] locks::condvar_acquire(Class::LookoutGate); '
+            '#[cfg(feature = "counters")] crate::metrics::Lookout::Wake.record(); } '
             "cadence.after_rest(rested(adaptive, start.elapsed())); first = true; "
             "std::mem::swap(&mut before, &mut now); start = Instant::now(); continue; } "
             "Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => { "
@@ -212,14 +218,34 @@ def check_delivery():
             "match waiting_work(before[w], now[w], available) { Work::Help => help |= bit, "
             "Work::Retry => retry = true, Work::None => {} }",
             "let worker = offers.trailing_zeros() as usize; offers &= offers - 1; "
-            "self.offer(Pile::behind(worker, 1)); } self.driver.attend(None); gate = state.lock().unwrap();",
+            "self.offer(Pile::behind(worker, 1)); } self.driver.attend(None); gate = runtime_lock!(state, LookoutGate);",
             'std::mem::swap(&mut before, &mut now); #[cfg(feature = "counters")] { '
             "if help != 0 { crate::metrics::Lookout::Find.record(); } "
             "if retry { crate::metrics::Lookout::Retry.record(); } } "
             "cadence.sampled(help != 0, retry, FAST_LOOKS); first = false;",
             "Action::Collect if !first && self.driver.duty.is_used() => { "
             "let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
-            "let wakers = self.driver.rescue(batch); drop(gate); task::deliver(wakers);",
+            "let _wakers = self.driver.rescue(batch); drop(gate); "
+            '#[cfg(feature = "runtime-debug")] batch.deliver_traced(); '
+            '#[cfg(not(feature = "runtime-debug"))] task::deliver(_wakers);',
+        ],
+        "driver.rs": [
+            '''self.collect(scratch);
+            #[cfg(feature = "runtime-debug")] scratch.deliver_traced();
+            #[cfg(not(feature = "runtime-debug"))] crate::task::deliver(&mut scratch.wakers);''',
+            '''#[cfg(feature = "runtime-debug")] pub(crate) fn deliver_traced(&mut self) {
+                use crate::debug::{self, Event};
+                if self.observed_readiness {
+                    let _source = debug::from(Event::Readiness, 0);
+                    debug::event(Event::Readiness);
+                    for waker in self.wakers.drain(..self.readiness_wakes) { crate::task::call(waker); }
+                }
+                if !self.wakers.is_empty() {
+                    let _source = debug::from(Event::Timer, 0);
+                    debug::event(Event::Timer);
+                    crate::task::deliver(&mut self.wakers);
+                }
+            }''',
         ],
         "marks.rs": [
             "token::arm(&mut &self.asleep, me.worker);", "token::sees(&self.asleep, me.worker)",

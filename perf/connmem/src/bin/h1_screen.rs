@@ -2,39 +2,41 @@
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
-use ritsu_http::{proto::Status, Response, ServerConnection};
+use ritsu_http::{proto::Status, Error, Exchange, Response, ServerConnection};
 use std::{io, net::TcpListener};
 
 const UPLOAD: [u8; 1024] = [b'u'; 1024];
 const DOWNLOAD: [u8; 1024] = [b'd'; 1024];
 const TEXT: &str = "Hello from Ritsu\n";
 
+async fn answer(mut exchange: Exchange<ritsu::io::TcpStream>) -> Result<(), Error> {
+    let response = match exchange.request().target.as_str() {
+        "/" => Response::new(Status::OK),
+        "/in" => {
+            let mut seen = 0;
+            let mut data = [0; 1024];
+            loop {
+                let n = exchange.read(&mut data).await?;
+                if n == 0 {
+                    break;
+                }
+                assert_eq!(data[..n], UPLOAD[seen..seen + n]);
+                seen += n;
+            }
+            assert_eq!(seen, UPLOAD.len());
+            Response::new(Status::OK)
+        }
+        "/out" => Response::new(Status::OK).body(DOWNLOAD.to_vec()),
+        "/text" => Response::text(Status::OK, TEXT),
+        target => panic!("unexpected target {target}"),
+    };
+    exchange.respond(response).await
+}
+
 async fn native(socket: std::net::TcpStream) {
     let stream = ritsu::io::TcpStream::from_std(socket).unwrap();
     ServerConnection::new(stream, Default::default())
-        .run(&|mut exchange| async move {
-            let response = match exchange.request().target.as_str() {
-                "/" => Response::new(Status::OK),
-                "/in" => {
-                    let mut seen = 0;
-                    let mut data = [0; 1024];
-                    loop {
-                        let n = exchange.read(&mut data).await?;
-                        if n == 0 {
-                            break;
-                        }
-                        assert_eq!(data[..n], UPLOAD[seen..seen + n]);
-                        seen += n;
-                    }
-                    assert_eq!(seen, UPLOAD.len());
-                    Response::new(Status::OK)
-                }
-                "/out" => Response::new(Status::OK).body(DOWNLOAD.to_vec()),
-                "/text" => Response::text(Status::OK, TEXT),
-                target => panic!("unexpected target {target}"),
-            };
-            exchange.respond(response).await
-        })
+        .run(&answer)
         .await
         .unwrap();
 }
@@ -84,7 +86,7 @@ fn accept(socket: io::Result<std::net::TcpStream>) -> io::Result<std::net::TcpSt
 
 fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
-    let runtime = args.next().expect("h1_screen ritsu|tokio [--once]");
+    let runtime = args.next().expect("h1_screen ritsu|serve|tokio [--once]");
     let once = args.next().is_some_and(|arg| {
         assert_eq!(arg, "--once");
         true
@@ -109,6 +111,25 @@ fn main() -> io::Result<()> {
                 }
                 task.detach();
             }
+        }
+        // The listener with its admission and its supervision of handlers, as programs use it.
+        "serve" => {
+            assert!(!once, "the listener has no single-connection mode");
+            let rt = ritsu::Runtime::builder()
+                .workers(workers)
+                .capacity(64)
+                .build()?;
+            let address = listener.local_addr()?;
+            drop(listener);
+            let listener = ritsu::io::TcpListener::bind(address)?;
+            println!("listen,{},{}", std::process::id(), port);
+            rt.block_on(ritsu_http::serve(
+                listener,
+                rt.spawner(),
+                Default::default(),
+                ritsu::sync::CancellationToken::new(),
+                answer,
+            ))?;
         }
         "tokio" => {
             let rt = tokio::runtime::Builder::new_multi_thread()

@@ -1,11 +1,9 @@
 //! Fixed-length dates for the Date header.
-use std::{
-    cell::RefCell,
-    fmt::Write,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use alloc::{string::String, vec::Vec};
+use core::{cell::RefCell, fmt::Write};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-thread_local! {
+std::thread_local! {
     /// The last second that this thread formatted.
     static LAST: RefCell<(u64, String)> = const { RefCell::new((0, String::new())) };
 }
@@ -69,6 +67,7 @@ fn format(seconds: u64, text: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::{borrow::ToOwned, format};
 
     #[test]
     fn dates_after_year_9999_still_have_four_year_digits() {

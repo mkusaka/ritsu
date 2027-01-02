@@ -1,4 +1,6 @@
 //! Structural checks shared by header and trailer lines, before token validation.
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -49,6 +51,7 @@ pub(super) fn field_colon(line: &[u8], fields: usize, limit: usize) -> Result<us
     Ok(i)
 }
 
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_spec(
     ensures final(out)@ == old(out)@ + name@ + seq![58u8, 32u8] + value@ + seq![13u8, 10u8],
 ))]

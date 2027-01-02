@@ -19,6 +19,8 @@ mod rights;
 #[path = "task/word.rs"]
 mod word;
 use crate::base::{panicked, Panic};
+#[cfg(feature = "runtime-debug")]
+use crate::debug;
 use cell::Owned;
 pub use rights::Retired;
 use rights::{Cells, Finished, Running, Side, Waited};
@@ -203,6 +205,8 @@ mod kani_pin;
 /// `K` keeps the output of `F`.
 struct Task<F, K, H> {
     header: H,
+    #[cfg(feature = "runtime-debug")]
+    debug: debug::Task,
     // Last, because the future can be large.
     cells: Cells<Stage<F, K>, Option<Waker>>,
 }
@@ -304,6 +308,7 @@ impl FromIterator<Waker> for Later {
 pub const LARGE: usize = 2048;
 
 /// A new task with its first execution right and its handle.
+#[cfg_attr(feature = "runtime-debug", track_caller)]
 pub fn new<F, H>(future: F, header: H) -> (Runnable<H>, Handle<F::Output>)
 where
     F: Future + Send + 'static,
@@ -320,6 +325,7 @@ where
     }
 }
 
+#[cfg_attr(feature = "runtime-debug", track_caller)]
 fn allocate<F, K, H>(future: F, header: H) -> (Runnable<H>, Handle<F::Output>)
 where
     F: Future + Send + 'static,
@@ -328,7 +334,12 @@ where
     H: Schedule,
 {
     let (cells, token) = Cells::new(Stage::Future(future), None);
-    let task = Arc::new(Task::<F, K, H> { header, cells });
+    let task = Arc::new(Task::<F, K, H> {
+        header,
+        #[cfg(feature = "runtime-debug")]
+        debug: debug::Task::spawn(),
+        cells,
+    });
     // The cells stay here until the last reference is gone.
     let side = task.cells.side(token);
     let handle = Handle {
@@ -349,12 +360,22 @@ where
     K: Keep<F::Output>,
     H: Schedule,
 {
+    #[inline(always)]
+    fn notify(&self) -> bool {
+        #[cfg(feature = "runtime-debug")]
+        return self.debug.wake(|| self.cells.wake());
+        #[cfg(not(feature = "runtime-debug"))]
+        self.cells.wake()
+    }
+
     /// Destroy the future, publish the result and deliver it.
     fn finish(
         &self,
         mut running: Running<'_, Stage<F, K>, Option<Waker>>,
         mut result: Result<K, JoinError>,
     ) {
+        #[cfg(feature = "runtime-debug")]
+        self.debug.retire();
         let destroyed = catch_unwind(AssertUnwindSafe(|| running.clear_future()));
         if let Err(panic) = destroyed {
             if matches!(result, Err(JoinError::Panicked(_))) {
@@ -371,6 +392,8 @@ where
         // Each of these can block. Whoever waits for this task comes first, then those who wait for
         // its place, and then the output that nobody waits for.
         if let Some(waker) = waker {
+            #[cfg(feature = "runtime-debug")]
+            let _source = debug::from(debug::Event::Join, self.debug.id());
             call(waker);
         }
         later.run();
@@ -392,12 +415,12 @@ where
     H: Schedule,
 {
     fn wake(self: Arc<Self>) {
-        if self.cells.wake() {
+        if self.notify() {
             H::schedule(Runnable(Some(self)));
         }
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        if self.cells.wake() {
+        if self.notify() {
             H::schedule(Runnable(Some(self.clone())));
         }
     }
@@ -451,16 +474,30 @@ where
         let _measurement = crate::metrics::poll(&self.header);
         let waker = Waker::from(self.clone());
         let mut context = Context::from_waker(&waker);
+        #[cfg(feature = "runtime-debug")]
+        let turn = {
+            crate::debug::locks::poll();
+            self.debug.poll()
+        };
         let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));
         #[cfg(feature = "metric-times")]
         crate::metrics::end_turn(_measurement);
         match polled {
             Ok(Poll::Pending) => {
+                #[cfg(feature = "runtime-debug")]
+                let kept = turn.pending(|| running.pause());
+                #[cfg(not(feature = "runtime-debug"))]
                 let kept = running.pause();
                 return kept.then(|| Runnable(Some(self)));
             }
-            Ok(Poll::Ready(output)) => self.finish(running, Ok(K::keep(output))),
+            Ok(Poll::Ready(output)) => {
+                #[cfg(feature = "runtime-debug")]
+                turn.ready();
+                self.finish(running, Ok(K::keep(output)));
+            }
             Err(panic) => {
+                #[cfg(feature = "runtime-debug")]
+                turn.panicked();
                 self.finish(running, Err(JoinError::Panicked(panicked(panic))));
             }
         }
@@ -552,6 +589,9 @@ trait Abort: Send + Sync {
 }
 
 trait Join<T>: Abort {
+    #[cfg(feature = "runtime-debug")]
+    fn debug_id(&self) -> u64;
+
     /// The side is there before and after each call, until the output goes out.
     fn join(
         &self,
@@ -588,6 +628,11 @@ where
     K: Keep<F::Output>,
     H: Schedule,
 {
+    #[cfg(feature = "runtime-debug")]
+    fn debug_id(&self) -> u64 {
+        self.debug.id()
+    }
+
     fn join(
         &self,
         waker: &Waker,
@@ -662,7 +707,15 @@ impl<T: Send> Abort for Ended<T> {
 }
 
 impl<T: Send> Join<T> for Ended<T> {
+    #[cfg(feature = "runtime-debug")]
+    fn debug_id(&self) -> u64 {
+        0
+    }
+
     fn join(&self, _: &Waker, _: &mut Option<Side<Option<Waker>>>) -> Poll<Result<T, JoinError>> {
+        #[cfg(feature = "runtime-debug")]
+        let result = runtime_lock!(&self.0, TaskCell).take();
+        #[cfg(not(feature = "runtime-debug"))]
         let result = self.0.lock().unwrap().take();
         Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))
     }
@@ -731,6 +784,13 @@ pub struct Handle<T> {
 }
 
 impl<T> Handle<T> {
+    /// Await the result with the caller's location in the debug history.
+    #[cfg(feature = "runtime-debug")]
+    #[track_caller]
+    pub fn join_at(self) -> debug::Region<Self> {
+        debug::at(self)
+    }
+
     /// Let the task run without a handle. Its output is dropped.
     pub fn detach(mut self) {
         if let (Some(task), Some(side)) = (self.task.take(), self.side.take()) {
@@ -801,6 +861,12 @@ impl<T> Future for Handle<T> {
             return Poll::Ready(Err(JoinError::Cancelled));
         };
         let result = task.join(context.waker(), &mut this.side);
+        #[cfg(feature = "runtime-debug")]
+        if result.is_pending() {
+            debug::waiting(debug::Wait::Join {
+                task: task.debug_id(),
+            });
+        }
         if result.is_ready() {
             this.task = None;
         }

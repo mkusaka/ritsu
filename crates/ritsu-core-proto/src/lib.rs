@@ -7,6 +7,18 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(not(ritsu_model))]
+macro_rules! runtime_lock {
+    ($mutex:expr, $class:ident) => {{
+        #[cfg(feature = "runtime-debug")]
+        let guard =
+            crate::debug::locks::lock($mutex, crate::debug::locks::Class::$class, false, || {});
+        #[cfg(not(feature = "runtime-debug"))]
+        let guard = $mutex.lock().unwrap();
+        guard
+    }};
+}
+
 mod base;
 pub mod closing;
 #[cfg(all(unix, not(ritsu_model)))]
@@ -16,6 +28,8 @@ mod coop {
 #[cfg(all(unix, not(ritsu_model)))]
 #[path = "../../ritsu/src/io/datagram.rs"]
 mod datagram;
+#[cfg(all(feature = "runtime-debug", not(ritsu_model)))]
+pub use base::runtime_debug as debug;
 mod driver;
 mod duty;
 #[cfg(all(unix, not(ritsu_model)))]

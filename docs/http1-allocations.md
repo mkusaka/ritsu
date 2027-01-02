@@ -1,10 +1,10 @@
 # HTTP/1.1 allocation trials
 
 Fixed Content-Type saves one allocation and 49 requested bytes on every
-ordinary text reply and matches the local idle census. It is the only
-candidate on this branch. Do not merge until the hosted screen qualifies it. Reuse of
-handler or head storage failed the idle budget; the static-body API still
-needs serial and idle confirmation.
+ordinary text reply and matches the local idle census. Adopt it after the
+[hosted screen](trials/h1-content-type.md#round-4-2027-01-04) passed all 42
+timing cells. Reuse of handler or head storage failed the idle budget; the
+static-body API still needs serial and idle confirmation.
 
 ## Criteria fixed before measurement
 
@@ -80,7 +80,7 @@ owned headers. The framing proof checks the shared packed view and
 materialization; the static records themselves are tested against their
 ordinary packed equivalents.
 
-Reproduce the TCP allocations with the release `counts http` binary from
+Reproduce the local TCP allocations with the release `counts http` binary from
 `perf/baseline`. Run the warmed site probe with `cargo +stable test --locked
 -p ritsu-tls --features memory-check --test memory_cost -- --nocapture` (also
 `--release`). For the hosted timing screen use the exact candidate commit,

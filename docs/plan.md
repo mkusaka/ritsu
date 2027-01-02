@@ -8,14 +8,7 @@ See the [P0 ledger](p0.md) for per-component gaps, dependencies and promotion ga
 
 Set by the owner on 2026-12-29. **Ritsu is to be an async runtime that a real
 service can choose instead of Tokio, with machine-checked correctness as what
-sets it apart.** If goals conflict, the earlier one wins:
-
-1. Correctness and security
-2. p99 and the time until a blocked worker gets help
-3. CPU and throughput
-4. Number of features
-
-A simple API is a constraint on every change, not a goal to trade.
+sets it apart.** See [how we rank goals](way-of-working.md#what-wins-when-goals-conflict).
 
 | Version 1.0 | Scope |
 | --- | --- |
@@ -59,7 +52,7 @@ memory.
 | 3 | Prototype started tasks that can move between workers, outside the runtime. A task normally resumes where it was woken, and an idle worker can take it. `spawn_local` serves futures that are not Send | Built; see the [report](task-core-report.md) and the [replacement work](status.md#the-new-task-core) |
 | 3a | [One specification, every check](checking.md): a development crate that derives model, linearizability, Loom, Shuttle, simulation and mutation tests | On main. Types without a specification remain in the list of its gate |
 | 4 | Stage 1: close the gaps of the new core in its own crate, to the [goals of the owner](task-core.md#goals-for-stages-1-and-2). How workers sleep, wake and look after each other comes first, then the proof of shutdown | [Attempt 1](task-core-swap-checks.md#candidate-2-dispatch-record) missed. Diagnose the light-load results before selecting another candidate; see [open conditions](status.md#the-new-task-core) |
-| 5 | Stage 2: replace the present core directly, in one range of commits that can be reverted, see the [plan](task-core-stage2.md). No second backend beside it | After the [conditions](task-core.md#conditions-for-replacing-the-present-core) are met. The owner decides |
+| 5 | Stage 2: replace the present core directly, in one range of commits that can be reverted, see the [plan](task-core-stage2.md). No second backend beside it | Authorized once the [conditions](task-core.md#conditions-for-replacing-the-present-core) pass on the exact candidate and any changed contracts or defaults have approval |
 | 6 | Delete what only the present core used | With step 5 |
 
 The storage types that no program used are deleted, see the [decision log](decisions.md) and [storage](storage.md). AdmissionDeque serves the
@@ -77,7 +70,7 @@ What is in work now is on the [status page](status.md). Each row starts when wha
 | Time of a task without unsafe code | The same | Within 3% on servers and 10% for spawn and join, or it is dropped with its numbers |
 | Names and features as in `ritsu` | The same | The tests of `ritsu` run on the new core without changes to them |
 | Long [soak](core-soak.md) and [overload](overload.md) with 32 cores, about $0.66 | The version that will replace | No leak, no hang, recovery reported |
-| Replacement of the present core | All of the above, and the owner | See the [plan](task-core-stage2.md) |
+| Replacement of the present core | Exact-candidate [conditions](task-core.md#conditions-for-replacing-the-present-core) and approval for any changed contracts or defaults | See the [plan](task-core-stage2.md) |
 | Admission, placement and cancellation ([API review](api-review.md), 1–3) | After the replacement; accepted by the owner on 2026-12-29 | Preserve fallible submission with future recovery, retire explicit worker placement in the runtime and hyper adapter together, and keep only `abort_handle` |
 | Opt-in limits for tasks, bytes, jobs and time per connection, if pursued | The replacement and a decision on [fair admission](fair-admission.md) | Bound explicitly charged work by the [rules for keys and refusals](security-design.md#limits-for-each-connection-and-tenants). The [accept-scope trial](accept-scope.md) is not planned as a default |
 | HTTP/2: a server that is switched on by hand | The replacement before stable support; [unstable integration](one-server.md) is a prototype only | Step 7 of the [design](http2-design.md), including [age-based drain](http2-api.md#limits-that-applications-meet), then its gate against hyper |
@@ -92,7 +85,7 @@ Directions that the owner settled on 2026-12-29. They change nothing in the orde
 | p50 under a busy load | About 505 µs with 8 busy workers is accepted as the price of even queues. It stays something to improve, by less CPU for each reply |
 | Unsafe code | As little as possible and still the fastest, ideally none. A trial of a completely safe task compares again, with reuse of its bookkeeping and fewer locks. It is a candidate within 3% on servers and 10% for spawn and join |
 | Zero-cost abstractions | Keep the [instruction and allocation limits](zero-cost-checks.md). The [external artifact trial](static-cost-checks.md) supplies on-demand witnesses, not a second CI gate |
-| HTTP/2 | Stable support after step 5, the server side first. Until then deploy hyper through ritsu-compat. A change of `Exchange` before that must leave room for several requests at once on one connection, as HTTP/2 and HTTP/3 have |
+| HTTP/2 | Stable native server support after step 5 and its adoption gate. Use Hyper through `ritsu-compat` for serving in the meantime and as the [supported 1.0 client](http2-gate.md#client-for-10); a native client is a feature candidate. A change of `Exchange` before that must leave room for several requests at once on one connection, as HTTP/2 and HTTP/3 have |
 | ritsu-compat | Keeps its form. Tuning if possible: reads without the copy ([0125](decisions.md)), and the futex calls of a large HTTP/2 download, counted again on the new core |
 | HTTP/3 | After HTTP/2. First examine quinn and h3 through ritsu-compat |
 | A pinned future in a shared cell | After the work on performance, a small component with a proof that the future does not move from its first poll to its drop, and a list of what is still assumed |
@@ -302,7 +295,9 @@ None of these milestones establishes production readiness.
 Ritsu aims to provide independently usable async components built on Rust
 Future, Waker and Pin. Keep the current workspace while contracts evolve.
 Names below describe logical modules. Extract a crate when at least two
-clients need a stable interface and its dependency direction is clear.
+clients need a stable interface and its dependency direction is clear. The
+[reuse survey](reusable-crates.md) favors existing tools; the
+[paired-verdict trial](paired-screen.md) did not replace any gates.
 
 | Phase | Scope and current state | Exit evidence |
 | --- | --- | --- |

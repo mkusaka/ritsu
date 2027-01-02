@@ -3,9 +3,10 @@ mod common;
 use common::{pipe, within, End, Script, Step};
 use ritsu::{
     channel,
-    io::{AsyncRead, TcpListener, TcpStream},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
     stream,
     sync::CancellationToken,
+    time::{self, TestClock},
     LocalExecutor, Runtime,
 };
 use ritsu_http::Phase;
@@ -14,7 +15,16 @@ use ritsu_http::{
     serve, Body, Client, ClientConfig, ClientConnection, ConnectionConfig, Error, Exchange,
     Response, ServeConfig, ServerConfig, ServerConnection, TcpConnector,
 };
-use std::time::Duration;
+use std::{
+    future::{poll_fn, Future},
+    pin::{pin, Pin},
+    task::Poll,
+    time::Duration,
+};
+
+async fn poll_once<F: Future>(mut call: Pin<&mut F>) -> Poll<F::Output> {
+    poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx))).await
+}
 
 fn host() -> Headers {
     Headers::from_pairs([("Host", "a")]).unwrap()
@@ -29,9 +39,7 @@ fn pieces(list: &[&str]) -> Body {
 }
 
 /// Echo each piece at once, so both directions stay full.
-async fn echo<S: AsyncRead + ritsu::io::AsyncWrite>(
-    mut exchange: Exchange<S>,
-) -> Result<(), Error> {
+async fn echo<S: AsyncRead + AsyncWrite>(mut exchange: Exchange<S>) -> Result<(), Error> {
     exchange.start(Status::OK, Headers::new(), None).await?;
     let mut piece = [0; 4096];
     loop {
@@ -204,10 +212,7 @@ fn an_early_response_leaves_the_request_unfinished_until_asked() {
         assert_eq!(c.read_to_end(9).await.unwrap(), b"ok");
         assert!(!c.is_reusable());
         // A cancelled attempt keeps the rest.
-        let short = Duration::from_millis(5);
-        assert!(ritsu::time::timeout(short, c.finish_request())
-            .await
-            .is_err());
+        assert!(poll_once(pin!(c.finish_request())).await.is_pending());
         assert!(tx.send(Ok(b"late".to_vec())).await.is_ok());
         drop(tx);
         c.finish_request().await.unwrap();
@@ -275,7 +280,7 @@ fn response_timeout_starts_after_the_request_is_flushed() {
     use std::{io, time::Instant};
 
     struct Buffered {
-        ready: Option<Instant>,
+        flush_at: Instant,
         reply: Script,
         flushed: bool,
     }
@@ -292,10 +297,7 @@ fn response_timeout_starts_after_the_request_is_flushed() {
             Ok(src.len())
         }
         async fn flush(&mut self) -> io::Result<()> {
-            let ready = *self
-                .ready
-                .get_or_insert_with(|| Instant::now() + Duration::from_millis(80));
-            Timer::at(ready).await;
+            Timer::at(self.flush_at).await;
             self.flushed = true;
             Ok(())
         }
@@ -303,44 +305,61 @@ fn response_timeout_starts_after_the_request_is_flushed() {
 
     let mut config = ConnectionConfig::default();
     config.response_timeout = Duration::from_millis(20);
-    let (reply, _) = Script::new([Step::Pause(Duration::from_millis(2)), Step::Data(OK.into())]);
-    within(async {
+    let clock = TestClock::new();
+    let flushing = Duration::from_millis(80);
+    let replying = Duration::from_millis(2);
+    let (reply, _) = Script::new([Step::Pause(replying), Step::Data(OK.into())]);
+    within(clock.scope(async {
         let mut c = ClientConnection::new(
             Buffered {
-                ready: None,
+                flush_at: clock.now() + flushing,
                 reply,
                 flushed: false,
             },
             config,
         );
-        let head = c
-            .send(&Method::Get, "/", &host(), Body::empty())
-            .await
-            .unwrap();
-        assert_eq!(head.status, Status::OK);
-    });
+        let host = host();
+        let mut send = pin!(c.send(&Method::Get, "/", &host, Body::empty()));
+        assert!(poll_once(send.as_mut()).await.is_pending());
+        clock.advance(flushing);
+        assert!(poll_once(send.as_mut()).await.is_pending());
+        clock.advance(replying);
+        assert_eq!(send.await.unwrap().status, Status::OK);
+    }));
 }
 
 #[test]
 fn blocked_writes_time_out_but_a_slow_source_does_not() {
     let mut config = ConnectionConfig::default();
-    config.write_stall_timeout = Duration::from_millis(20);
-    config.response_timeout = Duration::from_millis(20);
-    within(async {
+    let limit = Duration::from_millis(20);
+    config.write_stall_timeout = limit;
+    config.response_timeout = limit;
+    let clock = TestClock::new();
+    within(clock.scope(async {
+        let host = host();
         let (near, _far) = pipe(100);
         let mut c = ClientConnection::new(near, config.clone());
-        let result = c.send(&Method::Post, "/", &host(), vec![0; 1000]).await;
-        assert!(matches!(result, Err(Error::Timeout(Phase::Write))));
+        let mut send = pin!(c.send(&Method::Post, "/", &host, vec![0; 1000]));
+        assert!(poll_once(send.as_mut()).await.is_pending());
+        clock.advance(limit);
+        assert!(matches!(
+            poll_once(send.as_mut()).await,
+            Poll::Ready(Err(Error::Timeout(Phase::Write)))
+        ));
 
         let (script, _) = Script::new([Step::After("slow", OK.into())]);
         let mut c = ClientConnection::new(script, config);
-        let source = stream::unfold(0, |n| async move {
-            ritsu::time::sleep(Duration::from_millis(100)).await;
+        let delay = Duration::from_millis(100);
+        let source = stream::unfold(0, move |n| async move {
+            time::sleep(delay).await;
             (n == 0).then(|| (Ok(b"slow".to_vec()), 1))
         });
         let body = Body::stream(None, source);
-        c.send(&Method::Post, "/", &host(), body).await.unwrap();
-    });
+        let mut send = pin!(c.send(&Method::Post, "/", &host, body));
+        assert!(poll_once(send.as_mut()).await.is_pending());
+        clock.advance(delay);
+        send.await.unwrap();
+    }));
 }
 
 #[test]
@@ -407,7 +426,7 @@ fn interrupted_output_does_not_restart_the_write_timeout() {
     }
     impl Interrupted {
         fn check(&self, flush: bool) -> io::Result<()> {
-            match self.flush == flush && Instant::now() < self.until {
+            match self.flush == flush && time::now() < self.until {
                 true => Err(io::ErrorKind::Interrupted.into()),
                 false => Ok(()),
             }
@@ -428,59 +447,91 @@ fn interrupted_output_does_not_restart_the_write_timeout() {
     }
 
     let mut config = ConnectionConfig::default();
-    config.write_stall_timeout = Duration::from_millis(20);
-    config.response_timeout = Duration::from_millis(20);
+    let limit = Duration::from_millis(20);
+    config.write_stall_timeout = limit;
+    config.response_timeout = limit;
     for flush in [false, true] {
-        let until = Instant::now() + Duration::from_millis(300);
-        let result = within(async {
-            ClientConnection::new(Interrupted { flush, until }, config.clone())
-                .send(&Method::Get, "/", &host(), Body::empty())
-                .await
-        });
-        assert!(
-            matches!(result, Err(Error::Timeout(Phase::Write))),
-            "{flush}: {result:?}"
-        );
+        let clock = TestClock::new();
+        within(clock.scope(async {
+            let until = clock.now() + Duration::from_millis(300);
+            let mut c = ClientConnection::new(Interrupted { flush, until }, config.clone());
+            let host = host();
+            let mut send = pin!(c.send(&Method::Get, "/", &host, Body::empty()));
+            assert!(poll_once(send.as_mut()).await.is_pending());
+            clock.advance(limit);
+            ritsu::coop::yield_now().await;
+            let result = poll_once(send.as_mut()).await;
+            assert!(
+                matches!(result, Poll::Ready(Err(Error::Timeout(Phase::Write)))),
+                "{flush}: {result:?}"
+            );
+        }));
     }
-}
-
-/// Poll once, then stay away for this long before going on.
-async fn late<T>(call: impl std::future::Future<Output = T>, away: Duration) -> T {
-    let mut call = std::pin::pin!(call);
-    let waits = std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx)));
-    assert!(waits.await.is_pending());
-    ritsu::time::sleep(away).await;
-    call.await
 }
 
 #[test]
 fn a_ready_response_can_win_the_expiry_poll_but_not_a_later_turn() {
     let mut config = ConnectionConfig::default();
-    config.response_timeout = Duration::from_millis(10);
-    for count in [0, 1, 2, 1000] {
-        let interrupts = std::iter::repeat_with(|| Step::Interrupt).take(count);
-        let steps = [Step::Pause(Duration::from_millis(2))]
-            .into_iter()
-            .chain(interrupts)
-            .chain([Step::Data(OK.into())]);
-        within(async {
-            let mut c = ClientConnection::new(Script::new(steps).0, config.clone());
-            let host = host();
-            let send = c.send(&Method::Get, "/", &host, Body::empty());
-            let head = late(send, Duration::from_millis(30)).await;
-            if count == 1000 {
-                assert!(
-                    matches!(head, Err(Error::Timeout(Phase::ResponseHead))),
-                    "{head:?}"
-                );
-            } else {
-                assert!(
-                    matches!(head, Ok(ref h) if h.status == Status::OK),
-                    "{count}: {head:?}"
-                );
-            }
-        });
+    let limit = Duration::from_millis(10);
+    config.response_timeout = limit;
+    let tick = Duration::from_nanos(1);
+    for cut in [limit - tick, limit, limit + tick] {
+        for count in [0, 1, 2, 1000] {
+            let interrupts = std::iter::repeat_with(|| Step::Interrupt).take(count);
+            let steps = [Step::Pause(cut)]
+                .into_iter()
+                .chain(interrupts)
+                .chain([Step::Data(OK.into())]);
+            let clock = TestClock::new();
+            within(clock.scope(async {
+                let mut c = ClientConnection::new(Script::new(steps).0, config.clone());
+                let host = host();
+                let mut send = pin!(c.send(&Method::Get, "/", &host, Body::empty()));
+                assert!(poll_once(send.as_mut()).await.is_pending());
+                // The client has not observed expiry yet, even at the late cut.
+                clock.advance(cut);
+                ritsu::coop::yield_now().await;
+                let first = poll_once(send.as_mut()).await;
+                match (cut >= limit, count) {
+                    (true, 1000) => assert!(
+                        matches!(first, Poll::Ready(Err(Error::Timeout(Phase::ResponseHead)))),
+                        "{cut:?}: {first:?}"
+                    ),
+                    (false, 1000) => {
+                        assert!(first.is_pending(), "{cut:?}: {first:?}");
+                        assert_eq!(send.await.unwrap().status, Status::OK);
+                    }
+                    _ => assert!(
+                        matches!(first, Poll::Ready(Ok(ref h)) if h.status == Status::OK),
+                        "{cut:?}, {count}: {first:?}"
+                    ),
+                }
+            }));
+        }
     }
+}
+
+#[test]
+fn an_unready_response_loses_at_the_deadline() {
+    let limit = Duration::from_millis(10);
+    let tick = Duration::from_nanos(1);
+    let mut config = ConnectionConfig::default();
+    config.response_timeout = limit;
+    let (script, _) = Script::new([Step::Pause(limit + tick), Step::Data(OK.into())]);
+    let clock = TestClock::new();
+    within(clock.scope(async {
+        let mut c = ClientConnection::new(script, config);
+        let host = host();
+        let mut send = pin!(c.send(&Method::Get, "/", &host, Body::empty()));
+        assert!(poll_once(send.as_mut()).await.is_pending());
+        clock.advance(limit - tick);
+        assert!(poll_once(send.as_mut()).await.is_pending());
+        clock.advance(tick);
+        assert!(matches!(
+            poll_once(send.as_mut()).await,
+            Poll::Ready(Err(Error::Timeout(Phase::ResponseHead)))
+        ));
+    }));
 }
 
 #[test]
@@ -570,17 +621,21 @@ fn an_expired_write_gets_only_one_budget_to_get_past_interruptions() {
     let mut config = ConnectionConfig::default();
     config.write_stall_timeout = Duration::from_millis(10);
     for interrupts in [0, 1, 2, 3, 50, 1000] {
-        within(async {
+        let clock = TestClock::new();
+        within(clock.scope(async {
             let stream = Opens {
-                at: Instant::now() + Duration::from_millis(15),
+                at: clock.now() + Duration::from_millis(15),
                 interrupts,
                 reply: Script::text(OK).0,
                 written: false,
             };
             let mut c = ClientConnection::new(stream, config.clone());
             let host = host();
-            let send = c.send(&Method::Get, "/", &host, Body::empty());
-            let head = late(send, Duration::from_millis(30)).await;
+            let mut send = pin!(c.send(&Method::Get, "/", &host, Body::empty()));
+            assert!(poll_once(send.as_mut()).await.is_pending());
+            clock.advance(Duration::from_millis(30));
+            ritsu::coop::yield_now().await;
+            let head = send.await;
             if interrupts == 1000 {
                 assert!(
                     matches!(head, Err(Error::Timeout(Phase::Write))),
@@ -592,6 +647,77 @@ fn an_expired_write_gets_only_one_budget_to_get_past_interruptions() {
                     "{interrupts}: {head:?}"
                 );
             }
-        });
+        }));
     }
+}
+
+/// The peer takes none of a request body, and sends the response in parts, each
+/// after a quarter of the write limit. Return the client's answer and how many
+/// parts it was given.
+fn trickled_head(pieces: &[&str]) -> (Option<Result<Status, Error>>, usize) {
+    let limit = Duration::from_millis(40);
+    let mut config = ConnectionConfig::default();
+    config.write_stall_timeout = limit;
+    let (near, mut far) = pipe(100);
+    let clock = TestClock::new();
+    within(clock.scope(async {
+        let mut c = ClientConnection::new(near, config);
+        let host = host();
+        let mut send = pin!(c.send(&Method::Post, "/", &host, vec![0; 1000]));
+        assert!(poll_once(send.as_mut()).await.is_pending());
+        for (count, piece) in pieces.iter().enumerate() {
+            clock.advance(limit / 4);
+            ritsu::coop::yield_now().await;
+            assert_eq!(far.write(piece.as_bytes()).await.unwrap(), piece.len());
+            if let Poll::Ready(result) = poll_once(send.as_mut()).await {
+                return (Some(result.map(|head| head.status)), count + 1);
+            }
+        }
+        (None, pieces.len())
+    }))
+}
+
+#[test]
+fn a_trickled_head_does_not_extend_a_stalled_upload() {
+    let pieces: Vec<&str> = OK.split_inclusive(|_| true).collect();
+    let (result, sent) = trickled_head(&pieces);
+    assert!(
+        matches!(result, Some(Err(Error::Timeout(Phase::Write)))),
+        "{result:?}"
+    );
+    assert!(sent <= 6, "{sent}");
+}
+
+#[test]
+fn an_early_response_in_parts_beats_the_write_limit() {
+    let (head, body) = OK.split_at(20);
+    let (result, _) = trickled_head(&[head, body]);
+    assert!(matches!(result, Some(Ok(Status::OK))), "{result:?}");
+}
+
+#[test]
+fn response_body_keeps_a_slow_full_duplex_exchange_alive() {
+    let limit = Duration::from_millis(40);
+    let mut config = ConnectionConfig::default();
+    config.write_stall_timeout = limit;
+    let (near, mut far) = pipe(100);
+    let clock = TestClock::new();
+    within(clock.scope(async {
+        let mut c = ClientConnection::new(near, config);
+        let host = host();
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n";
+        assert_eq!(far.write(head).await.unwrap(), head.len());
+        let head = c.send(&Method::Post, "/", &host, vec![0; 1000]).await;
+        assert_eq!(head.unwrap().status, Status::OK);
+        // Four limits in all, without a byte of the request being taken.
+        for _ in 0..8 {
+            let mut byte = [0; 1];
+            let mut read = pin!(c.read(&mut byte));
+            assert!(poll_once(read.as_mut()).await.is_pending());
+            clock.advance(limit / 2);
+            ritsu::coop::yield_now().await;
+            assert_eq!(far.write(b"x").await.unwrap(), 1);
+            assert_eq!(read.await.unwrap(), 1);
+        }
+    }));
 }

@@ -34,6 +34,15 @@ mod client;
 mod duplex;
 mod error;
 #[cfg(any(test, feature = "unstable-h2"))]
+#[cfg_attr(
+    not(any(test, feature = "scripted-peer")),
+    deny(
+        clippy::cast_sign_loss,
+        clippy::string_slice,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
 mod h2;
 mod handlers;
 #[cfg(feature = "scripted-peer")]
@@ -44,6 +53,7 @@ pub mod proto;
 #[cfg(feature = "unstable-h2")]
 #[path = "h2/api.rs"]
 pub mod requests;
+mod seat_steps;
 mod serve;
 mod server;
 mod server_input;

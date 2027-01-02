@@ -2,7 +2,8 @@ use crate::{
     frame::Role,
     handshake::{hidden, ClientRequest, RequestReader, ServerOptions},
     session::{
-        attempt, receive, waits, Chunk, Config, Inbound, Input, Link, Outbound, Stop, Waited,
+        attempt, attempt_deferred, receive, waits, Chunk, Config, Inbound, Input, Link, Outbound,
+        Stop, Waited,
     },
     split::{self, Receiver, Sender},
     CloseFrame, Error, Message, Payload,
@@ -10,7 +11,7 @@ use crate::{
 use ritsu::{
     coop::unconstrained,
     io::{append_some, AsyncRead, AsyncWrite, OwnedReadHalf, OwnedWriteHalf, TcpStream, Transfer},
-    time::timeout_at,
+    time::{self, timeout_at},
 };
 use std::{
     fmt,
@@ -190,7 +191,7 @@ async fn open_client<S: AsyncRead + AsyncWrite>(
 }
 
 fn deadline(config: &Config) -> Option<Instant> {
-    Instant::now().checked_add(config.handshake_timeout?)
+    time::now().checked_add(config.handshake_timeout?)
 }
 
 async fn send<S: AsyncWrite>(stream: &mut S, head: &[u8]) -> io::Result<()> {
@@ -263,72 +264,81 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
     /// are stored as described for [`WebSocket`]. Dropping the future keeps the
     /// rest queued.
     ///
+    /// This covers the frames queued at the call. Answers to pings that arrive
+    /// meanwhile may stay queued for the next `recv`, `send` or `flush`, so a
+    /// peer that keeps pinging cannot keep this call from returning.
+    ///
     /// An error means that at least one accepted message was not handed over
     /// completely. If the connection ended after the last one was, this succeeds.
     pub async fn flush(&mut self) -> Result<(), Error> {
         let mut probed = false;
-        while self.link.load()? {
+        let start = self.link.out.flushes;
+        while self.link.load_owed(start)? {
             ritsu::coop::checkpoint().await;
-            // Look once before building the timed wait, if no other wait needs service.
-            if self.link.chunk.flush_pending()
-                && self.link.turn.is_none()
+            let fresh = self.link.turn.is_none()
                 && !self.link.out.is_closing()
-                && !self.inbound.unfinished()
-                && poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await?
-            {
-                continue;
-            }
-            let now = Instant::now();
-            let deadline = self.link.out.output_deadline();
-            if deadline.is_some_and(|end| end <= now) {
-                if probed {
-                    self.link.out.halt(Stop::CloseTimeout);
+                && !self.inbound.unfinished();
+            let (end, pause) = if fresh {
+                if self.link.chunk.flush_pending()
+                    && poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await?
+                {
+                    if !self.link.out.pending() {
+                        break;
+                    }
                     continue;
                 }
-                probed = true;
-                // The last chance goes to the output, not to a turn of the input.
-                self.link.turn = None;
-                ritsu::coop::yield_now().await;
-            }
-            let first = Turn::Output {
-                end: now + SLICE,
-                pause: SLICE,
-            };
-            match *self.link.turn.get_or_insert(first) {
-                Turn::Output { end, pause } => {
-                    let end = deadline.map_or(end, |deadline| deadline.min(end));
-                    let step = {
-                        let _clock = self.inbound.clock();
-                        attempt(Some(end), || self.link.step()).await
-                    };
-                    if let Some(result) = step {
-                        result?;
-                        self.link.turn = None;
-                    } else {
-                        let now = Instant::now();
-                        let pause = (pause * 2).min(MAX_SLICE);
-                        self.link.turn = Some(if self.read_ahead(now).await {
-                            Turn::Input { end: now + SLICE }
-                        } else {
-                            Turn::Output {
-                                end: now + pause,
-                                pause,
+                (None, SLICE)
+            } else {
+                let now = time::now();
+                let deadline = self.link.out.output_deadline();
+                if deadline.is_some_and(|end| end <= now) {
+                    if probed {
+                        self.link.out.halt(Stop::CloseTimeout);
+                        continue;
+                    }
+                    probed = true;
+                    // The last chance goes to the output, not to a turn of the input.
+                    self.link.turn = None;
+                    ritsu::coop::yield_now().await;
+                }
+                let first = Turn::Output {
+                    end: now + SLICE,
+                    pause: SLICE,
+                };
+                match *self.link.turn.get_or_insert(first) {
+                    Turn::Output { end, pause } => {
+                        (Some(deadline.map_or(end, |due| due.min(end))), pause)
+                    }
+                    Turn::Input { end } => {
+                        // The deadline has passed, so this is a single attempt.
+                        let step = poll_fn(|cx| Poll::Ready(pin!(self.link.step()).poll(cx))).await;
+                        if let Poll::Ready(result) = step {
+                            result?;
+                            if !self.link.load_owed(start)? {
+                                break;
                             }
-                        });
-                    }
-                }
-                Turn::Input { end } => {
-                    // The deadline has passed, so this is a single attempt.
-                    if let Ok(result) = timeout_at(now, self.link.step()).await {
-                        result?;
-                        if !self.link.load()? {
-                            break;
                         }
+                        self.link.turn = self.read_ahead(end).await.then(|| Turn::Input {
+                            end: time::now() + SLICE,
+                        });
+                        continue;
                     }
-                    self.link.turn = self.read_ahead(end).await.then(|| Turn::Input {
-                        end: Instant::now() + SLICE,
-                    });
                 }
+            };
+            if let Some(result) = self.link.write_turn(end).await {
+                result?;
+                self.link.turn = None;
+            } else {
+                let now = time::now();
+                let pause = (pause * 2).min(MAX_SLICE);
+                self.link.turn = Some(if self.read_ahead(now).await {
+                    Turn::Input { end: now + SLICE }
+                } else {
+                    Turn::Output {
+                        end: now + pause,
+                        pause,
+                    }
+                });
             }
         }
         self.link.turn = None;
@@ -456,6 +466,10 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
         self.out.load(&mut self.chunk)
     }
 
+    fn load_owed(&mut self, start: u64) -> Result<bool, Error> {
+        self.out.load_owed(&mut self.chunk, start)
+    }
+
     // Commit inside the outer wait, before dropping its timer can run a waker destructor.
     fn step(&mut self) -> impl Future<Output = Result<(), Error>> + Send + '_ {
         let out = &mut self.out;
@@ -465,9 +479,29 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
             })
     }
 
-    /// Poll the flush once. False if it has to go on in the timed wait, which starts
-    /// with its full limit. A flush that is dropped while pending has no effect.
+    async fn write_turn(&mut self, end: Option<Instant>) -> Option<Result<(), Error>> {
+        let Self {
+            chunk,
+            stream,
+            out,
+            turn,
+            ..
+        } = self;
+        let mut step = pin!(chunk.send(stream, out.send_timeout, |chunk, result| {
+            out.sent(chunk, result)
+        }));
+        attempt_deferred(step.as_mut(), || {
+            end.or_else(|| {
+                let end = time::now() + SLICE;
+                *turn = Some(Turn::Output { end, pause: SLICE });
+                Some(end)
+            })
+        })
+        .await
+    }
+
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Result<bool, Error> {
+        debug_assert!(self.chunk.remaining().is_empty());
         let done = match pin!(unconstrained(self.stream.flush())).poll(cx) {
             Poll::Ready(Err(error)) if error.kind() != io::ErrorKind::Interrupted => {
                 self.out.sent(&mut self.chunk, Some(Err(error)))?;
@@ -519,19 +553,19 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         if self.out.stopped() || !work {
             self.retry = None;
         } else {
-            let now = Instant::now();
+            let now = time::now();
             let pause = self.retry.map(|(_, pause)| pause);
             if self.retry.is_none_or(|(at, _)| at <= now) {
                 // Attempt what is possible now. Waiting for the write would keep
                 // input from being read.
                 let before = self.out.written;
-                let done = timeout_at(now, self.pump()).await.is_ok();
+                let done = poll_fn(|cx| Poll::Ready(pin!(self.pump()).poll(cx).is_ready())).await;
                 self.retry = (!done).then(|| {
                     let pause = match pause {
                         Some(pause) if self.out.written == before => (pause * 2).min(SLICE),
                         _ => SHORT,
                     };
-                    (Instant::now() + pause, pause)
+                    (time::now() + pause, pause)
                 });
             }
         }
@@ -539,7 +573,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         let end = waits::earlier(wake, retry);
         match attempt(end, || unconstrained(input.read(&mut self.stream))).await {
             Some(result) => Waited::Read(result),
-            None if waits::receive_expired(wake, end, Instant::now) => Waited::Expired,
+            None if waits::receive_expired(wake, end, time::now) => Waited::Expired,
             None => Waited::Changed,
         }
     }

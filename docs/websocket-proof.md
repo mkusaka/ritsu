@@ -23,17 +23,18 @@
 ### Session links
 
 `scripts/ws-links.py` puts
-`Outbound::{stopped,has_room,queue,queue_checked,load,sent,first_flush,halt,end,arm_close,start_close,apply_control}`
+`Outbound::{stopped,has_room,queue,queue_checked,load,load_owed,sent,first_flush,halt,end,arm_close,start_close,apply_control}`
 and `Inbound::{checkpoint,step,received}`, and the poll of
 `ritsu::coop::yield_now`, with foreign calls replaced by models, into
 [a template](../crates/ritsu-ws/proofs/support/link_outbound.rs) over the real
-frame queue, chunk, shutdown, waits and decoder, and requires 28 wrong edits
+frame queue, chunk, shutdown, waits and decoder, and requires 35 wrong edits
 to fail. It shows that a message is queued behind everything accepted before it
 or not at all, that nothing is loaded over an unsent suffix or an unfinished
 flush, that a completion moves the cursor by what the stream took, that a stop
 abandons unscheduled frames and keeps its first reason, that both kinds of
-close start the close limit, and that the time limit of a message is restarted
-only when the decoder is idle.
+close start the close limit, and that the time of a message starts at the read
+that left it unfinished, never moves while it stays unfinished and ends when
+the decoder is idle.
 
 For the turn bound it shows that one step offers the decoder at most 16 KiB,
 moves on or leaves the open phase, and adds at least what it took and did not
@@ -100,6 +101,30 @@ fn listener<F: Future<Output=()> + Unpin>(event: &mut F, cx: &mut Context<'_>) -
     ensures p is Pending ==> registered(*final(event)),
 { Pin::new(event).poll(cx) }
 ```
+
+### Flush loops end
+
+Both flush loops once ran until nothing was pending, and a peer whose pings
+arrived faster than the loop wrote the pongs kept `send` from returning. They
+now stop after two flushed chunks. The [session links](#session-links) hold two
+clients of the production `load_owed`, `load` and `sent` with a `decreases`
+measure. Each write or flush may have any result.
+
+- The split sender's loop ends, also if the receiver queues answers between its
+  turns. The measure is the chunks still owed, then whether a chunk is
+  unfinished, then its unsent bytes.
+- The pump of an undivided socket, which asks without a bound, ends because only
+  its own task reads: pending work, then the unfinished chunk, then its bytes.
+
+Wrong edits that ask without the bound, or that drop a completion, are refused.
+The clients are written in the template; the script pins the loop conditions and
+calls of production. They assume that every write or flush returns, which the
+`send_timeout` gives (without one, a stream that takes nothing holds the call),
+and fewer than 2^64 flushes in one call. The undivided flush in
+`WebSocket::flush` counts the same chunks, but its turns without a completion,
+where it reads ahead and waits, end only by those limits; that loop is not
+proved. The `pings_` cases in
+[liveness.rs](../crates/ritsu-ws/tests/liveness.rs) test both.
 
 ### The port and write cursor
 
@@ -196,8 +221,8 @@ falls back for closing, outstanding read-ahead turns and
 unfinished input; the poll and the caller wiring
 are trusted. `quiet` proves that a ping
 uses the later of the last receive and last ping, does not move the idle
-limit, and that charging continuous waits preserves the message deadline
-until expiration. For an unfinished message outside closing, the blocked
+limit, and that the message deadline stays at its start plus the limit
+whatever the turns did. For an unfinished message outside closing, the blocked
 send's `ahead_expired` agrees with the receive deadline at every such cut.
 A poll after a limit is judged by `look`: pending counts as silence only if
 the poll did not wake its own task. Otherwise the call was interrupted or gave

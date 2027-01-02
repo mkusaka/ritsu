@@ -1,7 +1,6 @@
 //! One server connection. Requests are handled strictly in order.
 use crate::Phase;
 use crate::{
-    handlers::Registered,
     monitor::{Monitor, Stage},
     proto::{
         encode_chunk, encode_interim, encode_last_chunk, encode_response, BodyDecoder, BodyLength,
@@ -940,7 +939,8 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
     /// possible, nothing is sent and dropping this exchange answers with 400.
     /// Dropping the future after that point closes the connection.
     ///
-    /// The connection still counts as active until the handler returns. It
+    /// The connection still counts as active until the handler returns, and its
+    /// socket keeps its place in a listening server until it is closed. It
     /// is not closed by a graceful shutdown, so observe
     /// [shutdown_token](Self::shutdown_token), obtained beforehand.
     pub async fn upgrade(mut self, headers: Headers) -> Result<Upgraded<S>, Error> {
@@ -1033,6 +1033,19 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
         H: Fn(Exchange<S>) -> F,
         F: Future<Output = Result<(), Error>>,
     {
+        // A standalone handler has no listener row to carry across its await.
+        self.run_supervised(handler, || Some(())).await
+    }
+
+    pub(crate) async fn run_supervised<H, F, G>(
+        self,
+        handler: &H,
+        register: impl Fn() -> Option<G> + Copy,
+    ) -> Result<(), (Stage, Error)>
+    where
+        H: Fn(Exchange<S>) -> F,
+        F: Future<Output = Result<(), Error>>,
+    {
         let Self {
             mut core,
             peer,
@@ -1094,9 +1107,8 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             };
             // Before the next wait, so that the connection does not keep the outcome too.
             let failure = steps::failure(
-                guarded(|| async {
-                    // Refused only once the listener has cut this connection off.
-                    let Some(_registered) = Registered::enter(exchange.peer) else {
+                guarded(|| async move {
+                    let Some(_registered) = register() else {
                         return Ok(());
                     };
                     handler(exchange).await

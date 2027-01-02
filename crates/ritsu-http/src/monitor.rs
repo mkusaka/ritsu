@@ -1,4 +1,5 @@
 //! What a server is doing, for logs and metrics.
+use crate::seat_steps::refusal;
 use crate::Error;
 use ritsu::channel::{self, mpsc};
 use std::{
@@ -54,6 +55,8 @@ pub enum Event {
         peer: SocketAddr,
     },
     /// An HTTP/2 header budget rejected a field block. No field values are included.
+    /// With the REFUSED_STREAM code the request head did not fit beside the other
+    /// open heads of its connection, which may hold 1 MiB; the client may retry.
     /// For a hard decoder budget this precedes the connection failure event.
     #[cfg(feature = "unstable-h2")]
     HeaderRejected {
@@ -63,6 +66,15 @@ pub enum Event {
         stream: u32,
         /// Configured limit, or the wire error for an exhausted HPACK budget.
         error: Error,
+    },
+    /// Every place of [ServeConfig::max_connections](crate::ServeConfig::max_connections)
+    /// is taken, so further clients wait in the listen backlog. Sent once each
+    /// time the server fills up. A socket that a handler handed on, such as a
+    /// WebSocket, holds its place until it is closed: a program that keeps more
+    /// than the default of 1,024 has to raise the limit.
+    ConnectionLimit {
+        /// The configured limit.
+        limit: usize,
     },
     /// A recoverable accept error. The server can retry unless stopped.
     AcceptFailed {
@@ -76,7 +88,9 @@ pub enum Event {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Stats {
-    /// Open connections, including those in the setup function.
+    /// Connection tasks, including those in the setup function. A socket that a
+    /// handler handed on is not counted here, although it keeps its place in
+    /// [ServeConfig::max_connections](crate::ServeConfig::max_connections).
     pub connections: usize,
     /// Handlers running, including those that upgraded their connection.
     pub requests: usize,
@@ -90,8 +104,15 @@ pub struct Stats {
     pub aborted: u64,
     /// Accept errors reported for retry, excluding a terminal listener error.
     pub accept_errors: u64,
-    /// Field sections rejected by a reported size or count limit.
+    /// Field sections rejected by a reported size or count limit, the limit on the
+    /// open heads of an HTTP/2 connection among them.
     pub header_limit_rejections: u64,
+    /// Connections closed at once by
+    /// [ServeConfig::max_connections_per_peer](crate::ServeConfig::max_connections_per_peer).
+    /// They are in no other counter and send no event.
+    pub peer_limit_rejections: u64,
+    /// Times that [Event::ConnectionLimit] was reported.
+    pub connection_limit_hits: u64,
     /// Events that found the queue full or the receiver gone.
     pub lost_events: u64,
 }
@@ -106,6 +127,8 @@ struct Shared {
     aborted: AtomicU64,
     accept_errors: AtomicU64,
     header_limit_rejections: AtomicU64,
+    peer_limit_rejections: AtomicU64,
+    connection_limit_hits: AtomicU64,
     lost_events: AtomicU64,
     events: Option<channel::Sender<Event>>,
 }
@@ -160,8 +183,14 @@ impl Monitor {
             aborted: shared.aborted.load(Relaxed),
             accept_errors: shared.accept_errors.load(Relaxed),
             header_limit_rejections: shared.header_limit_rejections.load(Relaxed),
+            peer_limit_rejections: shared.peer_limit_rejections.load(Relaxed),
+            connection_limit_hits: shared.connection_limit_hits.load(Relaxed),
             lost_events: shared.lost_events.load(Relaxed),
         }
+    }
+
+    pub(crate) fn peer_limit_rejected(&self) {
+        self.0.peer_limit_rejections.fetch_add(refusal(), Relaxed);
     }
 
     pub(crate) fn connected(&self) {
@@ -201,6 +230,7 @@ impl Monitor {
             #[cfg(feature = "unstable-h2")]
             Event::HeaderRejected { .. } => &self.0.header_limit_rejections,
             Event::Aborted { .. } => &self.0.aborted,
+            Event::ConnectionLimit { .. } => &self.0.connection_limit_hits,
             Event::AcceptFailed { .. } => &self.0.accept_errors,
         };
         counter.fetch_add(1, Relaxed);

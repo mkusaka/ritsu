@@ -24,6 +24,14 @@ use tokio_tungstenite::{
     WebSocketStream,
 };
 
+#[cfg(feature = "cost-gate")]
+#[path = "../cost_gate.rs"]
+mod gate;
+
+#[cfg(feature = "cost-sites")]
+#[path = "../body_work.rs"]
+mod body_work;
+
 const FAR: Duration = Duration::from_secs(3600);
 const PAYLOAD: [u8; 64] = [42; 64];
 type Proto = ritsu_core_proto::runtime::Runtime;
@@ -146,6 +154,13 @@ async fn timer_cancel(rt: &Runtime, n: usize) {
     }
 }
 
+#[test]
+fn prototype_spawn_and_foreign_wake_complete() {
+    let rt = Runtime::new("proto-lazy");
+    rt.block_on(rt.spawn_join(16));
+    external_wake(&rt, 16);
+}
+
 #[inline(never)]
 fn external_wake(rt: &Runtime, n: usize) {
     let (send, recv) = sync_channel::<Waker>(0);
@@ -229,6 +244,8 @@ async fn native(
                 .await
                 .unwrap();
         }
+        #[cfg(feature = "cost-sites")]
+        "h1-body" | "h1-chunked" => body_work::http(socket).await,
         "ws" => {
             let mut ws = ritsu_ws::WebSocket::new(
                 socket,
@@ -265,17 +282,27 @@ async fn reference(socket: tokio::net::TcpStream, spawn: Spawn, op: &'static str
     }
 }
 
-fn setup(rt: &Runtime, op: &'static str) -> TcpStream {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+fn connect(address: std::net::SocketAddr) -> TcpStream {
+    let peer = TcpStream::connect(address).unwrap();
     peer.set_nodelay(true).unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     peer.set_write_timeout(Some(Duration::from_secs(10)))
         .unwrap();
+    peer
+}
+
+fn pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = connect(listener.local_addr().unwrap());
     let (socket, _) = listener.accept().unwrap();
     socket.set_nodelay(true).unwrap();
     socket.set_nonblocking(true).unwrap();
+    (peer, socket)
+}
+
+fn setup(rt: &Runtime, op: &'static str) -> TcpStream {
+    let (mut peer, socket) = pair();
     let spawn = rt.spawn();
     let service = spawn.clone();
     match rt {
@@ -300,34 +327,43 @@ fn setup(rt: &Runtime, op: &'static str) -> TcpStream {
         }),
     }
     if op == "h2" {
-        peer.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
-            .unwrap();
-        loop {
-            let (kind, flags, _) = h2_frame(&mut peer);
-            if kind == 4 && flags == 0 {
-                peer.write_all(b"\0\0\0\x04\x01\0\0\0\0").unwrap();
-            } else if kind == 4 && flags == 1 {
-                break;
-            }
-        }
+        h2_start(&mut peer);
     }
     peer
 }
 
-fn h2_frame(peer: &mut TcpStream) -> (u8, u8, u32) {
+fn h2_start(peer: &mut TcpStream) {
+    peer.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
+        .unwrap();
+    let mut payload = [0; 16384];
+    let mut settings = false;
+    let mut ack = false;
+    while !(settings && ack) {
+        let (kind, flags, _, _) = h2_frame(peer, &mut payload);
+        if kind == 4 && flags == 0 {
+            peer.write_all(b"\0\0\0\x04\x01\0\0\0\0").unwrap();
+            settings = true;
+        } else if kind == 4 && flags == 1 {
+            ack = true;
+        }
+    }
+}
+
+fn h2_frame(peer: &mut TcpStream, payload: &mut [u8; 16384]) -> (u8, u8, u32, usize) {
     let mut head = [0; 9];
     peer.read_exact(&mut head).unwrap();
     let length = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
-    let mut payload = [0; 16384];
     peer.read_exact(&mut payload[..length]).unwrap();
     assert!(!matches!(head[3], 3 | 7), "unexpected reset or goaway");
     if head[3] == 1 {
+        assert!(length > 0);
         assert_eq!(payload[0], 0x88, "expected indexed :status 200");
     }
     (
         head[3],
         head[4],
         u32::from_be_bytes(head[5..].try_into().unwrap()),
+        length,
     )
 }
 
@@ -368,8 +404,9 @@ fn exchange(peer: &mut TcpStream, op: &str, i: usize) {
             request[5..9].copy_from_slice(&id.to_be_bytes());
             peer.write_all(&request).unwrap();
             let mut head = false;
+            let mut payload = [0; 16384];
             loop {
-                let (kind, flags, stream) = h2_frame(peer);
+                let (kind, flags, stream, _) = h2_frame(peer, &mut payload);
                 if stream == id {
                     head |= kind == 1;
                     if matches!(kind, 0 | 1) && flags & 1 != 0 {
@@ -400,7 +437,7 @@ fn burst(peers: &mut [TcpStream]) {
 
 #[cfg(feature = "cost-counts")]
 #[allow(dead_code)]
-#[path = "../../../../crates/ritsu-check/tests/memory_support/process.rs"]
+#[path = "../../../../crates/scopebudget/src/process.rs"]
 mod meter;
 
 #[cfg(feature = "cost-counts")]
@@ -484,13 +521,28 @@ mod counts {
     }
 }
 
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+#[path = "../../../lse-probe.rs"]
+mod lse_probe;
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    if args.get(1).is_some_and(|arg| arg == "--lse-receipt") {
+        lse_probe::run();
+        return;
+    }
     let [_, core, op, n] = &args[..] else {
         panic!("usage: cost-work CORE OP N")
     };
     let n: usize = n.parse().unwrap();
     assert!(n > 0);
+    #[cfg(feature = "cost-gate")]
+    if let Some(name) = op.strip_prefix("gate-") {
+        gate::run(core, name, n);
+        println!("ok,{core},{op},{n}");
+        return;
+    }
     let rt = Runtime::new(core);
     let setup_peers = |op, size| (0..size).map(|_| setup(&rt, op)).collect::<Vec<_>>();
     match op.as_str() {
@@ -528,22 +580,31 @@ fn main() {
             #[cfg(feature = "cost-counts")]
             counts::print(before);
         }
-        "rest" | "light" => {
-            let mut peers = if op == "rest" {
-                setup_peers("rest", 8)
-            } else {
+        "burst" | "rest" | "light" => {
+            let mut peers = if op == "light" {
                 setup_peers("light", 1)
+            } else {
+                setup_peers("rest", 8)
+            };
+            let pause = || {
+                if op != "burst" {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             };
             burst(&mut peers);
-            std::thread::sleep(Duration::from_millis(100));
+            pause();
             #[cfg(feature = "cost-counts")]
             let before = counts::snapshot();
             for _ in 0..n {
                 burst(&mut peers);
-                std::thread::sleep(Duration::from_millis(100));
+                pause();
             }
             #[cfg(feature = "cost-counts")]
             counts::print(before);
+        }
+        #[cfg(feature = "cost-sites")]
+        op @ ("h1-body" | "h1-chunked" | "h2-native" | "tls" | "ws-body") => {
+            body_work::run(&rt, op, n)
         }
         op => {
             let op = ["echo", "h1", "ws", "h2"]

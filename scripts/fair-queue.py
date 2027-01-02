@@ -11,25 +11,63 @@ def check_admission(primitives, locks):
     # The selected fast path may bypass budget, but an immediate grant
     # must check it again after the user-provided Waker clone.
     exact(body(primitives, "impl Future for Acquire"), "fn poll(", """
-        self.poll_grant(cx).map(OwnedPermit)
+        #[cfg(not(feature = "runtime-debug"))]
+        return self.poll_grant(cx).map(OwnedPermit);
+        #[cfg(feature = "runtime-debug")]
+        {
+            let this=self.get_mut();
+            let result=Pin::new(&mut *this).poll_grant(cx);
+            if this.ticket.is_some(){
+                let resource=this.pool.as_ref().and_then(|pool|pool.debug.as_ref());
+                if let Some((attempt,resource))=this.attempt.as_mut().zip(resource){attempt.pending(resource);}
+            }
+            result.map(|pool|{
+                let hold=this.attempt.as_mut().zip(pool.debug.as_ref())
+                    .map_or_else(Hold::default, |(attempt,resource)|{attempt.acquired(resource)});
+                OwnedPermit(pool,hold)
+            })
+        }
     """)
     exact(locks, "fn try_lock(", """
+        let guard=self.try_lock_raw()?;
+        #[cfg(feature = "runtime-debug")]
+        let guard=guard.observed(self.2.acquired());
+        Some(guard)
+    """)
+    exact(locks, "fn try_lock_raw(", """
         let mut state=self.0.lock().unwrap();
         let reserved=state.reserved;
-        Some(MutexGuard{lock:self,value:Some(crate::primitives::try_lock_slot(&mut state.data,reserved)?),})
+        let value=crate::primitives::try_lock_slot(&mut state.data,reserved)?;
+        #[cfg(feature = "runtime-debug")]
+        self.debug_owner(crate::runtime_debug::current_task());
+        Some(MutexGuard{lock:self,value:Some(value),#[cfg(feature = "runtime-debug")] debug:Hold::default(),})
     """)
     exact(body(locks, "impl<'a,T> Future for Lock<"), "fn poll(", """
         let this=self.get_mut();
         assert!(!this.done,"lock future polled after completion");
         if this.ticket.is_none() && !crate::coop::exhausted(){
-            if let Some(guard)=this.lock.try_lock(){
+            if let Some(guard)=this.lock.try_lock_raw(){
                 this.done=true;
                 crate::coop::spend();
+                #[cfg(feature = "runtime-debug")]
+                let guard=guard.observed(this.attempt.acquired(&this.lock.2));
                 return Poll::Ready(guard);
             }
         }
         let result=this.contended(cx);
         if result.is_ready(){this.done=true;}
+        #[cfg(feature = "runtime-debug")]
+        let result=result.map(|guard|guard.observed(this.attempt.acquired(&this.lock.2)));
+        #[cfg(feature = "runtime-debug")]
+        if result.is_pending(){
+            if this.ticket.is_some(){this.attempt.pending(&this.lock.2);}
+            crate::runtime_debug::waiting_at(
+                crate::runtime_debug::Wait::Lock{
+                    acquired_by:this.lock.1.load(std::sync::atomic::Ordering::Relaxed),
+                },
+                Some(this.attempt.site()),
+            );
+        }
         result
     """)
     exact(locks, "fn contended(", """
@@ -40,8 +78,10 @@ def check_admission(primitives, locks):
             let(value,prior)=queue.claim_lock(data,reserved,&mut this.ticket);
             if prior.is_some_and(|old|old.will_wake(cx.waker())){return Poll::Pending;}
             if let Some(value)=value{
+                #[cfg(feature = "runtime-debug")]
+                this.lock.debug_owner(crate::runtime_debug::current_task());
                 crate::coop::spend();
-                return Poll::Ready(MutexGuard{lock:this.lock,value:Some(value),});
+                return Poll::Ready(MutexGuard{lock:this.lock,value:Some(value),#[cfg(feature = "runtime-debug")] debug:Hold::default(),});
             }
         }
         let next=cx.waker().clone();
@@ -54,10 +94,12 @@ def check_admission(primitives, locks):
             return crate::coop::defer(cx);
         }
         let(value,old)=queue.poll_lock(data,reserved,&mut this.ticket,next);
+        #[cfg(feature = "runtime-debug")]
+        if value.is_some(){this.lock.debug_owner(crate::runtime_debug::current_task());}
         drop(state);
         let result=match value{
             None=>Poll::Pending,
-            Some(value)=>Poll::Ready(MutexGuard{lock:this.lock,value:Some(value),}),
+            Some(value)=>Poll::Ready(MutexGuard{lock:this.lock,value:Some(value),#[cfg(feature = "runtime-debug")] debug:Hold::default(),}),
         };
         if result.is_ready(){crate::coop::spend();}
         crate::primitives::retire_observer(old);
@@ -75,7 +117,10 @@ def check_withdrawal(primitives, locks):
     exact(body(primitives, "impl Drop for Delivery"), "fn drop(", """
         if let Some(pool)=&self.0 {release(pool);}
     """)
-    exact(body(primitives, "impl Drop for OwnedPermit"), "fn drop(", "release(&self.0);")
+    exact(body(primitives, "impl Drop for OwnedPermit"), "fn drop(", """
+        #[cfg(feature = "runtime-debug")] self.1.release();
+        release(&self.0);
+    """)
     exact(primitives, "fn release(pool:", """
         let mut state=pool.lock().unwrap();
         let Pool{coalesce,free,queue,}=&mut *state;
@@ -96,15 +141,24 @@ def check_withdrawal(primitives, locks):
 
     exact(locks, "fn release(", """
         let mut state=self.0.lock().unwrap();
+        #[cfg(feature = "runtime-debug")]
+        self.debug_owner(0);
         restore_guard(&mut state.data,value);
         if state.queue.is_empty(){return;}
         let State{queue,reserved,..}=&mut *state;
         let wake=queue.select_lock(reserved);
         drop(state);
-        if let Some(waker)=wake{crate::primitives::wake_selected(waker);}
+        if let Some(waker)=wake{
+            #[cfg(feature = "runtime-debug")]
+            let _source=crate::runtime_debug::from(crate::runtime_debug::Event::Lock,0);
+            crate::primitives::wake_selected(waker);
+        }
     """)
     for guard in ("MutexGuard", "OwnedMutexGuard"):
-        exact(body(locks, "impl<T> Drop for " + guard), "fn drop(", "self.lock.release(&mut self.value);")
+        exact(body(locks, "impl<T> Drop for " + guard), "fn drop(", """
+            #[cfg(feature = "runtime-debug")] self.debug.release();
+            self.lock.release(&mut self.value);
+        """)
     exact(body(locks, "impl<T> Drop for Lock<"), "fn drop(", """
         if self.ticket.is_some(){
             let mut state=self.lock.0.lock().unwrap();
@@ -169,6 +223,8 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     check_many(channel, many)
     exact(body(channel, "impl WakeSet"), "fn deliver(", """
         if self.sleeping{available.notify_one();}
+        #[cfg(feature = "runtime-debug")]
+        let _source=crate::runtime_debug::from(crate::runtime_debug::Event::Channel,0);
         wake_pair::deliver(self.writer,self.reader,wake_committed);
     """)
     exact(channel, "fn wait_readable(", """
@@ -254,6 +310,8 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         let mut immediate=true;
         std::future::poll_fn(|cx|{
             let result=Pin::new(&mut listener).poll(cx);
+            #[cfg(feature = "runtime-debug")]
+            if result.is_pending(){crate::runtime_debug::waiting(crate::runtime_debug::Wait::Channel);}
             if retry_charge::observe(&mut immediate,result.is_ready()){crate::coop::spend();}
             result
         }).await;
@@ -451,8 +509,12 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         ("Sender", "send", "value", "false"),
         ("Receiver", "recv", "", "false"),
     ]:
-        exact(body(channel, f"impl<T> {endpoint}<T>"), f"pub fn {method}(",
-              f"self.0.{method}::<{exclusive}>({argument})")
+        forward = f"self.0.{method}::<{exclusive}>({argument})"
+        if method == "recv":
+            forward = f'''let recv={forward};
+                #[cfg(feature = "runtime-debug")] let recv=crate::runtime_debug::at(recv);
+                recv'''
+        exact(body(channel, f"impl<T> {endpoint}<T>"), f"pub fn {method}(", forward)
     exact(queue, "fn unreserved(", "reservation::unreserved(available,self.overdue.len())")
     exact(queue, "fn admits(", "reservation::admits(available,self.overdue.range(..ticket).count())")
     # The proof of a loss that wakes nobody. It names no forwarded observer.
@@ -472,7 +534,18 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     """)
     exact(primitives, "fn try_acquire(", """
         let mut state=self.0.lock().unwrap();
-        take_signal(&mut state.free).then(||OwnedPermit(self.0.clone()))
+        #[cfg(not(feature = "runtime-debug"))]
+        return take_signal(&mut state.free).then(||OwnedPermit(self.0.clone()));
+        #[cfg(feature = "runtime-debug")]
+        {
+            if !take_signal(&mut state.free){return None;}
+            drop(state);
+            let hold=match &self.0.debug{
+                Some(resource)=>resource.acquired(),
+                None=>Hold::default(),
+            };
+            Some(OwnedPermit(self.0.clone(),hold))
+        }
     """)
     exact(primitives, "fn poll_grant(", """
         let this=self.get_mut();
@@ -580,7 +653,12 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         drop(state);
         match result{
             Some(result)=>{retire_committed(old);Poll::Ready(result)}
-            None=>{crate::primitives::retire_observer(old);Poll::Pending}
+            None=>{
+                crate::primitives::retire_observer(old);
+                #[cfg(feature = "runtime-debug")]
+                crate::runtime_debug::waiting(crate::runtime_debug::Wait::Channel);
+                Poll::Pending
+            }
         }
     """)
     exact(channel, "fn push(", """

@@ -1,6 +1,7 @@
 import csv
 import io
 import itertools
+import math
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import tempfile
@@ -21,6 +22,14 @@ class Screen(unittest.TestCase):
         h1.read_reply(io.BytesIO(start + h1.TEXT_TYPE + length + b'\r\n' + body), body, length, h1.TEXT_TYPE)
         with self.assertRaises(ValueError):
             h1.read_reply(io.BytesIO(start + length + b'\r\n' + body), body, length, h1.TEXT_TYPE)
+
+    def test_book_rule_uses_cpu_duplicate_for_both_metrics(self):
+        case = 'get1-train'
+        pairs = lambda ratio: [(math.log(ratio), 0)] * h1.hosts(case)
+        self.assertEqual(h1.book_decide(case, 'cpu_ns_request', pairs(1.01), 1.01), 'pass')
+        self.assertEqual(h1.book_decide(case, 'cpu_ns_request', pairs(1.011), 1), 'miss')
+        self.assertEqual(h1.book_decide(case, 'p99_ns', pairs(1.051), 1.011), 'undecided')
+        self.assertEqual(h1.book_decide(case, 'p99_ns', pairs(1.051), 1), 'miss')
 
     def test_profile_slopes_and_screen_depths(self):
         for depth, mode in zip(profile.DEPTHS, ('serial', 'train'), strict=True):

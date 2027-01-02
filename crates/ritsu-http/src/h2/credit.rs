@@ -1,4 +1,5 @@
 //! Bind each protocol debit or grant to its one irrevocable wire selection.
+#![deny(clippy::cast_possible_truncation, clippy::unwrap_used)]
 use super::output::*;
 use super::{Key, Streams};
 #[cfg(verus_only)]
@@ -78,6 +79,10 @@ pub(super) trait Command: Payload {
         }),
 ))]
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "select requires a queued command that stays present until ownership transfers"
+)]
 pub(super) fn select<P: Command>(
     c: &mut Batch,
     p: &mut Chain<P>,
@@ -113,6 +118,10 @@ pub(super) fn select<P: Command>(
     }
     let end = done && current.end();
     if !headers || end {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "Streams::writable proves n <= 16384 on the DATA path"
+        )]
         let ok = s.commit(key, if headers { 0 } else { n as u32 }, end);
         #[cfg(verus_only)]
         proof! {
@@ -193,6 +202,10 @@ pub(super) fn grant(
         Some(k) => k.id(),
         None => 0,
     };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "grant_shape checks the four bytes of the window increment"
+    )]
     let increment = [(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8, n as u8];
     #[cfg(verus_only)]
     proof! { crate::grant_shape(stream, n); }

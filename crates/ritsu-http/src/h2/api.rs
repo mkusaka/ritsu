@@ -1,12 +1,21 @@
 //! Unstable HTTP/1.1 and HTTP/2 server. Requires `unstable-h2`.
 //! The setup callback selects one protocol before any HTTP bytes are read.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::cast_sign_loss,
+        clippy::string_slice,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
 use crate::Phase;
 use crate::{
     h2::{
         driver::{Driver, HeaderPolicy},
         mail::{block, Budget, Endpoint, Piece, Server, CHUNK},
     },
-    handlers,
+    handlers::ConnectionHandlers,
     proto::{Framing, Headers, Method, Status, Version},
     serve::{accept_loop, prepare},
     transport::{guarded_inline, Stopwatch},
@@ -473,7 +482,9 @@ where
         spawner.clone(),
         Arc::new(Server(Default::default(), config.protocol_budget)),
     ));
-    let connect = move |socket: TcpStream, peer, closing: CancellationToken| {
+    let connect = move |socket: TcpStream,
+                        handlers: ConnectionHandlers,
+                        closing: CancellationToken| {
         let shared = shared.clone();
         async move {
             let (setup, handler, config, spawn, server) = &*shared;
@@ -482,6 +493,7 @@ where
             else {
                 return Ok(());
             };
+            let peer = handlers.peer();
             let full = (
                 Stage::Setup,
                 Error::InvalidState("server protocol budget exhausted"),
@@ -501,28 +513,31 @@ where
                         .peer(peer)
                         .shutdown(closing.clone())
                         .monitor(config.monitor.clone())
-                        .run_staged(&|mut x| {
-                            let stop = closing.clone();
-                            async move {
-                                if x.request().version != Version::Http11
-                                    || (x.request().headers.contains("upgrade")
-                                        && !x.request().offers_upgrade("websocket"))
-                                {
-                                    x.close();
-                                    return x.respond(Response::new(Status::BAD_REQUEST)).await;
+                        .run_supervised(
+                            &|mut x| {
+                                let stop = closing.clone();
+                                async move {
+                                    if x.request().version != Version::Http11
+                                        || (x.request().headers.contains("upgrade")
+                                            && !x.request().offers_upgrade("websocket"))
+                                    {
+                                        x.close();
+                                        return x.respond(Response::new(Status::BAD_REQUEST)).await;
+                                    }
+                                    if left.as_ref().is_some_and(|n| n.fetch_sub(1, Relaxed) == 1) {
+                                        x.close();
+                                    }
+                                    handler(RequestExchange::new(
+                                        Side::One(x),
+                                        peer,
+                                        stop,
+                                        &config.connection,
+                                    ))
+                                    .await
                                 }
-                                if left.as_ref().is_some_and(|n| n.fetch_sub(1, Relaxed) == 1) {
-                                    x.close();
-                                }
-                                handler(RequestExchange::new(
-                                    Side::One(x),
-                                    peer,
-                                    stop,
-                                    &config.connection,
-                                ))
-                                .await
-                            }
-                        })
+                            },
+                            || handlers.enter(),
+                        )
                         .await
                 }
                 Protocol::H2 => {
@@ -533,22 +548,20 @@ where
                     driver.headers = Some(HeaderPolicy {
                         limits: config.connection.limits,
                         rejected: Box::new(move |stream, error| {
-                            use ritsu_http_proto::h2::streams::Error::EnhanceYourCalm;
                             monitor.report(crate::Event::HeaderRejected {
                                 peer,
                                 stream,
-                                error: error.map_or(Error::Http2(EnhanceYourCalm), Error::Parse),
+                                error: error.map_or_else(Error::Http2, Error::Parse),
                             });
                         }),
                     });
-                    let handlers = handlers::current(|h| h.share())
-                        .expect("the accept loop polls its connections");
                     let stop = closing.clone();
                     let service = shared.clone();
+                    let handlers = handlers.streams();
                     let dispatch = move |mut x: Endpoint| {
                         let service = service.clone();
                         let stop = stop.clone();
-                        let handlers = handlers.share();
+                        let handlers = handlers.clone();
                         async move {
                             let _request = service.2.monitor.request();
                             if x.request

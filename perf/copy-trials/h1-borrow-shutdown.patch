@@ -1,0 +1,12 @@
+diff --git a/crates/ritsu-http/src/server.rs b/crates/ritsu-http/src/server.rs
+--- a/crates/ritsu-http/src/server.rs
++++ b/crates/ritsu-http/src/server.rs
+@@ -308,7 +308,6 @@
+         loop {
+             if self.io.buffered().is_empty() {
+                 self.io.relax();
+-                let shutdown = self.shutdown.clone();
+                 let first = timeout(wait::idle(&permit, &self.config), self.io.fill());
+-                let input = match either(first, shutdown.cancelled()).await {
++                let input = match either(first, self.shutdown.cancelled()).await {
+                     Either::Left(Ok(input)) => Some(input),

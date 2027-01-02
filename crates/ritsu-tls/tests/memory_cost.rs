@@ -1,15 +1,6 @@
 mod common;
-#[path = "../../ritsu-check/tests/memory_support/mod.rs"]
-mod memory;
-#[path = "common/memory_stack.rs"]
-mod stack;
 
 use common::{name, pipe, Authority, SMOOTH};
-use memory::{
-    heap::{Allocator, Scope},
-    Level::*,
-    Verdict::*,
-};
 use ritsu::{
     io::{TcpListener, Transfer},
     runtime::Spawner,
@@ -23,7 +14,10 @@ use ritsu_http::{
 };
 use ritsu_tls::{Acceptor, Connector};
 use ritsu_ws::{frame::Role, Message, WebSocket};
-use stack::{stack, Polls};
+use scopebudget::{
+    heap::{self, Allocator, Heap},
+    stack::{self, Polls},
+};
 use std::{
     future::{poll_fn, Future},
     hint::black_box,
@@ -40,71 +34,13 @@ use std::{
 #[global_allocator]
 static ALLOCATOR: Allocator = Allocator;
 
-const NATIVE_STACK: bool = cfg!(all(
-    not(miri),
-    any(target_os = "linux", target_os = "macos"),
-    any(target_arch = "aarch64", target_arch = "x86_64")
-));
-
-#[inline(never)]
-fn cold(visit: bool) {
-    if visit {
-        cold_array();
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn cold_array() {
-    let mut bytes = [0x39u8; 8192];
-    black_box(&mut bytes);
-}
-
-#[inline(never)]
-fn recurse(n: usize) {
-    let mut bytes = [0x36u8; 1024];
-    black_box(&mut bytes);
-    if n > 0 {
-        recurse(n - 1);
-    }
-    black_box(&bytes);
-}
-
 // One process with one test: the spawn census includes admission outside user polls.
 #[test]
 fn memory_cost() {
-    stack_controls();
     spawned_task_sites();
     http1_request_sites_and_stack();
     http2_handler_stack();
     tls_and_websocket_poll_stacks();
-}
-
-fn stack_controls() {
-    let probe = |name, limit, f: fn()| {
-        let (_, verdict) = stack(name, Warn, limit, f);
-        verdict
-    };
-    if NATIVE_STACK {
-        assert_eq!(
-            probe("cold branch not entered", 4096, || cold(black_box(false))),
-            Pass
-        );
-        assert_eq!(probe("cold array", 4096, || cold(black_box(true))), Over);
-        assert_eq!(
-            probe("single small frame", 4096, || recurse(black_box(0))),
-            Pass
-        );
-        assert_eq!(
-            probe("eight recursive calls", 4096, || recurse(black_box(8))),
-            Over
-        );
-    } else {
-        assert_eq!(
-            probe("unsupported stack", 4096, || cold(false)),
-            Inconclusive
-        );
-    }
 }
 
 fn report_stack(name: &str, polls: &Polls) {
@@ -114,7 +50,7 @@ fn report_stack(name: &str, polls: &Polls) {
         !incomplete
     );
     assert!(turns > 0);
-    if NATIVE_STACK {
+    if stack::NATIVE {
         assert!(!incomplete, "{name}: probe unavailable or saturated");
         // A very short poll may fit entirely in the deliberately unpainted ABI gap.
     } else {
@@ -142,7 +78,7 @@ fn site_name(name: &str, stack: &str) -> &'static str {
     }
 }
 
-fn report_sites(name: &str, scope: &Scope) {
+fn report_sites(name: &str, scope: &Heap) {
     let counts = scope.counts();
     let (sites, truncated) = scope.sites();
     assert!(!truncated, "{name}: incomplete site inventory");
@@ -183,7 +119,7 @@ fn report_sites(name: &str, scope: &Scope) {
 }
 
 fn spawned_task_sites() {
-    memory::heap::owner("peer");
+    heap::owner("peer");
     let rt = Runtime::new(1, 16).unwrap();
     let (scope, value) = rt
         .block_on(
@@ -193,7 +129,7 @@ fn spawned_task_sites() {
                 for _ in 0..8 {
                     assert_eq!(warm().await.unwrap(), 7);
                 }
-                let scope = Scope::process(16);
+                let scope = Heap::process(16);
                 let value = warm().await.unwrap();
                 scope.stop_process();
                 (scope, value)
@@ -236,7 +172,7 @@ fn http1_request_sites_and_stack() {
                 };
                 let connection = ServerConnection::new(tcp, Default::default());
                 let mut task = pin!(connection.run(&handler));
-                let scope = Scope::trace(32);
+                let scope = Heap::trace(32);
                 let polls = Polls::default();
                 let result = poll_fn(|cx| {
                     let outcome = match window.load(Acquire) {

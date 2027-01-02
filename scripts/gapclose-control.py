@@ -60,16 +60,28 @@ def adapters(core, tls):
           "Change::Add(bits) => self.bits.fetch_add(bits, SeqCst)",
           "let new = state::word_after(state::word_change(op), old); self.bits.compare_exchange_weak(old, new, SeqCst, SeqCst)")
     check(core + "src/task.rs", "match self.cells.wait(side, same, clone)",
-          "fn wake(self: Arc<Self>) { if self.cells.wake() { H::schedule(Runnable(Some(self))); } }",
-          "if self.cells.wake() { H::schedule(Runnable(Some(self.clone()))); }",
+          '''fn notify(&self) -> bool {
+              #[cfg(feature = "runtime-debug")] return self.debug.wake(|| self.cells.wake());
+              #[cfg(not(feature = "runtime-debug"))] self.cells.wake()
+          }''',
+          "fn wake(self: Arc<Self>) { if self.notify() { H::schedule(Runnable(Some(self))); } }",
+          "fn wake_by_ref(self: &Arc<Self>) { if self.notify() { H::schedule(Runnable(Some(self.clone()))); } }",
           "if self.cells.abort() { H::schedule(Runnable(Some(self))); }",
           "let (mut running, cancel) = self.cells.begin(); if cancel { self.finish(running, Err(self.header.aborted())); return None; }",
-          "let kept = running.pause(); return kept.then(|| Runnable(Some(self)));",
+          '''Ok(Poll::Pending) => {
+              #[cfg(feature = "runtime-debug")] let kept = turn.pending(|| running.pause());
+              #[cfg(not(feature = "runtime-debug"))] let kept = running.pause();
+              return kept.then(|| Runnable(Some(self)));
+          }''',
           "if let Some(task) = self.0.take() { task.cancel(); }",
           "let (running, _) = self.cells.begin(); self.finish(running, Err(self.header.aborted()));",
           "let store = |retired| later = self.header.finished(retired); let (waker, stage) = running.end(Stage::Output(result), store);",
           "self.with(|stage| *stage = Stage::Empty);", "catch_unwind(AssertUnwindSafe(|| running.clear_future()));",
-          "let result = self.0.lock().unwrap().take(); Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))")
+          '''#[cfg(feature = "runtime-debug")] let result = runtime_lock!(&self.0, TaskCell).take();
+             #[cfg(not(feature = "runtime-debug"))] let result = self.0.lock().unwrap().take();
+             Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))''')
+    check(core + "src/lib.rs", 'let guard = crate::debug::locks::lock($mutex, crate::debug::locks::Class::$class, false, || {});',
+          'let guard = $mutex.lock().unwrap(); guard')
     check(core + "src/term.rs",
           "let mut state = self.state.lock().unwrap(); self.over.store(true, SeqCst); state.detach()",
           "let state = self.state.lock().unwrap(); let behind = last.map_or(Unbounded, Excluded); let members = state.members.range((behind, Unbounded)).take(most);")

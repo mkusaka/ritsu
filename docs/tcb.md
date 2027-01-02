@@ -157,7 +157,8 @@ for the I/O kind. It assumes monotonic readings, matching comparisons,
 checked addition for representable deadlines and saturated duration arithmetic.
 It does not establish a platform clock range. `timeout_at` must poll the
 operation first, arm and service its timer on Pending, and not convert an
-interruption into progress. `Stopwatch` must be dropped exactly once. See
+interruption into progress. The time of a message is the runtime clock's
+reading less the time of the read that left it unfinished. See
 `interruption_does_not_renew_a_stalled_write_or_flush`,
 `ping_and_message_deadlines_do_not_move_the_idle_limit`,
 `invalid_write_counts_stop_without_replaying_the_prefix` and the
@@ -717,7 +718,7 @@ only the base remains and `used.get_mut()` supplies that exact amount.
 `budget_cancel_at_limit` tests cancellation, unwinding and final Arc
 release; `budget_cancel_at_grant` tests notification and command cleanup.
 Assume normal Rust destruction (no leaks or abort), not eventual delivery
-or a deadline for release. `d3_charge_one_hundred_full_heads_and_refuse_at_both_limits`
+or a deadline for release. `d3_charge_one_hundred_streams_and_refuse_at_both_limits`
 and `split_data_moves_the_read_page_and_preserves_the_next_frame` exercise
 the retained capacity bound and ownership transfers.
 

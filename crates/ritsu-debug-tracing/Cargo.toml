@@ -1,0 +1,19 @@
+[package]
+name = "ritsu-debug-tracing"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Optional tracing Layer for the experimental Ritsu task debugger"
+publish = false
+
+[dependencies]
+ritsu-debug = { path = "../ritsu-debug", features = ["inline-application"] }
+tracing = { version = "0.1.45", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["registry"] }
+
+[dev-dependencies]
+ritsu = { path = "../ritsu" }
+ritsu-core-proto = { path = "../ritsu-core-proto", features = ["runtime-debug"] }
+serde_json = "1"
+tracing-subscriber = { version = "0.3.24", features = ["fmt"] }

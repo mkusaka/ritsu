@@ -25,17 +25,18 @@ protocol code or the recorded limits in this trial.
 
 ## Scoped heap assertions
 
-Install `memory::heap::Allocator` as the integration test's global allocator.
-Use `memory::assert_no_alloc!("warmed waiter", { waiter() })`,
-`heap(name, Level::Deny, Limits { calls: 2, bytes: 256, live: 0, peak: 256,
-..Limits::NONE }, work)`, or `memory::future(name, Level::Deny, 128, future)`.
+Install `scopebudget::heap::Allocator` as the integration test's global
+allocator. Use `assert_heap!(Scope::new("warmed waiter", Level::Deny),
+Limits::NO_ALLOC, { waiter() })` or supply call and byte limits. Use
+`assert_future_size!` for a future's layout. See the [assertion crate](scopebudget.md)
+for the test-only dependency boundary and the other questions.
 `Allow` returns the verdict silently; `Warn` prints it; `Deny` rejects anything
 but `Pass`. `NotFound` means no selected entry ran. `Inconclusive` includes a
 missing allocator or unusable counter. Failure records the first allocation
 that crossed the call/bytes/peak limit, or the largest still-live block.
 
-`Scope::enter` selects a synchronous window and `Scope::poll` selects the
-current thread for each poll; the same scope can be used by several workers.
+`Heap::enter` selects a synchronous window and `Heap::poll` selects the
+current thread for each poll; the same heap census can be used by several workers.
 An arbitrary spawn is not inherited: pass the scope to the child explicitly.
 Poll instrumentation excludes future construction and destruction unless
 those are selected separately. Nested windows credit new work to the innermost
@@ -106,11 +107,14 @@ and 44,534 → 44,576 for h2, both below the unchanged charges (226,544 and
 claim equal process totals. `connmem` and counted `cost-work` compile (0);
 no paired timing or seven-binary equality claim follows from that check.
 
-For costgate's fixed window (`perf/cost-regressions`, `cee9aa59`), take
-`counts::heap()` on both sides of `gate_window(f)` and emit the differences
-of `allocations`, `reallocations` and `bytes` from those same snapshots.
-Preserve the meter overlay in archived cost-map builds. Requested bytes include
-the full new size of a successful realloc; do not substitute only the growth.
+Costgate's fixed window takes `counts::heap()` on both sides of `gate_window(f)`
+and emits `allocations`, `reallocations` and `bytes` from those same snapshots.
+Archived cost-map builds include the same meter. Requested bytes include the
+full new size of a successful realloc, not just the growth. The fixed-window
+ledger owns aggregate counts for scripted empty replies and local-owner spawn.
+The site inventory owns identities and multiplicities for its different
+fixtures: a real-socket text reply and a worker's remote spawn. Do not put an
+aggregate bound for either of those site windows in the fixed-window ledger.
 
 ## Stack evidence, not a proof of an upper bound
 

@@ -20,6 +20,12 @@ to measure something. Each of them costs more than it gains in some load, see [w
 
 Words for the evidence: **shown** by a test or a measurement in Ritsu, **read** in the source of another system, **idea** without evidence here.
 
+**Calibrate both directions.** A [same-binary duplicate](http2-measure.md#two-runs-without-a-sound-verdict)
+can show runner drift, but not the effect of building at a different path.
+A known loss also checks that the test can distinguish a slowdown from that
+noise; the [public HTTP/2 rehearsal](http2-gate.md#rehearsal-contract-fixed-before-timing)
+plants a large one. Detecting it would not establish sensitivity near 3%.
+
 ## 1. Let go of work before code of the user runs
 
 A waker, a destructor and a poll can stop for any time. Whatever the thread still holds then stops as well.
@@ -303,12 +309,25 @@ Principle 1 came from faults that no test had looked for. [celld](https://github
 
 It does not run its model in CI and updates it by hand. The proofs of Ritsu read the production text, which is the stronger form.
 
+A profile check needs both a workload control and an observation control.
+Hold one host out of the same-binary spread estimate before counting false
+alarms; testing on the samples that set the margin cannot refute it. A quality
+gate can detect bad evidence, but it cannot turn an unknown result into
+absence. The [profile trial](prof-assert.md#evidence-and-tuning) tests those
+policy distinctions; native repeatability is a separate measurement.
+
 A static artifact can show a cost that a per-operation counter merges into
 other work, such as an outlined atomic. It cannot tell how often that code
 executes. Conversely, an erased call can keep code small: in the
 [stdio trial](static-cost-checks.md#source-and-dynamic-dispatch), specializing
 one producer shrank text, while specializing two output callbacks duplicated
 channel and future code. Check both the call site and the whole artifact.
+Use [compiler source and inline locations](ir-debug.md) to identify the
+operation before pricing it; an await state's field extent is not the full
+future layout, and neither size implies a retained allocation. Debug points
+and inline frames are witnesses, not full source spans: keep unavailable
+columns and erased code distinct from zero work, and preserve the build and
+workload that produced each attached count or sample.
 
 **Name both the work and the resource.** The [memory assertion trials](memory-assertions.md)
 show why a thread's allocation delta does not own the blocks another thread

@@ -218,24 +218,17 @@ On a live stream the same length error requires FRAME_SIZE_ERROR (§6.3).
 
 The [6.1/2 case](https://github.com/summerwind/h2spec/blob/v2.6.0/http2/6_1_data.go)
 has the same shape with DATA after END_STREAM: where the reply won, the late
-DATA only returns its connection credit, as in 5.1/11. It failed so once in CI,
-against `serve_requests`. 5.1/5 is the same case as 6.1/2 under another number
-and failed so in the next run; 5.1/6 sends HEADERS in that place.
+DATA only returns its connection credit, as in 5.1/11. 5.1/5 is the same
+case under another number; 5.1/6 sends HEADERS in that place. The public
+listener's CI observed the race for 6.1/2 and 5.1/6.
 
-Only final five-byte DATA on stream 1, and for the DATA cases also the connection
-WINDOW_UPDATE, can take the race path. Every run also repeats each request with
-initial stream window zero, waits for response HEADERS, then sends the same bad
-frame. The gate requires RST_STREAM on stream 1 with code 6 for PRIORITY and 5
-for DATA and HEADERS. A timeout, disconnect, DATA or another error fails this replay. It
-tests the live branch, not the timing of the original CI run, for which there is
-no frame trace.
-
-**Why 5.1/6 needs the same hold.** In [full Checks](https://github.com/mkusaka/ritsu/actions/runs/53279197853),
-the second HEADERS could arrive after the five-byte reply retired the stream.
-For that case only the exact final DATA observation takes the race path. Every
-run still requires `RST_STREAM(1, STREAM_CLOSED)` with the first request's data
-credit held at zero and after its response HEADERS, through both server entries.
-A timeout, another reset code, or DATA fails this live-stream check.
+Only final five-byte DATA on stream 1, and for the DATA cases also the
+connection WINDOW_UPDATE, can take the race path. Every run also repeats each
+request with initial stream window zero, waits for response HEADERS, then
+sends the same bad frame. The gate requires RST_STREAM on stream 1 with code 6
+for PRIORITY and 5 for DATA and HEADERS. A timeout, disconnect, DATA or another
+error fails this replay. It tests the live branch, not the timing of the
+original CI runs, for which there is no frame trace.
 
 Keep these seven exceptions in [the gate](../scripts/h2spec.py). The numbers
 are [v2.6.0 HTTP/2 cases](https://github.com/summerwind/h2spec/tree/v2.6.0/http2),
@@ -445,7 +438,7 @@ is enabled. The [design review](security-design.md#http2-server) lists what else
 | --- | --- | --- |
 | D1 | Open and reset, or provoke a reset, while handlers ignore cancellation | The handler is cancelled, and its task permit returns only after it has ended. Never more than 128 tasks |
 | D2 | Requests and their resets arrive in one read | Buffered resets are handled before handlers start |
-| D3 | 100 streams with 64 KiB of decoded fields each, zero window | Fields count toward the 16 MiB of the connection and the 512 MiB of the server until released. New streams are refused at the limit |
+| D3 | 100 streams, zero window | Their fields and output count toward the 16 MiB of the connection and the 512 MiB of the server until released. New streams are refused at the limit |
 | D4 | PING, SETTINGS and resets while the client does not read | A control slot is reserved before each read. At most 128 wait, then the connection closes |
 | D5 | The socket accepts nothing or one byte at a time | Reads, `tick` and the deadlines go on. Progress is reported only for bytes written |
 | D6 | Reset of a stream with queued output | The output is dropped at once and its capacity returned |
@@ -457,6 +450,7 @@ is enabled. The [design review](security-design.md#http2-server) lists what else
 | D12 | A complete response before the end of the upload, 65 times in a second | RST_STREAM(NO_ERROR) does not count as an error of the peer |
 | D13 | 165 optimistic requests before the peer ACKs our first SETTINGS | On the first capacity refusal before ACK, call `stop` before the next frame and send GOAWAY with the returned cut. Finish the 100 admitted requests. Keep decoding later heads under the discard budget, not one reset per request |
 | D14 | A handler holds 65,535 upload bytes and the stream has no credit | Report consumption promptly, reserve output and flush both grants without waiting for more input. Bound handler waits separately. A stall while we withhold credit is local backpressure, not evidence of a slow peer. Keep ticking: at `body_timeout` (30 s) the machine cancels even this stream; do not extend the 5 min lifetime |
+| D15 | Request heads of many open streams, each within the head limits | The open heads of one connection keep at most 1 MiB beyond 32 KiB a stream. A stream past it gets REFUSED_STREAM, also before the SETTINGS ACK; the connection goes on, within the 64 local resets a second |
 
 ### Loopback acceptance
 
@@ -472,7 +466,7 @@ Reads still go through TCP or TLS.
 
 | Cases | Observed result |
 | --- | --- |
-| D3, D6: zero window | 100 heads of 64 KiB and 100 queued 8 KiB chunks fit the 16 MiB connection and 1 MiB output budgets. Reset returns one chunk immediately |
+| D3, D6: zero window | 100 heads of 10 KiB and 100 queued 8 KiB chunks fit the 16 MiB connection and 1 MiB output budgets. Reset returns one chunk immediately |
 | D4, D5: non-reader | With small socket buffers and credit for a 1 MiB response, pending output does not prevent processing PING, SETTINGS and invalid requests. Close at 128 waiting controls or 30 s without progress |
 | D7: fatal DATA followed by 45,000 bytes | One protocol-error GOAWAY, no answers to the suffix, clean output end. Drain until peer close or the configured limit, including with an open upload (0212) |
 | D8: partial preface, partial PING, unfinished field block, idle | Still open one tick before the deadline; error at 10 s, clean end at 60 s idle. For the preface, SETTINGS timeout wins the tie |
@@ -541,6 +535,9 @@ No claim about the HTTP/2 server follows from these checks.
   regressions. Test our stricter limits separately, not by weakening either arm.
 
 ## Is it worth maintaining?
+
+The [promotion gate](http2-gate.md) inventories the release conditions and
+runs the public-listener comparison. The dedicated requirements follow.
 
 Extend [receive](receive.md) with a server comparison: native/Ritsu, hyper on
 Ritsu via Compat, hyper on Tokio. Same locked hyper, release compiler, CPU sets,

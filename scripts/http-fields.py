@@ -23,10 +23,16 @@ EXPECTED = {
         Ok((used, None))
     """,
     "fn write_head(": """
+        #[cfg(feature = "std")]
+        let date = (dated && (headers.is_empty() || !headers.contains("date"))).then_some(write_date);
+        #[cfg(not(feature = "std"))]
+        let date = {
+            debug_assert!(!dated);
+            None::<fn(&mut Vec<u8>)>
+        };
         super::outgoing::write_head(
             out, start, headers.raw(), length, connection.map(str::as_bytes),
-            connection == Some("Upgrade"),
-            (dated && (headers.is_empty() || !headers.contains("date"))).then_some(write_date),
+            connection == Some("Upgrade"), date,
         )
     """,
     "fn declared_framing(": "super::declared::declared(headers.raw(), version == Version::Http10)",
@@ -57,6 +63,8 @@ for old, new in [
     ('self.feed(input,start)', 'self.feed(&input[1..],start)'),
     ('ifdone{', 'if!done{'),
     ('connection.map(str::as_bytes)', 'None'),
+    ('dated&&(headers.is_empty()||!headers.contains("date"))', 'dated'),
+    ('debug_assert!(!dated)', 'debug_assert!(dated)'),
     ('version==Version::Http10', 'false'),
     ('Method::Connect', 'Method::Get'),
     ('Method::Head', 'Method::Get'),
@@ -68,7 +76,7 @@ for old, new in [
     except ValueError:
         continue
     raise ValueError(f"accepted HTTP field mutation at {old}")
-print("Checked HTTP framing calls and rejected twelve mutations.")
+print("Checked HTTP framing calls and rejected fourteen mutations.")
 
 
 def check_chunk(src):

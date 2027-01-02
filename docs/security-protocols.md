@@ -66,7 +66,7 @@ of `every_split_point_gives_the_same_result` run at every split.
 | h2c upgrade smuggling ([CVE-2022-41721](https://pkg.go.dev/vuln/GO-2023-1495)) | Not applicable | There is no h2c. The HTTP/2 preface gets 505 |
 | Decompression bombs ([RUSTSEC-2026-0455](https://rustsec.org/advisories/RUSTSEC-2026-0455.html)) | Not applicable | Bodies are never decompressed |
 | Proxy faults: forwarded Connection options, path rewriting ([RUSTSEC-2026-0390](https://rustsec.org/advisories/RUSTSEC-2026-0390.html)) | Not applicable | There is no proxy. A program that forwards requests has to remove these fields |
-| One address takes all connections | Open | `max_connections` is shared by all clients |
+| One address takes all connections | Optional limit, off by default | `ServeConfig::max_connections_per_peer`: `a_greedy_address_leaves_places_for_its_neighbour`. Without it `max_connections` is shared by all clients ([limits](fair-admission.md#a-limit-for-each-address)) |
 | Client: a server that sends one byte per wait | Open | Each wait has a limit, the sum has none |
 
 ## WebSocket
@@ -85,7 +85,7 @@ Tests are in [frame.rs](../crates/ritsu-ws/tests/frame.rs),
 | Many frames that contribute little message data | Fixed | Receives and blocked sends account for framing work separately from data bytes. `a_turn_takes_less_input_with_many_frames_than_with_much_payload` |
 | Invalid UTF-8 | Covered | Checked as it arrives. `malformed_corpus` |
 | Ping floods without reading | Covered | Only the latest 16 answers wait. `blocked_output_does_not_stop_input` |
-| An unfinished message kept open with single bytes or pings | Fixed | 5 minutes of waiting in receives and blocked sends, not extended by progress. `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished` |
+| An unfinished message kept open with single bytes, pings or empty fragments | Fixed | 5 minutes after its first byte, whatever arrives. `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished`, `input_that_is_always_ready_does_not_extend_the_time_of_a_message` |
 | Input that keeps a blocked write past `send_timeout` | Fixed | The limit holds whatever the peer sends. `input_does_not_extend_the_time_of_a_blocked_write` |
 | Output held by slow reading | Open | It stays as long as the peer takes some bytes within each `send_timeout` |
 | Close that never ends, EOF taken for a close | Covered | `close_is_bounded_and_eof_is_not_a_close` |
@@ -129,7 +129,7 @@ Tests are in [streams](../crates/ritsu-http-proto/src/h2/streams/tests.rs),
 | Secrets guessed from the compressed length ([RFC 7541 section 7.1](https://www.rfc-editor.org/rfc/rfc7541#section-7.1)) | Covered | No dynamic table in the encoder, and bodies are never compressed. `sensitive_even_on_exact_matches` |
 | Content-Length against DATA | Covered | `content_length_checked_at_each_possible_end` |
 | Extended CONNECT for tunnels ([CVE-2026-73548](https://github.com/envoyproxy/envoy/security/advisories/GHSA-3vhp-c83q-jqc2)) | Not applicable | `:protocol` is refused and CONNECT gets 501 |
-| Decoded heads held by stalled streams ([CVE-2026-54340](https://github.com/h2o/h2o/security/advisories/GHSA-qcrr-wrhc-pgq9), [CVE-2026-49975](https://httpd.apache.org/security/vulnerabilities_24.html)) | Open | 100 heads of 64 KiB for up to 300 s per connection. The driver has to charge them. D3 |
+| Decoded heads held by stalled streams ([CVE-2026-54340](https://github.com/h2o/h2o/security/advisories/GHSA-qcrr-wrhc-pgq9), [CVE-2026-49975](https://httpd.apache.org/security/vulnerabilities_24.html)) | Bounded | Charged until the stream's endpoint is gone, at most 300 s after it opened unless the handler keeps it. The open heads of one connection stop at 1 MiB beyond 32 KiB a stream. D3, D15 |
 | Input after a fatal error ([CVE-2026-27135](https://github.com/nghttp2/nghttp2/security/advisories/GHSA-6933-cjhr-5qg6)) | Open | D7 |
 | Connect, let a handler answer, leave while it still works | Open | If every reply was flushed, the handlers may finish for `ServeConfig::cleanup` (5 s) after the socket is closed. The seat, the charges and the handler count stay taken until then. So with N seats (`max_connections`), a peer that connects and leaves can keep each busy for `cleanup` without an open socket. Handlers that return soon after their reply leave no such gap. A shorter `cleanup` narrows it. `peer_close_after_terminal_write_preserves_only_flushed_reply` |
 | Slow preface, partial frame, idle connection | Open | The machine sees complete frames only. D8 |
@@ -160,6 +160,38 @@ it back, and such a stream fails with `InvalidData` after about 2,900 key update
 empty records themselves cost nothing there, so their number is bounded only through
 the key updates between them. A direction that sends neither data nor empty records
 still ends after 33 rekeys by the peer.
+
+## Loops that peer input keeps busy
+
+Checked on 2027-01-02, after pings had kept a WebSocket flush from returning. The sweep
+looked for loops in ritsu-ws, ritsu-http, ritsu-http-proto, ritsu-tls and ritsu-compat in
+which input of the peer makes output or work that keeps the loop running, and for timers
+that input restarts. **It found no further loop that needs a new bound.** "Read" means
+that only the code was read.
+
+| Place | What bounds it | Tested or proved | Verdict |
+| --- | --- | --- | --- |
+| WebSocket flush, undivided and split | Two flushed chunks per call | `pings_do_not_keep_a_send_that_was_blocked_from_returning` and its split counterpart in [liveness.rs](../crates/ritsu-ws/tests/liveness.rs); [split loop proved to end](websocket-proof.md#flush-loops-end) | Bounded |
+| WebSocket pump inside a receive, and the finish before a close ends | Only its own task reads, so nothing is queued meanwhile. The close limit also applies | [Loop proved to end](websocket-proof.md#flush-loops-end) | Bounded |
+| Split receiver: flush whatever is left, while it waits for input | Each flush is bounded, input is polled first, a checkpoint per round | Same tests | Bounded |
+| WebSocket receive, and reading ahead in a blocked send | A turn of 16 KiB, then yield. One read per reading ahead. Limits of close, idle and message | Turn proved per step, [session links](websocket-proof.md#session-links) | Bounded per turn |
+| WebSocket message limit under a flood of empty fragments | The limit is elapsed time since the first fragment, checked after each read has been decoded, with one more read. With 100 ms of limit and 10 ms per read the message ends by the thirteenth read | `input_that_is_always_ready_does_not_extend_the_time_of_a_message` | Bounded: the limit plus two reads of `read_buffer` |
+| WebSocket handshakes | 16 KiB and 10 s | `handshakes_are_bounded` | Bounded |
+| HTTP/1.1 server: head, body, drain of a refused body, discard before close | One deadline around each whole wait; 64 KiB for a drain; each read spends budget. One empty line per head does not count as a head | `ready_fragments_do_not_extend_head_or_drain_deadlines`, `an_empty_line_after_a_request_leaves_the_connection_idle` | Bounded |
+| HTTP/1.1 client after the request is sent | One deadline per head or body piece; at most 16 interim responses | `ready_framing_cannot_outlive_the_response_deadline` | Bounded |
+| HTTP/1.1 client while the request is still being sent | Until the response head is complete, only output that the stream takes restarts `write_stall_timeout`, so a server that reads nothing is cut after it, however it sends the head. After the limit, input gets one more look. Each call that reads the body starts the limit anew | `a_trickled_head_does_not_extend_a_stalled_upload`, `an_early_response_in_parts_beats_the_write_limit`, `response_body_keeps_a_slow_full_duplex_exchange_alive` | Bounded |
+| HTTP/2 driver turn | 32 frames, 2 field blocks, 32 outputs and 96 KiB; then yield | Read | Bounded per turn |
+| HTTP/2 PING, SETTINGS and reset answers | Rate budgets and at most 128 waiting answers | `resets_ack_and_control_budgets`, `charged_events_share_their_wire_buckets` | Bounded |
+| HTTP/2 WINDOW_UPDATE, GOAWAY, refused bodies | Small-frame budget, progress limits, one GOAWAY per state, discard budgets | `discarded_frames_have_a_budget`, `stalled_stream_sibling_connection_and_socket` | Bounded |
+| HTTP/2 end of a connection: discard input | A yield per read, under the drain timeout | `a_peer_that_never_closes_is_left_after_the_drain_timeout` | Bounded |
+| TLS: sending records until none is queued | rustls 0.23.49 holds a KeyUpdate reply until the application writes, refuses one renegotiation with a warning and then fails. So input alone cannot refill the queue for ever | Read in rustls; the drain is proved, the outer loop only for partial correctness | Bounded by trusted rustls |
+| TLS reading, key updates, tickets, empty records | A turn of 16 KiB units, then yield; records without data end in an error; empty records only yield | `key_updates_between_empty_records_are_limited` and the meter tests | Bounded per turn |
+| TLS handshake and `ClientHello` | rustls limits; the helpers allow 10 s | `a_silent_client_loses_its_connection_after_the_handshake_timeout` | Bounded |
+| Accept loop and client pool | Seats, idle connections, redirect and acquire limits | Read | Bounded |
+| ritsu-compat | No loop over input. An interrupted poll wakes its task and returns | Read | Bounded per poll |
+
+HTTP/2 has no proof of a whole turn, and neither does a WebSocket receive. Proofs of
+loops that end assume that every write and flush returns.
 
 ## Dependencies
 

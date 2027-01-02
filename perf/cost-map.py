@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -15,7 +16,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = Path("perf/connmem/Cargo.toml")
 HARNESS = (MANIFEST, MANIFEST.with_name("Cargo.lock"), MANIFEST.parent / "src/bin/cost_work.rs",
-           Path("crates/ritsu-check/tests/memory_support/process.rs"))
+           *(path.relative_to(ROOT) for path in sorted((ROOT / "crates/scopebudget/src").glob("*.rs"))),
+           Path("crates/scopebudget/Cargo.toml"), Path("perf/lse-probe.rs"))
 CORES = ("ritsu", "proto-lazy", "tokio")
 OPS = ("spawn", "wake", "channel", "timer", "echo", "h1", "ws", "h2")
 SYSCALLS = re.compile(r"^(?:__libc_|__)?(?:futex\w*|epoll_\w+|eventfd2?|readv?|writev?|close|accept4?|recv\w*|send\w*|mmap64?|munmap|mprotect|madvise|[gs]etsockopt|socket|connect|bind|listen|shutdown|fcntl64?|ioctl|clock_\w+|nanosleep|sched_\w+|getrandom|syscall|pipe2?|poll|ppoll|clone3?)$")
@@ -179,14 +181,29 @@ def assembly_map(code, stack):
     return stats, edges, boundaries
 
 
-def callgrind(lines, code):
+def callgrind(lines, code, *, sites=None):
     """_Instruction_ records, not line-table totals; one Ir event only."""
+    hits, arcs = sites if sites is not None else (None, None)
     addresses = sorted(code)
     strings = {tag: {} for tag in ("ob", "fn")}
     obj = function = "?"
     self_cost, callee_cost, atomics, fences = (Counter() for _ in range(4))
-    address = summary = 0
+    address = summary = totals = 0
     arc = False
+    target_obj = target_fn = "?"
+
+    def position(pos):
+        return address if pos == "*" else address + int(pos, 0) if pos.startswith(("+", "-")) else int(pos, 0)
+
+    def locate(obj, fn, at):
+        if obj == "cost-work":
+            i = bisect_right(addresses, at) - 1
+            if i >= 0:
+                entry = addresses[i]
+                if inst := code[entry][1].get(at):
+                    return entry, inst
+        return f"[{obj}] {CLONE.sub('', fn)}", None
+
     positions = None
     for line in lines:
         if line.startswith("positions:"):
@@ -197,6 +214,8 @@ def callgrind(lines, code):
             raise ValueError("expected only Callgrind's Ir event")
         elif line.startswith("summary:"):
             summary += int(line.split()[1])
+        elif line.startswith("totals:"):
+            totals += int(line.split()[1])
         elif line.startswith(("ob=", "fn=", "cob=", "cfn=")):
             tag, _, name = line.rstrip().partition("=")
             if name.startswith("("):
@@ -209,30 +228,34 @@ def callgrind(lines, code):
                 obj = Path(name).name
             elif tag == "fn":
                 function = name
+            elif tag == "cob":
+                target_obj = Path(name).name
+            elif tag == "cfn":
+                target_fn = name
         elif line.startswith("calls="):
             arc = True
+            if sites is not None:
+                _, pos, *_ = line[6:].split()
+                target, _ = locate(target_obj if target_obj != "?" else obj, target_fn, position(pos))
+                target_obj = "?"
         elif line and line[0] in "0123456789+-*" and positions:
             pos, *fields = line.split()
-            if pos != "*":
-                address = address + int(pos, 0) if pos.startswith(("+", "-")) else int(pos, 0)
+            address = position(pos)
             cost = int(fields[len(positions) - 1]) if len(fields) >= len(positions) else 0
-            label = f"[{obj}] {CLONE.sub('', function)}"
-            inst = None
-            if obj == "cost-work":
-                i = bisect_right(addresses, address) - 1
-                if i >= 0:
-                    entry = addresses[i]
-                    inst = code[entry][1].get(address)
-                    if inst is not None:
-                        label = entry
+            label, inst = locate(obj, function, address)
             if arc:
                 callee_cost[label] += cost
+                if sites is not None and cost:
+                    arcs[label, address, target] += cost
                 arc = False
             else:
                 self_cost[label] += cost
                 if inst is not None:
+                    if sites is not None and cost:
+                        hits[label, address] += cost
                     atomics[label] += cost * inst.rmw
                     fences[label] += cost * inst.fence
+    summary = summary or totals
     if not summary or abs(summary - self_cost.total()) > max(100, summary * .001):
         raise ValueError(f"incomplete Callgrind data: {self_cost.total()} self Ir, summary {summary}")
     if code and not any(isinstance(key, int) and value for key, value in self_cost.items()):
@@ -261,14 +284,25 @@ def toolchain():
     return os.environ.get("COST_TOOLCHAIN", "stable")
 
 
-def build(root, out, counted=False):
-    env = os.environ | {"CARGO_INCREMENTAL": "0", "RUSTFLAGS": "-C force-unwind-tables=yes",
-                        "CARGO_PROFILE_RELEASE_DEBUG": "0"}
+def build_command(root, out, counted=False, gate=False, toolchain=None):
+    env = {"CARGO_INCREMENTAL": "0", "RUSTFLAGS": "-C force-unwind-tables=yes",
+           "CARGO_PROFILE_RELEASE_DEBUG": "0"}
     # Non-PIE applies only to the executable, not to proc macros (shared libraries).
-    run("cargo", "+" + toolchain(), "rustc", "--locked", "--release", "--manifest-path", root / MANIFEST,
-        "--target-dir", out, "--no-default-features", "--features", "cost-counts" if counted else "cost-map",
-        "--bin", "cost-work", "--", "-C", "relocation-model=static", "-C", "link-arg=-no-pie",
-        env=env, stdout=2)
+    args = ["cargo", "+" + (toolchain or os.environ.get("COST_TOOLCHAIN", "stable")), "rustc",
+            "--locked", "--release", "--manifest-path", str(root / MANIFEST),
+            "--no-default-features", "--features", ("cost-counts" if counted else "cost-map") + (",cost-gate" if gate else ""),
+            "--bin", "cost-work"]
+    if out is not None:
+        args += ["--target-dir", str(out)]
+    args += ["--", "-C", "relocation-model=static", "-C", "link-arg=-no-pie"]
+    if gate:
+        args += ["--cfg", "costgate_clock", "-C", "link-arg=-Wl,--wrap=clock_gettime"]
+    return args, env
+
+
+def build(root, out, counted=False, gate=False):
+    args, env = build_command(root, out, counted, gate, toolchain())
+    run(*args, env=os.environ | env, stdout=2)
     return out / "release/cost-work"
 
 
@@ -392,7 +426,7 @@ def comparison(old, new, top):
             print(*key, name, *(f"{x:+.2f}" for x in delta), sep="\t")
 
 
-def archived(ref, source):
+def archived(ref, source, *, extra=()):
     # Archive, not checkout: this never changes refs, the index or another worktree.
     sha = run("git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}", stdout=subprocess.PIPE).stdout.strip()
     source.mkdir()
@@ -402,7 +436,7 @@ def archived(ref, source):
     extract.check_returncode()
     if p.wait():
         raise RuntimeError(f"cannot archive {sha}")
-    for path in HARNESS:
+    for path in (*HARNESS, *extra):
         target = source / path
         if not target.resolve().is_relative_to(source.resolve()):
             raise ValueError(f"harness path escapes the archive: {path}")
@@ -434,6 +468,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cost-map-") as tmp:
         work = Path(tmp)
         results = []
+        states = []
+        lse = runpy.run_path(str(ROOT / 'perf/lse-receipt.py')) if platform.machine() == 'aarch64' else None
+        if lse is not None and args.compare and not args.wake_counts:
+            os.environ['COST_TOOLCHAIN'] = lse['COMPARE_RUST']
         for i, ref in enumerate(args.compare or [None]):
             source = work / "source" if ref else ROOT
             sha = archived(ref, source) if ref else run("git", "-C", ROOT, "rev-parse", "HEAD", stdout=subprocess.PIPE).stdout.strip() + "+worktree"
@@ -448,11 +486,22 @@ def main():
                             env=os.environ | {"COST_PATROL_MS": str(args.patrol_ms)})
             else:
                 binary = build(source, work / f"target-{i}")
+                if lse is not None:
+                    state = lse['receipt'](binary)
+                    print(f'# outlined-atomic LSE: {state}', flush=True)
+                    states.append(state)
+                    if args.compare:
+                        lse['require_match'](states)
                 # Keep the uninstrumented executable while reusing the dependency artifacts.
                 saved = work / "cost-work"
                 shutil.copyfile(binary, saved)
                 saved.chmod(0o755)
                 counted = build(source, work / f"target-{i}", counted=True)
+                if lse is not None and args.compare:
+                    counted_state = lse['receipt'](counted)
+                    print(f'# allocation-counting LSE: {counted_state}', flush=True)
+                    states.append(counted_state)
+                    lse['require_match'](states)
                 results.append(cost_map(saved, counted, work, args))
             shutil.rmtree(work / f"target-{i}")
             if ref:

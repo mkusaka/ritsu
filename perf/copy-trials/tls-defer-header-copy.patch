@@ -1,0 +1,14 @@
+diff --git a/crates/ritsu-tls/src/stream/meter.rs b/crates/ritsu-tls/src/stream/meter.rs
+--- a/crates/ritsu-tls/src/stream/meter.rs
++++ b/crates/ritsu-tls/src/stream/meter.rs
+@@ -28,8 +28,8 @@
+     pub(super) fn record<'a>(&self, input: &'a [u8]) -> &'a [u8] {
+-        let mut header = self.header;
+-        let missing = header.len() - self.seen;
++        let missing = self.header.len() - self.seen;
+         let count = if missing == 0 {
+             self.left
+         } else if let Some(rest) = input.get(..missing) {
++            let mut header = self.header;
+             header[self.seen..].copy_from_slice(rest);
+             missing + body(&header)

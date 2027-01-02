@@ -1,12 +1,11 @@
 //! The census output contract: retained size histogram and calls by window.
-use crate::memory::heap::{Allocator, Scope};
+pub use scopebudget::heap::owner;
+use scopebudget::heap::{Allocator, Heap};
 use std::collections::BTreeMap;
-
-pub use crate::memory::heap::owner;
 #[global_allocator]
 static ALLOC: Allocator = Allocator;
 
-pub fn snapshot(scope: &Scope) -> (usize, usize) {
+pub fn snapshot(scope: &Heap) -> (usize, usize) {
     let (counts, live) = scope.census();
     let mut hist = BTreeMap::new();
     for block in live {
@@ -16,12 +15,12 @@ pub fn snapshot(scope: &Scope) -> (usize, usize) {
     (counts.calls(), counts.reallocations)
 }
 
-pub fn calls(scope: &Scope) -> (usize, usize) {
+pub fn calls(scope: &Heap) -> (usize, usize) {
     let counts = scope.counts();
     (counts.calls(), counts.reallocations)
 }
 
-pub fn end(scope: Scope, (calls, grows): (usize, usize), warm: Option<(usize, usize)>) {
+pub fn end(scope: Heap, (calls, grows): (usize, usize), warm: Option<(usize, usize)>) {
     let counts = scope.counts();
     drop(scope);
     if let Some((start, reallocs)) = warm {
