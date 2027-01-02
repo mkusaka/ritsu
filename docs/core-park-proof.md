@@ -314,6 +314,10 @@ These are verifier limits, not runtime counterexamples.
 
 ## Shutdown at the park check
 
+The [worker and descriptor histories](core-model-gaps.md) extend the finite
+checks through first park, retirement, join and native re-registration. They
+are not part of the park proof.
+
 `Asleep::ends` uses the [shared phase decision](task-core-shutdown.md#results-and-remaining-checks).
 Grace interrupts normal park only for a pending pinned report. Both `Stopping`
 and `Ending` prevent normal park. This concerns the decision after observing

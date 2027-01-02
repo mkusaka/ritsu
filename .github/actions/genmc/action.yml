@@ -50,6 +50,11 @@ runs:
         BUILD_TESTS: ${{ inputs.upstream == 'true' && 'ON' || 'OFF' }}
       run: |
         test "$(git rev-parse HEAD)" = "$REV"
+        # The pinned fork registers a script it does not ship. Fix the test inventory before CMake.
+        if [[ "$BUILD_TESTS" == ON ]]; then
+          git apply "$GITHUB_WORKSPACE/.github/actions/genmc/ctest.patch"
+        fi
         cmake -S . -B RelWithDebInfo -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 \
           -DCMAKE_PREFIX_PATH="/usr/lib/llvm-$LLVM" -DBUILD_TESTS="$BUILD_TESTS"
-        time -p cmake --build RelWithDebInfo -j2
+        if [[ "$BUILD_TESTS" == ON ]]; then jobs=4; else jobs=2; fi
+        time -p cmake --build RelWithDebInfo -j"$jobs"

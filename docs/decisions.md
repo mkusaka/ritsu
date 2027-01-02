@@ -715,6 +715,7 @@ row itself only when new evidence confirms or refines it.
 | 0681 | 2027-01-03 | Skip one speculative empty visit and remove the unused patrol check on the shared moving base | rejected | Saved 1.264 / 1.211 queue visits per reply but still cost 1.111× / 1.152× present CPU at 64 / 1,000 connections on the N2. | [Visit screen](tokio-burst-gap.md#round-five-fewer-visits-still-over-budget) |
 | 0682 | 2027-01-03 | Also select during the steal destination visit on idle search | rejected | Removing 1.550 / 1.484 visits got within 1.03× Tokio only at 64 and still cost 1.090× / 1.155× present CPU with held p99 below 2 ms. | [Visit screen](tokio-burst-gap.md#round-five-fewer-visits-still-over-budget) |
 | 0683 | 2027-01-03 | Park delayed rescue until the started-task and timed-sleep costs are known | open | Archive inference, not a run of the design: the shared event queue predicts 1.23–1.24× moving echo p99; own queues with even placement may avoid that penalty but the observer and takeable started task are unpriced. No prototype or limit change. | [Delayed rescue](trials/delayed-rescue.md#round-1-2027-01-03) |
+| 0684 | 2027-01-04 | Check descriptor migration and worker retirement with bounded histories | adopted | Extend the existing TLC, Loom and Shuttle checks, with native cuts, rather than add a framework. Keep the GenMC smoke independent of full Checks. Recheck the mapping on the replacement candidate. | [Evidence and limits](core-model-gaps.md) |
 
 ## Core experiment decisions by branch
 

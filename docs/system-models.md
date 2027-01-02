@@ -64,6 +64,10 @@ one. macOS failed in the same way with CRLF, so this was the fixture and not Win
   to patrol, steal and look at events are taken, and that the shutdown deadline comes.
   Nothing is promised for tasks while every worker is stopped for good. The
   `acb5f30e` control leaves a stopped owner's driver wait stranded.
+- [Descriptor and Worker](core-model-gaps.md): the native re-registration and
+  worker startup-to-reap cuts. Each model has three exported paths and its own
+  fault control; the native, Loom and Shuttle cases check corresponding cuts
+  independently rather than consuming the entire `.trace`.
 - [Handoff](../scripts/models/Handoff.tla): one seat, three waiters and two scopes over
   one pool. B and C hold both places of the inner scope while they wait for the seat.
   Holders return or panic, waiters cancel, and the first waiter's replacement waker
@@ -112,6 +116,8 @@ in `MUTANTS` of the runner. The states below come from complete searches.
 | Model | Distinct states | Actions | Replay paths / post-states | Rejected, besides the historical control |
 | --- | ---: | ---: | ---: | --- |
 | Core, 3 publishers, 3 workers, shared queue | 168,780 | 26 | 9 / 104 | park over a set token; no look after the bit; claim without a token |
+| Descriptor | 20 | 8 | 3 / 21 | — |
+| Worker | 21 | 9 | 3 / 28 | — |
 | Handoff | 160 | 16 | 9 / 68 | forget the third waiter; keep the inner place |
 | HTTP/2 | 19,283 | 28 | 15 / 56 | read with a full queue; lose unread bytes on reset; no frame limit in a turn |
 | Pool | 718 | 11 | 8 / 34 | take an interruption for silence |
@@ -131,8 +137,8 @@ first version left open, within these bounds and assumptions.
 Pool and Upgrade have inductive invariants: Apalache shows that `Init` implies
 `Inductive` and that one step from **any** state in `Inductive` stays there. Their
 safety therefore has no bound on the number of steps, only on sockets, requests and
-messages. Core, Handoff and HTTP/2 are checked symbolically to a depth and by TLC completely,
-Recovery by TLC alone.
+messages. Core, Descriptor, Worker, Handoff and HTTP/2 are checked symbolically
+to a depth and by TLC completely, Recovery by TLC alone.
 
 ## What each action stands for
 

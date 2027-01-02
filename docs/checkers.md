@@ -17,7 +17,8 @@ Run [System models](system-models.md) separately.
 
 **Pinned tools.** `scripts/bootstrap.sh` has one option for each installer in
 `scripts/checkers`, and the installer holds the versions and SHA-256 sums. GenMC
-builds only in Checks, from a pinned commit in [its action](../.github/actions/genmc/action.yml).
+builds in Checks and in the manual smoke workflow, from a pinned commit in
+[its action](../.github/actions/genmc/action.yml).
 Checks caches Kani, herd7, GenMC and Creusot under the tool, the platform and the
 hash of the file with the pins, so a changed pin never restores an older build. A
 failed setup fails the job. Flux, Prusti and Aeneas install from scratch each time. The sums do not cover the package index from which opam resolves build
@@ -288,7 +289,7 @@ Kani, is **not** a proof beyond the stated domain.
 | [Miri](https://github.com/rust-lang/miri/tree/a97354f248) (Dec), rolling nightly | Interpreted executions; data races, provenance, partial weak memory, Stacked or Tree Borrows | Executed MIR, seeds and supported syscalls; borrow rules experimental | Both models on core, Tree elsewhere, strict provenance. Keep; no native kqueue or complete weak exploration. |
 | [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of compiled Rust IR under RC11 and IMM | Two threads, one handoff, supported IR and primitives | [LLVM 23 fork and controls](#genmc-on-stable-rust-ir) in Checks; upstream CTest stays manual. No unbounded retry or service claim. |
 | [herd7 7.58](https://github.com/herd/herdtools7/releases/tag/7.58) (pinned) | Enumerates allowed litmus outcomes under chosen CAT model, e.g. AArch64 | Fixed instructions, locations and events | [Release cuts](#compiled-memory-checks) on ARM64 and x86-64, including negative controls. |
-| [TLC 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | [Five finite systems](system-models.md), fair cycles in TLC and separate safety in Apalache, inductive for two of them. Rust tests replay selected TLC paths. |
+| [TLC 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | [Finite systems](system-models.md), fair cycles in TLC and separate safety in Apalache, inductive for two of them. Rust tests replay selected TLC paths. |
 | [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | [Scope observer](../scripts/models/Delivery.p) versus successor return, corresponding to two orders in the handoff replay. |
 | [Stateright 0.31.0](https://crates.io/crates/stateright/0.31.0) ([Dec](https://github.com/stateright/stateright)) | Exhaustive reachable finite states or simulation, model transitions | State identity, finite actors and message alphabet/queues | [Stream place](../scripts/models/stream/src/main.rs): execute the actual buffer and competing receive at the send cut. |
 | [Creusot 0.16.0](https://github.com/creusot-rs/creusot/releases/tag/v0.16.0) (Dec) | Deductive all-input contracts via Why3 for supported Rust; sequential borrows | Invariants, termination where claimed, external specs | [Credit updates and HTTP/2 preface scan](#independent-rust-contracts); no native calls. |
@@ -503,27 +504,30 @@ linked into Ritsu. With the fork checked out in `$src`, a C++23 compiler,
 LLVM and Clang 23, libffi, libedit, zlib, CMake, bc and `rust-src` installed:
 
 ```sh
+git -C "$src" apply "$PWD/.github/actions/genmc/ctest.patch"
 cmake -S "$src" -B "$src/RelWithDebInfo" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$(llvm-config-23 --prefix)" -DBUILD_TESTS=ON
-cmake --build "$src/RelWithDebInfo" -j2
+cmake --build "$src/RelWithDebInfo" -j4
 export GENMC="$src/RelWithDebInfo/bin/genmc"
-for model in park seat oneshot sites; do python3 scripts/checkers/genmc.py "$model" || exit 1; done
-ctest --test-dir "$src/RelWithDebInfo" --output-on-failure
+bash scripts/check.sh genmc park seat
+ctest --test-dir "$src/RelWithDebInfo" -j4 --output-on-failure --no-tests=error -R '^IntervalSetUnitTest\.'
 ```
 
 The `.ll` input bypasses GenMC's experimental Cargo builder. Checks uses the
 fork at `mkusaka/genmc`. The [manual upstream workflow](../.github/workflows/genmc.yml)
-rebuilds on both LLVM 22 and 23 without the executable cache and runs all
-registered tests. **Not a green upstream
-suite:** the release registers `run-parallel` but does not ship
-`scripts/run-parallel.sh`. Also, `MODELS=rc11 scripts/fast-driver.sh` in the
+defaults to LLVM 23, the two interval-set unit tests and the production
+`park` and `seat` cuts with their relaxed controls. `upstream_all=true`
+rebuilds on LLVM 22 and 23 and runs every shipped test via CTest's native
+parallel runner. The build applies a patch to the pinned fork's test inventory
+before configuring: the release registers `run-parallel` but ships no such
+script. No executable test or assertion is removed. **Not a green full upstream
+suite:** `MODELS=rc11 scripts/fast-driver.sh` in the
 fork found no safety violation for `spin-fmutex` but counted 6,189 complete
 and 31,200 blocked executions instead of 1,719 and 8,484. The same checker
 matched the old counts on Clang 17 IR, not Clang 23 IR. This isolates an
-input difference, not its cause or the validity of the extra paths. Restore the missing
-driver and compare that case's transformed IR and spin-loop annotations with
-LLVM 22 before trusting the port. Do not drop the test or change the expected
-counts to fit. No hosted timing yet.
+input difference, not its cause or the validity of the extra paths. Compare
+that case's transformed IR and spin-loop annotations with LLVM 22 before
+trusting the port. Do not drop the test or change the expected counts to fit.
 
 ## Compiled memory in Checks
 
