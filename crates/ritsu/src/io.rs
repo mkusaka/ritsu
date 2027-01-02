@@ -425,6 +425,12 @@ pub trait AsyncRead: Send {
             space.keep(count)
         }
     }
+    /// Largest append that reserves no destination memory before input arrives.
+    /// Zero means the reader does not advertise this guarantee. The returned
+    /// size is a ceiling, not a promise to fill that many bytes.
+    fn read_append_window(&self) -> usize {
+        0
+    }
     /// Read into a pooled buffer and return it with the result. Dropping the
     /// future returns the buffer to its pool and loses no bytes.
     fn read_owned(
@@ -557,8 +563,15 @@ macro_rules! byte_stream {
                 limit: usize,
             ) -> io::Result<usize> {
                 self.0
-                    .read_with(|mut socket| append_from(dst, limit, |space| socket.read(space)))
+                    .read_with(|mut socket| {
+                        append::append_window(dst, limit.min(append::SOCKET_WINDOW), |space| {
+                            socket.read(space)
+                        })
+                    })
                     .await
+            }
+            fn read_append_window(&self) -> usize {
+                append::SOCKET_WINDOW
             }
         }
         impl AsyncWrite for $kind {

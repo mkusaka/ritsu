@@ -82,6 +82,11 @@ default; a pilot on it is not a result on released Ritsu.
   p99 as noise. On ARM64, the [forced-worker-change replica](task-core-sticky.md#control-readout)
   (53207724339) found much smaller cycle costs on V3 than on N2. Count actual
   worker changes separately from steals and remote publications.
+- **An upload can be capped above the kernel.** The [upload pilot](upload-reads.md)
+  separates native CPU and p99 from server read-size histograms. In the HTTP/1.1
+  reference, Hyper chooses the offered buffer size; the handler only checks
+  delivered frames. Match the read window in a separate diagnostic before
+  attributing extra calls to the executor ([0494](decisions.md#decisions)).
 - **The client can set the ceiling.** More closed-loop connections can
   saturate the busiest client before the server. If replies pace the next
   requests, use a separately paced cell for latency at a fixed rate. Check

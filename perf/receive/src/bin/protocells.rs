@@ -1,7 +1,7 @@
 //! Network protocol replacement cells. The client is always Tokio and Hyper/tungstenite.
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Either, Full, StreamBody};
 use hyper::{body::Incoming, service::service_fn, Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use receive::{Error, Result};
@@ -13,6 +13,7 @@ use ritsu_http::{
     Monitor, ServeConfig, ServerConnection,
 };
 use std::{
+    convert::Infallible,
     io::{self, IoSlice, Write},
     net::Ipv4Addr,
     pin::Pin,
@@ -24,11 +25,20 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncRead as TokioRead, AsyncWrite as TokioWrite, ReadBuf},
+    io::{AsyncRead as TokioRead, AsyncReadExt, AsyncWrite as TokioWrite, ReadBuf},
     task::JoinHandle,
 };
 use tokio_rustls::{rustls, TlsAcceptor, TlsConnector};
-use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
+use tokio_tungstenite::{
+    tungstenite::{
+        protocol::frame::{
+            coding::{Data, OpCode},
+            Frame,
+        },
+        Message,
+    },
+    WebSocketStream,
+};
 
 #[path = "protocells/census.rs"]
 mod census;
@@ -46,6 +56,7 @@ struct Cell {
     h2: bool,
     native: bool,
     tls: bool,
+    streaming: bool,
     up: usize,
     down: usize,
 }
@@ -54,14 +65,16 @@ impl Cell {
         let (name, tls) = name
             .strip_suffix("-tls")
             .map_or((name, false), |s| (s, true));
-        assert!(["h1", "ws", "h2", "h2-native"].contains(&name));
+        assert!(["h1", "h1-stream", "ws", "ws-stream", "h2", "h2-native"].contains(&name));
         let (up, down) = (up.parse()?, down.parse()?);
-        assert!((8..=MIB).contains(&up) && (8..=MIB).contains(&down));
+        assert!((up == 0 && name == "h1") || (8..=MIB).contains(&up));
+        assert!((8..=MIB).contains(&down));
         Ok(Self {
-            ws: name == "ws",
+            ws: name.starts_with("ws"),
             h2: name.starts_with("h2"),
             native: name == "h2-native",
             tls,
+            streaming: name.ends_with("-stream"),
             up,
             down,
         })
@@ -145,6 +158,11 @@ fn controls(
                     continue;
                 }
                 #[cfg(feature = "census")]
+                "allocations" => {
+                    census::allocations();
+                    continue;
+                }
+                #[cfg(feature = "census")]
                 "plant-census-leak" => {
                     std::hint::black_box(Box::leak(Box::new([0x5a_u8; 16 * 1024])));
                     continue;
@@ -223,6 +241,10 @@ async fn reference(s: impl Socket, cell: Cell, counts: Arc<Counts>) -> Result<()
             .initial_stream_window_size(65535)
             .initial_connection_window_size(MIB as u32)
             .serve_connection(TokioIo::new(s), service)
+            .await?;
+    } else if std::env::var_os("UPLOAD_FIXED_HYPER").is_some() {
+        hyper::server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(ReadCap(s)), service)
             .await?;
     } else {
         hyper::server::conn::http1::Builder::new()
@@ -472,6 +494,45 @@ fn finished(counts: &Counts, result: Result<()>) {
 trait Socket: TokioRead + TokioWrite + Unpin + Send + 'static {}
 impl<T: TokioRead + TokioWrite + Unpin + Send + 'static> Socket for T {}
 
+// Hyper's max_buf_size limits reservation, not the exact offered slice.
+struct ReadCap<S>(S);
+
+impl<S: TokioRead + Unpin> TokioRead for ReadCap<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        dst: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut (&mut self.0).take(8192)).poll_read(cx, dst)
+    }
+}
+
+impl<S: TokioWrite + Unpin> TokioWrite for ReadCap<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        src: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, src)
+    }
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        parts: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write_vectored(cx, parts)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.0.is_write_vectored()
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
 struct Settings {
     header: [u8; 9],
     read: usize,
@@ -541,7 +602,8 @@ impl TokioWrite for DrainH2 {
     }
 }
 
-type Body = Full<Bytes>;
+type Piece = std::result::Result<hyper::body::Frame<Bytes>, Infallible>;
+type Body = Either<Full<Bytes>, StreamBody<futures_util::stream::Iter<std::vec::IntoIter<Piece>>>>;
 enum Peer {
     Http1(
         hyper::client::conn::http1::SendRequest<Body>,
@@ -608,8 +670,22 @@ impl Peer {
     }
     async fn exchange(&mut self, cell: Cell, id: u64, fresh: bool) -> Result<()> {
         if let Self::Ws(ws) = self {
-            ws.send(Message::Binary(payload(id, cell.up).into()))
-                .await?;
+            let data = Bytes::from(payload(id, cell.up));
+            if cell.streaming {
+                for i in (0..data.len()).step_by(16 * 1024) {
+                    let end = (i + 16 * 1024).min(data.len());
+                    let opcode = OpCode::Data(if i == 0 { Data::Binary } else { Data::Continue });
+                    ws.feed(Message::Frame(Frame::message(
+                        data.slice(i..end),
+                        opcode,
+                        end == data.len(),
+                    )))
+                    .await?;
+                }
+                ws.flush().await?;
+            } else {
+                ws.send(Message::Binary(data)).await?;
+            }
             let Some(Ok(Message::Binary(data))) = ws.next().await else {
                 return Err("missing binary reply".into());
             };
@@ -626,11 +702,33 @@ impl Peer {
         } else {
             format!("/{id}")
         };
-        let mut req = Request::post(uri).header("host", "localhost");
+        let method = if cell.up == 0 { "GET" } else { "POST" };
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "localhost");
         if fresh && !cell.h2 {
             req = req.header("connection", "close");
         }
-        let req = req.body(Full::new(payload(id, cell.up).into()))?;
+        let data = if cell.up == 0 {
+            Bytes::new()
+        } else {
+            Bytes::from(payload(id, cell.up))
+        };
+        let body = if cell.streaming {
+            let chunks = (0..data.len())
+                .step_by(16 * 1024)
+                .map(|i| {
+                    Ok(hyper::body::Frame::data(
+                        data.slice(i..(i + 16 * 1024).min(data.len())),
+                    ))
+                })
+                .collect::<Vec<_>>();
+            Either::Right(StreamBody::new(futures_util::stream::iter(chunks)))
+        } else {
+            Either::Left(Full::new(data))
+        };
+        let req = req.body(body)?;
         let reply = match self {
             Self::Http1(tx, _) => {
                 tx.ready().await?;
@@ -856,6 +954,21 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_control_caps_the_socket_read_not_the_backing_buffer() {
+        let input = [7; 16 * 1024];
+        let mut output = [0; 16 * 1024];
+        let mut buf = ReadBuf::new(&mut output);
+        let mut reader = ReadCap(&input[..]);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(
+            Pin::new(&mut reader).poll_read(&mut cx, &mut buf),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(buf.filled(), &input[..8192]);
+        assert_eq!(reader.0, &input[8192..]);
+    }
 
     #[test]
     fn payload_checks_full_identity_and_fragmented_bytes() {

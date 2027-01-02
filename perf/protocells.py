@@ -115,7 +115,7 @@ def settled(server, expected, closed):
         time.sleep(.01)
 
 
-def sample(built, arm, protocol, cell, load, cpus, smoke, seconds):
+def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, observe=None):
     up, down, offered = CELLS[cell]
     fresh = cell == 'fresh'
     lanes = 2 if smoke else 16
@@ -139,6 +139,8 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds):
                     if label == 'ready':
                         settled(server, (lanes, lanes), lanes if fresh else 0)
                     counts = None if smoke else (snapshot(server), snapshot(client))
+                    if observe:
+                        observe(label, server)
                     print('go', file=client.stdin, flush=True)
                     return counts
 

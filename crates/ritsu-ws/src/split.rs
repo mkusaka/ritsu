@@ -462,7 +462,12 @@ impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
         }
     }
 
-    async fn wait(&mut self, input: &mut Input, wake: Option<Instant>) -> Waited {
+    async fn wait(
+        &mut self,
+        input: &mut Input,
+        wake: Option<Instant>,
+        frame_left: usize,
+    ) -> Waited {
         let shared = &self.shared;
         let mut changed = pin!(shared.changed.listen());
         // The sender may have changed something since `wake` was computed.
@@ -481,7 +486,7 @@ impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
                 ritsu::coop::checkpoint().await;
             }
         });
-        let mut input = pin!(unconstrained(input.read(&mut self.reader)));
+        let mut input = pin!(unconstrained(input.read(&mut self.reader, frame_left)));
         let both = poll_fn(|cx| {
             // Input gets the budget first, and output still gets a turn when
             // there is always input. Neither can starve the other.

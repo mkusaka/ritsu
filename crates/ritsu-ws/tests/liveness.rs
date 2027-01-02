@@ -987,8 +987,67 @@ impl AsyncWrite for Ready {
 }
 
 #[test]
+fn wide_receive_stays_inside_the_admitted_frame() {
+    const K: usize = 1024;
+    const SIZE: usize = 100 * K;
+    struct Windows<'a> {
+        bytes: &'a [u8],
+        offers: std::vec::IntoIter<(usize, usize)>,
+    }
+    impl AsyncRead for Windows<'_> {
+        async fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            unreachable!()
+        }
+        async fn read_append(&mut self, dst: &mut Vec<u8>, limit: usize) -> io::Result<usize> {
+            let (expected, count) = self.offers.next().unwrap();
+            assert_eq!(limit, expected);
+            dst.extend_from_slice(&self.bytes[..count]);
+            self.bytes = &self.bytes[count..];
+            Ok(count)
+        }
+        fn read_append_window(&self) -> usize {
+            64 * K
+        }
+    }
+    impl AsyncWrite for Windows<'_> {
+        async fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            unreachable!()
+        }
+    }
+    // A short read (even one following a full read) resets the offer. The
+    // final wide offer ends before the next frame, even when both are ready.
+    let mask = [1, 2, 3, 4];
+    let mut wire = vec![0x82, 0xff];
+    wire.extend_from_slice(&(SIZE as u64).to_be_bytes());
+    wire.extend_from_slice(&mask);
+    wire.extend((0..SIZE).map(|i| 7 ^ mask[i % 4]));
+    wire.extend_from_slice(TEXT);
+    let tail = SIZE + 14 - 4 * K - 16 * K - 2 * K - 16 * K;
+    let offers = vec![
+        (16 * K, 4 * K),
+        (16 * K, 16 * K),
+        (64 * K, 2 * K),
+        (16 * K, 16 * K),
+        (tail, tail),
+        (16 * K, TEXT.len()),
+    ];
+    let stream = Windows {
+        bytes: &wire,
+        offers: offers.into_iter(),
+    };
+    let mut socket = WebSocket::new(stream, Role::Server, quiet(), vec![]).unwrap();
+    run(async {
+        assert_eq!(
+            socket.recv().await.unwrap(),
+            Some(Message::Binary(vec![7; SIZE]))
+        );
+        assert!(is_text(socket.recv().await.unwrap()));
+    });
+}
+
+#[test]
 fn a_turn_takes_less_input_with_many_frames_than_with_much_payload() {
-    let read = Config::default().read_buffer;
+    let read = 16 * 1024; // Ordinary receive and blocked-send window.
     let empty = b"\0\x80\0\0\0\0";
     let begin = b"\x02\x80\0\0\0\0";
     let end = b"\x80\x80\0\0\0\0";

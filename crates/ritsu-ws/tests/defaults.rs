@@ -50,7 +50,7 @@ fn documented_frame_buffer_and_timer_defaults() {
     let c = Config::default();
     assert_eq!(c.limits.max_frame, 16 << 20);
     assert_eq!(c.limits.max_message, 16 << 20);
-    assert_eq!(c.read_buffer, 16 << 10);
+    assert_eq!(c.read_buffer, 64 << 10);
     assert_eq!(c.write_buffer, 64 << 10);
     assert_eq!(c.read_ahead, 64 << 10);
     assert_eq!(c.fragment_size, None);

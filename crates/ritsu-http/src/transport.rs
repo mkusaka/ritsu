@@ -3,7 +3,7 @@ use crate::Phase;
 use crate::{proto::BodyDecoder, server::wait, server_input, BodyRate, Error};
 use ritsu::{
     coop::{self, checkpoint, unconstrained, yield_now},
-    io::{append_some, AsyncRead, AsyncWrite},
+    io::{append_some, read_some, AsyncRead, AsyncWrite},
     time::{timeout, timeout_at},
 };
 use std::{
@@ -25,6 +25,8 @@ use steps::{look, BUFFER};
 /// Memory that an idle connection keeps for each direction. Enough for most
 /// requests, so that they need no new memory.
 const IDLE: usize = 1024;
+/// Threshold above which a caller-owned body buffer can bypass the refill.
+pub(crate) const BODY_REFILL: usize = BUFFER;
 /// Largest body copied behind its head if the stream takes several buffers.
 const SMALL: usize = 512;
 
@@ -366,6 +368,16 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
             loop {
                 if let Some(count) = self.take_body(body, dst)? {
                     return Ok(count);
+                }
+                if dst.len() > BUFFER {
+                    let window = server_input::direct_window(body, dst.len());
+                    if window > BUFFER {
+                        let n = read_some(&mut self.stream, &mut dst[..window]).await?;
+                        if n == 0 {
+                            return Err(Error::UnexpectedEof);
+                        }
+                        return Ok(server_input::direct_body(body, &dst[..n])?);
+                    }
                 }
                 if self.fill().await? == 0 && !body.end_input() {
                     return Err(Error::UnexpectedEof);

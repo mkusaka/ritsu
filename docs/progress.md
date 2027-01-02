@@ -5642,3 +5642,19 @@ snippets, 23 example targets and the six-crate dry run; exit 0). The first
 restored a Creusot build from a runner with a different install prefix. Why3
 could not find its own data (exit 2). Separate hosted and self-hosted cache
 keys; keep the proof and its time limits unchanged.
+
+## 2027-01-02 — Bounded plaintext upload reads
+
+The [pilot](upload-reads.md) fixes its controls and limits before dispatch.
+The HTTP server uses caller capacity only after its buffered prefix is used;
+WebSocket allows a wider receive only within an admitted data frame and
+releases the wire buffer when it is no longer used. The first linked WS
+attempt treated the released buffer's new cursor as a consumed-byte receipt;
+the decode step now keeps that receipt, and a separate checked release
+preserves the unread suffix. This does not model allocation capacity. The
+fixed-size Hyper control caps the socket's offered slice; setting only
+Hyper's reservation limit would not establish that cap. The scripted cases check an HTTP pipeline after a large upload, the actual read
+count, and a masked WS payload across short/wide reads followed by a text
+frame. They trust the scripted transport and exercise only named histories.
+The next question is whether the syscall savings pay for the WS copy and
+scratch clearing on both architectures without a small or idle regression.

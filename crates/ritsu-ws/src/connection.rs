@@ -513,7 +513,12 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         let _ = unconstrained(self.stream.close_write()).await;
     }
 
-    async fn wait(&mut self, input: &mut Input, wake: Option<Instant>) -> Waited {
+    async fn wait(
+        &mut self,
+        input: &mut Input,
+        wake: Option<Instant>,
+        frame_left: usize,
+    ) -> Waited {
         const SHORT: Duration = Duration::from_millis(1);
         let work = self.out.pending() || !self.chunk.is_done();
         if self.out.stopped() || !work {
@@ -537,7 +542,11 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         }
         let retry = self.retry.map(|(at, _)| at);
         let end = waits::earlier(wake, retry);
-        match attempt(end, || unconstrained(input.read(&mut self.stream))).await {
+        match attempt(end, || {
+            unconstrained(input.read(&mut self.stream, frame_left))
+        })
+        .await
+        {
             Some(result) => Waited::Read(result),
             None if waits::receive_expired(wake, end, Instant::now) => Waited::Expired,
             None => Waited::Changed,

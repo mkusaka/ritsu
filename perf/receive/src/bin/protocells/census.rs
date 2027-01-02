@@ -51,6 +51,15 @@ fn census_barrier(phase: &str) -> Result<()> {
     barrier(format_args!("{phase},{heap}"))
 }
 
+#[cfg(feature = "census")]
+pub(super) fn allocations() {
+    let stats = HEAP.stats();
+    line(format_args!(
+        "{},{}",
+        stats.allocations, stats.reallocations
+    ));
+}
+
 pub(super) fn snapshot(c: &Counts, tasks: usize) {
     let heap = heap_bytes();
     let counts = [

@@ -22,6 +22,9 @@ impl<T: AsyncRead + ?Sized> AsyncRead for &mut T {
     ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
         (**self).read_append(dst, limit)
     }
+    fn read_append_window(&self) -> usize {
+        (**self).read_append_window()
+    }
     fn read_owned(
         &mut self,
         buffer: OwnedBuffer,

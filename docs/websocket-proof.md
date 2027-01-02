@@ -291,7 +291,10 @@ yielding during both ordinary receives and blocked sends, and accounting on
 a buffered 64 KiB message. The generated futures, their scheduler effects
 and elapsed poll time are not proved by the decoder invariant. The
 [session links](#session-links) check the step, the checkpoint and the wake of
-`yield_now`.
+`yield_now`. The [upload trial](upload-reads.md) also checks the remaining
+payload of an admitted data frame as a transport bound. The linked release
+of a large wire buffer preserves every unread byte after a successful decode;
+capacity selection itself is not modeled.
 
 [The trace client](../crates/ritsu-ws/proofs/support/trace.rs) repeatedly calls production `decode` and bounds event count by bytes consumed, with close last. It compares total consumption when both runs succeed. Summing successful counts on failed runs is **not** split invariant: as a client, `81 01 ff` fails with `InvalidUtf8` without a count, but the first two bytes alone return `Ok((2, None))` before the same failure. See `an_error_has_no_consumption_count`. Do not treat `Err` as a zero-byte step.
 

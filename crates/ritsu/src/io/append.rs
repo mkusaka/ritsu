@@ -22,10 +22,22 @@ pub fn append_from(
     limit: usize,
     read: impl FnOnce(&mut [u8]) -> io::Result<usize>,
 ) -> io::Result<usize> {
+    append_window(dst, limit.min(SCRATCH), read)
+}
+
+/// Largest single append offered by native byte streams.
+pub(super) const SOCKET_WINDOW: usize = 64 * 1024;
+
+#[inline]
+pub(super) fn append_window(
+    dst: &mut Vec<u8>,
+    limit: usize,
+    read: impl FnOnce(&mut [u8]) -> io::Result<usize>,
+) -> io::Result<usize> {
     if limit == 0 {
         return Ok(0);
     }
-    lend(limit.min(SCRATCH), |space| {
+    lend(limit, |space| {
         let count = read(space)?;
         dst.extend_from_slice(space.get(..count).ok_or(io::ErrorKind::InvalidData)?);
         Ok(count)

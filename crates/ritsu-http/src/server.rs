@@ -876,6 +876,17 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
                 return Ok(body);
             }
             body.extend_from_slice(&piece[..count]);
+            // Use only capacity earned by received bytes, never by the declared length.
+            while body.capacity() - body.len() > crate::transport::BODY_REFILL {
+                let start = body.len();
+                let room = crate::server_input::direct_window(&core.body, body.capacity() - start);
+                if room <= crate::transport::BODY_REFILL {
+                    break;
+                }
+                body.resize(start + room, 0);
+                let n = core.read(&mut body[start..]).await?;
+                body.truncate(start + n);
+            }
             fits = body.len() <= limit;
         }
         core.overrun = !body.is_empty();

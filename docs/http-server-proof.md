@@ -135,6 +135,13 @@ including each debit and the distinction between exhausted input and End.
 `drain_history` composes arbitrary buffers starting at any well-formed body
 cursor. Success gives the exact cut in the last buffer, End and total
 payload discarded equal to the initial budget minus the final balance.
+The [upload direct-read trial](upload-reads.md) checks `direct_window`
+against the fixed-length cursor and commits the successful slice through that
+same decoder with `direct_body`. The adapter link requires the buffered prefix
+to be exhausted first, the slice to be capped and the returned prefix to be
+committed before another suspension. No chunked delimiter or next head can
+enter the direct offer.
+
 This assumes refill supplies the next bytes in order, without loss on
 cancellation. A decoder or drain error does not certify a boundary.
 

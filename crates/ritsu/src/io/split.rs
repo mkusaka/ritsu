@@ -263,8 +263,17 @@ impl<P: Share> AsyncRead for ReadHalf<P> {
     ) -> io::Result<usize> {
         let source = self.0.source();
         source
-            .read_with(|fd| super::append_from(dst, limit, |space| P::Stream::receive(fd, space)))
+            .read_with(|fd| {
+                super::append::append_window(
+                    dst,
+                    limit.min(super::append::SOCKET_WINDOW),
+                    |space| P::Stream::receive(fd, space),
+                )
+            })
             .await
+    }
+    fn read_append_window(&self) -> usize {
+        super::append::SOCKET_WINDOW
     }
 }
 impl<P: Share> AsyncWrite for WriteHalf<P> {
