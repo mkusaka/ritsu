@@ -514,7 +514,8 @@ where
             // Made here, so that the task has room for it only once.
             // Locals drop in reverse order: the future and its handler go before the entry.
             let mut home = Some(connection_handlers);
-            let future = pin!(connect(stream, peer, closing));
+            // The address comes from the seat, so that the task holds it once.
+            let future = pin!(connect(stream, seat.peer, closing));
             let result = Supervised {
                 home: &mut home,
                 future,
@@ -523,6 +524,7 @@ where
             seat.ended = true;
             if let Err((stage, error)) = result {
                 home.iter().for_each(ConnectionHandlers::failed);
+                let peer = seat.peer;
                 seat.monitor.report(Event::Failed { peer, stage, error });
             }
             drop(seat);
