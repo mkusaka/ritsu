@@ -31,7 +31,7 @@ env:
   FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.full }}
 jobs:
   mini-redis:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'schedule' || inputs.audit || github.event.pull_request.head.repo.fork) && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -56,7 +56,7 @@ jobs:
 
   one-server:
     name: One server (curl)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'schedule' || inputs.audit || github.event.pull_request.head.repo.fork) && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,7 +72,7 @@ jobs:
 
   # Both the quick checks and the suite queue can start as soon as we know what to run.
   first:
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'schedule' || inputs.audit || github.event.pull_request.head.repo.fork) && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       wanted: ${{ steps.decide.outputs.wanted }}
@@ -96,7 +96,7 @@ jobs:
   deductive:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full)
     # The source build of Creusot was timed on the long runner only.
-    runs-on: ${{ matrix.prover == 'creusot' && vars.LONG_RUNNER || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'schedule' || inputs.audit) && 'ubuntu-24.04' || matrix.prover == 'creusot' && vars.LONG_RUNNER || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -140,7 +140,7 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'schedule' || inputs.audit || github.event.pull_request.head.repo.fork) && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     env:
       RUSTUP_TOOLCHAIN: 1.101.0
@@ -168,7 +168,7 @@ jobs:
   quick:
     needs: first
     name: ${{ needs.first.outputs.label }}
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'schedule' || inputs.audit || github.event.pull_request.head.repo.fork) && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     env:
       SIMILARITY: 8fa7879ac88e80f2c98c00e331f8ad19aa1a33bc

@@ -642,7 +642,8 @@ These rules are fixed before the next run. The HTTP screens use the same ones:
    3% there. A candidate that misses that load has failed.
 4. A late start of the controller costs that sample, not the host.
 5. There are four arms: two builds of the control and two of the candidate. Every build has
-   its own source path, also on every host, so no result rests on one layout.
+   its own source path for every host, so no result rests on one layout. Each
+   timing host verifies the four binaries from its architecture build job.
 6. On one host the effect is the geometric mean of the two candidate builds over that of
    the two control builds, each build with its median over the valid rounds. A host counts
    with 8 valid rounds of 10.

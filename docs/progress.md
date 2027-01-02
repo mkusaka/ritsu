@@ -5560,3 +5560,19 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Move untimed CI away from the hosted queue
+
+The [baseline job and step durations](ci.md#hosted-minutes-moved-in-january-2027)
+price the shift at about 519 gross hosted job minutes across the sampled runs,
+not net slot use or elapsed savings. Protocol screens still need four layouts
+per host: a single executable pair per architecture would remove that control.
+The producer builds all four per host and the consumer checks their SHA-256
+hashes before using them, trusting the build runners and the run's artifact store.
+The local archive fixture used stand-ins for the compiler and verified three
+bundles, including refusal after a binary changed. The first `affected` run
+passed the source and package checks but stopped at missing local Verus;
+`bash scripts/bootstrap.sh` followed by `python3 scripts/run-proofs.py --changed ''`
+passed all 23 selected checks. This changes CI scheduling and evidence, not a
+proof or a runtime performance claim. Next: compare real transfer time and
+runner waits with the old build time.

@@ -12,7 +12,7 @@ on:
         description: Regular expression for the scenarios
         default: '.*'
       runner:
-        description: x64, ARM64 using ARM_RUNNER if set, or GitHub-hosted ARM64 regardless of ARM_RUNNER
+        description: GitHub-hosted x64 or ARM64 for timing; github-arm64 also forces GitHub for smoke
         type: choice
         options: [ubuntu-24.04, ubuntu-24.04-arm, github-arm64]
         default: ubuntu-24.04
@@ -98,7 +98,7 @@ jobs:
           done <programs
   adaptive-checks:
     if: inputs.checks && contains(inputs.runtimes, 'proto-lazy-adaptive')
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: '0'
@@ -122,6 +122,7 @@ jobs:
           cargo +nightly miri setup
           bash scripts/check.sh miri-proto
   counts:
+    # Includes timings and bpftrace, whose kernel support differs across runners.
     if: inputs.checks
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -148,7 +149,7 @@ jobs:
           python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
     if: inputs.groups != '[]'
-    runs-on: ${{ inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.runner == 'github-arm64' || inputs.runner == 'ubuntu-24.04-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -230,8 +231,8 @@ jobs:
           if-no-files-found: ignore
   protocols:
     if: inputs.protocol_candidate != ''
-    # Only the untimed plumbing check can use a configured ARM runner.
-    runs-on: ${{ inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    # Overload and memory use timed load; smoke only checks plumbing.
+    runs-on: ${{ inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || (inputs.protocol_work == 'smoke' && vars.SHORT_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
@@ -286,7 +287,7 @@ jobs:
   protocol-report:
     needs: protocols
     if: always() && needs.protocols.result != 'skipped' && inputs.protocol_work == 'protocol'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -302,7 +303,7 @@ jobs:
   report:
     needs: measure
     if: always() && needs.measure.result != 'skipped'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

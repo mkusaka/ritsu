@@ -46,9 +46,9 @@ only if it takes over five minutes.
 
 ## The scarce resource
 
-GitHub's pool of 40 jobs (five on macOS) is shared across repositories.
-Ubicloud jobs don't use those slots. Keep `counts` on its own short runner
-and keep audit mode on GitHub's Linux runners. A slow mirror or a queued
+This repository shares an account pool of 20 concurrent GitHub-hosted jobs.
+Configured Ubicloud and Instabox jobs do not use those slots. Audit runs and
+fork pull requests stay on GitHub-hosted runners. A slow mirror or a queued
 tracing job must not delay the start of stress and duplex tests.
 
 - Groups that share builds or proof answers fill a job up to 4.5 minutes of
@@ -83,23 +83,22 @@ tracing job must not delay the start of stress and duplex tests.
 - Before suites took turns separately, the first job waited 215 minutes for
   the run before and 44 for a runner (2026-12-27 20:35 to 2026-12-28 16:43 UTC).
   [The next sample](#time-to-a-result) shows more time waiting for runners.
-- Two repository variables name the machines: `SHORT_RUNNER` for the
-  decisions, quick checks, Checks `counts`, compiled-memory checks and standalone
-  `uring` (Ubicloud Ubuntu 24.04 x64, 2 CPUs), `LONG_RUNNER` for other Linux suites,
-  fuzzing and the demo load (Ubicloud Ubuntu 24.04 x64, 8 CPUs).
-  The fallback is `ubuntu-24.04`.
-  If jobs stay queued, delete both, cancel the run and start it again.
-  These machines cost money by the second.
-- Measurements on x64, Windows and macOS stay on GitHub's runners, so that results
-  remain comparable with earlier ones. Those on ARM ([dissect.yml](../.github/workflows/dissect.yml),
-  [prototype.yml](../.github/workflows/prototype.yml)) use the machine named by the
-  variable `ARM_RUNNER`, since 2026-12-30 four virtual CPUs of Ubicloud
-  (`ubicloud-standard-4-arm-ubuntu-2404`), and GitHub's `ubuntu-24.04-arm` without it.
-  The processor is another one, so compare arms only within a run, and never
-  with a run from before.
+- `SHORT_RUNNER` is Ubicloud Ubuntu 24.04 x64 (2 vCPUs) for selection,
+  planning, reports, quick checks and small Linux suites. `LONG_RUNNER` is
+  `instabox-large` for longer suites and x64 benchmark builds. Both fall back
+  to `ubuntu-24.04` (workflow lint falls back to `ubuntu-latest`). `ARM_RUNNER`
+  is Ubicloud Ubuntu 24.04 ARM64 (4 vCPUs) for builds, instruction counts and
+  plumbing smoke, with `ubuntu-24.04-arm` as fallback. No new repository secrets
+  or token permissions are needed.
+- Timed Linux comparisons use the GitHub-hosted runners on both architectures,
+  with the existing dedicated hardware exception for multicore measurements.
+  Earlier timings on Ubicloud ARM64 are a different environment; do not combine
+  them with GitHub-hosted timings. Report and judge jobs still wait for their
+  own inputs, but no longer compete for a hosted slot when those inputs arrive.
 - In [prototype.yml](../.github/workflows/prototype.yml), five variants and
-  Miri run separately on `LONG_RUNNER` beside `counts` on GitHub's
-  `ubuntu-24.04`. All must pass before using the timings. The four busy
+  Miri run separately on `LONG_RUNNER` beside the mixed `counts` job on GitHub's
+  `ubuntu-24.04`. That job includes timed counters and bpftrace. All must pass
+  before using the timings. The four busy
   variants each repeat both programs 300 times, including the blocking
   waker every tenth round. The wake-slot job runs both counter builds.
   In [run 52554814218](https://github.com/mkusaka/ritsu/actions/runs/52554814218),
@@ -111,12 +110,59 @@ tracing job must not delay the start of stress and duplex tests.
   allocation accounting and Callgrind workloads do not change with the
   runner; confirm the syscall limits too, since kernel behavior and scheduling
   can change those counts.
-- Measurements run beside each other, at most three jobs each. Their arms
-  alternate on one host, so another run elsewhere does not disturb them.
+- Measurements run beside each other with their existing matrix limits (three
+  for most comparisons, six for the protocol screens). Their arms alternate on
+  one host. Strict native endurance and recovery keep the GitHub-hosted kernel;
+  recovery records worst-case time. Explicit free fuzzing keeps its hosted
+  runner budget.
 - Only [multicore.yml](../.github/workflows/multicore.yml) may use the largest
   runners of Ubicloud, for [measurements with many workers](multicore.md). It
   starts only by hand, one run at a time, with at most 60 minutes for a job and
   no secrets. A quick check fails if another workflow names these runners.
+
+## Hosted minutes moved in January 2027
+
+The latest successful runs with matching jobs give the gross hosted minutes
+moved below. Reproduce them with `gh api repos/mkusaka/ritsu/actions/runs/ID/jobs`:
+subtract `started_at` from `completed_at` for the listed jobs or build steps,
+without rounding each job, and do not include queue time. For large downloads,
+use the `Finished release profile` durations in the seven measurement job logs.
+
+| Workflow and prior run | Hosted job minutes moved | Hosted build minutes moved |
+| --- | ---: | ---: |
+| [Baseline](https://github.com/mkusaka/ritsu/actions/runs/52795358973), plan and report | 0.18 | — |
+| [Checks](https://github.com/mkusaka/ritsu/actions/runs/53262809192), Mini-Redis twice and One server | 2.45 | — |
+| [Core soak](https://github.com/mkusaka/ritsu/actions/runs/53216493092), short rollback run | 0.52 | — |
+| [Default driver](https://github.com/mkusaka/ritsu/actions/runs/52174509635) | 0.18 | 3.18 |
+| [Dissect](https://github.com/mkusaka/ritsu/actions/runs/53229490637), H2 instruction counts | 2.75 | — |
+| [TLS duplex](https://github.com/mkusaka/ritsu/actions/runs/53232238482) | 36.70 | — |
+| [HTTP/1.1](https://github.com/mkusaka/ritsu/actions/runs/53091915366) | 0.12 | 147.28 |
+| [HTTP/2](https://github.com/mkusaka/ritsu/actions/runs/53089023203) | 0.15 | 160.58 |
+| [Many workers](https://github.com/mkusaka/ritsu/actions/runs/53146531245), rehearsal plan | 0.85 | — |
+| [Prototype](https://github.com/mkusaka/ritsu/actions/runs/53258258965), report | 0.12 | — |
+| [Large downloads](https://github.com/mkusaka/ritsu/actions/runs/52182849848) | 4.00 | 7.38 |
+| [WebSocket](https://github.com/mkusaka/ritsu/actions/runs/53148212025), judge (counts skipped) | 0.17 | 152.10 |
+| [Workflow lint](https://github.com/mkusaka/ritsu/actions/runs/53232814052) | 0.42 | — |
+
+About **519 hosted minutes** move off GitHub across these sample runs, before
+artifact transfer and with runner variables configured. This is not a net
+forecast: the same baseline run spent 25.43 minutes timing on Ubicloud ARM64,
+which will now use hosted slots. A full 9,000-second [core soak](https://github.com/mkusaka/ritsu/actions/runs/53191658549)
+would move about 151 minutes instead of the short run's 0.52. There is no prior
+function-cost-map run, or matching sample here for every mode or report; these
+do not count toward the total. None of these figures estimates the runner bill.
+
+The five build splits target workloads whose build step crossed 25% of hosted
+job time: 5 of 50 HTTP/1.1 jobs, 50 of 50 HTTP/2, 34 of 50 WebSocket and both
+Default driver task jobs. Six of seven large-download jobs crossed the limit
+(the listed build minutes include all seven). The HTTP and WebSocket screens
+use one build job per architecture, not one executable layout per architecture:
+reuse of one layout would remove a control. The same four independent builds
+per host are compiled, packaged once per architecture, and checked against the
+producer's SHA-256 manifest by the timing job before execution. Compiler and
+revisions come from the builder; topology comes from the timing host. Default
+driver and large downloads share the same checked binaries across all x64 jobs.
+The comparison inputs, thresholds and number of hosts are unchanged.
 
 ## Parallel I/O controls
 

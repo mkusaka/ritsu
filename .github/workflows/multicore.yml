@@ -24,7 +24,7 @@ permissions:
   contents: read
 jobs:
   plan:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +37,7 @@ jobs:
           python3 perf/multicore/measure.py plan | tee -a "$GITHUB_STEP_SUMMARY"
           python3 perf/multicore/second.py plan | tee -a "$GITHUB_STEP_SUMMARY"
           python3 perf/multicore/spread.py plan | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Try setup and probe where they are free
+      - name: Try setup and probe before allocating a measurement runner
         run: |
           perf/multicore/setup.sh
           python3 perf/multicore/measure.py probe
@@ -137,7 +137,7 @@ jobs:
   report:
     needs: measure
     if: always() && needs.measure.result != 'skipped'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

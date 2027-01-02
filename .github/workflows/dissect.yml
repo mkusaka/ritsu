@@ -33,7 +33,7 @@ jobs:
   # Instructions per request of the HTTP/2 micro checks, before and after a branch.
   h2-counts:
     if: inputs.group == 'h2-counts'
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ vars.ARM_RUNNER || 'ubuntu-24.04-arm' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,7 +68,7 @@ jobs:
           path: results
   dissect:
     if: inputs.group != 'h2-counts'
-    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && ((inputs.group == 'instructions' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || (inputs.group == 'instructions' && vars.SHORT_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -117,7 +117,9 @@ jobs:
             host.txt
             samples.csv
             report.txt
-      - if: inputs.group != 'h2-native'
+      - if: inputs.group == 'instructions'
+        run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - if: inputs.group != 'h2-native' && inputs.group != 'instructions'
         run: sudo apt-get update -q && sudo apt-get install -qy bpftrace strace valgrind "linux-tools-$(uname -r)" && sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
       - if: inputs.group != 'h2-native'
         env:
