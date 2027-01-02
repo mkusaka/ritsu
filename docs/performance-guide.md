@@ -64,6 +64,14 @@ default; a pilot on it is not a result on released Ritsu.
   of that work. Compare an already committed early wait with one that needs
   to be shortened. The [bare timed-wait trial](https://github.com/mkusaka/ritsu/blob/353112903f773b96d241fd5ce613a0067c5d4b3cf5facabb99836a046378645b/docs/sleep-floor.md#one-outstanding-sleep)
   (53248045086) is an isolated serial reference, not a floor per timer in a batch.
+- **Separate timer coverage from timeout slack.** In the [self-wait trial](sleep-parts.md#clock-choice)
+  ([x86-64](https://github.com/mkusaka/ritsu/actions/runs/53259751497),
+  [ARM64](https://github.com/mkusaka/ritsu/actions/runs/53264424632)), one
+  timerfd arm recovered about 49 µs serial p99 but cost CPU at 100 sleepers.
+  Count a warmed population [between markers](https://github.com/mkusaka/ritsu/blob/a7f9cd7622e7a9ee8036b8195a881f4246ff45aaf4e42a8ccbf92530372c9ab2/perf/sleep_parts.py)
+  and require progress from every task: subtracting two startup waves gave
+  nonpositive counts. A sampled atomic helper without its caller cannot price
+  the queue, wake or timer store separately.
 - **Outlined atomics; roughly the same instructions, higher CPI.** In the
   [ARM64 burst trial](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#what-the-counters-locate)
   (53246932689), most excess cycles were in user space despite nearly equal
@@ -101,8 +109,9 @@ default; a pilot on it is not a result on released Ritsu.
 | Send wakes back but offer the remaining local work | Reject: far fewer moves, still outside burst CPU limit ([0486](decisions.md#decisions), [paired pilot](task-core-sticky.md#fewer-moves-almost-the-same-cpu)). |
 | Use one active lookout clock and a direct queue timeout | Reject: better sleep calls, but sleep CPU, HTTP calls and echo CPU missed ([0487](decisions.md#decisions), [screen](task-core-swap-checks.md#one-active-clock-results)). |
 | Lengthen or disable periodic help | Reject: fixed 3 ms already took about 6 ms held; off still missed burst CPU ([0488](decisions.md#decisions), run 53232203980). |
-| Defer all timer coverage to park | Trial rejection 0493: a foreign observer can block its poll and leave the timer late ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/353112903f773b96d241fd5ce613a0067c5d4b3cf5facabb99836a046378645b/docs/decisions.md#decisions)). |
-| Combine a checked self-wait and in-poll offers | Trial rejection 0494: saved serial CPU but missed concurrent sleep and echo ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/353112903f773b96d241fd5ce613a0067c5d4b3cf5facabb99836a046378645b/docs/decisions.md#decisions)). |
+| Defer all timer coverage to park | Reject: a foreign observer can block its poll and leave the timer late ([0494](decisions.md#decisions), [counterexample](sleep-floor.md#two-rules-and-their-breaking-schedules)). |
+| Combine a checked self-wait and in-poll offers | Reject: saved serial CPU but missed concurrent sleep and echo ([0495](decisions.md#decisions), run 53248045086). |
+| Combine self wait with timerfd and broader singleton offers | Trial rejection [0501](decisions.md#decisions): recovered short p99 and passed held help but missed concurrent CPU and burst echo ([parts](sleep-parts.md#echo-attribution), [tested protocol](https://github.com/mkusaka/ritsu/blob/a7f9cd7622e7a9ee8036b8195a881f4246ff45aaf4e42a8ccbf92530372c9ab2/crates/ritsu-core-proto/src/runtime/self_wait.rs)). |
 | Keep the Xeon siblings runnable with idle-priority loops | Reject as a repair: p99 rose, and the loops competed for the server CPUs ([0454 on the trial branch](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/decisions.md), run 53204926666). |
 | Pin the two workers to one logical CPU to avoid the Xeon cliff | Reject as a repair: CPU per reply rose and parallel capacity fell ([0454 on the trial branch](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/decisions.md), run 53209667828). |
 | Ring peers only after delivery | Trial rejection 0493: below duplicate CPU spread, higher user cycles and can strand work behind a blocking callback ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
@@ -111,10 +120,9 @@ default; a pilot on it is not a result on released Ritsu.
 
 ## Open questions
 
-- Can the moving core avoid unnecessary peer wakes and still cover foreign
-  alarms, concurrent sleepers and blocked callbacks? The [serial-sleep trial](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/serial-sleep-cost.md#coverage-and-disposition)
-  did not close the CPU budget; the [self-wait trial follow-up](https://github.com/mkusaka/ritsu/blob/353112903f773b96d241fd5ce613a0067c5d4b3cf5facabb99836a046378645b/docs/sleep-parts.md)
-  separates timerfd, help and counting changes.
+- Can the [detached cancellation saving](sleep-parts.md#concurrent-counts-and-cost)
+  stand alone, and how much of the remaining cost at 10,000 sleepers is
+  insertion versus contention? Preserve foreign alarm and forwarding help.
 - How much of the ARM64 burst residual survives symmetric LSE builds, and
   where does it run? Use separate symbolized samples and portable one-change
   controls from the [burst trial plan](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#counting-the-operations-before-the-second-run).

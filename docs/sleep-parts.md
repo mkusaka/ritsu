@@ -1,5 +1,11 @@
 # What pays for a shared sleep?
 
+**Keep one timerfd arm for the experiment. Do not adopt the combination.**
+It recovered the serial and 100-sleeper p99, not a hard 100 µs bound.
+The [ten-host results](#ten-host-results) still miss concurrent CPU and
+burst echo. Neither the timerfd arm nor the old in-poll offer alone
+explains a repeatable 1% CPU loss on single arrivals.
+
 ## Rules fixed before the five-host pilot
 
 The [first trial](sleep-floor.md#six-host-results) beat Tokio at one
@@ -85,6 +91,12 @@ offer any remaining movable work *before* polling something that may block.
 There is no finite wall bound with arbitrary OS starvation, blocking locks,
 a backlog of arbitrary polls or no eligible worker. A free worker here has
 the CPU and bounded turns to service the offer, not just a thread ID.
+This assumes the default watch, a visible stable victim turn on both looks
+and one eligible task without intervening user code. With more workers a
+changing earlier peer can stop this scan before the victim. There is no
+finite bound from the two-look argument then. The old bare budget alone
+was up to 2 × (1 + 3.2) ms; with the wrong silent callback and no lookout,
+the delay could be the whole block, even forever.
 
 A foreign callback can wake just one task and then wait for it. Offer even
 one movable publication, including a local spawn outside a poll. The only
@@ -106,7 +118,7 @@ Only the registering worker can defer a minimum of its own store. A later
 foreign registration there still needs cover in that turn; outside it the
 previous turn already transferred cover. Renewal still covers independently.
 Skip locking to cancel only when the published minimum is **strictly later**
-than the key: that key cannot be live. Equal or saturated times still use
+than the key: that key cannot be live. Encoded ties, including saturation, use
 the locked path. This assumes the existing store publication order, not a
 new proof of its memory model. Test equal deadlines and the last use credit.
 
@@ -126,10 +138,189 @@ after that object without disabling stack protection. Retry only ARM64 with
 `runner=github-arm64`; do not rerun valid x86-64 measurements. No change to
 any timed executable or the count method.
 
-**Overlap with the burst lane:** `runtime.rs` (poll, offer and patrol),
-`task.rs` (waker identity only), `driver.rs` (delivery and timers), the
-prototype feature list and two pilot workflow files may need coordination.
-At `aa3abd89` the direct overlap is `Shared::schedule` (its new borrowed
-`current` versus our singleton test), plus both workflow files and the
-ledger. No change here to task transitions, queue internals, readiness,
-lock types or atomic orderings. The local timer optimization is in `timers.rs`.
+**Overlap with `exp/tokio-burst-gap` at `a74f9ceb`:** `runtime.rs`
+(`Shared::schedule` takes a borrowed current there; keep the singleton
+check here, and preserve retirement when skipping a speculative pop),
+`scripts/duty-proof.py` (separate controls), `prototype.yml` and
+`replacement-pilot.yml`, the atomic inventory, decisions, guide, principles
+and progress. No change here to task transitions, queue internals,
+readiness, locks or atomic orderings. The only `task.rs` hooks are poll
+identity and a runnable's waker address. Timer changes are in `driver.rs`,
+`timers.rs` and `runtime/self_wait.rs`.
+
+## Ten-host results
+
+**Receipt.** Use the five x86-64 results of the first dispatch and the five
+[ARM64 results](https://github.com/mkusaka/ritsu/actions/runs/53264424632)
+at `a7f9cd76`. In host order: EPYC 9V45, 7763, Xeon 6973P-C, 9V45, 7763;
+Neoverse V3, N2, V3, N2, N2. All reported Rust 1.101.0, kernel
+`7.0.0-1020-azure`, 50 µs slack, CPUs 0–1 versus 2–3 and passed the physical
+separation check. No old kernel was run. The opt-in candidate no longer
+enables `rustix/linux_5_11`; its traces used `epoll_pwait`, not `epoll_pwait2`.
+The later merge of `d792c9bf` did not change this prototype. Reproduce from
+separate artifact directories, keeping the successful ARM builds only:
+
+```sh
+gh run download 53259751497 -p 'sleep-parts-ubuntu-24.04-[1-5]' -D results
+gh run download 53264424632 -p 'sleep-parts-ubuntu-24.04-arm-*' -D results
+python3 perf/sleep_parts_report.py results
+```
+
+The [reducer](../perf/sleep_parts_report.py) prints each echo ratio and its
+threshold, incremental contrasts and PC buckets. For sleep use `parts.jsonl`,
+median of the three rounds within each `(cell, tool, arm)` on each host, then
+median across hosts. Pair before dividing or subtracting. Worst means the
+maximum over all rounds. Below, **x86-64 / ARM64**, CPU and lateness in µs.
+
+### Clock choice
+
+| Arm | Serial CPU | Calls | Serial p99 | Serial worst | 100 CPU | 100 p99 | 100 worst |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Present | 8.35 / 3.41 | 2.104 / 2.102 | 22.0 / 11.3 | 471 / 547 | .708 / .670 | 31.4 / 16.2 | 1,022 / 389 |
+| Tokio | 9.60 / 4.18 | 3.028 / 3.032 | 1,126 / 1,111 | 1,504 / 1,164 | .742 / 1.459 | 1,183 / 1,210 | 1,485 / 1,427 |
+| Base | 22.21 / 11.44 | 8.126 / 7.422 | 25.9 / 12.1 | 362 / 565 | 1.172 / 2.070 | 50.9 / 27.7 | 427 / 256 |
+| Old direct | 7.94 / 3.49 | 1.116 / 1.114 | 69.9 / 59.9 | 315 / 173 | .840 / 1.302 | 108.0 / 105.4 | 1,976 / 841 |
+| Old pair, timerfd | 8.57 / 3.61 | 2.106 / 2.104 | 21.6 / 9.9 | 229 / 1,322 | 1.235 / 2.288 | 55.4 / 27.5 | 508 / 160 |
+| Repaired direct | 7.83 / 3.49 | 1.118 / 1.112 | 73.0 / 59.1 | 868 / 540 | .779 / 1.132 | 106.3 / 99.6 | 855 / 1,124 |
+| **Trial, timerfd** | **8.41 / 3.52** | **2.106 / 2.108** | **23.4 / 10.6** | 523 / 102 | 1.238 / 1.922 | **54.3 / 24.8** | 564 / 649 |
+
+One arm plus one wait and .106 / .108 futex calls. Against repaired direct,
+timerfd cost +.920 / +.128 CPU per serial sleep (paired +9.9% / +3.8%),
+cutting p99 by 49.6 / 48.6. Trial CPU / Tokio was .965 [.837–1.002] /
+.871 [.635–.928]; x86 host 4 missed by .17%. Direct was .877 / .841.
+Trial p99 stayed below 100 in all 30 serial and all 30 hundred-sleeper
+windows. The maxima did not: 4 / 2 and 11 / 13 windows respectively.
+At 100, direct missed p99 in 9 / 7 windows and trial p99 was still
+1.042 / .941× base. Tighter timing was expensive: trial CPU at 100 was
+1.684 / 1.758× direct and **1.692 / 1.317× Tokio**. HTTP calls/request
+were 5.284 / 5.236 base, 4.292 / 4.258 direct and **4.294 / 4.210 trial**
+(worst 4.492 / 4.558). These are ported adapter counts, not HTTP timings.
+
+### Concurrent counts and cost
+
+All **300** steady windows completed. Across all arms 774,248,880 sleeps
+and 8,207,503 syscall entries; the least progress by one task in any window
+was 274 / 252. Counts below are per **1,000** sleeps to keep the smallest
+positive value visible. No release-wave subtraction.
+
+| Arm | Calls at 100 | Calls at 10,000 | CPU/sleep at 10,000 | p99 at 10,000 | Worst at 10,000 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Present | 41.08 / 48.49 | .0208 / .0207 | .641 / .628 | 2,304 / 3,551 | 4,288 / 9,367 |
+| Tokio | 277.99 / 274.70 | 1.326 / 1.294 | .510 / 1.260 | 2,656 / 6,798 | 6,104 / 8,430 |
+| Base | 305.44 / 404.24 | 9.219 / 4.466 | .808 / 1.130 | 5,165 / 9,403 | 11,878 / 18,541 |
+| Old direct | — | — | .838 / 1.285 | 5,966 / 10,403 | 13,490 / 21,997 |
+| Repaired direct | 196.79 / 301.11 | 7.517 / 4.326 | .741 / 1.066 | 5,113 / 8,713 | 14,874 / 21,078 |
+| **Trial** | **354.66 / 429.46** | **7.472 / 4.294** | **.784 / 1.059** | **5,166 / 8,290** | **11,977 / 20,145** |
+
+At 10,000 the trial cost .967 / .925× base, **1.390 [1.242–1.710] /
+.836 [.786–.865]× Tokio**. All p99s missed 100 µs. Changing the serial clock cannot
+solve a backlog this large: 10,000 completions at the measured CPU would
+consume about 3.9 / 5.3 ms even split evenly on two CPUs. This is a demand
+estimate for a wave, not a lower bound on each task's lateness.
+
+Median host share (%) of executable PCs, pooling three profiles **within**
+each host. `Store` includes tree operations, key comparisons, locking and
+publication. `Task` includes wake and dispatch; `queue` includes scheduling
+and queue locks. Outlined atomic helpers are split out of the residual; no
+caller can be recovered from their PCs alone. Shares need not sum to 100.
+
+| Arm | PCs | Store | Scan | Attendance | Queue | Task | Probe | Outlined | Other |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base | 1,611 / 2,727 | 36.7 / 12.2 | .8 / .6 | 2.6 / 1.2 | 7.7 / 1.0 | 14.7 / 2.7 | 6.9 / 3.3 | 0 / 65.5 | 32.0 / 11.2 |
+| Old | 1,693 / 3,102 | 32.3 / 13.4 | 1.1 / 2.2 | 6.2 / 1.4 | 8.7 / .8 | 14.2 / 2.2 | 5.0 / 3.2 | 0 / 65.5 | 31.0 / 9.7 |
+| Trial | 1,491 / 2,468 | 31.9 / 14.9 | .9 / .2 | 3.1 / 2.6 | 10.9 / 1.4 | 12.8 / 3.1 | 6.7 / 2.6 | 0 / 60.0 | 34.1 / 11.1 |
+
+Of the trial store PCs, 339 / 213 identified insertion, 29 / 28 detachment,
+25 / 85 cancellation and 68 / 52 no specific operation. The tree is the
+largest named x86 bucket, not a measurement of what a wheel would save.
+The ARM64 concentration in helper symbols does not identify the caller or
+price an atomic. There is no paired Tokio stack profile.
+
+- Restoring the cancellation lock cost **1.066 / 1.107×** trial CPU at
+  10,000, worse on every host. Restoring unconditional scans cost **.986 /
+  1.084×**, cheaper on every x86 host and dearer on every ARM host. The
+  latter reversal includes removing the current-turn lookup. At 100 the
+  corresponding ratios were 1.038 / 1.081 and 1.030 / 1.115, with mixed x86
+  signs. Keep the strict cancellation check as the stronger local result;
+  conditional scans are not a portable win.
+- Reversals are not additive. Do not change the tree, queue or wake path on
+  these samples. Next isolate insertion cost with the same deadlines and
+  visibility rules, and measure which atomic helpers the store actually calls.
+
+### Echo attribution
+
+Median host ratios against base, **CPU · p99 · traced calls**. `!` exceeds
+both 1.01 and duplicate spread before rounding; `—` lacks a complete pair.
+S and B are single and burst; the number is the connection count.
+
+| x86-64 | S1000 | S64 | B1000 | B64 |
+| --- | --- | --- | --- | --- |
+| Mark | 1.003 · 1.010 · 1.000 | 1.006 · .984 · 1.000 | 1.007 · .973 · 1.000 | .993 · .952 · 1.003 |
+| Offer | 1.015 · 1.049 · — | 1.013 · 1.083 · 1.000 | .996 · 1.008 · 1.009 | .995 · .963 · 1.013! |
+| Wait | 1.004 · 1.075! · .999 | 1.011 · .949 · 1.000 | 1.012! · 1.011 · .999 | 1.009 · .996 · .999 |
+| Pair | 1.040! · 1.157 · — | 1.003 · .960 · 1.000 | 1.008 · 1.013 · 1.015! | 1.008 · .974 · 1.034! |
+| API | 1.005 · 1.044 · — | 1.002 · 1.093 · — | 1.022! · 1.043! · 1.011! | 1.007 · .941 · 1.020! |
+| Old | 1.014 · .999 · — | .994 · 1.025 · — | 1.004 · 1.002 · 1.010! | 1.006 · .955 · 1.020! |
+| **Trial** | 1.009 · 1.019 · — | .974 · .965 · 1.000 | .996 · 1.002 · 1.003 | 1.005 · 1.004 · 1.019! |
+| Direct | 1.016 · 1.062! · — | 1.001 · .967 · 1.000 | 1.005 · 1.004 · 1.008 | 1.010 · 1.005 · 1.008 |
+
+| ARM64 | S1000 | S64 | B1000 | B64 |
+| --- | --- | --- | --- | --- |
+| Mark | 1.011 · .989 · 1.000 | 1.015 · 1.013 · 1.000 | .995 · .995 · .999 | 1.009 · 1.007 · 1.000 |
+| Offer | 1.005 · .992 · 1.007 | 1.003 · 1.003 · 1.000 | 1.015! · .994 · 1.007 | 1.024! · 1.059! · 1.000 |
+| Wait | 1.001 · .989 · 1.000 | 1.022! · 1.002 · 1.000 | 1.011 · 1.006 · .999 | .998 · .988 · 1.001 |
+| Pair | .990 · .977 · 1.008 | 1.005 · 1.006 · 1.000 | .994 · 1.066 · 1.007 | 1.015 · 1.021 · 1.000 |
+| API | .996 · 1.020 · 1.007 | 1.009 · 1.022 · 1.000 | .992 · .992 · 1.007 | 1.014 · 1.056 · .999 |
+| Old | 1.025 · 1.038! · 1.008 | 1.019 · 1.010 · 1.000 | .993 · 1.014 · 1.007 | 1.028 · 1.041 · 1.000 |
+| **Trial** | 1.004 · 1.035 · 1.008 | 1.013 · 1.013 · 1.000 | 1.010 · 1.032! · 1.008 | 1.031! · 1.031 · 1.000 |
+| Direct | 1.003 · 1.003 · 1.008 | 1.018! · 1.013 · 1.000 | .998 · 1.036! · 1.008 | 1.008 · 1.012 · 1.000 |
+
+**Where did the 1% go?** In this pilot the original combined S64 CPU ratio was .994 /
+1.019, below 1.019 / 1.021 duplicate thresholds. Mark alone did not cross.
+Wait alone crossed on ARM S64, but wait/mark was 1.008 / 1.008, offer/mark
+1.004 / .989, API/pair .999 / 1.011 and old/API 1.001 / .997. None of those
+incremental CPU contrasts crossed its threshold in **any** cell. Neither
+clock consistently explains the old single-arrival observation. On ARM
+both burst CPU cells flagged with offer versus base, but not versus mark.
+
+The clearer effect is in x86 **traced burst calls**. Adding the offer to
+mark raised B1000 / B64 calls by 1.46% / 1.25%, and adding it to wait by
+1.42% / 2.35%. In B64, trial versus base added .201 futex calls and removed
+.120 epoll waits per reply. Not a native CPU attribution. Trial ARM B64 CPU
+was **1.031422 > 1.031350**, a narrow miss, and B1000 p99 **1.032340 >
+1.020704**. Against present and Tokio the trial's ARM burst CPU ratios were
+1.125 and 1.047 (1,000), 1.164 and 1.067 (64), outside 1.03. These are
+pilot observations, not the replacement judge's required rounds or votes.
+
+**Invalid windows.** Four untraced x86 windows failed the first load check
+(three invalid loads and a 102.7 µs client p99). All four retries passed;
+all 880 timing windows checked 50,000 replies. Of 720 required trace windows,
+24 first tries were short, 15 recovered, nine stayed short on x86 host 5
+(once 49,998, otherwise 49,999). S1000 lacks offer, pair and trial round 1,
+API and direct round 0, old both; S64 lacks API and old round 0. No verdict
+for those pairs. This host exited 1, the other four x86 and all five ARM
+retry jobs exited 0. The original five ARM link failures exited 1 without
+measurements. No third attempt, extrapolation or lost-wake inference.
+
+### Help under load
+
+Worst **trial** held p99 in µs over five hosts, subtracting only recorded
+throttling. Each of the 300 clock/host/shape/placement samples retained all
+200 observations and had computing progress. Every quota sample throttled.
+
+| Work | Two CPUs | One CPU | Half quota |
+| --- | ---: | ---: | ---: |
+| Child with source | 2,004 / 2,004 | 1,993 / 2,002 | 1,932 / 1,476 |
+| Child without source | 2,073 / 1,997 | 1,990 / 1,993 | 1,922 / 1,472 |
+| Forward then block | 1,864 / 1,540 | 1,875 / 1,503 | 1,987 / 1,999 |
+| Socket | 197 / 156 | 83 / 92 | 110 / 169 |
+| Timer | 67 / 59 | 68 / 55 | 67 / 55 |
+
+No adjusted observation exceeded 3 ms. Worst trial adjusted waits were
+2.152 / 2.018 ms; worst direct held p99 2.005 / 2.007 ms. Unadjusted
+trial forwarding under quota reached **51.716 / 51.349 ms p99**, up to
+51.753 / 51.439 ms. The 3 ms premise requires runnable CPU time. Earlier
+local debug smoke included waits above 3 ms; it was not a Linux timing run.
+The model (25 alarm states, 24 publication orders, 2,202 busy phases and
+14 rejected cuts plus a detached-key tie control), source guards and 245
+native tests do not establish a wall-clock or general multi-worker bound.

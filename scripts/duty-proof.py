@@ -160,7 +160,10 @@ def check_delivery():
             "let parks = if std::thread::available_parallelism().is_ok_and(|n| self.workers > n.get()) {",
             "if sweep { shared.work::<true>(&current, &mut own, &mut me); shared.retire::<true>(&current, &mut own, &mut me); } "
             "else { shared.work::<false>(&current, &mut own, &mut me); shared.retire::<false>(&current, &mut own, &mut me); }",
-            "let used = (SWEEP && owned) || driver.duty.is_used();",
+            "let used = (SWEEP && owned) || driver.duty.is_used(); "
+            "if used || (!owned && turn.is_multiple_of(READ_CLOCK)) { let now = sys::time::now();",
+            "if !owned && now >= own.patrol { count(Count::Looks, usize::from(self.watch.is_some())); "
+            "self.patrol(own, now, false); }",
             'let in_queue = in_queue || self.shared.owns_events(); #[cfg(feature = "replacement-candidate")] '
             'self.current.turn.transfer(driver, in_queue);',
             'if current.turn.owes_wait() { if let Some(left) = current.ended.take() { current.ended.set(Some(left)); } '

@@ -6093,3 +6093,20 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Keep the serial sleep direction, reject the timerfd combination
+
+The [five-host pilot](sleep-parts.md#ten-host-results) at `35311290` and
+`a7f9cd76` found 8.41 / 3.52 µs serial CPU and 23.4 / 10.6 µs p99 lateness
+with one timerfd arm. No loss in 60,000 held observations across both clocks.
+All 300 warmed syscall windows completed. Nine x86 traced echo windows were
+short even after the one allowed retry; their comparisons remain open.
+Burst and concurrent misses rule out adoption. Reproduce the duplicate and
+profile reductions with `python3 perf/sleep_parts_report.py results`.
+
+`python3 scripts/models/self_wait.py` models two-worker publication and
+clock cuts, not kernel or lock progress. The shared candidate passed 245
+native tests including two previously failing controls. These and the duty
+source checks are not a refinement proof of self wait. After merging
+`d792c9bf`, the next question is whether detached cancellation alone saves
+CPU under the original protocol without disturbing echo or foreign timers.
