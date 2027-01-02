@@ -41,6 +41,8 @@ hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "http1", "http2"] }
 pem = "4"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+# The native driver integration tests share HTTP's in-tree wake assertions.
+ritsu = { version = "0.1.0", path = "../ritsu", features = ["wake-assert"] }
 ritsu-core-proto = { version = "0.1.0", path = "../ritsu-core-proto" }
 ritsu-http = { version = "0.1.0", path = "../ritsu-http", features = ["test-clock", "unstable-h2"] }
 ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto", features = ["unstable-h2"] }

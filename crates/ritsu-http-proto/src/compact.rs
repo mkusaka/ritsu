@@ -115,6 +115,10 @@ pub(crate) fn compact<B: FnMut(usize, &[u8]) -> bool, T: FnMut(&str) -> bool>(
             let ghost done = text@.take(to as int);
         }
         // The complete suffix is nonempty, so it contains a full entry.
+        #[expect(
+            clippy::unwrap_used,
+            reason = "compact's invariant makes the nonempty suffix a complete entry sequence"
+        )]
         let (size, key, _) = Entries(&text[from..end]).split().unwrap();
         let retain = match &mut keep {
             Keep::Bytes(f) => f(from, key),

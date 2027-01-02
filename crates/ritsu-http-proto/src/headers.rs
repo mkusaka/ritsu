@@ -94,6 +94,10 @@ impl Headers {
     // The HPACK writer uses the same prefix. Validate before publishing the
     // ordinary run, joining Cookie at the end without a temporary crumb list.
     #[cfg(feature = "unstable-h2")]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "from_hpack reserves a packed Cookie entry within the decoded field bound"
+    )]
     pub(crate) fn from_hpack(
         block: &crate::h2::hpack::bounds::Arena,
         first: usize,
@@ -158,6 +162,10 @@ impl Headers {
     }
 
     #[cfg(feature = "unstable-h2")]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "store_uri appends only complete str components after end"
+    )]
     pub(crate) fn uri(&self) -> &str {
         str::from_utf8(&self.text[self.end..]).unwrap()
     }
@@ -290,6 +298,10 @@ impl Headers {
 }
 
 /// Names are tokens, so they are ASCII.
+#[expect(
+    clippy::expect_used,
+    reason = "append and from_hpack only admit ASCII tokens as field names"
+)]
 fn as_text(name: &[u8]) -> &str {
     str::from_utf8(name).expect("names are checked when they are added")
 }

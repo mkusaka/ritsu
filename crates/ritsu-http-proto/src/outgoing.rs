@@ -156,6 +156,10 @@ pub(super) fn fields(out: &mut Vec<u8>, entries: Entries<'_>) {
     while !rest.0.is_empty() {
         #[cfg(verus_only)]
         proof_decl! { let ghost r = records(rest.0@); }
+        #[expect(
+            clippy::unwrap_used,
+            reason = "fields' invariant makes each nonempty suffix start with a full entry"
+        )]
         let (_, name, value) = rest.split().unwrap();
         write_field(out, name, value);
         #[cfg(verus_only)]

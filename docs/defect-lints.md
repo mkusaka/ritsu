@@ -6,7 +6,8 @@ waker with a named synchronous mutex guard live, and do not turn an explicit
 re-entry, cancellation, unbounded work or false success. The compiler, proof
 and behavioral checks stay enabled. No runtime dependency or compiler plugin
 was added. The [recall follow-up](defect-lints-recall.md) compares the new HTTP
-cancellation cases and a typed receipt.
+cancellation cases and a typed receipt. The [finding guard inventory](finding-guards.md)
+tracks these source rules alongside the checks for the classes they miss.
 
 ## Bar fixed before the detector runs
 

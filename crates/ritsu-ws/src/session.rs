@@ -562,7 +562,8 @@ impl Outbound {
             }
         }
         let mut bytes = chunk.recycle();
-        // Do not keep the memory of an unusually large message.
+        // Retain ordinary chunks, but the configured threshold can be usize::MAX.
+        #[deny(clippy::arithmetic_side_effects)]
         if bytes.capacity() > self.write_buffer.saturating_mul(2) {
             bytes = Vec::new();
         }

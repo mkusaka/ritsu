@@ -5829,6 +5829,30 @@ Linux architectures (0); this checked availability, not hosted execution.
 Next: retain the narrow audit and decide whether to make the
 transport/framing pair produce a typed receipt in a separate change.
 
+## 2027-01-02 — Finding guard replays
+
+The [inventory](finding-guards.md) maps the 50 historical obligations and
+performance mechanisms to their checks and records 48 raw lint screens.
+On stable 1.101.0, the scoped Clippy arithmetic rule reported both restored
+operations and no fixed-scope report. The wide 314-report trial and the
+first function-level WebSocket scope were too broad. The existing WebSocket
+maximum-buffer test still passes. The Tree-sitter empty-read pilot found the
+historical file cut but confirmed no action in five of 17 present reports;
+the pilot is not an enforcement rule.
+
+`cargo +stable test --locked -p ritsu --test native_sync
+without_waking_an_overtaken_peer` passed both fixed cuts (0) and rejected
+both restored forwarding cuts (101), after correcting an obsolete ticket
+lookup in the first replay (compile failure, 101). The harmless next-seat
+release still wakes its observer exactly once. Strict Clippy on that test and
+both linted libraries passed (0), as did the unsafe inventory (31 unchanged
+sites; 0). The wake counts trust the fixture, not native scheduling or actual
+syscalls. Next: measure a real worker or timer boundary only when its event
+can be separated from setup, normal handoff and unrelated scheduling.
+
+The restored arithmetic operations also fail at `deny` (101 each), and the
+two fixed wake tests pass in an optimized test build (0).
+
 ## 2027-01-02 — Keep the listener's budget replay on the test clock
 
 [Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53279144418/job/164997863187)
@@ -5843,6 +5867,11 @@ native::network::public_entry_refuses_existing_budget_fixtures_beside_a_healthy_
 healthy loopback replies and real-time watchdog are unchanged. This is a
 fixture repair, not a change to supported production clocks or a proof of
 wall-clock timing.
+
+The [first finding-guard Checks](https://github.com/mkusaka/ritsu/actions/runs/53281311792/job/165004714801)
+failed the same replay at `FloodSettings` (stable suite exit 100), after
+passing the wake assertions. Integrate the stopped-clock repair before
+redispatching; do not loosen the expected protocol result.
 
 The follow-up CI exposed a separate scheduling dependency: the second
 [branch received `Protocol`](https://github.com/mkusaka/ritsu/actions/runs/53281282509/job/165004650584)
@@ -6003,3 +6032,51 @@ are not gated; their callers, heap calls and bytes are still counted. The
 [30-run minimum](zero-cost-checks.md#qualification-rule) requires both phases
 and matching executable digests. Local fixture and parser tests passed;
 Linux linker and hosted repetition evidence remain to be collected.
+The [second finding-guard Checks](https://github.com/mkusaka/ritsu/actions/runs/53282639111/job/165008925274)
+passed stable, including the listener replay, but the same stale source cut
+stopped library-proofs after 101/102 commands (1). The third dispatch includes
+the fixed source cut and the acknowledgment control.
+
+## 2027-01-02 — Typed peer guards and wake budgets
+
+The [typed screen](finding-guards.md#typed-screen) replaces the 48 raw
+probes. Clippy 0.1.101 collected deduplicated all-target reports; the full
+Send audit hit the demo's trait recursion limit (101), while all other crates
+and the demo without that one lint completed (0). Narrow production scopes
+now deny the reviewed operations, with no changes to executable peer-path
+expressions. Broad arithmetic, slicing and async policy were not promoted.
+The compile-only unchecked control emitted all eight intended diagnostics
+(1); the checked twin passed (0). Strict all-target/all-feature Clippy passed
+(0). The failed first strict run exposed the H2 test replay's `include!`;
+apply its attributes where the production module is declared instead.
+The framing projection first rejected the new attribute (1); it now accepts
+only that optional lint expectation, with the same matched body. The HTTP
+server, HTTP links and WebSocket codec roots passed (3/3, 0), and the final
+WebSocket rule/mask root verified 68 items (0). The targeted mask and Loom
+fixture tests passed (0). The lint-only production diff restores the exact
+prior source when its added attributes are stripped.
+
+The [wake budgets](finding-guards.md#observer-wake-budget) cover two channel
+cuts, cancellation redelivery in `Notify`, two virtual timer properties and
+H2 page delivery; all six tests passed (0). The helper is only available
+through the off-by-default internal feature. The unsafe inventory is still
+31 sites (0), and nine existing test blocks have local safety reasons.
+No Linux costgate numbers were measured locally. Next: use recorded counts
+or history tests for bounds that are not source lints.
+
+The first typed [Checks run](https://github.com/mkusaka/ritsu/actions/runs/53289524217)
+matched all four [default-core instruction counts](https://github.com/mkusaka/ritsu/actions/runs/53289524217/job/165030704058)
+against the [preceding counts job](https://github.com/mkusaka/ritsu/actions/runs/53284718350/job/165015573265)
+(3,248; 628; 154; 299; exit 0). The ungated prototype lock moved from 150 to
+151 displayed instructions across separate runs; neither run isolates why.
+The test assertion now has its own opt-in feature, absent from the normal
+prototype dependency graph. Both versions of the H2 upload test and the
+channel tests passed with that feature (0). This does not qualify the
+separate costgate ledger or establish a paired prototype count.
+
+The stable suite failed (1) at h2spec 6.1/2, observing a connection grant
+rather than the expected reset. Bring in the [live-stream repair](http2-design.md#h2spec-differences)
+already on main instead of adding a standing exception or rerunning the same
+input. All four exact live reset controls passed against both local listener
+modes (0). The protocol implementation and seven standing differences did
+not change.

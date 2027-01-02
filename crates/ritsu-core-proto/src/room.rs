@@ -344,6 +344,8 @@ impl Room {
     }
 
     /// Units that somebody has.
+    // Racing stock samples do not supply an arithmetic bound.
+    #[deny(clippy::arithmetic_side_effects)]
     pub fn used(&self) -> usize {
         let state = self.state.lock().unwrap();
         let stock = self.stock.iter().flat_map(|stock| &stock.parts);

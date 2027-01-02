@@ -8,6 +8,11 @@ pub(crate) use crate::wire_lemma::{cut, masked};
 #[cfg_attr(verus_only, verus_spec(r => ensures
     forall|i: int| 0 <= i < 4 ==> #[trigger] r@[i] == key@[(offset + i) % 4]
 ))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "turned verifies all four key offsets modulo four"
+)]
 pub(super) fn turned(key: [u8; 4], offset: usize) -> [u8; 4] {
     let k = offset % 4;
     [key[k], key[(k + 1) % 4], key[(k + 2) % 4], key[(k + 3) % 4]]
@@ -15,6 +20,11 @@ pub(super) fn turned(key: [u8; 4], offset: usize) -> [u8; 4] {
 
 #[inline]
 #[cfg_attr(verus_only, verus_spec(ensures final(bytes)@ == masked(old(bytes)@, key, 0)))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "xor's loop invariant bounds the cursor and key phase"
+)]
 fn xor(bytes: &mut [u8], key: [u8; 4]) {
     let mut i = 0;
     #[cfg_attr(verus_only, verus_spec(
@@ -44,6 +54,11 @@ pub fn apply_mask(key: [u8; 4], offset: usize, bytes: &mut [u8]) {
 #[inline]
 #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
 #[cfg_attr(verus_only, verus_spec(ensures final(bytes)@ == masked(old(bytes)@, phase, 0)))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "blocks verifies each whole slice and the final suffix against bytes.len()"
+)]
 fn blocks(phase: [u8; 4], bytes: &mut [u8]) {
     let mut i = 0;
     #[cfg_attr(verus_only, verus_spec(
@@ -143,6 +158,10 @@ fn xor_word(bytes: [u8; 4], key: [u8; 4]) -> [u8; 4] {
     let a = pack(bytes);
     let b = pack(key);
     let z = a ^ b;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "xor_word proves each extracted byte by bit-vector equality"
+    )]
     let out = [z as u8, (z >> 8) as u8, (z >> 16) as u8, (z >> 24) as u8];
     #[cfg(verus_only)]
     proof! {
@@ -160,6 +179,11 @@ fn xor_word(bytes: [u8; 4], key: [u8; 4]) -> [u8; 4] {
 
 #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
 #[cfg_attr(verus_only, verus_spec(ensures final(out)@ == old(out)@ + masked(bytes@, key, 0)))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "extend_masked verifies tail indices against the remainder under 16 bytes"
+)]
 pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
     let n = bytes.len() % 16;
     let start = bytes.len() - n;

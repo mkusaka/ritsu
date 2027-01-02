@@ -391,6 +391,7 @@ macro_rules! framing {
          while $j:ident<$slice:ident.len() && $acc:ident.is_some() $fold:block
          $answer:expr
      }
+     $(#[expect(clippy::unwrap_used, reason = $chunk_unwrap_reason:literal)])?
      pub(super) fn chunk_prefix($hexbytes:ident:&[u8])->(Option<u64>,usize) {
          let mut $hexsum:ident=Some(0u64);
          let mut $hexpos:ident=0usize;
