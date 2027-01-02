@@ -152,6 +152,36 @@ saved an allocation. No candidate qualified for timing or a higher floor.
 Retain both current implementations. To revisit a whole-request effect, first
 get a repeatable HTTP/1 instruction cell with an identical-binary control.
 
+## Spawn/join attribution plan
+
+Rebuild the original `f6616f83` source and locked graph on every official
+minor release from 1.95.0 to 1.101.0. Run only the checked remote spawn/join
+workload, on the present and moving (`proto-lazy`) cores, on Linux ARM64 and
+x86-64. Keep the N/2N slope and identical 1.101.0 duplicate. Subtract self
+instructions by function within a host; do not add inclusive costs. A symbol
+that moved across an inline boundary is not evidence of extra work on its own.
+Keep the linked disassembly and executed atomic and fence counts to check
+branch layout, duplicated work or transfers to helpers. An LLVM version,
+standard library, or compiler policy change that merely coincides with the
+jump is not attribution.
+
+The first intervention removes just the benchmark's `#[inline(never)]` on
+`spawn_join` at both endpoints. Rust 1.101 extends that hint to async `poll`;
+see the [compiler change](https://github.com/rust-lang/rust/pull/149245).
+If that is the main cause, the version jump should shrink without changing
+allocations or production source, and the generated poll's call edges should
+explain the difference. If the cost is elsewhere, keep the old benchmark for
+source comparisons; use roll-forward and undo on the same compilers to test
+a small fix. Accept a production change only if it recovers the roughly 292
+ARM64 instructions on 1.101 within duplicate spread, has no loss beyond that
+spread on 1.95 or x86-64, and retains races, ownership, checked results and
+allocation counts. Hand off moving-core changes rather than editing them here.
+Leave the noisy HTTP/1 cell to the deterministic-driver work.
+
+Dispatch [Function cost map](../.github/workflows/cost-map.yml) with
+`msrv_spawn=true` and `base` set to the original source commit. Any additional
+trial commits run separately on both endpoint compilers.
+
 ## Who can build with distribution packages
 
 Package listings checked 2027-01-02 (x86-64 where relevant). This compares
