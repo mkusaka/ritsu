@@ -53,6 +53,55 @@ if any is invalid, skip that protocol on that host. This is an opt-in
 pilot setting, not a retime of the first receipt or a replacement condition.
 The retry uses two more ARM64 hosts, four total, with a 60-minute cap.
 
+## Retimed ARM64 readout
+
+[Run 53281533137](https://github.com/mkusaka/ritsu/actions/runs/53281533137)
+used two more Neoverse-N1 hosts. The four ARM jobs together used 38 machine
+minutes (about $0.095 at the documented standard rate, before credits).
+All four blocked-turn checks in the retry passed with zero loss and p99
+1.989–2.004 ms. The guard qualified all 24 H1, WebSocket and H2 control
+rounds; HTTPS calibrated on neither host (3/8 qualified) and did not run
+trials. Of 84 native trial/control windows in the calibrated cells, 75
+qualified. No rate or CPU limit changed.
+
+**The awake-home hint did not reduce the wake traffic or fresh CPU cost.**
+**Pinning removed worker migrations without showing a repeatable CPU saving.**
+In the table, numbers are ranges of qualified duplicate native server
+µs/checked reply. `*` means only one valid label and no paired verdict.
+
+| Cell and host | Present | Candidate | Tokio | Awake-home | Candidate pinned |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| H1, 1 | 234–244 | 261–269 | 243–280 | 271–290 | 274* |
+| H1, 2 | 234–242 | 262–269 | 245–248 | 265–272 | 252–294 |
+| WebSocket, 1 | 305–318 | 326–353 | 325* | 330–340 | 349–353 |
+| WebSocket, 2 | 324–345 | 356–364 | 356–382 | 390–399 | 377* |
+| H2, 1 | 468–472 | 447* | 405–447 | 485–502 | 455–475 |
+| H2, 2 | 459–468 | 498–501 | 449–467 | 501* | 500* |
+
+In H1 the acceptor/control threads accounted for at most 0.004 ordinary
+candidate Linux migrations per connection; the two runtime workers accounted
+for roughly 1.90–1.97. The pinned arm left 0.017–0.027 migrations/connection
+in the entire process, mostly the unpinned lookout and controller. This
+refutes migrations as a sufficient explanation for the N1 CPU gap; it
+does not price a task moving or exclude small pinning effects. The control
+itself can change placement or memory locality. Use the unchanged hosted
+N2/V3 comparison for the replacement question, not N1 pilot timing.
+
+**Who starts the task:** the external accepting thread initiates a kernel
+wake of the actual first-poll worker for 998–1,000 of 1,000 H1 connections
+per qualified candidate/awake-home capture. Both server CPUs were in the
+set `{1, 2}`. In the three load-qualified candidate captures, the worker
+switched in on the *other* CPU from the acceptor for 96.4–99.6% of joined
+wakes; the awake hint gave 98.5–99.2%. The same worker's first-poll CPU
+matched its switch-in CPU. The pre-wake CPU field generally differed
+from the switch-in CPU on the candidate (90.5–98.4% of joined wakes),
+but rarely on present (0.5–1.0%). The P mark is before registration and
+protocol I/O. This is a paired timestamp/identity observation, not proof
+that every matching wake belongs to that connection. The external thread
+cannot run the child itself under the current API; making the listener a
+runtime task would be a separate workload and handoff design. Trace CPU
+was higher and is not used to price native CPU.
+
 ## Branch overlap
 
 Only the opt-in external home choice touches product code in this trial.

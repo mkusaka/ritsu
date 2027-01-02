@@ -6237,5 +6237,13 @@ lookout: with a sleeper and a blocked parent, the next sample alone can take
 10 ms. The [pilot](fresh-spawn-trial.md#criteria-before-timing) therefore
 retains the immediate-call path and compares only an opt-in awake-home hint
 and worker pinning. The external acceptor is not a runtime worker. The
-linked receipt will distinguish Linux thread migrations from wake, first
-run and child poll. The discrete schedule is not an OS latency measurement.
+linked receipt distinguishes Linux thread migrations from wake, first run
+and child poll. The discrete schedule is not an OS latency measurement.
+
+The [Ubicloud pilot and retime](fresh-spawn-trial.md#retimed-arm64-readout)
+used four N1 hosts in all. Calibration recovered H1, WebSocket and H2 but
+not HTTPS. The external acceptor still woke the first-poll worker with the
+awake-home hint; pinning removed worker migrations without a repeatable
+CPU saving. Both paths passed the two-worker 3 ms held probe. Preserve
+those as experimental observations only; an internal acceptor or different
+park policy would need a separate controlled comparison.

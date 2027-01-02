@@ -90,7 +90,11 @@ default; a pilot on it is not a result on released Ritsu.
   fresh workload but reducing to one worker removed the CPU excess over
   present without isolating task migration from parking and notifications.
   Software `perf record` was unavailable even though `perf stat` counted
-  hardware events; do not fill the missing phase split with totals.
+  hardware events; do not fill the missing phase split with totals. In the
+  [fresh-spawn follow-up](fresh-spawn-trial.md#retimed-arm64-readout), pinning
+  removed worker migrations without a repeatable CPU gain. Identify the
+  waking thread, the actual first switch-in CPU and the first task poll;
+  the pre-wake CPU field is not the placement outcome.
 - **The client can set the ceiling.** More closed-loop connections can
   saturate the busiest client before the server. If replies pace the next
   requests, use a separately paced cell for latency at a fixed rate. Check
