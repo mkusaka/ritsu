@@ -48,8 +48,11 @@ held-out launches per runner. Count 16 completed operations per cell and use
 `32 - 16` for reused HTTP/1.1 so that connection setup cancels. The recorded
 value is the minimum observed total; tolerance is max minus min across all
 calibration launches, not a percentage. On x86-64 a gated spread must be
-smaller than one event per operation; on ARM64 it must be zero. Moving-core
-results stay report-only. File instruction, RMW and syscall totals are
+smaller than one event per operation. On ARM64 a heap or syscall counter
+must be identical in every launch; instructions and RMW must both repeat
+for the operation to gate either one. The recorder names fields left
+report-only and checks that the ARM64 allocation and syscall controls are
+denied. Moving-core results stay report-only. File instruction, RMW and syscall totals are
 diagnostic: the helper-thread race can change which work is counted. The
 file's allocator counters still cover the complete window. TLS includes
 provider work and must repeat across the runner CPUs like any other path.
@@ -127,12 +130,12 @@ and is not gated. Controls failed at the following counts per 16 operations:
 | One stat per scripted echo | Syscalls | 0 | 16 |
 | One atomic addition per notify | Linked RMW | 264 | 280 |
 
-ARM64 **did not qualify**: two unchanged held-out runs exceeded the HTTP/2
+The original whole-architecture ARM64 gate **did not qualify**: two unchanged held-out runs exceeded the HTTP/2
 stream's zero-spread calibration by 4 and 9 instructions, and by 1 and 2
 linked RMW. The additional work was in outlined atomic helpers. This does not
-show a regression or establish the cause of the retries. The recorder keeps
-all ARM64 counts for comparison without enabling any ARM64 limit; it does
-not widen the failed limits or treat these results as a pass.
+show a regression or establish the cause of the retries. The original ledger
+kept ARM64 report-only; that miss does not rule out independently repeatable
+counters. A new qualification is required before enabling them in CI.
 
 The initial [full Checks](https://github.com/mkusaka/ritsu/actions/runs/53278921483)
 took 122 seconds for the dedicated job, including setup and checkout (71

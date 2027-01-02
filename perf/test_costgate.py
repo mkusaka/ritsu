@@ -37,16 +37,24 @@ class CostGate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "distinct runner"):
             gate.calibrate([hosts[0]] * gate.HOSTS)
 
-    def test_failed_arm_holdout_keeps_counts_but_does_not_qualify(self):
-        k = "aarch64", gate.RUST, "h2-stream", "ritsu", "instructions"
-        row = dict(zip(gate.FIELDS, (*k, 100, 0, "deny"), strict=True))
-        with patch.object(gate, "verify", return_value=["over [deny] h2-stream"]):
-            with contextlib.redirect_stdout(io.StringIO()) as output:
-                gate.qualify_arches([{"architecture": "aarch64"}], {k: row}, {})
-            self.assertIn("report only; no limits qualified", output.getvalue())
-            self.assertEqual((row["value"], row["tolerance"], row["level"]), (100, 0, "allow"))
-            with self.assertRaisesRegex(ValueError, "x86_64: 1 unchanged"):
-                gate.qualify_arches([{"architecture": "x86_64"}], {}, {})
+    def test_arm_qualifies_exact_costs_without_waiving_noisy_ones(self):
+        ops = {"h2-stream": (), "spawn": ()}
+        arch = "aarch64"
+        keys = [(arch, gate.RUST, op, "ritsu", unit) for op in ops for unit in gate.UNITS]
+        table = {k: dict(zip(gate.FIELDS, (*k, 100, 0, "deny"), strict=True)) for k in keys}
+        original = {unit: 100 for unit in gate.UNITS}
+        rounds = [{"h2-stream/ritsu": [original, {}], "spawn/ritsu": [original, {}]}] * 3
+        held_out = {"h2-stream/ritsu": [original | {"rmw": 101}, {}],
+                    "spawn/ritsu": [original | {"syscalls": 102}, {}]}
+        with patch.object(gate, "OPERATIONS", ops), contextlib.redirect_stdout(io.StringIO()) as output:
+            gate.qualify_arm([{"rounds": [*rounds, held_out]}], table)
+        for k, row in table.items():
+            op, unit = k[2], k[4]
+            noisy = op == "h2-stream" and unit in ("instructions", "rmw") or op == "spawn" and unit == "syscalls"
+            self.assertEqual(row["level"], "allow" if noisy else "deny")
+            if noisy:
+                self.assertIn(f"{op}/{unit}", output.getvalue())
+            self.assertEqual((row["value"], row["tolerance"]), (100, 0))
 
     def test_verdicts_limits_and_exact_update_command(self):
         arch, compiler = "x86_64", gate.RUST
@@ -78,6 +86,7 @@ class CostGate(unittest.TestCase):
         self.assertEqual(list(gate.limits_reason(table, {k: row | {"value": 98, "tolerance": 5}})), [gate.profile_key(k)])
         self.assertEqual(list(gate.limits_reason(table, {k: row | {"level": "allow"}})), [gate.profile_key(k)])
         self.assertFalse(list(gate.limits_reason(table, {k: lowered[k][0]})))
+        self.assertFalse(list(gate.limits_reason({k: row | {"level": "allow"}}, {k: row | {"value": 101}})))
 
 
 if __name__ == "__main__":

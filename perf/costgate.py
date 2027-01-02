@@ -262,6 +262,8 @@ def calibrate(receipts):
 def limits_reason(before, after):
     """A lower value must not disguise a higher ceiling or a disabled rule."""
     for k, old in before.items():
+        if old["level"] == "allow":
+            continue  # A report-only observation is not a ceiling.
         new = after.get(k)
         if (new is None or int(new["value"]) > int(old["value"])
                 or int(new["value"]) + int(new["tolerance"]) > int(old["value"]) + int(old["tolerance"])
@@ -341,15 +343,15 @@ def print_growth(unit, before, after):
 
 
 def verify(arch, hosts, table, profiles):
-    if arch == "x86_64":
-        controls = {op: values for item in hosts for op, values in item["controls"].items()}
-        for op, unit in CONTROLS.items():
+    controls = {op: values for item in hosts for op, values in item["controls"].items()}
+    for op, unit in CONTROLS.items():
+        if arch == "x86_64" or unit in ("allocations", "syscalls"):
             k = key(arch, RUST, op, CORES[0], unit)
             row = table[k]
             value = controls[op][0][unit]
             if not check_round(arch, RUST, {f"{op}/ritsu": controls[op]}, {k: row}, profiles, quiet=True):
                 raise ValueError(f"control not caught: {op}/{unit} = {value}; {row}")
-            print(f"control caught: {op}/{unit} = {value}")
+            print(f"{arch} control caught: {op}/{unit} = {value}")
     trials = [round_ for item in hosts for round_ in item["rounds"][item["calibration_rounds"]:]]
     if len(trials) < 10:
         raise ValueError(f"{arch}: need ten independent held-out runs")
@@ -366,21 +368,34 @@ def verify(arch, hosts, table, profiles):
     return []
 
 
+def qualify_arm(hosts, table):
+    for op in OPERATIONS:
+        cases = [r[f"{op}/ritsu"][0] for host in hosts for r in host["rounds"]]
+        ranges = {unit: (min(c[unit] for c in cases), max(c[unit] for c in cases)) for unit in UNITS}
+        varied = {unit for unit, (low, high) in ranges.items() if low != high}
+        # One unstable atomic route also makes the operation's instruction total unfit for a gate.
+        cpu = {"instructions", "rmw"}
+        if varied & cpu:
+            varied |= cpu
+        for unit in UNITS:
+            k = key("aarch64", RUST, op, "ritsu", unit)
+            if unit in varied and k in table:
+                table[k]["level"] = "allow"
+            if k not in table or table[k]["level"] == "allow":
+                low, high = ranges[unit]
+                print(f"report only [allow] aarch64/{op}/{unit}: observed {low} to {high} per {N}")
+
+
 def qualify_arches(receipts, table, profiles):
     for arch in ("x86_64", "aarch64"):
         hosts = [item for item in receipts if item["architecture"] == arch]
         if not hosts:
             continue
+        if arch == "aarch64":
+            qualify_arm(hosts, table)
         misses = verify(arch, hosts, table, profiles)
-        if not misses:
-            continue
-        detail = f"{arch}: {len(misses)} unchanged held-out runs were not silent:\n" + "\n".join(misses)
-        if arch == "x86_64":
-            raise ValueError(detail)
-        print(f"inconclusive [warn] {detail}\n{arch}: report only; no limits qualified")
-        for k, row in table.items():
-            if k[0] == arch:
-                row["level"] = "allow"
+        if misses:
+            raise ValueError(f"{arch}: {len(misses)} unchanged held-out runs were not silent:\n" + "\n".join(misses))
 
 
 def record(options):

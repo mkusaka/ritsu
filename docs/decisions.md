@@ -522,6 +522,7 @@ row itself only when new evidence confirms or refines it.
 | 0488 | 2027-01-02 | Lengthen the lookout period to meet CPU and 3 ms held help together | rejected | At fixed 3 ms held p99 was already about 6 ms; with regular looks off ARM64 burst still cost 1.116× present and 1.049× Tokio. The no-look floor does not price a new placement design. | [Cost curve](help-cost.md#results) |
 | 0489 | 2027-01-02 | Refuse HTTP/1.1 response finish after cancelled output | adopted | A fixed write owed four bytes, sent two and was dropped after debiting all four, so a zero balance cannot certify completion. | [Cancellation cut](http-server-proof.md#dropping-a-suspended-connection) |
 | 0490 | 2027-01-02 | Extend the cost map with fixed-window regression limits | adopted | All 141 x86-64 limits survived 12 held-out runs and caught four planted costs, while two ARM64 held-out runs varied and neither Gungraun nor iai-callgrind supplies the four-runner calibration or same-commit reason check. | [Workloads and alternatives](zero-cost-checks.md#fixed-window-operation-costs), [qualification and misses](zero-cost-checks.md#hosted-qualification) |
+| 0491 | 2027-01-02 | Qualify deterministic ARM64 cost counters separately | open | The original whole-architecture rule discarded 95 exact heap and syscall counters because of outlined atomic variability, so keep the CPU pair report-only unless both counts repeat across all runs. | [Qualification rule](zero-cost-checks.md#qualification-rule) |
 
 ## Core experiment decisions by branch
 
