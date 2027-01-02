@@ -2,10 +2,11 @@
 import csv
 from collections import Counter, defaultdict
 from difflib import get_close_matches
+import json
 import re
 import shlex
 
-FIELDS = ('operation', 'core', 'function', 'instances', 'cost', 'scope', 'at_most', 'level', 'expected', 'reason')
+FIELDS = ('operation', 'core', 'function', 'instances', 'cost', 'scope', 'at_most', 'level', 'expected', 'reason', 'caller_ir')
 COSTS = ('instructions', 'rmw', 'heap_calls', 'bytes', 'syscalls')
 LEVELS = ('allow', 'warn', 'deny')
 SHIM = re.compile(r'(?:.*\s)?(?:[^ ]*::)?__(?:rust|rdl)_(?:alloc(?:_zeroed)?|realloc)$')
@@ -32,6 +33,11 @@ def rows(lines, operations, cores):
         if (row['instances'] == 'exact' and expected != {row['function']: 1}
                 or any(not matches(row, name) or n < 1 for name, n in expected.items())):
             raise ValueError(f'invalid expected instances: {row}')
+        callers = json.loads(row['caller_ir'])
+        if (not isinstance(callers, dict) or callers.keys() - {'x86_64', 'aarch64'}
+                or any(not isinstance(c, dict) or any(type(v) is not int or v < 0 for v in c.values())
+                       for c in callers.values())):
+            raise ValueError(f'invalid function caller baseline: {row}')
         seen.add(policy_key(row))
         yield row
     if len(seen) > 30:
@@ -63,9 +69,18 @@ def window(counts, own, rmw, edges, name, stacks):
                 edges=incoming, stacks=[[list(stack), n] for stack, n in stacks.items()])
 
 
+def legacy_window(totals, profiles):
+    """Historical ledgers have only self counts and cannot qualify a deny row."""
+    if not profiles.get('instructions'):
+        return []
+    return [dict(counts=totals, nodes=[[name, ir, profiles.get('rmw', {}).get(name, 0), not name.startswith('[')]
+                                     for name, ir in profiles['instructions'].items()], edges=[], stacks=[], legacy=True)]
+
+
 class Window:
     def __init__(self, data):
         self.nodes, self.counts, self.stacks = data['nodes'], data['counts'], data['stacks']
+        self.legacy = data.get('legacy', False)
         self.out, self.parents = defaultdict(dict), defaultdict(dict)
         self.heap = Counter()
         self.total_heap = self.counts['allocations'] + self.counts['reallocations']
@@ -85,6 +100,10 @@ class Window:
         return seen
 
     def bounds(self, roots, unit, scope):
+        if self.legacy and (scope == 'inclusive' or unit not in ('rmw', 'instructions')):
+            if unit in ('rmw', 'bytes', 'syscalls') and self.counts[unit] == 0 or unit == 'heap_calls' and self.total_heap == 0:
+                return 0, 0
+            return None
         reachable = self.reachable(roots) if scope == 'inclusive' else roots
         certain = set(roots)
         if scope == 'inclusive':
@@ -151,22 +170,24 @@ def instance_ids(window, row):
 
 def measure(row, captures, n):
     if not captures:
-        return [('inconclusive', 'need a function-window receipt', None, {})]
+        return [('inconclusive', 'need a function-window receipt', None, Counter())]
     windows = [Window(data) for data in captures]
     found = [instance_ids(w, row) for w in windows]
     expected = roster(row)
     actual = [Counter({name: len(ids) for name, ids in run.items()}) for run in found]
     if actual[-1] != expected or any(run - expected for run in actual):
         return [('not found' if expected - actual[-1] else 'inconclusive',
-                 f'instance set changed; missing {dict(expected - actual[-1])}, new {dict(actual[-1] - expected)}', None, {})]
+                 f'instance set changed; missing {dict(expected - actual[-1])}, new {dict(actual[-1] - expected)}', None, Counter())]
     if (row['instances'] == 'each' or len(windows) > 1) and any(count > 1 for count in expected.values()):
-        return [('inconclusive', 'cannot pair same-name linked instances', None, {})]
+        return [('inconclusive', 'cannot pair same-name linked instances', None, Counter())]
     results = []
     groups = ([{name} for name in sorted(expected)] if row['instances'] == 'each' else [set(expected)])
     for names in groups:
         roots = [{i for name in names for i in run.get(name, ())} for run in found]
         limits = [w.bounds(ids, row['cost'], row['scope']) for w, ids in zip(windows, roots)]
         callers = windows[-1].callers(roots[-1])
+        if len(windows) == 2:
+            callers -= windows[0].callers(roots[0])
         label = ', '.join(sorted(names))
         if any(x is None for x in limits):
             results.append(('inconclusive', f'{label}: overlapping inclusive call paths or incomplete counts', None, callers))
@@ -197,7 +218,7 @@ def propose(receipt_rounds, n, *, operation=None, core=None, function=None, inst
             for name in ([function] if function else sorted(names)):
                 if not function and not name.lstrip('<').startswith(('ritsu::', 'ritsu_')):
                     continue
-                row = dict(zip(FIELDS, (op, owner, name, instances, unit, scope, '0', 'warn', name, 'REVIEW'), strict=True))
+                row = dict(zip(FIELDS, (op, owner, name, instances, unit, scope, '0', 'warn', name, 'REVIEW', '{}'), strict=True))
                 ids = instance_ids(Window(cases[0][-1]), row)
                 if not ids or instances == 'exact' and len(ids[name]) != 1:
                     continue
@@ -210,7 +231,7 @@ def propose(receipt_rounds, n, *, operation=None, core=None, function=None, inst
             yield from (r for _, r in sorted(ranked, key=lambda x: (-x[0], x[1]['function']))[:limit])
 
 
-def check(items, measured, n, compiler, *, baseline=None, base=None, quiet=False):
+def check(items, measured, n, compiler, *, arch=None, baseline=None, base=None, quiet=False):
     failed = False
     for row in items:
         cell = f"{row['operation']}/{row['core']}"
@@ -226,7 +247,9 @@ def check(items, measured, n, compiler, *, baseline=None, base=None, quiet=False
             if status == 'pass':
                 continue
             failed |= level == 'deny'
-            growth = callers - before[i][3] if i < len(before) else Counter()
+            recorded = json.loads(row['caller_ir']).get(arch)
+            prior = before[i][3] if i < len(before) else Counter(recorded or {})
+            growth = callers - prior if i < len(before) or recorded else Counter()
             hint = growth.most_common(1) or callers.most_common(1)
             if hint:
                 print(f"  {'caller arc Ir grew' if growth else 'observed caller (no paired arc growth evidence)'}: {hint[0][0]} ({hint[0][1]})")
@@ -244,5 +267,5 @@ def check(items, measured, n, compiler, *, baseline=None, base=None, quiet=False
             cmd = ['python3', 'scripts/ir-debug.py', '--costgate', '--toolchain', compiler]
             if base:
                 cmd += ['--against', base]
-            print('  inspect: ' + shlex.join([*cmd, '--', *selectors, *(hint[0][0:1] if hint else ())]))
+            print('  inspect: ' + shlex.join([*cmd, '--', *selectors, *([hint[0][0]] if hint else [])]))
     return failed

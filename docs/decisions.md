@@ -623,6 +623,7 @@ row itself only when new evidence confirms or refines it.
 | 0589 | 2027-01-03 | Compare ARM64 cost windows on official Rust 1.100.0 without replacing the qualified ledger | adopted | Five native controls distinguished outlined fast, outlined slow and inline LSE modes; require one known mode across both plain and counting builds of both revisions. The existing 95 ARM64 deny rows remain on their qualified 1.101.0 pin. | [Native controls](rust-version.md#scope-supported-builds-and-the-ci-receipt), [paired comparison](zero-cost-checks.md#compare-revisions-without-updating-limits) |
 | 0590 | 2027-01-02 | Page symbol and source-range evidence in the existing IR inspector | open | One versioned readout joins existing evidence and caps the default at 11 facts while the two same-line calls and two generic instances remain distinguishable. | [IR debugging](ir-debug.md#source-selections) |
 | 0591 | 2027-01-02 | Adopt body-only IR cost annotations at warn | rejected | Only five of ten hot functions had complete judgments against the eight-function bar and the planted dyn target remained inconclusive. | [Body-only trial](ir-debug.md#body-only-lint-trial-not-adopted) |
+| 0592 | 2027-01-03 | Deny costs by function in the operation gate | rejected | Keep five named promises advisory. The 216 historical intervention pairs do not establish an escaped regression of a function promise; operation totals remain the gate. | [Function budgets](zero-cost-checks.md#function-budgets-in-the-same-window) |
 
 ## Core experiment decisions by branch
 

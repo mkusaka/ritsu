@@ -1,5 +1,6 @@
 """Policy controls; --native also replays fixed binaries under Callgrind and strace."""
 from collections import Counter
+import contextlib
 import io
 from pathlib import Path
 import sys
@@ -14,10 +15,25 @@ N = gate.N
 
 def rule(name='primary', unit='rmw', scope='self', limit=0, *, instances='exact', expected=None):
     return dict(zip(B.FIELDS, ('wake', 'ritsu', name, instances, unit, scope, str(limit), 'deny',
-                              expected or name, 'The selected path needs no extra work.'), strict=True))
+                              expected or name, 'The selected path needs no extra work.', '{}'), strict=True))
 
 
 class BudgetTests(unittest.TestCase):
+    def test_masked_move_keeps_total_and_names_the_growing_caller(self):
+        counts = dict(allocations=1, reallocations=0, bytes=24, syscalls=0, instructions=8, rmw=0)
+        nodes = [['primary', 2, 0, True], ['sibling', 4, 0, True], ['caller', 1, 0, True],
+                 ['__rustc::__rust_alloc', 1, 0, True]]
+        base = dict(nodes=nodes, counts=counts, edges=[[2, 0, 1, 2], [2, 1, 1, 5], [1, 3, 1, 1]], stacks=[])
+        head = base | {'nodes': [['primary', 4, 0, True], ['sibling', 2, 0, True], *nodes[2:]],
+                       'edges': [[2, 0, 1, 5], [2, 1, 1, 2], [0, 3, 1, 1]]}
+        budget = rule(unit='heap_calls', scope='inclusive')
+        case = lambda window: {'wake/ritsu': [counts, {'function_windows': [window]}]}
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertTrue(B.check([budget], case(head), 1, gate.RUST, baseline=case(base)))
+        self.assertIn('function over [deny]', output.getvalue())
+        self.assertIn('caller arc Ir grew: caller (3)', output.getvalue())
+        self.assertIn('scripts/ir-debug.py --costgate', output.getvalue())
+
     def test_shared_callee_does_not_turn_unknown_into_zero(self):
         data = dict(counts=dict(rmw=8, allocations=1, reallocations=0, bytes=24, syscalls=1),
                     nodes=[['primary', 2, 0, True], ['sibling', 1, 0, True], ['work', 10, 8, True],
@@ -82,7 +98,7 @@ def native():
                      '-Csymbol-mangling-version=v0', '-Crelocation-model=static', '-Clink-arg=-no-pie',
                      '-Cforce-unwind-tables=yes', *config, '-o', binary, 'perf/function-budget-control.rs')
             code = gate.MAP['disassemble'](gate.text('objdump', '-dw', '--no-show-raw-insn', '--demangle=rust', binary).splitlines())
-            frames = gate.frame_decoder(gate.text('objdump', '-h', binary).splitlines(), code)
+            frames = gate.strace_frames(binary, code)
             cases.append(gate.capture(binary, binary, code, root, 'wake', 'ritsu', 'before', functions=True, frame=frames))
         (base, moved) = cases
         for unit in ('allocations', 'reallocations', 'bytes', 'syscalls', 'rmw'):
@@ -90,11 +106,15 @@ def native():
         selectors = ['cost_work::primary', 'cost_work::old_name', 'cost_work::leaf']
         policies = [rule(selectors[0], unit, 'inclusive') for unit in ('heap_calls', 'bytes', 'syscalls')]
         policies += [rule(name, 'instructions', limit=1000) for name in selectors[1:]]
-        expected = ['over', 'over', 'over', 'not found', 'not found']
+        expected = ['over', 'over', 'over' if frames else 'inconclusive', 'not found', 'not found']
         for row, verdict in zip(policies, expected, strict=True):
             before = B.measure(row, base[1]['function_windows'], N)
             after = B.measure(row, moved[1]['function_windows'], N)
-            assert before[0][0] == 'pass' and after[0][0] == verdict, (row, before, after)
+            clean = 'inconclusive' if row['cost'] == 'syscalls' and not frames else 'pass'
+            assert before[0][0] == clean and after[0][0] == verdict, (row, before, after)
+        if frames:
+            one = policies[2] | {'at_most': '1'}
+            assert B.measure(one, moved[1]['function_windows'], N)[0][2] == (N, N)
         assert B.check(policies, {'wake/ritsu': moved}, N, gate.RUST, baseline={'wake/ritsu': base})
         row = rule('cost_work::generic::<.*>', 'instructions', limit=1000, instances='each',
                    expected='cost_work::generic::<u8>\tcost_work::generic::<u16>')
@@ -102,7 +122,7 @@ def native():
         assert len(values) == 2 and all(r[0] == 'pass' for r in values), values
         total = B.measure(row | {'instances': 'sum'}, moved[1]['function_windows'], N)[0]
         assert total[2][0] == sum(r[2][0] for r in values), (total, values)
-        print('native controls: masked heap/bytes/syscalls, rename, inline and each/sum all verified', flush=True)
+        print(f'native controls: masked heap/bytes, rename, inline and each/sum verified; syscall {expected[2]}', flush=True)
 
 
 if __name__ == '__main__':

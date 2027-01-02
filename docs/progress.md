@@ -6496,3 +6496,23 @@ both of its tests, and the body-only lint remains recorded as rejected. The
 was the selector pulling the stable build into two unrelated measurement
 edits, already addressed by running the IR corpus in quick. Noon may submit
 its hosted runs only after the morning candidate's full Checks are green.
+
+## 2027-01-03 — Advisory function budgets from operation windows
+
+The [function-budget table](zero-cost-checks.md#function-budgets-in-the-same-window)
+records five promises at warn. Ten launches on each architecture from the
+[fixed-clock qualification](https://github.com/mkusaka/ritsu/actions/runs/53290798414)
+replayed the five seed observations without a miss (50 verdicts per
+architecture). Those are historical self counts or zero whole-window bounds,
+not fresh call-arc qualification. The operation limits did not change.
+
+The local Python tests cover masked costs and uncertainty in measure/check,
+crossing and disappearing generic matches, compressed Callgrind arcs and
+incomplete syscall stacks. `python3 scripts/test-ir-debug.py` independently
+finds the inlined allocator under the surviving owner. These are executable
+controls and compiler-artifact tests, not a runtime proof. The first
+[hosted probe](https://github.com/mkusaka/ritsu/actions/runs/53307015276)
+showed that the installed ARM64 strace lacks stack support. The collector now
+keeps the original syscall trace there and uses whole-window bounds rather
+than guessing a caller. Next: qualify the fresh per-function windows on both
+architectures and look for a real escaped regression before proposing deny.

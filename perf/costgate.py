@@ -125,13 +125,20 @@ def syscall_window(lines, frame=None, stacks=None):
     return calls
 
 
+def strace_frames(binary, code):
+    if "stack-trace" not in text("strace", "-V"):
+        print("strace has no stack support; syscall budgets use only whole-window bounds", flush=True)
+        return None
+    return frame_decoder(text("objdump", "-h", binary).splitlines(), code)
+
+
 def frame_decoder(headers, code):
     sections = [tuple(int(x, 16) for x in match.groups()) for line in headers
                 if (match := re.match(r"\s*\d+\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+2\*\*", line))]
     entries = sorted(code)
 
     def decode(line):
-        match = re.fullmatch(r" > (/.+)\([^\n]*\) \[0x([0-9a-f]+)\]\s*", line)
+        match = re.fullmatch(r" > (/[^(]+)\([^\n]*\) \[0x([0-9a-f]+)\]\s*", line)
         if not match:
             return None  # Explicit unwind error or an unrecognized frame.
         if Path(match[1]).name != "cost-work":
@@ -164,7 +171,7 @@ def split_instructions(profile):
     return gated, report
 
 
-def capture(binary, counted, code, scratch, op, core, phase, control=False, *, functions=False, frame=None):
+def capture(binary, counted, code, scratch, op, core, phase, control=False, *, functions=False, frame=None, timing=None):
     cg, trace = scratch / "callgrind", scratch / "strace"
     env = os.environ | {"COST_GATE_FILE": str(scratch / "input"), "COST_GATE_CONTROL": op if control else "",
                         "COST_GATE_PHASE": phase}
@@ -181,8 +188,11 @@ def capture(binary, counted, code, scratch, op, core, phase, control=False, *, f
         stacks = Counter()
         once(("valgrind", "-q", "--tool=callgrind", "--collect-atstart=no", "--toggle-collect=*gate_window*",
               "--dump-instr=yes", "--error-exitcode=97", f"--callgrind-out-file={cg}"), binary, size)
+        start = time.monotonic()
         with cg.open() as lines:
             own, _, atomic, _ = MAP["callgrind"](lines, code, edges=edges)
+        if functions and timing is not None:
+            timing["parse"] += time.monotonic() - start
         def name(index):
             return MAP["HASH"].sub("", code[index][0] if isinstance(index, int) else index)
         profiles = {}
@@ -198,8 +208,8 @@ def capture(binary, counted, code, scratch, op, core, phase, control=False, *, f
         once(("strace", "-fq", *trace_args, "-o", trace), binary, size)
         with trace.open() as lines:
             calls = syscall_window(lines, frame, stacks)
-        if frame:
-            print(f"  strace with caller frames {op}/{core}: {time.monotonic() - start:.3f}s")
+        if frame and timing is not None:
+            timing["trace"] += time.monotonic() - start
         profiles["syscalls"] = calls
         values = {unit: sum(parts.values()) for unit, parts in profiles.items() if unit in UNITS}
         for line in once((), counted, size):
@@ -209,7 +219,10 @@ def capture(binary, counted, code, scratch, op, core, phase, control=False, *, f
         if values.keys() != set(UNITS):
             raise ValueError(f"incomplete measurement for {core}/{op}")
         if functions:
+            start = time.monotonic()
             profiles["function_windows"] = [budgets.window(values, own, atomic, edges, name, stacks)]
+            if timing is not None:
+                timing["join"] += time.monotonic() - start
         return values, profiles
 
     if not op.startswith("h1-reuse-"):
@@ -248,7 +261,9 @@ def sample(options, *, root=ROOT, compiler=RUST, revision=None):
     all_functions = getattr(options, "function_windows", False)
     cells = {(r["operation"], r["core"]) for r in policy}
     syscells = {(r["operation"], r["core"]) for r in policy if r["cost"] == "syscalls"}
-    frames = frame_decoder(text("objdump", "-h", plain).splitlines(), code) if all_functions or syscells else None
+    start_frames = time.monotonic()
+    frames = strace_frames(plain, code) if all_functions or syscells else None
+    symbol_seconds = time.monotonic() - start_frames if frames else 0
     def digest(exe):
         with exe.open("rb") as file:
             return hashlib.file_digest(file, "sha256").hexdigest()
@@ -263,6 +278,7 @@ def sample(options, *, root=ROOT, compiler=RUST, revision=None):
         scratch = Path(tmp)
         (scratch / "input").write_bytes(b"test")
         for round_num in range(options.repeats + options.validate):
+            timing = Counter(symbols=symbol_seconds) if frames else Counter()
             round_start = time.monotonic()
             phase = ("before", "after")[round_num % 2]
             result["launches"].append(dict(started_ns=time.time_ns(), phase=phase))
@@ -271,12 +287,15 @@ def sample(options, *, root=ROOT, compiler=RUST, revision=None):
                 for core in CORES:
                     values, profiles = capture(plain, counted_build, code, scratch, op, core, phase,
                                                functions=all_functions or (op, core) in cells,
-                                               frame=frames if all_functions or (op, core) in syscells else None)
+                                               frame=frames if all_functions or (op, core) in syscells else None,
+                                               timing=timing)
                     round_[f"{op}/{core}"] = [values, profiles]
             result["rounds"].append(round_)
             if round_num == 0:
                 result["cold_seconds"] = round(time.monotonic() - start, 2)
             print(f"counted round {round_num + 1} in {time.monotonic() - round_start:.1f}s", flush=True)
+            if timing:
+                print(f"  function preparation upper bound (includes existing trace and parse work): {timing.total():.3f}s", flush=True)
         result["controls"] = {op: capture(plain, counted_build, code, scratch, op, CORES[0], "after", True)
                               for op in CONTROLS if options.controls and op in ops}
     result["calibration_rounds"] = options.repeats
@@ -404,19 +423,29 @@ def limits_reason(before, after):
             yield profile_key(k)
 
 
-def history(base):
+def function_limits_reason(before, after):
+    for k, old in before.items():
+        new = after.get(k)
+        if old["level"] != "allow" and (new is None or int(new["at_most"]) > int(old["at_most"])
+                or LEVELS.index(new["level"]) < LEVELS.index(old["level"]) or new["expected"] != old["expected"]):
+            yield profile_key(k)
+
+
+def history(base, path=TABLE):
     if not base:
         return
-    for sha in text("git", "rev-list", "--full-history", f"{base}..HEAD", "--", TABLE).splitlines():
+    for sha in text("git", "rev-list", "--full-history", f"{base}..HEAD", "--", path).splitlines():
         def at(ref):
-            if subprocess.run(["git", "cat-file", "-e", f"{ref}:{TABLE}"], cwd=ROOT, stderr=subprocess.DEVNULL).returncode:
+            if subprocess.run(["git", "cat-file", "-e", f"{ref}:{path}"], cwd=ROOT, stderr=subprocess.DEVNULL).returncode:
                 return {}
-            return rows(text("git", "show", f"{ref}:{TABLE}").splitlines())
+            lines = text("git", "show", f"{ref}:{path}").splitlines()
+            return rows(lines) if path == TABLE else {budgets.policy_key(row): row for row in budgets.rows(lines, OPERATIONS, CORES)}
         parents = text("git", "show", "-s", "--format=%P", sha).split()
         after = at(sha)
         # An ordinary merge merely carries a previously reviewed parent value.
         # A new effective raise relative to every parent needs its own reason.
-        raises = [set(limits_reason(at(parent), after)) for parent in parents]
+        reason = limits_reason if path == TABLE else function_limits_reason
+        raises = [set(reason(at(parent), after)) for parent in parents]
         raised = sorted(set.intersection(*raises)) if raises else []
         if raised and not re.search(r"^Cost-Reason: \S.*\S", text("git", "show", "-s", "--format=%B", sha), re.M):
             raise ValueError(f"{sha} raised or disabled {', '.join(raised)} without a Cost-Reason: trailer")
@@ -610,13 +639,20 @@ def budget_commands(opts):
         if baseline and (baseline["architecture"], baseline["atomic_mode"]) != (data[0]["architecture"], data[0]["atomic_mode"]):
             raise ValueError("function baseline needs the same architecture and atomic mode")
         policies = function_rows()
-        failed = [budgets.check([r for r in policies if f'{r["operation"]}/{r["core"]}' in measured], measured,
-                                N, RUST, baseline=baseline["rounds"][0] if baseline else None, quiet=opts.quiet)
-                  for receipt in data for measured in receipt["rounds"]]
+        failed = [budgets.check(policies, measured, N, RUST, arch=data[0]["architecture"],
+                                baseline=baseline["rounds"][0] if baseline else None, quiet=opts.quiet)
+                  for measured in data[0]["rounds"]]
         return int(any(failed))
+    def windows(cell):
+        values, profiles = cell
+        if "function_windows" in profiles:
+            return profiles["function_windows"]
+        return budgets.legacy_window(values, profiles) if opts.historical else []
+
     rounds = [r for receipt in data for r in receipt["rounds"]]
     if opts.command == "budget-propose":
-        budget_rounds = [{k: case for k, case in r.items() if "function_windows" in case[1]} for r in rounds]
+        budget_rounds = [{k: (v, p | {"function_windows": captures}) for k, (v, p) in r.items()
+                          if (captures := windows((v, p)))} for r in rounds]
         budgets.write(sys.stdout, budgets.propose(budget_rounds, N, operation=opts.operation, core=opts.core,
                                                    function=opts.function, instances=opts.instances, cost=opts.cost,
                                                    scope=opts.scope, limit=opts.top))
@@ -629,17 +665,27 @@ def budget_commands(opts):
     edited = [r | {"reason": opts.reason} for r in incoming]
     for row in edited:
         cell = f'{row["operation"]}/{row["core"]}'
-        qualified = defaultdict(set)
+        qualified, revisions, binaries, phases = (defaultdict(set) for _ in range(4))
+        reference = defaultdict(Counter)
         for receipt in data:
             arch = receipt["architecture"]
             for launch, measured in zip(receipt["launches"], receipt["rounds"], strict=True):
-                captures = measured.get(cell, ({}, {}))[1].get("function_windows")
-                if any(result[0] != "pass" for result in budgets.measure(row, captures, N)):
-                    raise ValueError(f"{arch}: proposal did not pass {cell}/{row['function']} in an unchanged window")
-                if receipt["github"]:
+                captures = windows(measured.get(cell, ({}, {})))
+                results = budgets.measure(row, captures, N)
+                if any(result[0] != "pass" for result in results):
+                    raise ValueError(f"{arch}: proposal did not pass {cell}/{row['function']} in an unchanged window: {results}")
+                for _, _, _, callers in results:
+                    reference[arch] |= callers
+                if receipt["github"] and not any(w.get("legacy") for w in captures):
                     qualified[arch].add((receipt["boot"], launch["started_ns"]))
-        if row["level"] == "deny" and any(len(qualified[arch]) < 10 for arch in ("x86_64", "aarch64")):
-            raise ValueError("deny needs ten passing hosted windows on each architecture")
+                    revisions[arch].add(receipt["revision"])
+                    binaries[arch].add((receipt["digest"], receipt["counted_digest"], receipt["atomic_mode"]))
+                    phases[arch].add(launch["phase"])
+        if row["level"] == "deny" and (any(len(qualified[arch]) < 10 or len(binaries[arch]) != 1
+                                            or phases[arch] != {"before", "after"} for arch in ("x86_64", "aarch64"))
+                                        or len(revisions["x86_64"] | revisions["aarch64"]) != 1):
+            raise ValueError("deny needs ten passing windows on each hosted architecture from one unchanged revision")
+        row["caller_ir"] = json.dumps(reference, sort_keys=True, separators=(",", ":"))
     final = {budgets.policy_key(r): r for r in [*existing, *edited]}
     output = io.StringIO()
     budgets.write(output, (final[k] for k in sorted(final)))
@@ -669,7 +715,9 @@ def main():
                                            help="collect function receipts for all selected cells")
     for name in ("budget-propose", "budget-record", "budget-check"):
         cmd = commands.add_parser(name)
-        cmd.add_argument("receipts", nargs="+", type=Path)
+        cmd.add_argument("receipts", nargs="+" if name != "budget-check" else 1, type=Path)
+        if name != "budget-check":
+            cmd.add_argument("--historical", action="store_true", help="use prior self maps for advisory proposals only")
         if name == "budget-propose":
             cmd.add_argument("--operation", choices=OPERATIONS)
             cmd.add_argument("--core", choices=CORES)
@@ -707,6 +755,7 @@ def main():
     opts.budget_rows = [row for row in function_rows() if not opts.operation or row["operation"] in opts.operation]
     if opts.command == "check":
         history(opts.base)
+        history(opts.base, BUDGETS)
         table = current_table()
         profiles = load(ROOT / FUNCTIONS)
         if opts.operation:
@@ -746,7 +795,7 @@ def main():
         raise ValueError("function baseline needs the same architecture and atomic mode")
     budget_start = time.monotonic()
     for measured in found["rounds"]:
-        failed |= budgets.check(opts.budget_rows, measured, N, compiler, quiet=opts.quiet,
+        failed |= budgets.check(opts.budget_rows, measured, N, compiler, arch=arch, quiet=opts.quiet,
                                 baseline=baseline["rounds"][0] if baseline else None, base=base)
     print(f"function policy evaluation: {time.monotonic() - budget_start:.3f}s")
     for measured in found["rounds"]:
