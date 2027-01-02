@@ -562,4 +562,5 @@ These are tests, not proofs or timings. The [seven h2spec differences](http2-des
 remain. No new runtime dependency, client, HTTP/3 support or change to the stable server.
 
 See the [integrator's decisions](one-server.md#decisions-before-stabilization)
-and apply the linked gate against both hyper arms and unchanged H1 before shipping.
+and the [compiled TLS example](serve-both.md). Apply the gate against both
+hyper arms and unchanged H1 before shipping.
