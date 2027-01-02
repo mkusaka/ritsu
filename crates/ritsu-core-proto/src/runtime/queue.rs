@@ -283,3 +283,34 @@ pub(super) fn pop_front<T>(q: &mut VecDeque<T>) -> Option<T> {
 pub(super) fn push_pinned<T>(q: &mut VecDeque<T>, task: T) {
     q.push_back(task);
 }
+
+#[cfg(test)]
+#[test]
+fn a_surplus_moves_the_fifo_suffix_only_to_an_open_queue() {
+    let mut donor = Queue::new(());
+    let mut receiver = Queue::new(());
+    let mut tasks = vec![0];
+    donor.pinned.push_back(99);
+    donor.movable.extend([1, 2, 3, 4]);
+    assert_eq!(donor.deque_len(), 4);
+    donor.surplus(&mut tasks, 2);
+    assert_eq!(tasks, [0, 3, 4]);
+    assert_eq!(donor.movable, [1, 2]);
+    assert_eq!(donor.take(8), [1, 2]);
+    assert!(donor.movable.is_empty());
+    assert_eq!(donor.pinned, [99]);
+
+    assert_eq!(receiver.retire_one(None, 0), (None, true));
+    assert!(receiver.hand(0, &mut tasks).is_none());
+    assert_eq!(tasks, [0, 3, 4]);
+    let mut open = Queue::new(());
+    open.movable.push_back(5);
+    assert!(open.hand(0, &mut tasks).is_some());
+    assert!(tasks.is_empty());
+    assert_eq!(open.movable, [5, 0, 3, 4]);
+    open.pinned.extend([6, 7]);
+    assert_eq!(
+        (0..4).map(|_| open.pop().unwrap()).collect::<Vec<_>>(),
+        [5, 6, 0, 7]
+    );
+}

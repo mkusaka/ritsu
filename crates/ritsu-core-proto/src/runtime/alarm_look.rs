@@ -93,3 +93,24 @@ impl<T: Copy + Ord> AlarmLook<T> {
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn only_an_earlier_alarm_shortens_a_published_wait() {
+    let mut alarm = AlarmLook::new();
+    assert_eq!(alarm.wait_until(20), 20);
+    assert_eq!(alarm.enroll(20), Enroll::Waiting);
+    assert_eq!(alarm.enroll(21), Enroll::Waiting);
+    assert_eq!(alarm.enroll(19), Enroll::Shorten);
+    assert!(alarm.covers(19));
+    assert!(!alarm.covers(18));
+    alarm.leave_wait();
+    assert!(!alarm.covers(19));
+
+    alarm.begin_event_wait();
+    assert!(alarm.event_waiting());
+    assert!(alarm.covers(18));
+    alarm.end_event_wait();
+    assert!(!alarm.event_waiting());
+    assert!(!alarm.covers(18));
+}

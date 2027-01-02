@@ -107,6 +107,39 @@ mod tests {
     }
 
     #[test]
+    fn poll_and_delivery_guards_restore_their_own_turn() {
+        let runtime = Builder::new(1)
+            .replacement_candidate(false)
+            .build()
+            .unwrap();
+        runtime
+            .block_on(runtime.spawn(poll_fn(|cx| {
+                let c = current().unwrap();
+                let waker = cx.waker();
+                let outer = delivering(std::slice::from_ref(waker));
+                assert_eq!(c.turn.direct.get(), Some(waker.data()));
+                {
+                    let _inner = delivering(std::slice::from_ref(Waker::noop()));
+                    assert!(c.turn.direct.get().is_none());
+                }
+                assert_eq!(c.turn.direct.get(), Some(waker.data()));
+                drop(outer);
+                assert!(c.turn.direct.get().is_none());
+                assert!(!deferred_here());
+
+                let guard = begin_poll::<Header>(waker);
+                assert!(defer_alarm(&c.home.shared.driver, waker));
+                assert!(deferred_here());
+                drop(guard);
+                assert!(c.turn.polling.get().is_none());
+                c.turn.transfer(&c.home.shared.driver, true);
+                assert!(!deferred_here());
+                Poll::Ready(())
+            })))
+            .unwrap();
+    }
+
+    #[test]
     fn a_foreign_observer_cannot_inherit_silence() {
         let runtime = Builder::new(1)
             .replacement_candidate(false)

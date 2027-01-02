@@ -135,6 +135,66 @@ fn readable(key: u64) -> Event {
     }
 }
 
+#[cfg(feature = "replacement-candidate")]
+#[test]
+fn event_wait_detaches_due_timer_and_readiness_before_handoff() {
+    let driver = Driver::new(1, Duty::new(1, true).0)
+        .unwrap()
+        .with_alarm_lookout(Arc::new(crate::runtime::Lookout::new()));
+    let source = Arc::new(Readiness::default());
+    let key = driver.add(source.clone(), |_, _| Ok(())).unwrap();
+    let (tx, rx) = mpsc::channel();
+    assert!(source.wait(Read, &mut None, signal(&tx, 1)));
+    let due = Instant::now();
+    let late = due + Duration::from_secs(60);
+    driver.alarm(Some(0), due, signal(&tx, 2));
+    let future = driver.alarm(Some(0), late, signal(&tx, 3));
+    let mut scratch = Scratch::new(1);
+    scratch.events.push(readable(key));
+
+    driver.begin_event_wait();
+    driver.end_event_wait(&mut scratch);
+    assert!(scratch.returned_events);
+    assert_eq!(scratch.wakers.len(), 2);
+    assert_eq!(driver.timers.first(), Some(late));
+    assert!(rx.try_recv().is_err());
+    crate::task::deliver(scratch.pending_wakers());
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1, 2]);
+
+    driver.begin_event_wait();
+    driver.end_event_wait(&mut scratch);
+    assert!(scratch.wakers.is_empty());
+    assert_eq!(driver.timers.first(), Some(late));
+    assert_eq!(driver.rescue_alarms(&mut scratch), Some(late));
+    driver.cancel(future);
+    driver.remove(key);
+}
+
+#[cfg(all(feature = "replacement-candidate", feature = "runtime-debug"))]
+#[test]
+#[ignore = "known trace defect: delivery clears readiness already detached in end_event_wait"]
+fn trace_preserves_readiness_detached_at_event_wait_return() {
+    let driver = Driver::new(1, Duty::new(1, true).0)
+        .unwrap()
+        .with_alarm_lookout(Arc::new(crate::runtime::Lookout::new()));
+    let source = Arc::new(Readiness::default());
+    let key = driver.add(source.clone(), |_, _| Ok(())).unwrap();
+    assert!(source.wait(Read, &mut None, Waker::noop().clone()));
+    driver.alarm(Some(0), Instant::now(), Waker::noop().clone());
+    let mut scratch = Scratch::new(1);
+    scratch.events.push(readable(key));
+    driver.begin_event_wait();
+    driver.end_event_wait(&mut scratch);
+    assert!(scratch.observed_readiness);
+    assert_eq!(scratch.readiness_wakes, 1);
+    driver.deliver(&mut scratch);
+    assert!(
+        scratch.observed_readiness,
+        "the returned readiness became a timer trace"
+    );
+    driver.remove(key);
+}
+
 #[test]
 fn stale_native_batch_cannot_wake_reregistered_readers() {
     let driver = Driver::new(1, Duty::new(1, true).0).unwrap();

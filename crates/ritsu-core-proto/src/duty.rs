@@ -133,6 +133,75 @@ impl Duty {
     }
 }
 
+#[cfg(all(test, not(ritsu_model)))]
+#[test]
+fn sleep_bits_and_the_last_use_belong_to_distinct_workers() {
+    let (duty, mut places) = Duty::new(3, true);
+    duty.enter(&mut places[2]);
+    assert_eq!(duty.sleepers(), 1 << 2);
+    assert!(duty.is_asleep(2));
+    assert!(!duty.is_asleep(0));
+    duty.marks.clear_asleep(&mut places[2]);
+    assert_eq!(duty.sleepers(), 0);
+
+    assert!(!duty.needs_waiter(&mut None));
+    let (first, _) = duty.add();
+    let (last, attend) = duty.add();
+    assert!(duty.needs_waiter(&mut Some(attend)));
+    duty.remove(first);
+    assert!(duty.is_used());
+    duty.remove(last);
+    assert!(!duty.is_used());
+
+    let _ = duty.offer(Pile::behind(1, 1));
+    assert_eq!(duty.offers(&mut places[0]), 1 << 1);
+    // The fixture owns this empty queue exclusively.
+    duty.withdraw(Empty::seen(1, &mut std::collections::VecDeque::<()>::new()));
+    assert_eq!(duty.offers(&mut places[0]), 0);
+}
+
+#[cfg(all(test, not(ritsu_model)))]
+#[test]
+fn an_owned_worker_with_work_does_not_park() {
+    struct Busy;
+    impl Sleeper for Busy {
+        fn ends(&mut self) -> bool {
+            false
+        }
+        fn has_work(&mut self, _: &mut Me) -> bool {
+            true
+        }
+        fn waits_at(&mut self, _: &mut Me, _: usize) -> bool {
+            false
+        }
+        fn wait(&mut self, _: &mut Me, _: bool, _: bool) {
+            panic!("parked with work")
+        }
+        fn has_events(&mut self) -> bool {
+            false
+        }
+        fn keep(&mut self, _: bool) {
+            unreachable!()
+        }
+        fn kept(&mut self) -> Option<bool> {
+            None
+        }
+        fn deliver(&mut self, _: &mut Me, _: bool) {
+            unreachable!()
+        }
+        fn patrol(&mut self, _: &mut Me) {
+            unreachable!()
+        }
+        fn ring(&mut self, _: RingAt) {
+            unreachable!()
+        }
+        fn note(&mut self, _: Note) {}
+    }
+    let (duty, mut me) = Duty::new(1, false);
+    duty.sleep_owned(&mut me[0], &mut Busy, false);
+    assert_eq!(duty.sleepers(), 0);
+}
+
 #[cfg(verus_only)]
 verus! {
 impl Duty {

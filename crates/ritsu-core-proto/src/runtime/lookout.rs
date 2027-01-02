@@ -77,7 +77,7 @@ pub(crate) struct Lookout {
 }
 
 impl Lookout {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: Mutex::new(Gate {
                 clock: State::new(),
@@ -737,6 +737,45 @@ mod tests {
         finish_local.send(()).unwrap();
         finish_owner.send(()).unwrap();
         block_on(owner).unwrap();
+    }
+
+    #[test]
+    fn the_last_sleeper_leaving_clears_rest_and_quiet() {
+        let lookout = Lookout::new();
+        lookout.enter();
+        {
+            let mut gate = lookout.state.lock().unwrap();
+            assert_eq!(gate.clock.look(&[0], &[0]), Action::Wait);
+            assert_eq!(gate.clock.look(&[0], &[0]), Action::Rest);
+        }
+        lookout.leave();
+        let mut gate = lookout.state.lock().unwrap();
+        assert_eq!(gate.clock.sleepers, 0);
+        assert!(!gate.clock.resting && !gate.clock.quiet);
+        assert_eq!(gate.clock.look(&[0], &[0]), Action::Collect);
+        drop(gate);
+
+        lookout.enter_owner(2);
+        assert_eq!(lookout.parked_owners.load(Relaxed), 1 << 2);
+        lookout.leave_owner(2);
+        assert_eq!(lookout.parked_owners.load(Relaxed), 0);
+    }
+
+    #[cfg(feature = "replacement-candidate")]
+    #[test]
+    fn covering_a_timer_publishes_the_existing_minimum() {
+        let lookout = Arc::new(Lookout::new());
+        let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+        let due = sys::time::now() + Duration::from_secs(60);
+        let alarm = driver.alarm(Some(0), due, Waker::noop().clone());
+        let driver = driver.with_alarm_lookout(lookout.clone());
+        assert!(!lookout.state.lock().unwrap().alarm.pending());
+        driver.cover_first();
+        assert_eq!(
+            lookout.state.lock().unwrap().alarm.wait_until(due + WATCH),
+            due
+        );
+        driver.cancel(alarm);
     }
 
     #[test]

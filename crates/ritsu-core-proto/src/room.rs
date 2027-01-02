@@ -620,6 +620,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stock_batch_shares_capacity_and_respects_the_packed_boundary() {
+        assert_eq!(Room::with_stock(128, 2).stock().batch, 8);
+        assert_eq!(Room::with_stock(1, 2).stock().batch, 1);
+        let limit = UNITS as usize;
+        assert_eq!(Room::with_batch(limit, 2, limit).stock().batch, limit);
+        assert_eq!(
+            Room::with_batch(limit + 1, 2, limit).stock().batch,
+            MAX_BATCH
+        );
+    }
+
+    #[test]
     fn close_includes_both_the_line_and_observers() {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
         struct Calls(AtomicUsize);
@@ -640,6 +652,9 @@ mod tests {
         let mut b = Context::from_waker(&second);
         assert!(Pin::new(&mut take).poll(&mut a).is_pending());
         assert!(Pin::new(&mut close).poll(&mut b).is_pending());
+        let mut withdrawn = room.closed();
+        assert!(Pin::new(&mut withdrawn).poll(&mut b).is_pending());
+        drop(withdrawn);
         room.close().run();
         room.close().run();
         assert_eq!(line.0.load(Relaxed), 1);

@@ -39,6 +39,24 @@ fn releasing_the_role_does_not_release_the_watcher() {
     crate::marks::check_role_and_watcher();
 }
 
+#[cfg(not(miri))]
+#[test]
+fn shutdown_from_the_lookout_never_joins_itself() {
+    let mut runtime = Builder::new(1).build().unwrap();
+    runtime.spawner.shared().lookout.stop();
+    runtime.lookout.take().unwrap().join().unwrap();
+    let (send, checkout) = mpsc::channel::<Runtime>();
+    let (done, finished) = mpsc::channel();
+    runtime.lookout = Some(thread::spawn(move || {
+        drop(checkout.recv_timeout(LONG).unwrap());
+        done.send(()).unwrap();
+    }));
+    assert!(send.send(runtime).is_ok());
+    finished
+        .recv_timeout(LONG)
+        .expect("lookout must not join itself");
+}
+
 #[test]
 fn immediate_refusal_does_not_allow_another_poll() {
     let runtime = Builder::new(1).build().unwrap();
@@ -56,6 +74,56 @@ fn immediate_refusal_does_not_allow_another_poll() {
     block_on(active).unwrap();
     assert!(block_on(queued).unwrap_err().is_cancelled());
     runtime.shutdown(LONG).unwrap();
+}
+
+#[cfg(not(miri))]
+#[test]
+fn level_moves_half_the_difference_only_above_the_threshold() {
+    let runtime = Builder::new(2).watch(None).build().unwrap();
+    let spawner = runtime.spawner();
+    let (ready, waiting) = mpsc::channel();
+    let holds: Vec<_> = spawner
+        .0
+        .iter()
+        .map(|home| {
+            let (release, held) = mpsc::channel::<()>();
+            let ready = ready.clone();
+            spawner
+                .start(
+                    async move {
+                        ready.send(()).unwrap();
+                        let _ = held.recv_timeout(LONG);
+                    },
+                    home,
+                    false,
+                    None,
+                    false,
+                    Kind::Task,
+                )
+                .detach();
+            release
+        })
+        .collect();
+    for _ in &holds {
+        waiting.recv_timeout(LONG).unwrap();
+    }
+    let queue = |worker| {
+        spawner
+            .start(async {}, &spawner.0[worker], false, None, false, Kind::Task)
+            .detach()
+    };
+    queue(0);
+    for _ in 0..18 {
+        queue(1);
+    }
+    let shared = spawner.shared();
+    let lengths = || std::array::from_fn(|worker| shared.workers[worker].lock().queue.movable());
+    shared.level(0, 1);
+    assert_eq!(lengths(), [1, 18]);
+    queue(1);
+    shared.level(0, 1);
+    assert_eq!(lengths(), [10, 10]);
+    drop(holds);
 }
 
 #[test]

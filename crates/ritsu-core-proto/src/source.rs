@@ -725,6 +725,90 @@ mod tests {
     use super::*;
     use std::{os::unix::net::UnixStream, sync::mpsc, task::Wake};
 
+    #[cfg(feature = "replacement-candidate")]
+    #[test]
+    fn descriptorless_watches_do_not_alias() {
+        struct Logical;
+        impl Watch for Logical {
+            fn watch(&self, _: &Queue, _: u64) -> io::Result<()> {
+                Ok(())
+            }
+            fn forget(&self, _: &Queue) {}
+        }
+        let bare = Io::new(Logical);
+        bare.watch_if_possible().unwrap();
+        assert!(bare.place.get().is_none());
+        let runtime = runtime::Builder::new(1)
+            .replacement_candidate(true)
+            .build()
+            .unwrap();
+        runtime
+            .block_on(runtime.spawn(async {
+                let a = Io::new(Logical);
+                let b = Io::new(Logical);
+                a.watch_if_possible().unwrap();
+                b.watch_if_possible().unwrap();
+                assert_ne!(a.place.get().unwrap().key, b.place.get().unwrap().key);
+            }))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_pending_descriptor_repoll_keeps_its_place() {
+        struct Notify(mpsc::Sender<u8>, u8);
+        impl Wake for Notify {
+            fn wake(self: Arc<Self>) {
+                self.0.send(self.1).unwrap();
+            }
+        }
+        let (fd, _peer) = UnixStream::pair().unwrap();
+        fd.set_nonblocking(true).unwrap();
+        let socket = Io::new(fd);
+        let (send, seen) = mpsc::channel();
+        let waker = |number| Waker::from(Arc::new(Notify(send.clone(), number)));
+        let (first, second) = (waker(1), waker(2));
+        let read = |_: &UnixStream| Err::<(), _>(io::ErrorKind::WouldBlock.into());
+        let (mut a, mut b) = (socket.read_with(read), socket.read_with(read));
+        crate::LocalExecutor::new().run_until(std::future::poll_fn(|_| {
+            let poll = |op: &mut Operation<'_, _, _>, wake| {
+                assert!(Pin::new(op)
+                    .poll(&mut Context::from_waker(wake))
+                    .is_pending());
+            };
+            poll(&mut a, &first);
+            poll(&mut b, &second);
+            poll(&mut a, &first);
+            let place = socket.place.get().unwrap();
+            let mut wakes = Vec::new();
+            place.readiness.set(
+                &Event {
+                    key: place.key,
+                    readable: true,
+                    writable: false,
+                    closed: false,
+                    urgent: false,
+                },
+                &mut wakes,
+            );
+            crate::task::deliver(&mut wakes);
+            Poll::Ready(())
+        }));
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn dropping_a_pending_sleep_withdraws_its_alarm() {
+        let executor = crate::LocalExecutor::new();
+        let mut nap = sleep(Duration::from_secs(60));
+        let driver = executor.run_until(std::future::poll_fn(|cx| {
+            assert!(Pin::new(&mut nap).poll(cx).is_pending());
+            Poll::Ready(nap.alarm.as_ref().unwrap().0.clone())
+        }));
+        assert_eq!(driver.count_timers(), 1);
+        drop(nap);
+        assert_eq!(driver.count_timers(), 0);
+    }
+
     #[test]
     fn final_removal_unlists_the_source_before_waking() {
         struct Observe(Owner, mpsc::Sender<usize>);
