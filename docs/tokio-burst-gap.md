@@ -8,6 +8,83 @@ Even that build cost 1.044× Tokio and missed 1.03 on **every** host. Keep
 the portable build, immediate rings and the 3 ms help requirement. No
 repair, freeze or paid run.
 
+## Equal ARM64 targeting
+
+**Both engines benefit in instructions; the CPU gap survives.** On five
+Neoverse-N2 jobs the median paired cost ratio was 1.0750 portable, 1.0470
+with std rebuilt generic and **1.0597** with std and all target crates
+built `+lse`. Every LSE pair missed 1.03. The paired change from rebuilt
+standard library to rebuilt with LSE was +1.28 percentage points (−6.15 to
++4.50); the prediction of a reliably smaller gap failed. Do not attribute
+the difference between portable and rebuilt to LSE. Outlined helper calls
+in disassembly dropped from 2,653/4,046 to zero for Tokio/shared.
+
+[First dispatch](https://github.com/mkusaka/ritsu/actions/runs/53254013309),
+`306bb729` building `f3638d87`: all 300 timing and 80 PMU records passed
+before **each job failed** processing its first profile. The omitted IP
+field suppressed symbols. Keep only those completed tools from that run.
+CPU µs/reply, averaged duplicate medians; subtract and divide within host.
+
+| Host | Portable Tokio / shared | Rebuilt Tokio / shared | Rebuilt LSE Tokio / shared | LSE ratio |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 10.326 / 11.156 | 10.314 / 10.734 | 10.321 / 10.879 | 1.0540 |
+| 2 | 10.493 / 11.346 | 10.153 / 11.423 | 10.434 / 11.097 | 1.0635 |
+| 3 | 12.287 / 12.889 | 12.205 / 12.688 | 12.044 / 13.063 | 1.0846 |
+| 4 | 12.151 / 13.000 | 12.199 / 12.877 | 12.112 / 12.786 | 1.0557 |
+| 5 | 11.777 / 12.661 | 11.658 / 12.205 | 11.555 / 12.245 | 1.0597 |
+| Median duplicate spread | 0.435 / 0.121 | 0.266 / 0.208 | 0.498 / 0.386 | |
+
+On separate counters, enabling LSE on the rebuilt pair saved 294 user
+instructions (248–346) and 163 user cycles on shared, **187** (123–235)
+and **110** on Tokio. The LSE pair still cost 655 more user cycles
+(563–898) despite 139 fewer user instructions. Kernel delta +343 cycles
+(−758 to +1,609). These do not isolate individual atomics.
+
+## Where user cycles land
+
+[Second dispatch](https://github.com/mkusaka/ritsu/actions/runs/53256567814),
+`aa3abd89` building the **same merge**. Four N2 and one V3, all 40 PMU
+and 40 profile records valid. These jobs then failed linking the separate
+counter: the C compiler emitted calls to helpers the inline-only Rust
+build did not supply. Target the C object for LSE too and reject such
+references with `nm`. No timings or operation counts from that failure.
+
+For each host and arm pool two `perf record -e cycles:u -c 40009` runs.
+Multiply each leaf's share by the mean split `perf stat` user cycles/reply
+on that host, then take paired medians. 70,756/87,336/89,338/84,885 samples
+respectively. Includes setup and close, not just replies. Full leaf names,
+counts and sampled IPs are in `profile-*.json` and `profile-*.leaves`.
+Tokio has no rescue clock to disable. Clock is the override build with
+its native setting; Off changes only that setting.
+
+| Sampled function or family, user cycles/reply | Tokio | Shared | Clock | Off | Shared − Tokio | Off − Tokio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `__aarch64_cas4_acq` | 653 | 1,137 | 1,194 | 1,182 | +465 | +536 |
+| `__aarch64_swp4_rel` | 380 | 822 | 862 | 824 | +444 | +419 |
+| `__aarch64_cas4_acq_rel` | 0 | 431 | 432 | 455 | +431 | +455 |
+| `__aarch64_cas8_acq_rel` | 631 | 15 | 11 | 14 | −616 | −618 |
+| `__aarch64_ldset8*` and `ldclr8*` | 92 | 486 | 486 | 460 | +386 | +393 |
+| `__aarch64_ldadd8*` | 428 | 409 | 410 | 392 | −23 | −36 |
+| **All `__aarch64_*` including the above** | 2,336 | 3,803 | 3,966 | 3,875 | **+1,495** | **+1,622** |
+| `Mutex::lock_contended` | 14 | 38 | 45 | 41 | +24 | +27 |
+| `run_worker` vs `Context::run*` | 298 | 292 | 359 | 360 | −35 | −63 |
+| `Shared::patrol` | 0 | 67 | 61 | 0 | +67 | 0 |
+| `readiness::*` vs `scheduled_io::*` | 97 | 116 | 132 | 123 | −1 | 0 |
+| `driver::*` | 102 | 145 | 116 | 124 | +6 | +7 |
+| `split::poll_*` vs `net::tcp::*` | 208 | 272 | 253 | 239 | +66 | +28 |
+| **All resolved non-helpers** | 1,559 | 1,658 | 1,518 | 1,300 | −244 | −406 |
+| **Unknown including vDSO** | 1,196 | 1,041 | 1,027 | 1,035 | −189 | −200 |
+| **Total** | 5,207 | 6,463 | 6,366 | 6,186 | **+1,111** | **+981** |
+
+The two mutex-shaped helpers together account for **+938** (856–956)
+sampled cycles on stock and **+992** with regular looks off. Not slow-path
+locking alone. The 32-bit readiness and 64-bit task/queue differences have
+opposite signs. A helper includes its atomic, not just dispatch. A leaf
+can also catch a stall from a previous instruction (PMU skid); a shared
+symbol does not identify a caller. Neither adding medians nor pricing each
+call at that sampled average gives a causal saving. The equal-targeting
+result rules out recovering the whole sampled difference by inlining.
+
 ## Paired results
 
 [Free run 53246932689](https://github.com/mkusaka/ritsu/actions/runs/53246932689)

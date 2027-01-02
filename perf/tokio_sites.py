@@ -16,6 +16,7 @@ from help_cost import prepare
 from protocells import archive
 
 BASE = 'f3638d87023f12054bc40a8feaf3cb4d18aa4dcefbc9eb93dac082b1f249ff86'
+SUM = 'dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1'
 TARGET = 'aarch64-unknown-linux-gnu'
 ARMS = ('tokio', 'stock', 'tokio-std', 'stock-std', 'tokio-lse', 'stock-lse')
 CARGO = ['cargo', '+' + b.RUST]
@@ -82,19 +83,29 @@ def instrument(tree, out, check):
         add=1, load=1, compare_exchange=4, swap=2, lock=1, try_lock=1), counts
 
 
-def run(tree, host, out, trace_only):
+def run(tree, host, out, trace_only, lines_only):
     server, client = b.processors()
     cpus = server[:2], client
     assert len(b.physical_cpus(cpus[0])) == 2 and client and b.physical_cpus(cpus[0]).isdisjoint(b.physical_cpus(client))
     b.RELEASE = tree / 'perf/baseline/target/release'
-    (out / 'receipt.json').write_text(json.dumps(dict(base=BASE, cpus=cpus, host=host)))
-    build(tree, out, trace_only)
+    (out / 'receipt.json').write_text(json.dumps(dict(base=BASE, cpus=cpus, host=host, after=SUM if lines_only else None)))
+    if not lines_only:
+        build(tree, out, trace_only)
     failed = False
     with (out / 'samples.jsonl').open('w', buffering=1) as log:
         generic = ('tokio', 'stock', 'clock', 'off')
         pairs = [('pmu', generic)] if trace_only else [('time', ARMS), ('pmu', (*ARMS, 'clock', 'off'))]
-        for tool, arms in [*pairs, ('profile', generic), ('sites', ('tokio', 'stock'))]:
+        tools = [] if lines_only else [*pairs, ('profile', generic)]
+        tools.append(('sites', ('tokio', 'stock')))
+        if lines_only:
+            tools.append(('sites', ('after',)))
+        for tool, arms in tools:
             if tool == 'sites':
+                if arms == ('after',):
+                    tree = tree / 'after'
+                    tree.mkdir()
+                    archive(b.ROOT.parent, SUM, tree)
+                    b.RELEASE = tree / 'perf/baseline/target/release'
                 instrument(tree, out, False)
             for n in range(5 if tool == 'time' else 2):
                 k = (host + n) % len(arms)
@@ -121,7 +132,9 @@ def main():
     parser.add_argument('--host', type=int, choices=range(1, 6))
     parser.add_argument('--out', type=Path)
     parser.add_argument('--check', action='store_true')
-    parser.add_argument('--trace-only', action='store_true', help='repeat diagnostics without the timing sweep')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--trace-only', action='store_true', help='repeat diagnostics without the timing sweep')
+    mode.add_argument('--lines-only', action='store_true', help='count only, including the portable pilot')
     args = parser.parse_args()
     if not args.check and not (args.host and args.out and b.LINUX and b.ARM and os.getenv('GITHUB_ACTIONS') == 'true'
                                and 'atomics' in Path('/proc/cpuinfo').read_text().split()):
@@ -131,7 +144,7 @@ def main():
         archive(b.ROOT.parent, BASE, tree)
         if args.check:
             return instrument(tree, args.out, True)
-        return run(tree, args.host, args.out.resolve(), args.trace_only)
+        return run(tree, args.host, args.out.resolve(), args.trace_only, args.lines_only)
 
 
 if __name__ == '__main__':

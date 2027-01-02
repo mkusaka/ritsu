@@ -45,10 +45,11 @@ jobs:
           sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.ipv4.tcp_max_tw_buckets=2000
           mkdir -p results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; lscpu; strace -V; perf version; } > results/environment.txt
-          if [[ "$GROUP" == tokio-sites || "$GROUP" == tokio-trace ]]; then
+          if [[ "$GROUP" == tokio-sites || "$GROUP" == tokio-trace || "$GROUP" == tokio-lines ]]; then
             rustup component add --toolchain "$BASELINE_RUST" rust-src
             extra=()
             if [[ "$GROUP" == tokio-trace ]]; then extra+=(--trace-only); fi
+            if [[ "$GROUP" == tokio-lines ]]; then extra+=(--lines-only); fi
             python3 perf/tokio_sites.py --host "$HOST" --out results "${extra[@]}"
           elif [[ "$GROUP" == tokio-gap ]]; then
             uname -sr >> results/environment.txt

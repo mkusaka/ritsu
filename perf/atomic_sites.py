@@ -86,8 +86,9 @@ def counted(tree, cargo, target, library, check):
     subprocess.run(['cc', '-O2', '-std=c11', '-march=armv8-a+lse', '-mno-outline-atomics',
                     '-c', Path(__file__).with_suffix('.c'), '-o', obj], check=True)
     assert '__aarch64_' not in subprocess.check_output(['nm', '-u', obj], text=True)
-    flags = f'-Ctarget-feature=+lse,-outline-atomics -Cdebuginfo=2 -Crelocation-model=static -Clink-arg={obj}'
-    env = os.environ | dict(__CARGO_TESTS_ONLY_SRC_ROOT=str(copy), RUSTC_BOOTSTRAP='1', RUSTFLAGS=flags)
+    flags = f'-Ctarget-feature=+lse,-outline-atomics -Crelocation-model=static -Clink-arg={obj}'
+    env = os.environ | dict(__CARGO_TESTS_ONLY_SRC_ROOT=str(copy), RUSTC_BOOTSTRAP='1', RUSTFLAGS=flags,
+                            CARGO_PROFILE_RELEASE_DEBUG='2', CARGO_PROFILE_RELEASE_STRIP='none')
     subprocess.run([*cargo, 'check' if check else 'build', '--release', '--locked', '--target', target,
                     '--target-dir', tree / 'count', '-Zbuild-std=std,panic_unwind', '--bin', 'server',
                     '--features', 'proto-candidate'], cwd=home, env=env, check=True)
@@ -108,5 +109,6 @@ def symbolize(binary, raw):
             counts[op] += int(value)
             print(pc, op, value, file=out)
             print(stack, end='', file=out)
+    assert re.search(r'\.rs:[1-9]', listing), 'missing source lines in counted server'
     assert counts['lock'] and counts['compare_exchange'] and counts['swap']
     return counts
