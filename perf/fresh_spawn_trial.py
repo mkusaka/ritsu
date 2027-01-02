@@ -288,7 +288,11 @@ tracepoint:sched:sched_switch /({cpus}) && args.prev_pid > 0 && !@named[args.pre
         data = []
         for (cpu, tid), ns in totals.most_common():
             group, name = self.identities.get(tid, (None, 'unidentified'))
-            data.append(dict(cpu=cpu, tid=tid, tgid=group, name=name, ns=ns,
+            try:
+                leader = Path(f'/proc/{group}/comm').read_text().strip()
+            except OSError:
+                leader = None
+            data.append(dict(cpu=cpu, tid=tid, tgid=group, name=name, leader=leader, ns=ns,
                              role='idle' if not tid else self.roles.get(group, 'other')))
         (self.path / 'occupants.json').write_text(json.dumps(data, indent=2) + '\n')
 
@@ -301,15 +305,21 @@ def tail_controls(args):
     cargo = ('cargo', f'+{b.RUST}', 'build', '--locked', '--release', '--bin', 'server', '--bin', 'multicore_client')
     b.run(*cargo, cwd=b.HOME)
     b.run(*cargo, '--features', 'quota-trace', '--target-dir', b.TRACE_BUILD, cwd=b.HOME)
+    arms = ('ritsu', 'tokio')
+    if args.mode == 'tail-identity':
+        arms += (b.CANDIDATE,)
+        b.build_prototypes(arms)
+        b.build_prototypes(arms, counters=True, trace=True)
     b.PACED_WINDOW = 2000
     case = b.TAILS[0]
+    assert case[0] == 'tail-busy'
     previous = os.sched_getaffinity(0)
     with (args.out / 'tail-controls.jsonl').open('w') as out:
         for controller_pin in (False, True):
             if controller_pin:
                 os.sched_setaffinity(0, {cpus[1][1]})
             try:
-                for arm, copy in order(('ritsu', 'tokio'), args.host):
+                for arm, copy in order(arms, args.host):
                     name = f'{arm}-{copy}-{int(controller_pin)}'
                     control = b.socket_sample(case, arm, (cpus[0], cpus[1][:1]))
                     trace = NamedTail(args.out / name, cpus[0], cpus[1][:1], cpus[1][1])
@@ -332,7 +342,7 @@ def tail_controls(args):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument('mode', choices=('fresh', 'tail-controls'))
+    cli.add_argument('mode', choices=('fresh', 'tail-controls', 'tail-identity'))
     cli.add_argument('--host', type=int, required=True)
     cli.add_argument('--out', type=Path, required=True)
     args = cli.parse_args()

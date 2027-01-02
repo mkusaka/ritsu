@@ -311,28 +311,30 @@ async fn ritsu_peer(
     } else {
         counts.protocol_ready();
         ServerConnection::new(s, Default::default())
-            .run(&|mut x| {
-                let counts = counts.clone();
-                async move {
-                    let bad = ritsu_http::Error::InvalidState("incorrect request body or identity");
-                    let id = x
-                        .request()
-                        .target
-                        .trim_start_matches('/')
-                        .parse()
-                        .map_err(|_| bad)?;
-                    let data = x.read_to_end(cell.up).await?;
-                    if data.len() != cell.up || !piece(id, 0, &data) {
-                        return Err(ritsu_http::Error::InvalidState("incorrect request body"));
-                    }
-                    x.respond(ritsu_http::Response::new(Status::OK).body(payload(id, cell.down)))
-                        .await?;
-                    counts.replies.fetch_add(1, Relaxed);
-                    Ok(())
-                }
-            })
+            .run(&|x| h1_reply(x, cell, counts.clone()))
             .await?;
     }
+    Ok(())
+}
+async fn h1_reply<S: AsyncRead + AsyncWrite>(
+    mut x: ritsu_http::Exchange<S>,
+    cell: Cell,
+    counts: Arc<Counts>,
+) -> std::result::Result<(), ritsu_http::Error> {
+    let bad = ritsu_http::Error::InvalidState("incorrect request body or identity");
+    let id = x
+        .request()
+        .target
+        .trim_start_matches('/')
+        .parse()
+        .map_err(|_| bad)?;
+    let data = x.read_to_end(cell.up).await?;
+    if data.len() != cell.up || !piece(id, 0, &data) {
+        return Err(ritsu_http::Error::InvalidState("incorrect request body"));
+    }
+    x.respond(ritsu_http::Response::new(Status::OK).body(payload(id, cell.down)))
+        .await?;
+    counts.replies.fetch_add(1, Relaxed);
     Ok(())
 }
 async fn native_reply<S: ritsu::io::PollRead + ritsu::io::PollWrite>(
