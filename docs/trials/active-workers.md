@@ -113,9 +113,11 @@ join changes to about ten a second. These traces are not recorded at high load.
 
 Prototype [patch](../../perf/active-workers.patch) with a
 [Shuttle model](../../perf/active_shuttle.rs): 100,000 random schedules pass and
-the planted early flag read fails. Blocking-waker, runtime, shutdown and lookout
+the planted early flag read fails (the plan worded the fault as a skipped
+recheck). Blocking-waker, runtime, shutdown and lookout
 integration tests pass on the patched tree. Two lookout unit tests fail on the
-unpatched base as well as with the patch, so they screen nothing here. The
+unpatched base as well as with the patch (local macOS), so they screen nothing
+here. The
 [collector](../../perf/active_workers.py) applies the
 [stall probe](../../perf/active-stall.patch) and then the patch to `853ea328`.
 
@@ -134,28 +136,32 @@ Ratios are medians of ten paired rounds; CPU is cgroup time per reply.
 | Burst 64, p99 µs | moving 20.8 | 21.4 (1.022×) | 3 of 10 rounds over 1.05× | pass |
 | Burst 1,000, p99 µs | moving 24.9 | 26.4 (1.059×) | 5 of 10 rounds over 1.05× | **refuted** |
 | Single 5,000/s, CPU and p99 | moving 6.98, 18.0 | 6.97, 17.9 | CPU 0.99–1.05× | pass |
-| Closed 1,000 × 64 B, CPU µs/reply | present 4.62, Tokio 4.36, moving 4.50 | 4.54 (0.98 / 1.040 / 1.010×) | 1.03–1.05× Tokio | over Tokio; moving is also about 1.03× |
+| Closed 1,000 × 64 B, CPU µs/reply | present 4.62, Tokio 4.36, moving 4.50 | 4.54 (0.98 / 1.040 / 1.010×) | 1.03–1.05× Tokio | **over** against Tokio; moving is 1.032× Tokio |
 | Closed, replies/s | moving 443,832 | 440,452 (0.990×) | — | pass |
 | Held p99 ms: two CPUs / one / half quota | moving 2.00 / 1.99 / 1.91 | 1.97 / 1.99 / 1.81 | — | pass |
 | Calls per 1 ms sleep | moving 2.10 | 2.10 | three runs | pass |
-| Series stall, p99 / max µs, 200 | present 100,141 / 100,755; Tokio 51,187 / 52,992; moving 18 / 95 | 21 / 113 | — | pass |
+| Series stall, p99 / max µs, 200 | present 100,141 / 100,755; Tokio 51,187 / 52,992; moving 18 / 95 | 21 / 113 | — | under 3 ms; suppression not shown |
 
 Stall cell p50 / p99 / max in µs: isolated present 25,072 / 50,232 / 50,367,
 Tokio 50,060 / 50,072 / 50,109, moving 9 / 20 / 100, trial 10 / 103 / 112;
 series present 25,085 / 100,141 / 100,755, Tokio 50,058 / 51,187 / 52,992,
 moving 6 / 18 / 95, trial 6 / 21 / 113.
 
-Idle calls were not measured. Trial burst p99 at 1,000 stayed below present
+Idle calls and join changes were not measured, so oscillation at high load is
+unknown. Trial burst p99 at 1,000 stayed below present
 (28.5) and Tokio (27.6), but the limit set before the run is against moving.
 
 ### Act
 
-Refuted; not built. Leaving the second worker asleep does give the one-worker
+Refuted; not adopted. Leaving the second worker asleep does give the one-worker
 CPU saving, and voluntary switches per reply fell from 0.42 to 0.22. At 1,000
-connections it costs p99, and at closed-loop load CPU is not below Tokio.
+connections it costs p99. Closed-loop CPU also misses the limit against Tokio,
+1.040× and over 1.03 in every round; the moving control itself is at 1.032×.
 
 The prediction of about 10 ms for an isolated stall was wrong: the trial waited
 10 µs at the median. The stall cell therefore does not show that any of its
-pushes had the call suppressed, and why they were not was not traced. It is no
-evidence for rescue after a suppressed call. The source of the p99 cost was not
+pushes had the call suppressed. It is no evidence for rescue after a suppressed
+call. The patch leaves the flag clear while the lookout rests, and a light server
+may rest between its sleeps, which would make each push call at once; this was
+not traced. The source of the p99 cost was not
 traced either.
