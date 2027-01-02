@@ -120,7 +120,11 @@ def check(root, cases, *, controls=True):
             source = (ROOT / path).read_text()
             (work / path).write_text(mutate(source, old, new))
             try:
-                result = subprocess.run([*args, "--harness", harness], cwd=work, env=env,
+                control = args.copy()
+                # The QPACK mutant can take longer to reach its counterexample on macOS.
+                if sys.platform == "darwin" and harness == "qpack_static_section":
+                    control[control.index("--harness-timeout") + 1] = "180s"
+                result = subprocess.run([*control, "--harness", harness], cwd=work, env=env,
                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 # A compiler error, timeout or unrelated assertion is not a rejected defect.
                 failure = next((line for line in result.stdout.splitlines()
