@@ -70,10 +70,10 @@ jobs:
     if: inputs.replacement_pilot == 'stage2-attribution'
     uses: ./.github/workflows/stage2-attribution.yml
   handoff:
-    if: inputs.replacement_pilot == 'fresh-spawn-pilot' && inputs.only == 'supervisor-batch'
+    if: inputs.replacement_pilot == 'fresh-spawn-pilot' && (inputs.only == 'supervisor-batch' || inputs.only == 'supervisor-pump')
     uses: ./.github/workflows/supervisor-screen.yml
     with:
-      trial: batch
+      trial: ${{ inputs.only == 'supervisor-batch' && 'batch' || 'pump' }}
   fresh-lifecycle:
     if: inputs.replacement_pilot == 'fresh-spawn-pilot' && startsWith(inputs.only, 'lifecycle')
     uses: ./.github/workflows/fresh-lifecycle.yml

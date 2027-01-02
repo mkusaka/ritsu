@@ -94,7 +94,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--out', type=Path, required=True)
     cli.add_argument('--host', type=int, required=True)
-    cli.add_argument('--trial', choices=['batch'])
+    cli.add_argument('--trial', choices=['batch', 'pump'])
     args = cli.parse_args()
     server, client = b.processors()
     if not (b.LINUX and len(server) == 2 and len(client) == 2 and os.getenv('GITHUB_ACTIONS') == 'true'

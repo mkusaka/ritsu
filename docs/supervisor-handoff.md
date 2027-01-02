@@ -123,3 +123,33 @@ Reap when at least `min(32, max_connections)` handles remain; also harvest
 ready keys before forced counts. No admission or permit release is tied
 to a reap. Predict fewer eager waker installations but insufficient CPU
 savings to match Tokio on ARM64. Use the predeclared limits above.
+
+## Screen B: lend acceptance, not shutdown
+
+Test B alone, with the original reaping. The [pump](../perf/supervisor_pump.rs)
+borrows a pinned future for one poll at a time. The caller can take it
+from the slot when idle, even if a handler has blocked the only worker.
+No lock spans a poll. An active poll must publish before checking for
+stop or return its state through the task result. The caller records its
+stop observation before waiting for handback, and owns grace, abort,
+handler sealing and drain. A permanently blocked **pump poll** itself
+cannot hand back. This is not preemption or a proof of drop equivalence.
+
+The [disposable binding](../perf/supervisor_trial.py) lends the moving
+root an uncharged ordinary task entry, subject to normal runtime closure,
+not a cleanup sweep. Scoped callers stay inline. This is not a general
+uncharged spawn API. The pinned public runtime has no such entry: use
+ordinary spawn there and fall back to the caller on refusal or pending
+child submission. This checks socket ownership, not equal runtime capacity
+under arbitrary concurrent submissions. An implementation would need to
+bind the borrowed entry to a real root and account for its retirement.
+
+Additional [hostile schedule](../perf/supervisor_rescue.rs): two workers,
+one task place, first handler wakes the pending second accept from its own
+poll, then blocks for 50 ms. Measure to the next accept poll, record
+whether a different worker ran it, require all 200 turns to complete,
+p99 ≤3 ms and a 40-turn `watch(None)` plant median ≥25 ms. Also force
+abort with a single blocked worker; the caller must report it running
+before releasing it. Keep the ordinary held-turn test separately. Predict
+that moving acceptance saves the round trip, not enough child CPU to
+match Tokio on ARM64. No change to native limits or host counts.

@@ -34,12 +34,29 @@ def paired(rows, trial, reuse):
     return result
 
 
+def rescue(path):
+    def read(count):
+        rows = [tuple(map(int, line.split())) for line in (path / f'pump-{count}.txt').read_text().splitlines()]
+        if len(rows) != count or any(us < 0 or other not in (0, 1) for us, other in rows):
+            raise ValueError('incomplete pump turns')
+        return sorted(us for us, _ in rows), sum(other for _, other in rows)
+
+    ordinary, peers = read(200)
+    plant, planted_peers = read(40)
+    return dict(p99_us=ordinary[197], peers=peers, plant_median_us=median(plant), plant_peers=planted_peers)
+
+
 def report(root, trial, os):
     fresh, kept = [], []
     for i in range(1, 6):
         path = root / f'handoff-{trial}-{os}-{i}'
         rows = list(map(json.loads, (path / 'native.jsonl').read_text().splitlines()))
         held = json.loads((path / 'held.json').read_text())
+        if trial == 'pump':
+            probe = rescue(path)
+            print(os, i, 'pump', probe)
+            if probe['p99_us'] > 3000 or probe['plant_median_us'] < 25000:
+                print(os, 'failed pump control', i)
         fresh.append(paired(rows, trial, False))
         kept.append(paired(rows, trial, True))
         print(json.dumps(dict(os=os, host=i, held=held, fresh=fresh[-1], kept=kept[-1])))

@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 import tempfile
 
-from supervisor_report import paired
+from supervisor_report import paired, rescue
 from supervisor_trial import batch, REAP
 
 
@@ -20,6 +20,17 @@ class SupervisorTests(unittest.TestCase):
         rows[2]['errors'] = 1
         with self.assertRaises(ValueError):
             paired(rows, 'batch', False)
+
+    def test_rescue_uses_the_198th_of_200_turns_and_requires_the_plant(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / 'pump-200.txt').write_text('50000 0\n' * 2 + '2000 1\n' * 198)
+            plant = path / 'pump-40.txt'
+            plant.write_text('50000 0\n' * 40)
+            self.assertEqual(rescue(path), dict(p99_us=2000, peers=198, plant_median_us=50000, plant_peers=0))
+            plant.write_text('50000 0\n')
+            with self.assertRaises(ValueError):
+                rescue(path)
 
     def test_batch_does_not_defer_the_forced_cut(self):
         source = Path(__file__).resolve().parents[1] / 'crates/ritsu-http/src/serve.rs'

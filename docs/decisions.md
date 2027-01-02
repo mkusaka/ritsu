@@ -563,7 +563,7 @@ row itself only when new evidence confirms or refines it.
 | 0529 | 2027-01-02 | Move the public listener supervisor onto a worker as a CPU repair | rejected | The two-worker moving/present CPU ratio narrowed from 1.291 to 1.054 but moving/Tokio remained 1.737. A blocked handler can delay the supervisor and the replay does not establish shutdown equivalence. | [Listener controls](fresh-lifecycle.md#the-price-of-a-second-worker) |
 | 0530 | 2027-01-02 | Let the block_on caller occupy a worker slot | rejected | With one worker and no active caller, no thread would serve an already submitted task. Requires a standby and unwind protocol, not just starting N−1 threads. | [Schedules](supervisor-design.md) |
 | 0531 | 2027-01-02 | Defer probing the join set until 32 keys or the connection limit | open | V3 reaping cost 0.96 µs including probes, with no completion wake in 2,000 probes. Test avoiding early waker installation, not a second handoff. | [CPU split](supervisor-handoff.md#where-the-cpu-went) |
-| 0532 | 2027-01-02 | Run only the accept pump as movable work | open | The spawned replay narrowed the moving/present ratio to 1.054 but included shutdown. Test rescue and the one-worker stop schedule separately. | [Schedules](supervisor-design.md) |
+| 0532 | 2027-01-02 | Run only the accept pump as movable work | open | The spawned replay narrowed moving/present to 1.054 but included shutdown. Lend only acceptance and test queued rescue and caller handback separately with one runtime place. | [Hostile schedules](supervisor-handoff.md#screen-b-lend-acceptance-not-shutdown) |
 
 ## Core experiment decisions by branch
 
