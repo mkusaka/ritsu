@@ -58,7 +58,12 @@ replaces offers with HTTP/1.1 because its client cannot drive HTTP/2.
 Keeping absence compatible serves old HTTP/1.1 peers. Preferring `h2` on a
 dual server moves capable clients to the experimental driver; preferring HTTP/1.1
 keeps dual clients there. A strict h2 endpoint must reject absence explicitly:
-an h2-only offer alone does not do that. The owner must choose the release policy.
+an h2-only offer alone does not do that.
+
+Decided: a client that offers both gets `h2` only when the server lists it in
+`alpn_protocols`, ahead of `http/1.1` there. rustls takes the server's order, so
+no code chooses. The alternative is a library that overrides that order and
+picks `h2` whenever the server lists it at all.
 
 For each offer a 500 ms server setup deadline covers silence, a continuing
 one-byte trickle, missing client Finished, and a suspended server flight.

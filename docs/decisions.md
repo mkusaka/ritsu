@@ -559,3 +559,4 @@ None of these is in the available logs. Remove a line once the reason is known.
 - 0009: why there is no shared run queue.
 - 0025: whether sockets on io_uring were considered.
 - 0048: why 32 threads for files and 8 for name resolution.
+| 0480 | 2027-01-02 | Let the server's ALPN list choose between h2 and http/1.1 | adopted | A client that offers both gets h2 only where the server enabled it, by the order of its own list, which rustls already applies and 25 offer pairs check; a library rule that overrides the order was not wanted. | [ALPN](tls-proof.md#loopback-release-checks) |
