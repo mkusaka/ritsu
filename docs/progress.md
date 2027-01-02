@@ -6016,3 +6016,21 @@ replays on both cores finished below five seconds per query. These are
 compiler-artifact tests, not bounds on dynamic calls or a production timing
 measurement. When IR and the measured binary disagree, use the linked
 artifact to locate backend and linker changes.
+
+## 2027-01-02 — Explain symbols and editor ranges in one command
+
+`python3 scripts/test-ir-debug.py -v` passed the release fixture and the
+column-boundary test on stable 1.101.0/arm64 macOS. The controls separate a
+same-line allocating call from its neighbor, select both macro-location
+modes and two generic instances, and distinguish a removed expression from
+a missing source file. Independent revision builds and a planted cost diff
+still work. The shared process range exposes `Suspend0` and its 1,296 B field
+extent without treating that as the 1,312 B future size.
+
+The [IR-debug screen](ir-debug.md) compares five historical questions with
+raw tools. It also records why the local-body lint is not shipping: five of
+ten hot functions were decided (eight required), and a planted erased call
+was not conclusively dyn. These are compiler-artifact tests and workflow
+observations, not timing claims about Ritsu or executable proofs. Next:
+check whether repeat agent use warrants a persistent artifact index; keep
+source attribution and linked/runtime evidence separate.

@@ -562,6 +562,8 @@ row itself only when new evidence confirms or refines it.
 | 0528 | 2027-01-02 | Require matching running LSE receipts for ARM64 cost-map comparisons | adopted | On one ARM64 host the same three outlined helpers added 254 instructions per spawn across the compiler change alone, so an unknown or mismatched flag cannot qualify a runtime comparison. | [Scope and receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt) |
 | 0529 | 2027-01-02 | Freeze clocks in the instruction gate and report unstable library self cost separately | open | Unchanged WebSocket work gained 42 instructions from the carry in `Instant::add`, so fix the clock input and require 30 silent held-outs instead of accepting spread. | [Inputs and held-out rule](zero-cost-checks.md#environmental-inputs-to-instruction-counts) |
 | 0530 | 2027-01-02 | Use compiler artifacts for on-demand source cost diagnosis | open | No single screened tool joined layouts, cost sites and a normalized diff; the Cargo wrapper found five planted sites and native warm replays on both cores took under five seconds each. | [Replay and tool screen](ir-debug.md) |
+| 0531 | 2027-01-02 | Page symbol and source-range evidence in the existing IR inspector | open | One versioned readout joins existing evidence and caps the default at 11 facts while the two same-line calls and two generic instances remain distinguishable. | [IR debugging](ir-debug.md#source-selections) |
+| 0532 | 2027-01-02 | Adopt body-only IR cost annotations at warn | rejected | Only five of ten hot functions had complete judgments against the eight-function bar and the planted dyn target remained inconclusive. | [Body-only trial](ir-debug.md#body-only-lint-trial-not-adopted) |
 
 ## Core experiment decisions by branch
 

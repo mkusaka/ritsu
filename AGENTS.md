@@ -4,6 +4,8 @@
 - Read docs/design.md, docs/plan.md and the latest docs/progress.md entry first.
 - Read and follow [CONTRIBUTING.md](CONTRIBUTING.md) before choosing an approach. For architecture and performance work, define evaluation criteria before measuring and record reusable findings.
 - Split independent tasks by the ownership table in docs/plan.md. Give workers separate checkouts or disjoint paths. Share protocol changes before implementation. Only the integrator updates main. Check the remote head before each push and preserve concurrent work. Never force push.
+- Use `python3 scripts/ir-debug.py SYMBOL` or `FILE:LINE:COL` as documented in [IR debugging](docs/ir-debug.md)
+  to explain release cost sites, inlining, callers, and async state before changing hot code.
 - Provision the environment once using README.md. Reuse the Cargo cache. Run targeted tests while editing, use bash scripts/check.sh fast for Ohm iteration, and let full Checks on CI judge the integrated change. Use official stable for measurements.
 - Before pushing a working branch, run formatting, `python3 scripts/decisions.py`, the staged secret scan, and targeted tests or the proof module you changed. The Mac became the bottleneck: `bash scripts/check.sh affected` is optional, not a push gate. Dispatch full Checks on CI with its normal runner policy. Only a candidate revision with green full Checks can land on main.
 - The integrator keeps docs/status.md current: what is in work, open problems, progress and what waits for the owner. Finished work leaves that page. Other workers report changes and do not edit it.
