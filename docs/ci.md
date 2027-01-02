@@ -13,9 +13,12 @@ suites a commit can affect and groups them by setup and duration.
 | `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
 | `Mini-Redis (native)` / `Mini-Redis (compat)` | Independent Linux checks of the [standalone port](../examples/mini-redis/README.md), outside the suite queue and pass cache |
 | `One server (curl)` | Runs the [unstable server trial](one-server.md) with an HTTP/2-capable curl, then the demo service tests on that build |
+| `Rust 1.95 (locked libraries)` | Checks the six user libraries on Linux with representative stable features, within a five-minute job budget. Not an MSRV promise or a fresh registry resolution. |
 
-A page in docs normally selects only `quick` among the suites. Mini-Redis and
-One server run independently; suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
+A page in docs normally selects only `quick` among the suites. Mini-Redis,
+One server and the Rust 1.95 job run independently. The stable suite runs the
+[archive rehearsal](package-delivery.md#what-the-archive-test-establishes).
+Suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
 calls.
 
@@ -89,7 +92,9 @@ tracing job must not delay the start of stress and duplex tests.
   fuzzing and the demo load (Ubicloud Ubuntu 24.04 x64, 8 CPUs).
   The fallback is `ubuntu-24.04`.
   If jobs stay queued, delete both, cancel the run and start it again.
-  These machines cost money by the second.
+  These machines cost money by the second. For a manual full run without
+  using them, dispatch Checks with `full=true` and `hosted=true`. This leaves
+  repository variables alone and runs the same suites on GitHub's runners.
 - Measurements on x64, Windows and macOS stay on GitHub's runners, so that results
   remain comparable with earlier ones. Those on ARM ([dissect.yml](../.github/workflows/dissect.yml),
   [prototype.yml](../.github/workflows/prototype.yml)) use the machine named by the

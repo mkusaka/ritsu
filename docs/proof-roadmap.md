@@ -38,6 +38,10 @@ cover cancellation, failure and shutdown, not just the successful transition.
 
 ### Security and isolation first
 
+The [public cancellation inventory](protocol-cancellation.md) lists contracts,
+proof cuts and remaining adapter gaps for HTTP/1.1, WebSocket and TLS. It does
+not depend on which task core ships.
+
 | Part | Proved | Tested, assumed or open |
 | --- | --- | --- |
 | [HTTP/1.1 framing](http-framing.md) | Raw field decisions and split-independent head, chunk, trailer and plain-body boundaries preserve the suffix. | Start-line callback assumed deterministic; response exceptions source checked. |
@@ -46,9 +50,9 @@ cover cancellation, failure and shutdown, not just the successful transition.
 | [HTTP/2 streams](http2-proof.md) | Distinct IDs, single dispatch, credit and queue sums through retirement. [DATA and request pages](http2-proof.md#request-body-cuts) preserve byte order at locked cuts. | Driver handoff, wake and Drop progress open. Unread streams can fill the shared window. |
 | [HTTP/2 memory](http2-output-proof.md#budget-lifetime) | Reservation, rollback, shrink and page transfer balance per owner. | Grant and final debit proved; RMWs and Drop exercised under bounded Loom. |
 | [HTTP/1.1 server](http-server-proof.md) | Linear loop permits order scan, dispatch, return and drain across request histories. End preserves the next scan suffix. Wait budgets checked. The [longest hold](overload.md#how-long-a-connection-keeps-its-seat) of a hostile client is proved for every limit and order of events. | Coroutine execution, actual timer installation, delivery and panic capture tested, not proved. |
-| [HTTP/1.1 client](http-client-proof.md) | Exchange phases and an idle permit from the poll result gate reuse; raw Location histories never restore stripped credentials. Authority split, decimal port, text selection, Host default omission and single-use retry selection checked. | Host validation, serialization, replay observations and async adapters tested. |
-| [Pool](http-client-proof.md) | Return and checkout preserve key, order and distinctness per deque. Exact sampled age must be below timeout. [Paired reservation and owned release](http-client-proof.md#open-capacity) preserve both ledger bounds, including provisional refunds and deferred eviction. | Map, connector, clock, atomic adapter and Drop assumed. Concurrent opening, permit cancellation and wake tested. |
-| [WebSocket](websocket-proof.md) | Split decoding, masking, bounded pongs, first close and refusal codes, ordered writes, lease transfers, distinct terminal reports by I/O kind, shutdown and phase deadlines. | Block append, stream and I/O kind adapters assumed; implicit drop, wake delivery and timer polling tested. |
+| [HTTP/1.1 client](http-client-proof.md) | Exchange phases and an idle permit gate reuse; the retained decoder cannot be cached at a body refill cut. Origin, authority and single-use retry are checked. | Async adapters tested, including fresh/reused request cuts and incomplete trailer cleanup. |
+| [Pool](http-client-proof.md) | Return and checkout preserve key, order and distinctness per deque. Exact sampled age must be below timeout. [Paired reservation and owned release](http-client-proof.md#open-capacity) preserve both ledger bounds, including provisional refunds and deferred eviction. | [Two-line cancellation](http-client-proof.md#cancellation-cuts) checks both grant ledgers and requested wakes at the cuts. Map, connector, clock, atomics, implicit cleanup and delivery remain outside the proof. |
+| [WebSocket](websocket-proof.md) | Split decoding, masking, bounded pongs, first close and refusal codes, ordered writes, lease transfers, distinct terminal reports by I/O kind, shutdown and phase deadlines. | [Partial writes and flush](websocket-proof.md#suspension-boundaries) linked and replayed in both forms; implicit drop, native wake delivery and timer polling remain outside the proof. |
 | [TLS](tls-proof.md) | Handshake decisions preserve the handle through publication. Poll loops check truncation, guarded record collection and the suspended slot's byte cursor under I/O contracts. | Preserve rustls identity behind the lock and link physical progress to the pinned transfer across cancellation. Identity configuration and record protection remain trusted. |
 | [Process](process-proof.md) | Projected wait and signal paths disable signalling after reap, error or transfer. | Exclusive reaping and kernel PID semantics assumed. |
 | [File I/O](files.md) | Dispatch gates and [ring](uring.md) tag claims bind completion to one slot; [recovery](blocking-proof.md) retains unresolved loans. | Late receipts tested; kernel quiescence assumed. |

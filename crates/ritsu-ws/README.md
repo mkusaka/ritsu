@@ -112,7 +112,7 @@ use ritsu::{future::try_join, io::TcpStream};
 use ritsu_ws::{Error, WebSocket};
 
 async fn exchange(socket: WebSocket<TcpStream>) -> Result<(), Error> {
-    let (mut receiver, mut sender) = socket.into_split(TcpStream::into_split);
+    let (mut receiver, mut sender) = socket.into_tcp_split();
     let send = async { sender.send("one way").await };
     let receive = async {
         while let Some(message) = receiver.recv().await? {

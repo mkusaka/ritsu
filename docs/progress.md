@@ -5552,6 +5552,40 @@ This exercises the public facade and trusts the scheduler and loopback; it is
 not a proof or a timing comparison. The moving-core [diagnostics](task-core-swap-checks.md)
 land as documentation, not a core replacement.
 
+## 2027-01-02 — Protocol cancellation cuts
+
+The [inventory](protocol-cancellation.md) separates the public drop contracts
+from evidence. HTTP/1.1 `finish` previously reported success after a fixed
+write debited four bytes, sent two and was cancelled. The regression failed
+with `Ok(())` on the old code and passes with `InvalidState`; automatic finish
+uses the same gate. The wire stays truncated and cannot be returned to service.
+
+The executable checks compose the production body cursor with the idle return
+gate, two independent pool grant ledgers with their wake requests, and the
+WebSocket output offer with its commit. The verifier refuses early body End,
+retained tickets, lost origin returns, a skipped finish gate, replay of the
+WebSocket prefix and lost output commits. `cargo +stable test --locked` on
+macOS passed `-p ritsu-http --test client_cuts` (5), `--test server_cuts` (3),
+`--test server` (40, one ignored), `-p ritsu-ws --features test-clock --test
+write_order` (2), and `-p ritsu-tls --test cancellation` (9).
+
+Trial misses: alternating the script's write attempts let the client's timed
+fallback complete the write in the same poll as the one-shot look; the
+fixture now suspends before each actual I/O call. A ghost value in the
+no-refund control needed an explicit type so the verifier would reject the
+postcondition, not type checking. The first WebSocket projection needed
+variant tests on the nested result and extensional equality for an empty
+slice. Importing the whole client module into the reusable framing proof
+also broke type checking in the HTTP/3 proof that nests it; the refill
+composition now has its own root and imports framing in the other direction.
+The only runtime change is the HTTP finish gate.
+
+Tests cover generated Drop on named traces; Verus checks decisions at cuts.
+Neither proves native timer removal, destructor execution in arbitrary
+histories, foreign stream effects or unbounded wake delivery. Next: link
+actual wake registrations across cancellation and unlock, and extend replays
+from successful scripted fixtures to the remaining handoff and failure waits.
+
 ## 2027-01-02 — Consolidate performance diagnostics
 
 The [performance guide](performance-guide.md) links the diagnostic order,
@@ -5583,3 +5617,51 @@ was not retained. The follow-up logs separate probes and screens four unwind
 settings without changing the 5% limit. The existing Ubicloud pilot runs
 separately; the runner guard rejected using its runner on a push.
 The Mac scheduler mode remains available as a slow diagnostic, not a gate.
+
+## 2027-01-02 — Small public conveniences
+
+The [candidate inventory](feature-candidates.md) is separate from the 1.0
+conditions. The timed lookup and demo summary use `Response::json_bytes`;
+the relay and WebSocket client use `into_tcp_split`. The latter delegates to
+`into_split` with the TCP splitter. Strict Clippy rejected the first tuple
+signature (`type_complexity`, exit 101); private half aliases keep the same
+public types without suppressing the lint. No repository polling caller
+needs to distinguish an empty monitor from a closed one. A checked rate
+constructor is deferred: the demo needs its refill period independently for
+eviction. Its CLI test first reproduced acceptance of an unrepresentable rate
+(exit 101), then passed with early validation. The first test invocation
+omitted `service` (101); targeting the demo binary with that feature selected
+zero tests, so the regression ran in the library target.
+
+On stable 1.101.0, macOS arm64, use `cargo +stable test --locked` with
+`-p ritsu-http --test server json_bytes_keeps_status_and_encoded_body`,
+`-p ritsu-ws --test loopback tcp_split_sends_and_receives`, and
+`-p ritsu-demo --features service --lib rate_needs_a_representable_refill_period`.
+All three passed, as did the HTTP and WebSocket doctests and the demo
+`--features service --test service service_trial` loopback test. These are
+tests, not proof or performance results. They trust the existing header
+builder, stream split and local socket implementation. Revisit the deferred
+helpers if another example can use them without changing its policy.
+
+## 2027-01-02 — Separate release decisions from rehearsal work
+
+Checked the release ledger against `706f4478`, its Checks and macOS runs,
+and the January 2 scheduled deep, fuzzing and TLS duplex results. The
+[release checklist](one-zero.md) distinguishes those passes from the open
+replacement, stabilization and soak gates. The earlier WebSocket fragment
+miss is not erased by the repaired candidate's pass.
+
+The stable suite now checks the six extracted libraries from a standalone
+consumer with no private test packages. This checks normalized manifests,
+not registry permissions or installation without patches. The Rust 1.95
+Linux check uses the repository lock and has a five-minute CI budget; fresh
+resolution and a support policy are still open. The release-link test checks
+rewriting, retagging and check-only refusal on a fixture, not live tag URLs.
+The first selector test run failed on the old counts-runner assertion (1);
+the assertion now covers both audit and explicit GitHub-hosted dispatch.
+The locked affected check passed (31/31 verifier roots and commands, 30 reader
+snippets, 23 example targets and the six-crate dry run; exit 0). The first
+[hosted full run](https://github.com/mkusaka/ritsu/actions/runs/53258809827)
+restored a Creusot build from a runner with a different install prefix. Why3
+could not find its own data (exit 2). Separate hosted and self-hosted cache
+keys; keep the proof and its time limits unchanged.
