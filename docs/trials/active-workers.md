@@ -1,8 +1,9 @@
 # Keep one worker active while it keeps up
 
-- Board ID: `active-workers`; latest stage: running.
-- Rounds: 1; latest result: not recorded.
-- Next: one free ARM64 screen of the prototype below.
+- Board ID: `active-workers`; latest stage: refuted.
+- Rounds: 1; latest result: CPU 0.70 / 0.75 of moving on bursts; echo p99 at 1,000
+  connections 1.059 of moving, over the 1.05 limit.
+- Next: none planned; no second variant, no paid hosts.
 
 ## Round 1, 2027-01-03
 
@@ -107,3 +108,54 @@ replies. So bursts should not join. The condition is "never empty", not depth
 between bursts, so a dwell longer than the gap does not hold the second worker:
 the next burst does not renew it. At high load, a 100 ms dwell bounds
 join changes to about ten a second. These traces are not recorded at high load.
+
+### Do
+
+Prototype [patch](../../perf/active-workers.patch) with a
+[Shuttle model](../../perf/active_shuttle.rs): 100,000 random schedules pass and
+the planted early flag read fails. Blocking-waker, runtime, shutdown and lookout
+integration tests pass on the patched tree. Two lookout unit tests fail on the
+unpatched base as well as with the patch, so they screen nothing here. The
+[collector](../../perf/active_workers.py) applies the
+[stall probe](../../perf/active-stall.patch) and then the patch to `853ea328`.
+
+One run, [53354257250](https://github.com/mkusaka/ritsu/actions/runs/53354257250),
+at `b3c136e6`: one Neoverse-V3 host, Rust 1.101.0, ten paired rounds, no invalid
+window. One variant; no paid host.
+
+### Check
+
+Ratios are medians of ten paired rounds; CPU is cgroup time per reply.
+
+| Cell and unit | Control | Trial | Duplicate spread | Verdict |
+| --- | --- | --- | --- | --- |
+| Burst 64, CPU µs/reply | present 5.94, Tokio 6.48, moving 6.89 | 4.78 (0.80 / 0.74 / 0.70×) | none run; by round 0.68–0.72× moving | pass |
+| Burst 1,000, CPU µs/reply | present 7.06, Tokio 7.41, moving 7.79 | 5.82 (0.83 / 0.78 / 0.75×) | 0.73–0.80× | pass |
+| Burst 64, p99 µs | moving 20.8 | 21.4 (1.022×) | 3 of 10 rounds over 1.05× | pass |
+| Burst 1,000, p99 µs | moving 24.9 | 26.4 (1.059×) | 5 of 10 rounds over 1.05× | **refuted** |
+| Single 5,000/s, CPU and p99 | moving 6.98, 18.0 | 6.97, 17.9 | CPU 0.99–1.05× | pass |
+| Closed 1,000 × 64 B, CPU µs/reply | present 4.62, Tokio 4.36, moving 4.50 | 4.54 (0.98 / 1.040 / 1.010×) | 1.03–1.05× Tokio | over Tokio; moving is also about 1.03× |
+| Closed, replies/s | moving 443,832 | 440,452 (0.990×) | — | pass |
+| Held p99 ms: two CPUs / one / half quota | moving 2.00 / 1.99 / 1.91 | 1.97 / 1.99 / 1.81 | — | pass |
+| Calls per 1 ms sleep | moving 2.10 | 2.10 | three runs | pass |
+| Series stall, p99 / max µs, 200 | present 100,141 / 100,755; Tokio 51,187 / 52,992; moving 18 / 95 | 21 / 113 | — | pass |
+
+Stall cell p50 / p99 / max in µs: isolated present 25,072 / 50,232 / 50,367,
+Tokio 50,060 / 50,072 / 50,109, moving 9 / 20 / 100, trial 10 / 103 / 112;
+series present 25,085 / 100,141 / 100,755, Tokio 50,058 / 51,187 / 52,992,
+moving 6 / 18 / 95, trial 6 / 21 / 113.
+
+Idle calls were not measured. Trial burst p99 at 1,000 stayed below present
+(28.5) and Tokio (27.6), but the limit set before the run is against moving.
+
+### Act
+
+Refuted; not built. Leaving the second worker asleep does give the one-worker
+CPU saving, and voluntary switches per reply fell from 0.42 to 0.22. At 1,000
+connections it costs p99, and at closed-loop load CPU is not below Tokio.
+
+The prediction of about 10 ms for an isolated stall was wrong: the trial waited
+10 µs at the median. The stall cell therefore does not show that any of its
+pushes had the call suppressed, and why they were not was not traced. It is no
+evidence for rescue after a suppressed call. The source of the p99 cost was not
+traced either.

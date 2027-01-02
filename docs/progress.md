@@ -6152,3 +6152,12 @@ a third core that the archive does not price. Reproduce the counts from that
 run's traces: per-thread sendto and switch episodes. No build or timing.
 [Trial page](trials/delayed-rescue.md). Open: price a takeable started task in
 the present core and a timed idle sleep.
+
+## 2027-01-03 — One active worker refuted
+
+Not calling a second worker while the first keeps up used 0.70 / 0.75× moving
+CPU on ARM64 bursts at 64 / 1,000 connections, but echo p99 at 1,000 was 1.059×
+moving against a 1.05 limit. Performance observation on one Neoverse-V3 host,
+[run 53354257250](https://github.com/mkusaka/ritsu/actions/runs/53354257250);
+the lost-wake rule is a bounded random-schedule model, not a proof.
+[Trial page](trials/active-workers.md). Open: where the p99 cost arises.
