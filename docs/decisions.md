@@ -559,7 +559,7 @@ row itself only when new evidence confirms or refines it.
 | 0525 | 2027-01-02 | Prefer an awake worker for external fresh spawns | rejected | The candidate still woke the first-poll worker on almost every H1 connection and the opt-in hint did not reduce native CPU beyond duplicate spread on either N1 pilot host. | [Retimed readout](fresh-spawn-trial.md#retimed-arm64-readout) |
 | 0526 | 2027-01-02 | Pin workers as a fresh-connection repair | rejected | Pinning reduced H1 Linux migrations from 1.92–1.99 to 0.017–0.027 per connection without a repeatable CPU gain, so it is a probe and not a repair. | [Retimed readout](fresh-spawn-trial.md#retimed-arm64-readout) |
 | 0527 | 2027-01-02 | Retest Ubicloud pacing with a bounded early-spin guard | open | The guard qualified 24/24 H1, WebSocket and H2 control rounds but only 3/8 HTTPS controls, so it is not a general pacing repair. | [First pilot and retry](fresh-spawn-trial.md#first-pilot-and-retry), [Retimed readout](fresh-spawn-trial.md#retimed-arm64-readout) |
-| 0528 | 2027-01-02 | Register adopted moving TCP streams only on a miss | open | V3 H1 workers issued 935 private futex wakes per 1,000 connections, often just after registration, so test avoiding attendance when the request is already readable. | [Limits and schedule](fresh-lifecycle.md#hypothesis-and-limits-before-the-screen) |
+| 0528 | 2027-01-02 | Register adopted moving TCP streams only on a miss | rejected | H1 used 6.5% more CPU on the median of three N2 hosts and a traced 986/1,000 connections still registered. Keep eager error reporting. | [Registration trial](fresh-lifecycle.md#registration-trial-rejected) |
 
 ## Core experiment decisions by branch
 

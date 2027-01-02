@@ -24,11 +24,7 @@ macro_rules! std_socket {
             pub fn from_std(socket: $std) -> io::Result<Self> {
                 Async::new(socket).map(Self)
             }
-        }
-        std_socket!(@options $socket, $std);
-    };
-    (@options $socket:ident, $std:ty) => {
-        impl $socket {
+
             /// Return the std socket without closing it. It stays in
             /// nonblocking mode. Call `set_nonblocking(false)` to block.
             pub fn into_std(self) -> io::Result<$std> {
@@ -84,7 +80,7 @@ macro_rules! std_socket {
     };
 }
 std_socket!(TcpListener, std::net::TcpListener);
-std_socket!(@options TcpStream, std::net::TcpStream);
+std_socket!(TcpStream, std::net::TcpStream);
 std_socket!(UdpSocket, std::net::UdpSocket);
 #[cfg(unix)]
 std_socket!(UnixListener, std::os::unix::net::UnixListener);

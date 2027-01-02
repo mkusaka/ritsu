@@ -12,11 +12,11 @@ import baseline as b
 import protocells as p
 from fresh_spawn_trial import settings
 from help_cost import cut
-from stage2_attribution import FRESH, order
+from stage2_attribution import order
 from swap_checks import help_sample
 
 CARGO = ['cargo', '+' + b.RUST]
-ARMS = ('present', 'candidate', 'tokio', 'eager')
+ARMS = ('present', 'candidate', 'tokio')
 
 
 def prepare(tree):
@@ -50,20 +50,15 @@ def prepare(tree):
 def build(tree, home, out, extra=(), env=None):
     binaries = {}
     for arm in ARMS:
-        if arm == 'eager':
-            cut(tree / 'crates/ritsu-core-proto/src/net.rs', '''        socket.set_nonblocking(true)?;
-        // Unlike an accepted socket this one may already have duplicates.
-        Ok(Self(Async(crate::source::Io::new(socket))))''', '        Async::new(socket).map(Self)')
-        name = 'candidate' if arm == 'eager' else arm
         subprocess.run([*CARGO, 'build', '--release', '--locked', '--bin', 'protocells',
                         '--features', 'replacement-candidate', *extra], cwd=home, check=True,
-                       env=os.environ | (env or {}) | {'PROTOCELLS_ARM': name})
+                       env=os.environ | (env or {}) | {'PROTOCELLS_ARM': arm})
         path = home / 'target'
         if '--target' in extra:
             path /= extra[extra.index('--target') + 1]
         binary = binaries[arm] = tree / arm
         shutil.copy2(path / 'release/protocells', binary)
-        assert subprocess.check_output([binary, 'arm'], text=True).strip() == name
+        assert subprocess.check_output([binary, 'arm'], text=True).strip() == arm
         with binary.open('rb') as f, (out / 'binaries.txt').open('a') as receipt:
             print(arm, hashlib.file_digest(f, 'sha256').hexdigest(), file=receipt)
     return binaries
@@ -79,18 +74,18 @@ def screen(tree, home, out, cpus, host):
     binaries = build(tree, home, out)
     with (out / 'native.jsonl').open('w', buffering=1) as log:
         for case in ('external', 'serve', 'spawned'):
-            arms = ARMS if case == 'external' else ARMS[:-1]
             with settings(**({} if case == 'external' else {'FRESH_LISTENER': case})):
-                for protocol in FRESH if case == 'external' else ('h1',):
-                    for n in range(5):
-                        starts = order(arms, host + n)
-                        if (host + n) % 2:
-                            starts.reverse()
-                        for arm, label in starts:
-                            row = p.sample(binaries, arm, protocol, 'fresh', 'paced', cpus, False, 2)
-                            print(json.dumps(dict(case=case, protocol=protocol, arm=arm, label=label,
-                                                  round=n, **row)), file=log)
-                    print(case, protocol, flush=True)
+                for n in range(5):
+                    starts = order(ARMS, host + n)
+                    if (host + n) % 2:
+                        starts.reverse()
+                    for arm, label in starts:
+                        for workers in ((1, 2) if (host + n) % 2 else (2, 1)):
+                            place = (*cpus[:2], workers, cpus[3])
+                            row = p.sample(binaries, arm, 'h1', 'fresh', 'paced', place, False, 2)
+                            print(json.dumps(dict(case=case, protocol='h1', arm=arm, label=label,
+                                                  workers=workers, round=n, **row)), file=log)
+                print(case, flush=True)
 
 
 def main():

@@ -128,7 +128,7 @@ fn a_blocked_worker_does_not_hold_up_the_sockets() {
 }
 
 #[test]
-fn adopted_tcp_registers_only_when_a_read_has_to_wait() {
+fn adopted_tcp_reuses_one_registration_until_drop() {
     within(|| {
         let rt = Builder::new(2).build().unwrap();
         let listener = std::net::TcpListener::bind(any_port()).unwrap();
@@ -142,7 +142,7 @@ fn adopted_tcp_registers_only_when_a_read_has_to_wait() {
             let mut stream = TcpStream::from_std(socket).unwrap();
             stream.read_exact(&mut buf).await.unwrap();
             assert_eq!(buf, *b"a");
-            assert_eq!(meter.inventory().sources, 0);
+            assert_eq!(meter.inventory().sources, 1);
             let mut next = std::pin::pin!(stream.read_exact(&mut buf));
             poll_fn(|cx| {
                 assert!(next.as_mut().poll(cx).is_pending());

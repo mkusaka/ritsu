@@ -156,12 +156,6 @@ impl TcpListener {
     }
 }
 impl TcpStream {
-    /// Adopt a std socket. This sets nonblocking mode, also for
-    /// every duplicate of the descriptor.
-    pub fn from_std(socket: std::net::TcpStream) -> io::Result<Self> {
-        Async::new(socket).map(Self)
-    }
-
     /// Connect to the first address that answers. Start with the first list entry, then alternate
     /// IPv4 and IPv6 while both remain, preserving list order within each family. Each entry,
     /// including duplicates, counts separately. Start the next after 250 ms or at once on failure.

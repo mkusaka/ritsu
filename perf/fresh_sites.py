@@ -293,7 +293,7 @@ def main():
         binaries = build(tree, home, out)
         with (out / 'timeline.jsonl').open('w', buffering=1) as log:
             windows = [(case, arm, label) for case in ('external', 'serve', 'spawned')
-                       for arm, label in order(ARMS if case == 'external' else ARMS[:-1], args.host)]
+                       for arm, label in order(ARMS, args.host)]
             for case, arm, label in windows:
                 trace = Timeline(out / f'trace-{case}-{arm}-{label}', tuple(map(int, cpus[0].split(','))),
                                  [int(cpus[1])], int(cpus[3]))
@@ -307,7 +307,6 @@ def main():
                     break
                 calls = summarize((trace.path / 'kernel.txt').read_text().splitlines(), trace.pid)
                 print(json.dumps(dict(case=case, arm=arm, label=label, calls=calls, **row)), file=log)
-        p.archive(p.ROOT, 'HEAD', tree, 'crates/ritsu-core-proto/src/net.rs')
         count(tree, home, out, cpus, args.host, binaries['tokio'])
 
 

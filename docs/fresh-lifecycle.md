@@ -20,7 +20,7 @@ successful service, not error, shutdown or admission equivalence. Both
 use the same H1 handler. Tokio accepts via its runtime listener and uses
 Hyper without Ritsu's supervision. The external control instead blocks in
 `std::net::TcpListener::accept` and passes a std stream to a child. Only
-that last path needs the new `from_std` behavior in the moving core.
+that last path tried delayed `from_std` registration; the trial was reverted.
 
 ## Which process occupied the busy-tail CPUs
 
@@ -35,6 +35,17 @@ accounted for none of that recorded time. Pinning the controller did not
 remove the competitor; all four pinned traces missed the perturbation
 limit. A kernel thread name and TGID are not a diagnosis of the host,
 or an identification of the old guest's TID 1735. Leave placement alone.
+
+The [one repeat](https://github.com/mkusaka/ritsu/actions/runs/53287668966)
+on EPYC 9V74 qualified one of four moving traces, two of four present and
+neither pair of Tokio traces. Moving A (1.132× native) averaged 2,081 µs
+runnable off CPU in the slowest 40. Across both CPUs, other guest work in
+those intervals was 1,191 µs/reply from `Runner.Listener` (TGID 2302,
+`.NET TP Worker`), 890 from `provjobd3665674` (1729) and 14 from `rcu_sched`.
+Occupancies can overlap. Both qualifying present captures also saw `provjobd`;
+one saw 28 µs of controller time per reply. The Python-dominated moving
+capture was 1.935× native and is excluded. These guests were not isolated;
+there is no evidence here that moving the client would remove the delay.
 
 ## Hypothesis and limits before the screen
 
@@ -102,3 +113,39 @@ teardown. No new sleep, cancellation or wake transition.
 - For x86-64 repeat the [identity controls](fresh-spawn-trial.md#criteria-before-timing)
   once, retaining the 15% perturbation and join exclusions. A name in a new
   trace cannot identify a vanished TID in an old one.
+
+## Registration trial: rejected
+
+[Screen at f0d2f67a](https://github.com/mkusaka/ritsu/actions/runs/53287668966):
+659/660 valid on three Neoverse-N2 machines. One HTTPS round on host 3
+was excluded across arms. Delayed/eager H1 CPU ratios were 1.077, 1.065,
+1.062. There was **no** CPU win on the primary workload. Median ratios:
+
+| Delayed/eager | CPU | p99 |
+| --- | ---: | ---: |
+| H1 | 1.065 | 0.999 |
+| HTTPS | 0.922 | 0.971 |
+| WebSocket | 1.039 | 0.967 |
+| H2 | 0.974 | 0.964 |
+
+All 600 blocked turns completed, held p99 1.996–1.997 ms; the no-help
+plant showed 50.064–50.067 ms median. Do not trade later registration
+errors for an isolated HTTPS gain. The first [timeline](https://github.com/mkusaka/ritsu/actions/runs/53288358524)
+failed reduction on trailing blank lines. Replaying the raw capture after
+fixing the parser found 986 ADD/DEL pairs in 1,000 delayed H1 connections.
+The peer can still be open after the response: `Core::close` half-closes
+and [discards input](http-server-proof.md) to avoid losing a response to a
+reset. An immediately ready first read does not imply a wait-free close.
+
+## Worker-count control: criteria before timing
+
+Restore the original eager sources. Repeat just H1 in all three accept
+modes. Pair adjacent one- and two-worker starts of each binary, reversing
+order across rounds and hosts, with the **same two-CPU server mask**.
+Use the validity, duplication, five rounds, three hosts and help controls
+above; pair the intersection across all six cells in each mode. Report
+CPU and p99 for each label. Count a two-worker premium only if the host
+median ratio exceeds one and the increase exceeds both duplicate spreads
+on at least two hosts. Compare the absolute CPU increase with present and
+Tokio; do not assume the whole difference is futex time. One worker is a
+control, not a proposed default: it cannot help a blocked poll.
