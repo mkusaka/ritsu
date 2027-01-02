@@ -525,6 +525,7 @@ row itself only when new evidence confirms or refines it.
 | 0491 | 2027-01-02 | Support Hyper through `ritsu-compat` as the HTTP/2 client for 1.0 | adopted | The owner selected the existing ALPN and multiplexed client path for 1.0; a native client remains a feature candidate rather than a release condition. | [Client scope and release checks](http2-gate.md#client-for-10) |
 | 0492 | 2027-01-02 | Use the isolated protocol pacer for the public H2 diagnostic | open | The old peer missed the 500 µs launch cut in 235/252 burst and 89/252 mixed rows on x86-64, so reuse the core's pinned pacer and keep both the lag and client CPU limits. | [Pacing and controls](http2-attribution.md#peer-and-invocation) |
 | 0493 | 2027-01-02 | Test ready-page coalescing before changing the native receive window | open | Cleartext upload cost 1.30× Hyper on the same runtime on two complete hosts, and 65 replayed handler wakes per MiB make delivery worth isolating without increasing the 1 MiB grant. | [Ranked repairs and handoff](http2-attribution.md#repairs-to-consider-in-order) |
+| 0494 | 2027-01-02 | Use packet reassembly to count DATA in the public upload diagnostic | rejected | None of the 18 H2 captures reconciled with the exact body byte count, so reconstruct the prefixes from the server's successful socket calls instead. | [First Linux readout](http2-attribution.md#first-linux-readout) |
 
 ## Core experiment decisions by branch
 

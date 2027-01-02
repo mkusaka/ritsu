@@ -20,86 +20,67 @@ ARMS = ('h1', 'h2', 'compat', 'tokio')
 MIB = 1 << 20
 
 
-def endpoint_reads(paths, port):
-    """Per-thread strace -yy, successful bytes and unsuccessful socket reads.
+READ = ('read(', 'readv(', 'recvfrom(', 'recvmsg(')
+WRITE = ('write(', 'writev(', 'sendto(', 'sendmsg(')
+PREFACE = b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
 
-    Don't count non-socket work or treat EAGAIN as a successful zero-byte read.
-    """
+
+def endpoint(paths, port, capture):
+    """Per-thread strace -xx -yy; concatenate only successful socket prefixes."""
     outcomes = Counter()
+    wire = {'in': bytearray(), 'out': bytearray()}
+    threads = set()
     for path in paths:
-        for line in path.read_text().splitlines():
-            if f':{port}->' not in line or not line.startswith(('read(', 'readv(', 'recvfrom(', 'recvmsg(')):
-                continue
-            raw = line.rsplit(' = ', 1)[-1]
-            outcome = raw.split()[0]
-            if outcome == '-1':
-                outcomes[raw.split()[1]] += 1
-            elif outcome.isdigit():
-                outcomes[int(outcome)] += 1
-            else:
-                raise ValueError('unparseable read result: ' + line)
+        with path.open() as f:
+            for line in f:
+                if f':{port}->' not in line or not line.startswith((*READ, *WRITE)):
+                    continue
+                read = line.startswith(READ)
+                raw = line.rsplit(' = ', 1)[-1].split()
+                n = int(raw[0])
+                if read:
+                    outcomes[raw[1] if n < 0 else n] += 1
+                if n > 0 and capture:
+                    threads.add(path)
+                    encoded = ''.join(re.findall(r'"((?:\\x[0-9a-f]{2})*)"', line))
+                    payload = bytes.fromhex(encoded.replace('\\x', ''))
+                    if len(payload) < n:
+                        raise ValueError('socket trace truncated a successful call')
+                    wire['in' if read else 'out'].extend(payload[:n])
+    if capture and len(threads) != 1:
+        raise ValueError('cannot establish a single connection driver I/O order')
     n = sum(count for size, count in outcomes.items() if isinstance(size, int) and size > 0)
     if not n:
         raise ValueError('no completed socket reads')
-    return dict(calls=outcomes.total(), positive=n,
-                positive_bytes=sum(size * count for size, count in outcomes.items() if isinstance(size, int)),
-                sizes=outcomes)
+    return (dict(calls=outcomes.total(), positive=n,
+                 positive_bytes=sum(size * count for size, count in outcomes.items() if isinstance(size, int)),
+                 sizes=outcomes), wire)
 
 
-def frames(text, port):
+def frames(wire, n):
     counts, grants = Counter(), Counter()
-
-    def number(s):
-        return int(s, 16) if s.startswith('0x') else int(s)
-    for line in text.splitlines():
-        src, types, sizes, streams, increments = line.split('\t')
-        side = 'out' if int(src) == port else 'in'
-        increments = iter(increments.split(',') if increments else ())
-        for kind, size, stream in zip(types.split(','), sizes.split(','), streams.split(','), strict=True):
-            kind = number(kind)
-            counts[side, kind, number(size)] += 1
+    if not wire['in'].startswith(PREFACE):
+        raise ValueError('missing prior-knowledge preface')
+    for side, raw in wire.items():
+        cursor = len(PREFACE) if side == 'in' else 0
+        while cursor < len(raw):
+            header = raw[cursor:cursor + 9]
+            if len(header) != 9:
+                raise ValueError('partial H2 frame header')
+            size = int.from_bytes(header[:3], 'big')
+            kind = header[3]
+            end = cursor + 9 + size
+            if end > len(raw):
+                raise ValueError('partial H2 frame payload')
+            counts[side, kind, size] += 1
             if kind == 8:
-                grants[side, 'connection' if number(stream) == 0 else 'stream'] += number(next(increments))
-        if next(increments, None) is not None:
-            raise ValueError('unmatched WINDOW_UPDATE increments')
-    return counts, grants
-
-
-def wire_report(path, port, n):
-    text = subprocess.check_output(['tshark', '-n', '-r', path, '-d', f'tcp.port=={port},http2',
-                                    '-Y', 'http2.type', '-T', 'fields', '-e', 'tcp.srcport',
-                                    '-e', 'http2.type', '-e', 'http2.length', '-e', 'http2.streamid',
-                                    '-e', 'http2.window_update.window_size_increment'], text=True)
-    counts, grants = frames(text, port)
-    if sum(size * count for (side, kind, size), count in counts.items() if side == 'in' and kind == 0) != n * MIB:
-        raise ValueError('incomplete captured upload bytes')
+                grants[side, 'connection' if header[5:] == b'\0' * 4 else 'stream'] += int.from_bytes(raw[cursor + 9:end], 'big') & 0x7fffffff
+            cursor = end
+    observed = sum(size * count for (side, kind, size), count in counts.items() if side == 'in' and kind == 0)
+    if observed != n * MIB:
+        raise ValueError(f'expected {n * MIB} DATA bytes, captured {observed}')
     return {'frames_by_direction_type_size': sorted((*k, v) for k, v in counts.items()),
             'grant_bytes': sorted((*k, v) for k, v in grants.items())}
-
-
-def capture(stack, path, port):
-    err = stack.enter_context(path.with_suffix('.log').open('w+'))
-    proc = stack.enter_context(subprocess.Popen(['sudo', '-n', 'tcpdump', '-i', 'lo', '-Z', 'root', '-B', '8192', '-s', '0',
-                                                 '-U', '-w', path, 'tcp', 'port', str(port)], stderr=err))
-
-    def finish():
-        if proc.poll() is None:
-            proc.send_signal(signal.SIGINT)
-        if proc.wait(timeout=10):
-            raise RuntimeError('tcpdump failed')
-        err.seek(0)
-        if not re.search(r'^0 packets dropped by kernel\b', err.read(), re.M):
-            raise RuntimeError('wire capture lost packets')
-
-    stack.callback(finish)
-    for _ in range(200):
-        err.seek(0)
-        if 'listening on' in err.read():
-            return
-        if proc.poll() is not None:
-            break
-        time.sleep(.01)
-    raise RuntimeError('tcpdump did not start')
 
 
 def points(path):
@@ -126,12 +107,14 @@ def attributes(a, b, bytes_key, blocks_key, count):
 
 def replay(binary, arm, n, folder, mode='', *, profile=None, plateau=None, short=False, copy=False):
     cert = folder / 'cert.der' if plateau else '-'
-    path = folder / ('wire.pcap' if mode == 'wire' else 'dhat.json')
+    path = folder / 'dhat.json'
     trace = folder / 'read'
     h1 = arm == 'h1'
     prefix = []
     if mode == 'wire':
-        prefix = ['strace', '--kill-on-exit', '-ff', '-yy', '-s', '0', '-o', trace, '-e', 'trace=read,readv,recvmsg,recvfrom']
+        calls = 'read,readv,recvmsg,recvfrom' + ('' if h1 else ',write,writev,sendto,sendmsg')
+        prefix = ['strace', '--kill-on-exit', '-ff', '-v', '-xx', '-yy', '-s', '65536' if not h1 else '0',
+                  '-o', trace, '-e', f'trace={calls}']
     elif mode.startswith('dhat'):
         prefix = ['valgrind', '-q', '--tool=dhat', '--num-callers=16', f'--mode={mode.split("-")[1]}',
                   f'--dhat-out-file={path}']
@@ -148,42 +131,41 @@ def replay(binary, arm, n, folder, mode='', *, profile=None, plateau=None, short
     command = [*prefix, binary, 'server', arm, cert, '1']
     with process(command[0], '0', *command[1:], env=env) as server:
         port = int(server.stdout.readline())
-        with ExitStack() as tap:
-            if mode == 'wire' and not h1:
-                capture(tap, path, port)
-            case = ['memory', '32', '16', '1'] if plateau else ['upload', '1', '1', str(n)]
-            with process(binary, '2', 'client', 'h1' if h1 else 'h2', str(port), cert, *case, '0', '1', env=peer_env) as client:
-                if plateau:
-                    for label in ('empty', 'idle', 'held', 'drained'):
-                        if client.stdout.readline().strip() != label:
-                            raise RuntimeError('missing heap plateau ' + label)
-                        if label == plateau:
-                            time.sleep(.18)
-                            break
-                        print('go', file=client.stdin, flush=True)
+        case = ['memory', '32', '16', '1'] if plateau else ['upload', '1', '1', str(n)]
+        peer_cpus, workers = ('2', '1') if plateau else ('2,3', '2')
+        with process(binary, peer_cpus, 'client', 'h1' if h1 else 'h2', str(port), cert, *case, '0', workers, env=peer_env) as client:
+            if plateau:
+                for label in ('empty', 'idle', 'held', 'drained'):
+                    if client.stdout.readline().strip() != label:
+                        raise RuntimeError('missing heap plateau ' + label)
+                    if label == plateau:
+                        time.sleep(.18)
+                        break
+                    print('go', file=client.stdin, flush=True)
+                server.terminate()
+                if server.wait(timeout=20) != -signal.SIGTERM:
+                    raise RuntimeError('DHAT did not finish at the requested plateau')
+            else:
+                instrumented = bool(mode)
+                before = barrier(client, 'ready', server, instrumented, profile)
+                after = barrier(client, 'done', server, instrumented, profile)
+                observed, ns, _, p99, _, _ = map(int, client.stdout.readline().split(','))
+                if observed != n or client.wait() or server.poll() is not None:
+                    raise RuntimeError(f'upload incomplete: {observed}/{n}')
+                if not instrumented:
+                    cpu, _, _, _ = delta(after[0], before[0])
+                    _, _, _, peer = delta(after[1], before[1])
+                    row = dict(cpu_us_mib=cpu * 1e6 / n, p99_us=p99 / 1000, mib_s=n * 1e9 / ns,
+                               peer_cpu=peer * 1e9 / ns)
+                if mode.startswith('dhat') or mode == 'ir':
                     server.terminate()
                     if server.wait(timeout=20) != -signal.SIGTERM:
-                        raise RuntimeError('DHAT did not finish at the requested plateau')
-                else:
-                    instrumented = bool(mode)
-                    before = barrier(client, 'ready', server, instrumented, profile)
-                    after = barrier(client, 'done', server, instrumented, profile)
-                    observed, ns, _, tail, _, _ = map(int, client.stdout.readline().split(','))
-                    if observed != n or client.wait() or server.poll() is not None:
-                        raise RuntimeError(f'upload incomplete: {observed}/{n}')
-                    if not instrumented:
-                        cpu, _, _, _ = delta(after[0], before[0])
-                        _, _, _, peer = delta(after[1], before[1])
-                        row = dict(cpu_us_mib=cpu * 1e6 / n, p99_us=tail / 1000, mib_s=n * 1e9 / ns,
-                                   peer_cpu=peer * 1e9 / ns)
-                    if mode.startswith('dhat') or mode == 'ir':
-                        server.terminate()
-                        if server.wait(timeout=20) != -signal.SIGTERM:
-                            raise RuntimeError(f'{mode} did not finish')
+                        raise RuntimeError(f'{mode} did not finish')
     if mode == 'wire':
-        report = {'reads': endpoint_reads(folder.glob('read.*'), port)}
+        reads, wire = endpoint(folder.glob('read.*'), port, capture=not h1)
+        report = {'reads': reads}
         if not h1:
-            report.update(wire_report(path, port, n))
+            report.update(frames(wire, n))
         return report
     if mode.startswith('dhat'):
         return points(path)
@@ -229,6 +211,10 @@ def gather(args):
             rotated = timing[round:] + timing[:round]
             for label, arm, variant in reversed(rotated) if round % 2 else rotated:
                 observe(label, 'time', lambda: one(arm, 128, **variant), round=round)
+        if args.upload_only:
+            if failures:
+                raise SystemExit(f'missing upload observations (retaining partial artifacts): {failures}')
+            return
 
         def upload_sites(arm, mode):
             a, b = (one(arm, n, 'dhat-' + mode) for n in (16, 32))
@@ -280,6 +266,7 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--credit', type=Path)
     parser.add_argument('--profile', action='store_true')
+    parser.add_argument('--upload-only', action='store_true', help='retry wire counters and paired upload timings only')
     gather(parser.parse_args())
 
 

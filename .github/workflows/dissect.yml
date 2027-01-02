@@ -6,7 +6,7 @@ on:
         description: Runtimes in one comparison
         default: ritsu,tokio,proto-lazy
       only:
-        description: Scenario regex, or burst100 (paced) or profile (server stacks) for h2-native
+        description: Scenario regex, burst100/profile for h2-native, or upload-verify for h2-attribution
         default: closed-1000-64
       group:
         description: dissect, threads, instructions, profile, prototype-scaling, h2-native, h2-counts, h2-gate or h2-attribution
@@ -197,13 +197,14 @@ jobs:
       - run: |
           rustup toolchain install "$BASELINE_RUST" --profile minimal
           sudo apt-get update -q
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -qy strace valgrind tcpdump tshark
+          sudo apt-get install -qy strace valgrind
           if sudo apt-get install -qy "linux-tools-$(uname -r)"; then
             sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
           fi
       - env:
           SUBJECT: ${{ inputs.revision }}
           HOST_ID: ${{ github.run_id }}-${{ matrix.host }}
+          ATTRIBUTION_ONLY: ${{ inputs.only }}
           CARGO_PROFILE_RELEASE_DEBUG: '1'
         run: |
           set -euo pipefail
@@ -241,9 +242,14 @@ jobs:
           trap - EXIT
           sha256sum h2-report/{control,credit} >> h2-report/host.txt
           mv h2-report/{control,credit} "$RUNNER_TEMP/"
-          python3 -B perf/h2_gate.py run --cells burst100 mixed --host "$HOST_ID" --fixture "$fixture" \
-            --server-cpus 0 --peer-cpus 2 --peer-workers 1 --pacer-cpu 3 --output h2-report/pace | tee h2-report/pace.txt
-          python3 -B perf/h2_attribution.py "$RUNNER_TEMP/control" h2-report --credit "$RUNNER_TEMP/credit" --profile
+          args=(--profile)
+          if [[ "$ATTRIBUTION_ONLY" == upload-verify ]]; then
+            args=(--upload-only)
+          else
+            python3 -B perf/h2_gate.py run --cells burst100 mixed --host "$HOST_ID" --fixture "$fixture" \
+              --server-cpus 0 --peer-cpus 2 --peer-workers 1 --pacer-cpu 3 --output h2-report/pace | tee h2-report/pace.txt
+          fi
+          python3 -B perf/h2_attribution.py "$RUNNER_TEMP/control" h2-report --credit "$RUNNER_TEMP/credit" "${args[@]}"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

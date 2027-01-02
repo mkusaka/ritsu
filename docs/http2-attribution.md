@@ -9,8 +9,11 @@ shutdown and worker count. No HTTP implementation change ships from this trial.
 [Rehearsal 53262806275](https://github.com/mkusaka/ritsu/actions/runs/53262806275)
 used main `706f4478`, stable 1.101.0, the public listener, one worker and three
 free x86-64 hosts. The 1 ms slowdown was detected on all three, both transports;
-the same-binary small-GET controls were within 3%. No ARM64 sample had arrived at
-the x86-64 readout. These are host-paired median ratios, not an adoption verdict:
+the x86-64 same-binary small-GET controls were within 3%. ARM64 finished later;
+the plant was detected on all three hosts there too. ARM64 native H2/H1
+cleartext upload CPU was 2.74× and H2/Hyper on Tokio was 1.46×; TLS idle and
+held-stream RSS against Hyper on Tokio were 1.67× and 1.21×. The table below
+is the original x86-64 readout: host-paired ratios, not an adoption verdict.
 
 | Worst observation | H2 / H1 | H2 / matched Hyper on Ritsu | H2 / matched Hyper on Tokio |
 | --- | ---: | ---: | ---: |
@@ -34,12 +37,14 @@ Hyper arms expose runtime and transport differences. Compare within hosts;
 report heterogeneity and too-few-hosts separately. Do not add isolated
 savings, count CPU samples as wakes, or infer syscall counts from `/proc/io`.
 
-- **Wire and reads:** use a separate 16-MiB run, capture only its loopback port,
-  fail a capture that drops packets or lacks the exact upload byte count.
-  Report frame type, direction, size histogram, SETTINGS and WINDOW_UPDATE,
-  stream vs connection increments, positive socket reads, bytes/read and
-  EAGAIN. Setup and the warm GET are included once; report SETTINGS as raw
-  setup, not a recurring per-stream expense. `strace` can change packing.
+- **Wire and reads:** use a separate 16-MiB run, reconstruct the successful
+  prefixes of send and receive calls on the single connection driver from a
+  per-thread `strace`. Reject partial frames, any truncated trace or mismatch
+  of upload bytes. Report frame type, direction, size histogram, SETTINGS and
+  WINDOW_UPDATE, stream vs connection increments, positive socket reads,
+  bytes/read and EAGAIN. Setup and the warm GET are included once; report
+  SETTINGS as raw setup, not a recurring per-stream expense. `strace` changes
+  packing, so compare its ratios separately from untraced CPU.
 - **Wake work:** run the existing `warm_upload_counts` and `ready_upload_counts`
   replays separately. The first feeds 64 full DATA frames and gets 131 read
   polls, 34 writes, 33 grants, 65 handler wake calls, 65 driver signals and 66
@@ -66,6 +71,53 @@ savings, count CPU samples as wakes, or infer syscall counts from `/proc/io`.
   block size per unit. Requested live bytes exclude allocator fragmentation,
   TLS/kernel state not tracked by the tool and resident mappings; they need not
   explain all of smaps RSS. Do not attribute a residual to the provider.
+
+## First Linux readout
+
+[Run 53271168081](https://github.com/mkusaka/ritsu/actions/runs/53271168081),
+subject `d792c9bf`, stable 1.101.0, three free x86-64 hosts:
+Xeon 8370C, Xeon 6975P-C and EPYC 9V45. All three jobs retained artifacts
+but returned failure: the packet capture did not reconcile with the H2 DATA
+byte total on any H2 arm. The one-worker upload peer also reached its CPU cut,
+so none of the untraced H2 treatment percentages establishes an effect. Do
+not omit these misses; the retry uses syscall-prefix reconstruction and two
+client workers for uploads, as in the original rehearsal.
+
+- **What H2 pays:** the native replay gave 131 read polls, 33 grants and 65/65
+  handler wakes/driver signals per MiB on macOS and Linux. Keeping the replay
+  body and 33 grants fixed, short remainders raised input reads/turns from
+  128 to 160 and delivery wakes from 64 to 96. In the separate live profiles,
+  native H2 used 172–188 successful `recvfrom` calls (5,580–6,091 body
+  bytes per receive, excluding wire overhead), matched Hyper/H2 133–134, and
+  Ritsu H1 129. Hyper still pays framing, stream and grant work; native's
+  additional 38–55 reads over Hyper are not required by the wire protocol.
+- **Symbolized CPU:** 1,150–3,484 CPU-clock samples per arm. Native H2 had
+  602–873 µs/MiB sampled process CPU, Hyper/Ritsu 642–719, Hyper/Tokio
+  628–706 and H1 278–309. Against Hyper/Ritsu, native used about 42–72
+  more µs in runtime scheduling, 17–26 in budget/mail and 26–39 in the handler,
+  but the total gap changed sign. The older 1.37× untraced gap is not explained
+  by subtracting these traced windows. DHAT saw about 58.5 KB intercepted
+  copies and 1.58 MB across 116 allocation calls per MiB for native H2, versus
+  329–340 KB copies and 1.54 MB across 205 calls for Hyper/Tokio. These
+  totals include non-body work; uninstrumented inlined copies are not covered.
+  This makes copying a weaker suspect than repeated reads and delivery.
+- **TLS heap:** at the idle plateau DHAT counted 72,854 B / 47.4 live blocks
+  per native connection versus 43,504 B / 35 for Hyper/Tokio. The main
+  native sites were the TLS receiver (one 18,432 B buffer), driver input
+  page (16,384 B), reserved stream vector (12,000 B), and boxed accept-loop
+  connection future (7,584 B). Hyper instead held h2 codec `BytesMut` blocks
+  of 16,384 B and 8,192 B, with no Ritsu TLS receiver. Per held stream DHAT
+  found 9,378 B/9.3 blocks native versus 8,478 B/4.0 on Hyper/Tokio: native's
+  6,560 B guarded handler future (including this echo handler's record),
+  488 B task and 352 B mailbox dominate; Hyper's read buffers grow in
+  8,192 B blocks (7,680 B incremental per held stream). These requested
+  sizes locate the allocations but are not an additive decomposition of RSS.
+- **Pacing:** without changing either validity limit, the isolated pacer
+  reduced mixed launch-lag misses from 89/252 to 4/252 and burst misses from
+  235/252 to 187/252. This compares peer configurations (timer, affinity and
+  one I/O worker), not timers alone. Mixed largely recovered; a 100-slot
+  fan-out still needs calibration. Don't score burst or borrow the server
+  sibling CPU for pacing.
 
 ### One change at a time
 
@@ -121,6 +173,9 @@ lag and 80% peer-thread limits. Do not extract a third pacer or a shared crate.
 ```sh
 subject=$(git ls-remote origin refs/heads/main | cut -f1)
 gh workflow run dissect.yml --ref YOUR_FIXTURE_BRANCH -f group=h2-attribution -f revision="$subject"
+# Retry only the missing wire counts and upload pairs:
+gh workflow run dissect.yml --ref YOUR_FIXTURE_BRANCH -f group=h2-attribution \
+  -f revision="$subject" -f only=upload-verify
 ```
 
 The run saves raw wire histograms, read outcomes, upload pair rows, symbolized

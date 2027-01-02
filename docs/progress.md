@@ -5628,3 +5628,12 @@ parser, profile and judge checks passed. These are fixture tests, not Linux
 performance or proof evidence. Next: inspect the Linux artifacts for credit,
 copy and frame-size sensitivity and send any delivery change to the listener
 lane.
+
+The [first Linux readout](http2-attribution.md#first-linux-readout) retained
+all three artifacts. DHAT located TLS live allocations; the isolated pacer
+cleared most mixed samples but not the burst. Packet capture did not reconcile
+with the verified upload and the one-worker peer invalidated the untraced
+upload pairs. The retry reconstructs successful syscall prefixes instead and
+uses the original two-worker upload peer. A native upload unit replay on the
+merged tree also passed, with 131 read polls, 33 grants and 65 handler wakes;
+it is not a live kernel count.
