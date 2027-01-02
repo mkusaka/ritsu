@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "h2gate"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+bytes = "1"
+futures-util = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+ritsu = { path = "../../crates/ritsu" }
+ritsu-compat = { path = "../../crates/ritsu-compat", features = ["hyper", "tokio-io"] }
+ritsu-http = { path = "../../crates/ritsu-http", features = ["unstable-h2"] }
+ritsu-tls = { path = "../../crates/ritsu-tls" }
+tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }

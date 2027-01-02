@@ -5,7 +5,6 @@ use ritsu_core_proto::{
     task::{self, Runnable, Schedule},
 };
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
     future::Future,
     pin::Pin,
@@ -13,30 +12,12 @@ use std::{
     time::Duration,
 };
 
-struct Counting;
-thread_local! {
-    static COUNT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
-    static LIVE: Cell<isize> = const { Cell::new(0) };
-}
-// SAFETY: every call goes to the system allocator unchanged.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = COUNT.try_with(|count| {
-            let (calls, bytes) = count.get();
-            count.set((calls + 1, bytes + layout.size()));
-        });
-        let _ = LIVE.try_with(|live| live.set(live.get() + layout.size() as isize));
-        // SAFETY: promised by the caller.
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        let _ = LIVE.try_with(|live| live.set(live.get() - layout.size() as isize));
-        // SAFETY: promised by the caller.
-        unsafe { System.dealloc(at, layout) }
-    }
-}
+use scopebudget::{
+    heap::{self, Heap as Census},
+    Level, Scope as Budget,
+};
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: heap::Allocator = heap::Allocator;
 
 // Compare warmed owner allocations, not thread setup or the peer. Every read
 // must first return Pending, so a ready byte cannot bypass the wait.
@@ -52,11 +33,7 @@ fn local_wait_costs() {
         for _ in 0..4 {
             f();
         }
-        let before = COUNT.get().0;
-        for _ in 0..32 {
-            f();
-        }
-        COUNT.get().0 - before
+        heap::count(|| (0..32).for_each(|_| f())).1.calls()
     }
     macro_rules! costs {
         ($executor:path, $sleep:path, $socket:path) => {{
@@ -113,19 +90,25 @@ impl Schedule for Header {
 
 #[test]
 fn spawn_and_join_costs() {
-    let before = COUNT.get();
-    let (task, mut handle) = task::new(async { 7usize }, Header([0; 2]));
-    let mut context = Context::from_waker(Waker::noop());
-    assert!(Pin::new(&mut handle).poll(&mut context).is_pending());
-    assert!(task.run().is_none());
-    let Poll::Ready(Ok(7)) = Pin::new(&mut handle).poll(&mut context) else {
-        panic!("not finished")
-    };
-    drop(handle);
-    let (calls, bytes) = (COUNT.get().0 - before.0, COUNT.get().1 - before.1);
-    println!("{calls} allocations, {bytes} bytes");
-    assert_eq!(calls, 1);
-    assert!(bytes <= 128, "{bytes} bytes");
+    let scope = Census::checked(heap::Limits {
+        calls: 1,
+        bytes: 128,
+        ..heap::Limits::NONE
+    });
+    scope.enter(|| {
+        let (task, mut handle) = task::new(async { 7usize }, Header([0; 2]));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(Pin::new(&mut handle).poll(&mut context).is_pending());
+        assert!(task.run().is_none());
+        let Poll::Ready(Ok(7)) = Pin::new(&mut handle).poll(&mut context) else {
+            panic!("not finished")
+        };
+        drop(handle);
+    });
+    scope.check(Budget::new("new-core spawn and join", Level::Deny));
+    let cost = scope.counts();
+    println!("{} allocations, {} bytes", cost.calls(), cost.bytes);
+    assert_eq!(cost.calls(), 1);
 }
 
 /// A future that keeps `N` bytes across its await, hands its waker out and returns `R` bytes.
@@ -164,43 +147,46 @@ enum Keeper {
 }
 
 // Bytes that one of them keeps after the end of its task.
-fn retained<const N: usize, const R: usize>(end: End, keeper: Keeper) -> isize {
+fn retained<const N: usize, const R: usize>(end: End, keeper: Keeper) -> usize {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     drop(slot.lock());
-    let before = LIVE.get();
-    let future = holds::<N, R>(slot.clone());
-    let (task, mut handle) = task::new(future, Header([0; 2]));
-    let abort = handle.abort_handle();
-    // The first turn waits, and the second one ends the task.
-    assert!(task.run().is_none());
-    if end == End::Aborted {
-        handle.abort();
-    } else {
-        slot.lock().unwrap().as_ref().unwrap().wake_by_ref();
-    }
-    let handle = if end == End::Detached {
-        handle.detach();
-        TURN.take().unwrap().run();
-        None
-    } else {
-        TURN.take().unwrap().run();
-        let mut context = Context::from_waker(Waker::noop());
-        let result = Pin::new(&mut handle).poll(&mut context);
-        assert_eq!(
-            matches!(result, Poll::Ready(Ok(bytes)) if bytes == [2; R]),
-            end == End::Joined
-        );
-        Some(handle)
-    };
-    let handle = handle.filter(|_| keeper == Keeper::Handle);
-    let abort = (keeper == Keeper::AbortHandle).then_some(abort);
-    if keeper != Keeper::Waker {
-        drop(slot.lock().unwrap().take());
-    }
-    let kept = LIVE.get() - before;
+    let scope = Census::checked(heap::Limits::NONE);
+    let (abort, handle) = scope.enter(|| {
+        let future = holds::<N, R>(slot.clone());
+        let (task, mut handle) = task::new(future, Header([0; 2]));
+        let abort = handle.abort_handle();
+        // The first turn waits, and the second one ends the task.
+        assert!(task.run().is_none());
+        if end == End::Aborted {
+            handle.abort();
+        } else {
+            slot.lock().unwrap().as_ref().unwrap().wake_by_ref();
+        }
+        let handle = if end == End::Detached {
+            handle.detach();
+            TURN.take().unwrap().run();
+            None
+        } else {
+            TURN.take().unwrap().run();
+            let mut context = Context::from_waker(Waker::noop());
+            let result = Pin::new(&mut handle).poll(&mut context);
+            assert_eq!(
+                matches!(result, Poll::Ready(Ok(bytes)) if bytes == [2; R]),
+                end == End::Joined
+            );
+            Some(handle)
+        };
+        let handle = handle.filter(|_| keeper == Keeper::Handle);
+        let abort = (keeper == Keeper::AbortHandle).then_some(abort);
+        if keeper != Keeper::Waker {
+            drop(slot.lock().unwrap().take());
+        }
+        (abort, handle)
+    });
+    let kept = scope.counts().live;
     drop(slot.lock().unwrap().take());
     drop((abort, handle));
-    assert_eq!(LIVE.get(), before, "the last one frees the task");
+    assert_eq!(scope.counts().live, 0, "the last one frees the task");
     kept
 }
 
@@ -211,7 +197,7 @@ thread_local! {
 // The sizes of the future and of its output do not depend on each other.
 #[test]
 fn whoever_outlives_a_task_keeps_little() {
-    fn row<const N: usize>(end: End, keeper: Keeper) -> [isize; 5] {
+    fn row<const N: usize>(end: End, keeper: Keeper) -> [usize; 5] {
         [
             retained::<N, 16>(end, keeper),
             retained::<N, 1024>(end, keeper),
@@ -234,7 +220,7 @@ fn whoever_outlives_a_task_keeps_little() {
             // The limit in the documentation of `AbortHandle`.
             failed |= rows.iter().flatten().any(|&kept| kept > 2_150);
             // A handle that has its output keeps nothing.
-            let least = isize::from(keeper != Keeper::Handle);
+            let least = usize::from(keeper != Keeper::Handle);
             assert!(rows.iter().flatten().all(|&kept| kept >= least));
         }
     }
@@ -246,26 +232,28 @@ fn whoever_outlives_a_task_keeps_little() {
 fn a_handle_that_waits_keeps_the_output_only() {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     drop(slot.lock());
-    let before = LIVE.get();
-    let (task, handle) = task::new(holds::<65_536, 16>(slot.clone()), Header([0; 2]));
-    assert!(task.run().is_none());
-    slot.lock().unwrap().as_ref().unwrap().wake_by_ref();
-    assert!(TURN.take().unwrap().run().is_none());
-    drop(slot.lock().unwrap().take());
-    assert!(handle.is_finished());
-    let kept = LIVE.get() - before;
+    let scope = Census::checked(heap::Limits::NONE);
+    let handle = scope.enter(|| {
+        let (task, handle) = task::new(holds::<65_536, 16>(slot.clone()), Header([0; 2]));
+        assert!(task.run().is_none());
+        slot.lock().unwrap().as_ref().unwrap().wake_by_ref();
+        assert!(TURN.take().unwrap().run().is_none());
+        drop(slot.lock().unwrap().take());
+        assert!(handle.is_finished());
+        handle
+    });
+    let kept = scope.counts().live;
     drop(handle);
     assert!(kept > 0 && kept <= 2_150, "{kept}");
-    assert_eq!(LIVE.get(), before);
+    assert_eq!(scope.counts().live, 0);
 }
 
 // Count on the submitter, not the worker. Same future and 16 KiB reservation in both arms.
 #[test]
 fn connection_request_allocations() {
     fn count<T>(f: impl FnOnce() -> T) -> (T, (usize, usize)) {
-        let before = COUNT.get();
-        let value = f();
-        (value, (COUNT.get().0 - before.0, COUNT.get().1 - before.1))
+        let (value, costs) = heap::count(f);
+        (value, (costs.calls(), costs.bytes))
     }
 
     let tasks = Limits {
@@ -336,22 +324,22 @@ fn a_scope_that_is_gone_takes_its_timer_along() {
         ..Limits::default()
     };
     let kept = |count: usize| {
-        let before = LIVE.get();
-        for _ in 0..count {
-            drop(Scope::new(runtime.spawner(), limits));
-        }
-        LIVE.get() - before
+        heap::count(|| {
+            for _ in 0..count {
+                drop(Scope::new(runtime.spawner(), limits));
+            }
+        })
+        .1
+        .live
     };
     // The first one can leave an empty store behind.
     kept(1);
     assert_eq!(kept(1_000), 0);
-    let before = COUNT.get().0;
-    drop(Scope::new(runtime.spawner(), Limits::default()));
-    let free = COUNT.get().0 - before;
-    let before = COUNT.get().0;
-    drop(Scope::new(runtime.spawner(), limits));
-    println!(
-        "allocations of a scope: {free}, with a time limit {}",
-        COUNT.get().0 - before
-    );
+    let free = heap::count(|| drop(Scope::new(runtime.spawner(), Limits::default())))
+        .1
+        .calls();
+    let timed = heap::count(|| drop(Scope::new(runtime.spawner(), limits)))
+        .1
+        .calls();
+    println!("allocations of a scope: {free}, with a time limit {timed}");
 }

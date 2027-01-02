@@ -1,5 +1,14 @@
 //! Unstable HTTP/1.1 and HTTP/2 server. Requires `unstable-h2`.
 //! The setup callback selects one protocol before any HTTP bytes are read.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::cast_sign_loss,
+        clippy::string_slice,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
 use crate::Phase;
 use crate::{
     h2::{
@@ -497,7 +506,9 @@ where
                         _budget: Budget::http1(server.clone(), config.connection.limits)
                             .ok_or(full)?,
                     };
-                    ServerConnection::new(transport, config.connection.clone())
+                    let mut limits = config.connection.clone();
+                    limits.listed = true;
+                    ServerConnection::new(transport, limits)
                         .peer(peer)
                         .shutdown(closing.clone())
                         .monitor(config.monitor.clone())
@@ -533,14 +544,17 @@ where
                     driver.headers = Some(HeaderPolicy {
                         limits: config.connection.limits,
                         rejected: Box::new(move |stream, error| {
-                            use ritsu_http_proto::h2::streams::Error::EnhanceYourCalm;
                             monitor.report(crate::Event::HeaderRejected {
                                 peer,
                                 stream,
-                                error: error.map_or(Error::Http2(EnhanceYourCalm), Error::Parse),
+                                error: error.map_or_else(Error::Http2, Error::Parse),
                             });
                         }),
                     });
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "accept_loop installs the connection's handlers before polling the setup future"
+                    )]
                     let handlers = handlers::current(|h| h.share())
                         .expect("the accept loop polls its connections");
                     let stop = closing.clone();

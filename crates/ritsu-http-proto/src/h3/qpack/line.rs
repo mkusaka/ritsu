@@ -3,6 +3,8 @@ use super::number::number;
 #[cfg(verus_only)]
 use super::number::read;
 use super::Error::{self, DecompressionFailed as Invalid, Limit};
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 

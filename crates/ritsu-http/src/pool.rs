@@ -1,6 +1,7 @@
 //! A client that keeps idle connections for each origin.
 #[path = "pool_open.rs"]
 mod pool_open;
+pub(crate) use pool_open::{count_in, count_out};
 use pool_open::{Lease, Opened, OriginSlots};
 #[path = "idle_steps.rs"]
 mod idle_steps;

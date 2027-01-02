@@ -66,7 +66,7 @@ of `every_split_point_gives_the_same_result` run at every split.
 | h2c upgrade smuggling ([CVE-2022-41721](https://pkg.go.dev/vuln/GO-2023-1495)) | Not applicable | There is no h2c. The HTTP/2 preface gets 505 |
 | Decompression bombs ([RUSTSEC-2026-0455](https://rustsec.org/advisories/RUSTSEC-2026-0455.html)) | Not applicable | Bodies are never decompressed |
 | Proxy faults: forwarded Connection options, path rewriting ([RUSTSEC-2026-0390](https://rustsec.org/advisories/RUSTSEC-2026-0390.html)) | Not applicable | There is no proxy. A program that forwards requests has to remove these fields |
-| One address takes all connections | Open | `max_connections` is shared by all clients |
+| One address takes all connections | Optional limit, off by default | `ServeConfig::max_connections_per_peer`: `a_greedy_address_leaves_places_for_its_neighbour`. Without it `max_connections` is shared by all clients ([limits](fair-admission.md#a-limit-for-each-address)) |
 | Client: a server that sends one byte per wait | Open | Each wait has a limit, the sum has none |
 
 ## WebSocket
@@ -129,7 +129,7 @@ Tests are in [streams](../crates/ritsu-http-proto/src/h2/streams/tests.rs),
 | Secrets guessed from the compressed length ([RFC 7541 section 7.1](https://www.rfc-editor.org/rfc/rfc7541#section-7.1)) | Covered | No dynamic table in the encoder, and bodies are never compressed. `sensitive_even_on_exact_matches` |
 | Content-Length against DATA | Covered | `content_length_checked_at_each_possible_end` |
 | Extended CONNECT for tunnels ([CVE-2026-73548](https://github.com/envoyproxy/envoy/security/advisories/GHSA-3vhp-c83q-jqc2)) | Not applicable | `:protocol` is refused and CONNECT gets 501 |
-| Decoded heads held by stalled streams ([CVE-2026-54340](https://github.com/h2o/h2o/security/advisories/GHSA-qcrr-wrhc-pgq9), [CVE-2026-49975](https://httpd.apache.org/security/vulnerabilities_24.html)) | Open | 100 heads of 64 KiB for up to 300 s per connection. The driver has to charge them. D3 |
+| Decoded heads held by stalled streams ([CVE-2026-54340](https://github.com/h2o/h2o/security/advisories/GHSA-qcrr-wrhc-pgq9), [CVE-2026-49975](https://httpd.apache.org/security/vulnerabilities_24.html)) | Bounded | Charged until the stream's endpoint is gone, at most 300 s after it opened unless the handler keeps it. The open heads of one connection stop at 1 MiB beyond 32 KiB a stream. D3, D15 |
 | Input after a fatal error ([CVE-2026-27135](https://github.com/nghttp2/nghttp2/security/advisories/GHSA-6933-cjhr-5qg6)) | Open | D7 |
 | Connect, let a handler answer, leave while it still works | Open | If every reply was flushed, the handlers may finish for `ServeConfig::cleanup` (5 s) after the socket is closed. The seat, the charges and the handler count stay taken until then. So with N seats (`max_connections`), a peer that connects and leaves can keep each busy for `cleanup` without an open socket. Handlers that return soon after their reply leave no such gap. A shorter `cleanup` narrows it. `peer_close_after_terminal_write_preserves_only_flushed_reply` |
 | Slow preface, partial frame, idle connection | Open | The machine sees complete frames only. D8 |

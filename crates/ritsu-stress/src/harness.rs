@@ -180,6 +180,15 @@ fn tail(trace: &Trace) -> String {
     text
 }
 
+#[cfg(feature = "runtime-debug")]
+fn capture_runtime() {
+    if std::env::var_os("RITSU_STRESS_DEBUG_DIR")
+        .is_some_and(|dir| ritsu::runtime_debug::capture(std::path::Path::new(&dir)).is_err())
+    {
+        eprintln!("ritsu-stress: runtime debug capture failed");
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 fn native_waits() {}
 
@@ -231,6 +240,8 @@ fn start() {
             let now = Instant::now();
             let watched = lock(&WATCHED);
             if let Some(hung) = watched.values().find(|case| case.deadline <= now) {
+                #[cfg(feature = "runtime-debug")]
+                capture_runtime();
                 report(&format!(
                     "\nritsu-stress: HANG in {} with seed {} (watchdog overdue by {:?})\n{}{}",
                     hung.name,
@@ -293,11 +304,17 @@ fn attempt(
 }
 
 fn drive(name: &str, mut each: impl FnMut(u64)) {
+    #[cfg(feature = "runtime-debug")]
+    if std::env::var_os("RITSU_STRESS_DEBUG_DIR").is_some() {
+        ritsu::runtime_debug::start();
+    }
     start();
     if let Some(seed) = setting("RITSU_STRESS_SEED") {
         for _ in 0..setting("RITSU_STRESS_REPEAT").unwrap_or(1u64) {
             each(seed);
         }
+        #[cfg(feature = "runtime-debug")]
+        capture_runtime();
         return;
     }
     // The name separates the seeds of different tests.

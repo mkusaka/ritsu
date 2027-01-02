@@ -492,7 +492,9 @@ impl Streams {
     ))]
     fn remove(&mut self, i: usize) {
         let last = self.live.len() - 1;
+        #[expect(clippy::unwrap_used, reason = "h2_streams::valid covers every live slot in the rank index")]
         let at = self.rank(self.live[i].id).unwrap();
+        #[expect(clippy::unwrap_used, reason = "h2_streams::valid also covers the last live slot")]
         let moved = if i == last { at } else { self.rank(self.live[last].id).unwrap() };
         self.order[moved] = i as u8;
         self.order.remove(at);
@@ -716,6 +718,7 @@ impl Streams {
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*self),
         ensures r <= 16384, stale_key(*self,key) ==> r == 0, writable_count(*self,key,r as int),
     ))]
+    #[expect(clippy::cast_sign_loss, reason = "max(0) clamps the sign; h2_streams::valid bounds both windows")]
     pub fn writable(&self, key: Key) -> u32 {
         let Some(i) = self.find(key) else {
             return 0;

@@ -1357,6 +1357,7 @@ impl Spawner {
     ///
     /// Once a shutdown has begun, it never starts and ends with [`JoinError::Closed`].
     /// If its scope or the runtime is full, it never starts and ends with [`JoinError::Full`].
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn spawn<F>(&self, future: F) -> Handle<F::Output>
     where
         F: Future + Send + 'static,
@@ -1377,6 +1378,7 @@ impl Spawner {
 
     /// Start a task that belongs to no scope and needs no place in the runtime. For work of the
     /// runtime itself that has to be done.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub(crate) fn spawn_free<F>(&self, future: F) -> Handle<F::Output>
     where
         F: Future + Send + 'static,
@@ -1409,6 +1411,7 @@ impl Spawner {
     /// Start a task whose place in its scope is already taken. If the runtime is full or refuses, the
     /// place goes back and the future too. If a shutdown begins just now, then the future is dropped and the
     /// handle says so.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub(crate) fn spawn_charged<F>(
         &self,
         future: F,
@@ -1437,6 +1440,7 @@ impl Spawner {
     }
 
     /// Start a task whose places in its scope and in the runtime are taken.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub(crate) fn spawn_seated<F>(
         &self,
         future: F,
@@ -1541,6 +1545,7 @@ impl Spawner {
         self.shared().phase.now() == Stage::Open
     }
 
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     fn start<F>(
         &self,
         future: F,
@@ -1631,6 +1636,7 @@ fn is_too_late(task: &Runnable<Header>) -> bool {
 }
 
 /// Start a pinned task on the current worker.
+#[cfg_attr(feature = "runtime-debug", track_caller)]
 pub(crate) fn start_pinned<F>(future: F) -> Handle<F::Output>
 where
     F: Future + Send + 'static,
@@ -1880,6 +1886,8 @@ impl Builder {
         let mut runtime = Runtime {
             spawner: Spawner(homes.clone()),
             threads: Vec::new(),
+            #[cfg(feature = "runtime-debug")]
+            _debug_environment: crate::debug::from_env(),
             #[cfg(not(ritsu_model))]
             lookout: None,
         };
@@ -1924,6 +1932,8 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
     let _fatal = Fatal;
     #[cfg(feature = "counters")]
     let _metrics = crate::metrics::register(me.worker());
+    #[cfg(feature = "runtime-debug")]
+    crate::debug::worker();
     let current = Rc::new(Current {
         pinned: RefCell::default(),
         pinned_live: RefCell::default(),
@@ -1963,6 +1973,8 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
 pub struct Runtime {
     spawner: Spawner,
     threads: Vec<Option<sys::thread::JoinHandle<()>>>,
+    #[cfg(feature = "runtime-debug")]
+    _debug_environment: Option<crate::debug::CaptureOnDrop>,
     #[cfg(not(ritsu_model))]
     lookout: Option<sys::thread::JoinHandle<()>>,
 }
@@ -1974,6 +1986,7 @@ impl Runtime {
     }
 
     /// See [`Spawner::spawn`].
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn spawn<F>(&self, future: F) -> Handle<F::Output>
     where
         F: Future + Send + 'static,
@@ -1984,6 +1997,7 @@ impl Runtime {
 
     /// Run a future on this thread until it is ready. The tasks it spawns run on the
     /// workers.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         enter(Some(self.spawner.0.clone()), future)
     }
@@ -2129,12 +2143,16 @@ impl Drop for Runtime {
     }
 }
 
-struct Signal(Parker);
+struct Signal(Parker, #[cfg(feature = "runtime-debug")] crate::debug::Task);
 impl Wake for Signal {
     fn wake(self: std::sync::Arc<Self>) {
+        #[cfg(feature = "runtime-debug")]
+        self.1.wake(|| true);
         self.0.unpark();
     }
     fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        #[cfg(feature = "runtime-debug")]
+        self.1.wake(|| true);
         self.0.unpark();
     }
 }
@@ -2144,11 +2162,13 @@ impl Wake for Signal {
 /// Inside a task this blocks the worker. Meanwhile the thread counts as outside, so
 /// that what the future starts goes to all workers in turn, and others take the tasks
 /// of the blocked worker. A runtime with a single worker would wait forever for them.
+#[cfg_attr(feature = "runtime-debug", track_caller)]
 pub fn block_on<F: Future>(future: F) -> F::Output {
     let homes = OUTSIDE.with(|homes| homes.borrow().clone());
     enter(homes, future)
 }
 
+#[cfg_attr(feature = "runtime-debug", track_caller)]
 fn enter<F: Future>(homes: Option<Homes>, future: F) -> F::Output {
     // A nested block_on parks on its signal, not the suspended local queue.
     #[cfg(not(ritsu_model))]
@@ -2173,15 +2193,29 @@ fn enter<F: Future>(homes: Option<Homes>, future: F) -> F::Output {
     let before = OUTSIDE.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), homes));
     let scope = BLOCKED.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), limit));
     let _outside = Outside(current, before, scope);
-    let signal = std::sync::Arc::new(Signal(Parker::default()));
+    let signal = std::sync::Arc::new(Signal(
+        Parker::default(),
+        #[cfg(feature = "runtime-debug")]
+        crate::debug::Task::spawn(),
+    ));
+    #[cfg(feature = "runtime-debug")]
+    let _retire = signal.1.retire_on_drop();
     let waker = Waker::from(signal.clone());
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);
     loop {
         // A task around this gets the rest of its own units back.
+        #[cfg(feature = "runtime-debug")]
+        let turn = signal.1.poll();
         if let Poll::Ready(output) = budget::scoped(|| future.as_mut().poll(&mut context)) {
+            #[cfg(feature = "runtime-debug")]
+            turn.ready();
             return output;
         }
+        #[cfg(feature = "runtime-debug")]
+        turn.pending_root();
+        #[cfg(feature = "runtime-debug")]
+        crate::debug::event(crate::debug::Event::Park);
         signal.0.park();
     }
 }

@@ -133,8 +133,7 @@ fn a_runtime_does_not_wait_for_the_shared_pool() {
 #[test]
 fn files_and_names_need_no_private_pool() {
     let rt = ritsu::Runtime::new(2, 4).unwrap();
-    let path = std::env::temp_dir().join(format!("ritsu-shared-{}", std::process::id()));
-    let name = path.clone();
+    let name = std::env::temp_dir().join(format!("ritsu-shared-{}", std::process::id()));
     let task = rt.spawn(async move {
         // The file borrows a static, so a spawned task can own it.
         let fs = FileSystem::shared();

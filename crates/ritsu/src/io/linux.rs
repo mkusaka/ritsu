@@ -1,7 +1,9 @@
 //! Edge-triggered Linux readiness. The table never owns a user descriptor.
+pub(super) use super::readiness::Kept;
 use super::readiness::{
     detach, directions, is_stop, lookup, may_stop, next_token, publish, Interest,
 };
+use super::Held;
 use super::{
     parker::Occupancy,
     worker::{Home, Store, Watch},
@@ -350,11 +352,11 @@ impl<T: AsFd> Async<T> {
         if !flags.contains(OFlags::NONBLOCK) {
             fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
         }
-        Self::from_nonblocking(fd)
+        Self::from_nonblocking(fd, None)
     }
 
-    fn from_nonblocking(fd: T) -> io::Result<Self> {
-        let interest = Arc::new(Interest::default());
+    fn from_nonblocking(fd: T, held: Option<Held>) -> io::Result<Self> {
+        let interest = Arc::new(Interest::holding(held));
         let home = Home::nearest(fd.as_fd(), &interest)?;
         Ok(Self {
             fd: Some(fd),
@@ -396,6 +398,11 @@ impl<T: AsFd> Async<T> {
 
     pub(super) fn shared_interest(&self) -> &Arc<Interest> {
         &self.interest
+    }
+
+    /// The registration, which holds what the socket was accepted with.
+    pub(super) fn keep(&self) -> Kept {
+        self.interest.clone()
     }
 
     pub(super) fn home(&self) -> &Home {

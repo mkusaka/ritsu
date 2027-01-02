@@ -1,8 +1,12 @@
-use ritsu_http_proto::{h2::streams::Request, Headers, Limits, ParseError};
+use ritsu_http_proto::{
+    h2::streams::{Error, Request},
+    Headers, Limits, ParseError,
+};
 
 pub(crate) struct HeaderPolicy {
     pub limits: Limits,
-    pub rejected: Box<dyn Fn(u32, Option<ParseError>) + Send + Sync>,
+    /// Told the configured limit, or the code of a budget that is not one of them.
+    pub rejected: Box<dyn Fn(u32, Result<ParseError, Error>) + Send + Sync>,
 }
 
 impl HeaderPolicy {

@@ -39,6 +39,7 @@ proto = ["dep:ritsu-core-proto"]
 proto-lazy = ["proto", "ritsu-core-proto/lazy-role"]
 proto-lazy-slot = ["proto-lazy", "ritsu-core-proto/wake-slot"]
 proto-counters = ["proto", "ritsu-core-proto/counters"]
+proto-runtime-debug = ["proto", "ritsu-core-proto/runtime-debug"]
 
 # For the size of the smallest program only. Everything else uses release.
 [profile.small]

@@ -1,10 +1,12 @@
 //! Stateless wire codec. Stream placement and FIN are checked separately.
-#[cfg(kani)]
+#[cfg(all(kani, feature = "alloc"))]
 #[path = "kani_frame_limit.rs"]
 mod kani_frame_limit;
 use super::{settings, varint, Error};
 #[cfg(verus_only)]
 use crate::*;
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -95,6 +97,7 @@ pub fn decode(input: &[u8]) -> Result<Option<(Frame<'_>, &[u8])>, Error> {
 
 /// Encode one structurally valid frame, not a stream. HEADERS are opaque
 /// field sections; the caller supplies the appropriate QPACK bytes.
+#[cfg(not(ritsu_http_core_only))]
 #[cfg_attr(verus_only, verus_spec(r =>
     ensures match r {
         Ok(bytes) => legal(kind, body@) && bytes@ == emitted(kind,body@) && bytes.len() <= 1048592,

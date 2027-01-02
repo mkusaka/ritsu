@@ -172,7 +172,7 @@ waits, live races or the memory model.
 | | Finish, Reuse, Displace | `Checked::attempt` and the response; return to the pool |
 | Upgrade | Reply, Coalesced, Flush, Switch | `ClientConnection::upgrade`, `Upgraded::into_parts` |
 | | ReadEarly, Local, Peer, Send, Complete, Timeout | `WebSocket::recv`, `start_close`, `flush` |
-| | Drop | drop of the `Seat` in `serve`; [checked over TCP](../crates/ritsu-http/tests/upgrade.rs) |
+| | Drop | drop of the `Seat` in `serve`, and of the socket for the place; [checked over TCP](../crates/ritsu-http/tests/upgrade.rs) |
 | Recovery | Admit, Leave, Ready | `accept_loop`; drop of its `Seat`; `prepare` |
 | | First, Blank, Parsed, Upload, Malformed | `Core::next_head` and `prepare` |
 | | Answer, Respond, Upgrade | the handler with `Exchange::start`, `respond` or `upgrade` |

@@ -466,6 +466,8 @@ impl<T, P, const SEND: bool, const ONE: bool> Subscription<'_, T, P, SEND, ONE> 
             }
             None => {
                 crate::primitives::retire_observer(old);
+                #[cfg(feature = "runtime-debug")]
+                crate::runtime_debug::waiting(crate::runtime_debug::Wait::Channel);
                 Poll::Pending
             }
         }
@@ -499,6 +501,9 @@ impl<T, const ONE: bool> Future for Subscription<'_, T, (), false, ONE> {
         match result {
             Ok((value, writer)) => {
                 if let Some(wake) = writer {
+                    #[cfg(feature = "runtime-debug")]
+                    let _source =
+                        crate::runtime_debug::from(crate::runtime_debug::Event::Channel, 0);
                     wake_committed(wake);
                 }
                 Poll::Ready(Ok(value))
@@ -516,6 +521,10 @@ pub(crate) async fn wait_for_retry(mut listener: impl Future<Output = ()> + Unpi
     let mut immediate = true;
     std::future::poll_fn(|cx| {
         let result = Pin::new(&mut listener).poll(cx);
+        #[cfg(feature = "runtime-debug")]
+        if result.is_pending() {
+            crate::runtime_debug::waiting(crate::runtime_debug::Wait::Channel);
+        }
         if retry_charge::observe(&mut immediate, result.is_ready()) {
             crate::coop::spend();
         }
@@ -620,6 +629,8 @@ impl WakeSet {
         if self.sleeping {
             available.notify_one();
         }
+        #[cfg(feature = "runtime-debug")]
+        let _source = crate::runtime_debug::from(crate::runtime_debug::Event::Channel, 0);
         wake_pair::deliver(self.writer, self.reader, wake_committed);
     }
 }
@@ -839,8 +850,12 @@ impl<T> Receiver<T> {
     ///
     /// # Panics
     /// The future panics if polled again after completing.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn recv(&self) -> impl std::future::Future<Output = Result<T, RecvError>> + '_ {
-        self.0.recv::<false>()
+        let recv = self.0.recv::<false>();
+        #[cfg(feature = "runtime-debug")]
+        let recv = crate::runtime_debug::at(recv);
+        recv
     }
     /// Block the thread until a value arrives or the channel is closed and
     /// drained. For dedicated blocking threads. Never call this from a future,
@@ -912,8 +927,12 @@ impl<T> SingleReceiver<T> {
     ///
     /// # Panics
     /// The future panics if polled again after completing.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn recv(&mut self) -> impl std::future::Future<Output = Result<T, RecvError>> + '_ {
-        self.0.recv::<true>()
+        let recv = self.0.recv::<true>();
+        #[cfg(feature = "runtime-debug")]
+        let recv = crate::runtime_debug::at(recv);
+        recv
     }
     /// Block the thread until a value arrives or the channel is closed and
     /// drained. Never call this from a future, because it stalls the executor.

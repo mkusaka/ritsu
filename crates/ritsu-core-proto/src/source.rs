@@ -486,6 +486,11 @@ impl<S: Watch> Io<S> {
                     self.promote(place)?;
                 }
                 if wait(readiness, waker) {
+                    #[cfg(feature = "runtime-debug")]
+                    crate::debug::waiting(match side {
+                        Side::Read => crate::debug::Wait::Readable,
+                        Side::Write => crate::debug::Wait::Writable,
+                    });
                     return Poll::Pending;
                 }
                 continue;
@@ -621,6 +626,8 @@ impl<S: Watch, F> Drop for Operation<'_, S, F> {
 pub struct Sleep {
     due: Instant,
     alarm: Option<(Owner, Alarm)>,
+    #[cfg(feature = "runtime-debug")]
+    site: &'static std::panic::Location<'static>,
     #[cfg(feature = "test-clock")]
     test: Test,
 }
@@ -637,10 +644,13 @@ enum Test {
 }
 
 /// Wait at least this long.
+#[cfg_attr(feature = "runtime-debug", track_caller)]
 pub fn sleep(duration: Duration) -> Sleep {
     Sleep {
         due: later(time::now(), duration),
         alarm: None,
+        #[cfg(feature = "runtime-debug")]
+        site: std::panic::Location::caller(),
         #[cfg(feature = "test-clock")]
         test: match crate::base::current_test_clock() {
             Some(_) => Test::Yes(crate::base::Timer::after(duration)),
@@ -669,6 +679,8 @@ impl Future for Sleep {
             self.cancel();
             return Poll::Ready(());
         }
+        #[cfg(feature = "runtime-debug")]
+        crate::debug::waiting_at(crate::debug::Wait::Timer(self.due), Some(self.site));
         if let Some((home, alarm)) = &self.alarm {
             if !away(home) && home.renew(*alarm, context.waker()) {
                 return Poll::Pending;

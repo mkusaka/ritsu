@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from rust_source import Source, blank, close
-from wrong_rules import REFUSED, ROOT
+from wrong_rules import REFUSED, ROOT, refuse
 
 HTTP = ROOT / "crates/ritsu-http"
 
@@ -404,9 +404,55 @@ def server():
                  "F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,")
     cut(serve, "Err(error) => { drop(permit);", ("drop(permit)", "std::mem::forget(permit)"),
         "a failed accept returns its place")
-    cut(serve, "ended: false, _permit: permit, };", ("_permit: permit", "_permit: other"),
-        "the seat of a connection owns its place")
-    cut(serve, "seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); };",
+    admit = body("serve.rs", "fn admit(&self, peer: IpAddr, permit: OwnedPermit) -> Option<Release>")
+    cut(admit, "Some((addresses, limit)) => addresses.join(peer, *limit, &self.seats), "
+        "None => Some(self.any.clone()), }; seat(&mut self.seats.lock().unwrap(), permit, release)",
+        ("permit, release", "permit, Some(self.any.clone())"), "a refused address takes no place")
+    cut(serve, "let admit = |peer: SocketAddr| admission.admit(peer.ip(), permit.take()?);",
+        ("permit.take()?", "permit.as_ref()?.clone()"), "one accepted socket takes the permit of the turn")
+    cut(serve, "_keep: keep, };", ("_keep: keep", "_keep: ()"), "the connection task holds the place too")
+    cut(body("serve.rs", "fn give_back(seats: &Seats)"), "let permit = unseat(&mut seats.lock().unwrap()); drop(permit);",
+        ("drop(permit)", "std::mem::forget(permit)"), "a closed socket returns one place")
+    cut(body("serve.rs", "fn join(self: &Arc<Self>, peer: IpAddr, limit: NonZeroUsize, seats: &Seats) -> Option<Release>"),
+        "count_in(count, limit.get()).then(|| release.clone())", ("limit.get()", "usize::MAX"),
+        "an address is counted under the limit and the lock")
+    cut(body("serve.rs", "fn leave(&self, key: IpAddr)"),
+        "let mut open = self.0.lock().unwrap(); let (count, _) = open.get_mut(&key)"
+        '.expect("an open socket is counted"); count_out(count);',
+        ("count_out(count);", "std::hint::black_box(count);"), "a closed socket gives its count back")
+    cut(body("serve.rs", "fn leave(&self, key: IpAddr)"), "if vacant(*count) {", ("*count", "0"),
+        "an entry goes with its last socket")
+    cut(body("pool_open.rs", "fn count_in(count: &mut usize, limit: usize) -> bool"),
+        "reserve(count, limit, || None::<()>), capacity::Reservation::Fresh", ("limit,", "usize::MAX,"),
+        "an address is reserved under its limit")
+    cut(body("monitor.rs", "fn peer_limit_rejected(&self)"), "peer_limit_rejections.fetch_add(refusal(), Relaxed);",
+        ("refusal()", "0"), "a refusal is counted once")
+
+    # A handed-on socket keeps its place: the stream and the task share the registration,
+    # and only its last owner runs the release.
+    io = "crates/ritsu/src/io.rs"
+    cut(flat((ROOT / io).read_text()), "let keep = Keep(stream.keep()); (TcpStream(stream), keep)",
+        ("stream.keep()", "Default::default()"), "the task shares the registration of its socket")
+    cut(flat((ROOT / io).read_text()), "impl Drop for Held { fn drop(&mut self) { self.0.run() } }",
+        ("self.0.run()", ""), "the last owner runs the release")
+    for driver in ("linux", "kqueue"):
+        cut(body(f"crates/ritsu/src/io/{driver}.rs", "fn keep(&self) -> Kept"), "self.interest.clone()",
+            ("self.interest.clone()", "Default::default()"), f"{driver} keeps that registration")
+
+    capacity = "ritsu-http/src/capacity_steps.rs"
+    seat_steps = "ritsu-http/src/seat_steps.rs"
+    seats = "ritsu-http/proofs/seats.rs"
+    refuse("crates", seat_steps, seats, [
+        ("give back twice", "    seats.pop()\n", "    let _ = seats.pop();\n    seats.pop()\n"),
+        ("forget the place of an admitted socket", "        seats.push(permit);\n", ""),
+        ("keep the place of a refused connection", "    if release.is_some() {", "    if true {"),
+        ("drop an entry with a socket left", "    count == 0\n", "    count <= 1\n"),
+        ("count a refusal twice", "    1\n}", "    2\n}"),
+    ], also=[capacity])
+    refuse("crates", capacity, seats, [
+        ("admit one over the limit", "counter.read() < limit", "counter.read() <= limit"),
+    ], also=[seat_steps])
+    cut(serve, "let peer = seat.peer; seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); };",
         ("drop(seat)", "std::mem::forget(seat)"), "the connection task destroys its seat")
     cut(serve, "let connection = Box::pin(connection); match either(stop.requested(), tasks.spawn_wait(connection)).await {",
         ("tasks.spawn_wait(connection)", "tasks.spawn_wait(other)"), "the accept loop submits that connection")
@@ -747,6 +793,70 @@ def h2_delivery():
          "let s = &mut self.live[0]; let (next"),
     ])
 
+def handler_book():
+    source = "handlers.rs"
+    lock = ("let mut state = self.shared.state.lock().unwrap();", "let state = &mut self.shared.state;")
+    insert = body(source, "fn insert(&self, peer: SocketAddr, stream: HandlerStream) -> bool")
+    for old, new in [lock, ('assert!(old.is_none(), "a handler identity is used only once");',
+                            "assert(old.is_none());")]:
+        insert = replace(insert, old, new)
+    remove = body(source, "fn remove(&self, key: &(u64, HandlerStream))")
+    for old, new in [("let mut state = self.state.lock().unwrap();", "let state = &mut self.state;"),
+                     ("if empty { self.changed.notify_one(); }", "")]:
+        remove = replace(remove, old, new)
+    after = "impl Drop for ConnectionHandlers"
+    connection = body(source, "fn drop(&mut self)", after=after)
+    for old, new in [
+        ("let first = (self.connection, HandlerStream::Http1(0)); "
+         "let last = (self.connection, HandlerStream::Http1(u64::MAX));", ""),
+        ("loop {", "let ghost start = self.shared.state.active.view@; "
+         "loop invariant self.connection == old(self).connection, "
+         "forall|k: Key| (k.0 != self.connection || !(k.1 is Http1)) ==> "
+         "(#[trigger] self.shared.state.active.view@.dom().contains(k) == start.dom().contains(k)), "
+         "ensures forall|n: u64| !self.shared.state.active.view@.dom().contains(own(self.connection, n)), {"),
+        ("let state = self.shared.state.lock().unwrap(); let next = state.active.range(first..=last).next()"
+         ".map(|(&key, _)| key); drop(state);", "let next = self.shared.state.active.first_http1(self.connection);"),
+    ]:
+        connection = replace(connection, old, new)
+    registered = body(source, "fn drop(&mut self)", after="impl Drop for Registered")
+    for old, new in [
+        ("current(|h| { if std::thread::panicking() { h.shared.panicked.fetch_add(1, Relaxed); }",
+         "if let Some(h) = current {"),
+        ("h.shared .remove(&(h.connection, HandlerStream::Http1(self.0))); });",
+         "h.shared.remove(&(h.connection, HandlerStream::Http1(self.0))); }"),
+    ]:
+        registered = replace(registered, old, new)
+    active = body(source, "fn drop(&mut self)", after="impl Drop for ActiveHandler")
+
+    # Nothing else takes an identity out, and each Drop runs after its handler is destroyed:
+    # Rust drops locals and what an await holds in the reverse order of their declaration.
+    book = flat((HTTP / "src" / source).read_text())
+    if book.count("active.remove(") != 1 or book.count("shared.remove(") + book.count("shared .remove(") != 3:
+        raise ValueError("review who takes an identity out of the handler book")
+    for path, expected, wrong, label in [
+        ("h2/api.rs", "let active = handlers .admit(peer, HandlerStream::Http2(x.stream_id)) .ok_or(())?; "
+         "let request = guarded_inline(", ("let active =", "let _ ="),
+         "an HTTP/2 handler is declared after its entry"),
+        ("server.rs", "let Some(_registered) = Registered::enter(exchange.listed_peer()) else { return Ok(()); }; "
+         "handler(exchange).await", ("Some(_registered)", "Some(_)"),
+         "an HTTP/1.1 handler runs while its entry is held"),
+        ("serve.rs", "let mut home = Some(connection_handlers); let future = pin!(connect(stream, seat.peer, closing));",
+         ("home = Some", "late = Some"), "a connection's future is declared after its entry"),
+        ("server.rs", "self.peer.filter(|_| core.config.listed)", ("core.config.listed", "true"),
+         "only the listener's connections register"),
+    ]:
+        cut(flat((HTTP / "src" / path).read_text()), expected, wrong, label)
+
+    verify("handler_book", {"INSERT": insert, "REMOVE": remove, "CONNECTION": connection,
+                            "REGISTERED": registered, "ACTIVE": active}, [
+        ("admit after the seal", "if state.sealed {", "if false {"),
+        ("remove nothing", "state.active.remove(key);", ""),
+        ("keep the entries that a dropped connection left", "self.shared.remove(&key);", "break;"),
+        ("remove the next request", "HandlerStream::Http1(self.0)", "HandlerStream::Http1((self.0 + 1) as u64)"),
+        ("leave the task's entry", "self.shared.remove(&self.key);", ""),
+    ])
+
+
 if __name__ == "__main__":
     checkout()
     exchange()
@@ -754,3 +864,4 @@ if __name__ == "__main__":
     h2_wire()
     h2_mail()
     h2_delivery()
+    handler_book()

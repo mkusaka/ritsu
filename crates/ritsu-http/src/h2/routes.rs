@@ -1,4 +1,5 @@
 //! Driver rows outlive protocol rows when a terminal flush or join is pending.
+#![deny(clippy::unwrap_used)]
 use super::{
     locked,
     slot::Slot,
@@ -351,6 +352,10 @@ pub(super) fn teardown<M: Shutdown<H>, R, H, C>(live: &mut Rows<M, R, H, C>) {
 #[cfg_attr(verus_only, verus_spec(r => requires i < old(live)@.len(), ensures
     r == old(live)@[i as int], final(live)@ == old(live)@.remove(i as int),
 ))]
+#[expect(
+    clippy::unwrap_used,
+    reason = "retire_row requires i < live.len() and removes that exact row"
+)]
 pub(super) fn retire_row<M: Shutdown<H>, R, H, C>(
     live: &mut Rows<M, R, H, C>,
     i: usize,

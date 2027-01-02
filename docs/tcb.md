@@ -717,7 +717,7 @@ only the base remains and `used.get_mut()` supplies that exact amount.
 `budget_cancel_at_limit` tests cancellation, unwinding and final Arc
 release; `budget_cancel_at_grant` tests notification and command cleanup.
 Assume normal Rust destruction (no leaks or abort), not eventual delivery
-or a deadline for release. `d3_charge_one_hundred_full_heads_and_refuse_at_both_limits`
+or a deadline for release. `d3_charge_one_hundred_streams_and_refuse_at_both_limits`
 and `split_data_moves_the_read_page_and_preserves_the_next_frame` exercise
 the retained capacity bound and ownership transfers.
 

@@ -2,6 +2,8 @@
 use super::policy::*;
 use super::{length::length, Field};
 use crate::framing;
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 

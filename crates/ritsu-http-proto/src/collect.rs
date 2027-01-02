@@ -7,6 +7,8 @@ use super::{
     packed::{is_token, prefix, trimmed, PREFIX},
     parse::ParseError,
 };
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 

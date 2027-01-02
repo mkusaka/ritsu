@@ -447,8 +447,11 @@ fn setup_deadline_reclaims_the_only_slot() {
                     monitor.stats().failed == i as u64 + 1 && monitor.stats().connections == 0
                 })
                 .await;
+                // The one place is taken, which the server also reports.
+                let failed = std::iter::from_fn(|| events.try_recv())
+                    .find(|event| !matches!(event, Event::ConnectionLimit { .. }));
                 assert!(matches!(
-                    events.try_recv(),
+                    failed,
                     Some(Event::Failed {
                         stage: Stage::Setup,
                         error: Error::Timeout(Phase::ConnectionSetup),

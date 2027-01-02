@@ -111,6 +111,8 @@ not a planned default. The following rules still apply to limits a server adds.
 
 - **A key must be an authenticated identity.** An address is not one: it is shared behind
   NAT, an IPv6 client owns a /64, and over UDP it can be forged before validation.
+  The optional [limit for each address](fair-admission.md#a-limit-for-each-address)
+  of the TCP server is a coarse guard, not a limit for a tenant.
 - **Bound the number of keys.** A map from a key that the peer chooses is itself unbounded
   state. It needs a limit, and a seeded hasher or an ordered map.
 - **Reserve before authentication.** Otherwise clients that never log in take every
@@ -130,7 +132,7 @@ In addition to the [driver tests](http2-design.md#driver-acceptance-tests):
 | Work after a reset | Cancel the driver-owned stream handler. Detached tasks and already-running blocking jobs can outlive it, so applications must bound and track them explicitly |
 | TLS | A helper that offers `h2` and `http/1.1` together, and a decision on ALPN by default |
 | Compression of responses | Off by default, and never for a response with a credential, since the length of a body with secrets and input of a peer leaks (BREACH) |
-| Fuzzing | A target for the driver, with inputs up to a whole field block |
+| Fuzzing | The [driver target](ci.md#current-fuzz-targets) accepts a whole field block; rerun on the release driver and retain public-listener replays |
 | The public module | `h2` of `ritsu-http-proto` needs the feature `unstable-h2` until the driver ships. Do not build a server on it: the state machine does not enforce the driver tests |
 | A client, later | Refuse PUSH_PROMISE, bound what a server may set, check the certificate before a connection serves a second origin |
 
