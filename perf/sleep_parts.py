@@ -85,13 +85,14 @@ def sources(previous=None):
     return variants, direct
 
 
-def build(scratch, variants=None, *, store=False):
+def build(scratch, variants=None, *, store=False, probe_only=False):
     original = variants is None
     if original:
         variants, direct = sources()
     cargo = ['cargo', f'+{b.RUST}']
     release = ['--locked', '--release']
-    sp.run([*cargo, 'build', *release, '--bin', 'server', '--bin', 'probe', '--bin', 'multicore_client'], cwd=b.HOME, check=True)
+    if not probe_only:
+        sp.run([*cargo, 'build', *release, '--bin', 'server', '--bin', 'probe', '--bin', 'multicore_client'], cwd=b.HOME, check=True)
     if original:
         sp.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-c', 'perf/sleep_profile.c', '-o', scratch / 'profile.o'], check=True)
     target = b.built(b.CANDIDATE)
@@ -104,6 +105,10 @@ def build(scratch, variants=None, *, store=False):
                     file.write_text(text)
             features = 'proto-candidate' + (',rustix/linux_5_11' if name in ('api', 'old', 'direct') else '')
             args = [*release, '--features', features, '--target-dir', target, '--bin', 'probe']
+            if probe_only:
+                sp.run([*cargo, 'build', *args], cwd=b.HOME, check=True)
+                shutil.copy2(target / 'release/probe', scratch / f'{name}-probe')
+                continue
             sp.run([*cargo, 'build', *args, '--bin', 'server'], cwd=b.HOME, check=True)
             for exe in ('probe', 'server'):
                 shutil.copy2(target / 'release' / exe, scratch / f'{name}-{exe}')
@@ -123,7 +128,7 @@ def build(scratch, variants=None, *, store=False):
         for path, text in variants['trial'].items():
             (SRC / path).write_text(text)
     sp.run(['git', 'diff', '--exit-code', '--', SRC], check=True)
-    if store:
+    if store or probe_only:
         return
     attempt2_http.build_pair(scratch, deadline_aware=BASE)
     if not original:
@@ -213,7 +218,7 @@ def profile(cmd, output):
     return dict(cpu=cost / 2_000_000, samples=sum(map(int, numbers)))
 
 
-def report(host, out, scratch, cpus, *, echo_arms=ECHO, follow_up=None, store=False):
+def report(host, out, scratch, cpus, *, echo_arms=ECHO, follow_up=None, store=False, held_arms=None):
     def cmd(arm, binary='probe'):
         if arm in ('ritsu', 'tokio'):
             return b.program(binary, arm)
@@ -262,7 +267,7 @@ def report(host, out, scratch, cpus, *, echo_arms=ECHO, follow_up=None, store=Fa
                 exe = {'base': 'before', 'trial': 'after', 'direct': 'direct'}[arm]
                 run('http', 'calls', arm, n, lambda: residual([scratch / f'http-{exe}', 'ritsu'], 'http', cpus[0]))
         b.PACED_WINDOW = WINDOW
-        for case in (case for case in b.EVERY if not store and case[0] in CELLS):
+        for case in (case for case in b.EVERY if echo_arms and not store and case[0] in CELLS):
             cell = case[0]
             print('Echo', cell, flush=True)
             for n in range(2):
@@ -298,7 +303,7 @@ def report(host, out, scratch, cpus, *, echo_arms=ECHO, follow_up=None, store=Fa
             raise ValueError('unexpected quota')
         for mode, assigned, path in [('two', cpus[0], None), ('one', cpus[0][:1], None), ('half', cpus[0][:1], quota)]:
             for work in ('help', 'help-bare', 'held-timer', 'held-socket', 'held-forward'):
-                for arm in order(('trial',) if follow_up else ('trial', 'direct'), 0):
+                for arm in order(held_arms or (('trial',) if follow_up else ('trial', 'direct')), 0):
                     cell = f'{work}-{mode}'
                     def held():
                         row = help_sample(cmd(arm), None, assigned, 2, b.HELP_BLOCKS, out / f'{cell}-{arm}.log', path, work)

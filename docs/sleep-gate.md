@@ -1,9 +1,20 @@
 # What holds up a precise timer?
 
-**Keep the alarm repair, not the performance combination.** Three former
+**Use the [combined candidate base](#candidate-base-only), not a replacement.** Three former
 burst crossings did not repeat, but the [written echo and depth limits](#burst-and-depth)
 still fail. [Grouping costs more](#one-and-a-hundred) and worker affinity
 trades ARM CPU for delay. Neither change is in the runtime.
+
+## Candidate base only
+
+The candidate-base decision supersedes the earlier self-wait rejection **only** for choosing
+what to build on. Take `39c8cbef` as-is: shared timerfd, checked self wait,
+singleton offers, active alarm coverage and bounded gated detach. [Serial
+calls](#one-and-a-hundred) fell from 8.970 / 7.436 to 2.108 / 2.104 (limit
+2.7), HTTP calls were 4.262 / 4.184 (6.8), worst adjusted held p99 was
+2.007 / 2.003 ms (3). Still open: 1.152× x86 CPU at 100 and one x86 serial
+p99 of 105.088 µs in 30 windows. The stricter experiment below still failed;
+no reading, default, replacement limit or qualification result changes.
 
 ## Candidate 3 decision and burst merge plan
 
@@ -12,8 +23,7 @@ The earlier rejection below is the result against the trial's stricter
 bars, not against the written 2.7-call sleep ceiling: the selected arm
 used 2.108 / 2.104 calls per sleep vs 8.970 / 7.436, and serial CPU
 was 0.336 / 0.302 of base. Open: x86-64 CPU at 100 sleepers was 1.152×
-base; one of 30 serial p99 windows reached 105.088 µs. No later sleep
-commit is selected here.
+base; one of 30 serial p99 windows reached 105.088 µs. The later `a7f2c7c1` import adds evidence, tests and diagnostic tooling, not runtime code.
 
 The current burst record at `9881c4d6` rejects the queue package against
 both ARM64 controls; it is not a merge authorization. For a later
