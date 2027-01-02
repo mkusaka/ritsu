@@ -54,6 +54,21 @@ struct Store<U> {
 }
 
 impl<U> Store<U> {
+    #[inline(always)]
+    #[track_caller]
+    fn lock(&self) -> sync::MutexGuard<'_, Waiting<U, Waker>> {
+        // The standalone Loom tests compile this store with their own mutex.
+        #[cfg(all(feature = "runtime-debug", not(test), not(ritsu_model)))]
+        return crate::debug::locks::lock(
+            &self.waiting,
+            crate::debug::locks::Class::TimerStore,
+            false,
+            || {},
+        );
+        #[cfg(not(all(feature = "runtime-debug", not(test), not(ritsu_model))))]
+        self.waiting.lock().unwrap()
+    }
+
     fn read_first(&self) -> u64 {
         self.first.load(SeqCst)
     }
@@ -125,7 +140,7 @@ impl<U> Timers<U> {
             None => self.stores.len() - 1,
         };
         let store = &self.stores[index];
-        let mut waiting = store.waiting.lock().unwrap();
+        let mut waiting = store.lock();
         let (key, is_first) = waiting.add(due, waker, take, &mut self.publication(store));
         (Alarm { key, store: index }, is_first)
     }
@@ -134,7 +149,7 @@ impl<U> Timers<U> {
     pub(crate) fn renew(&self, alarm: Alarm, waker: &Waker) -> bool {
         let store = &self.stores[alarm.store];
         let same = |present: &Waker| present.will_wake(waker);
-        match store.waiting.lock().unwrap().observer(alarm.key, same) {
+        match store.lock().observer(alarm.key, same) {
             None => return false,
             Some(true) => return true,
             Some(false) => {}
@@ -142,7 +157,7 @@ impl<U> Timers<U> {
         // A copy of a waker is code of a user, like its destructor. So neither runs under the lock,
         // which every worker needs that delivers.
         let mut new = waker.clone();
-        let mut waiting = store.waiting.lock().unwrap();
+        let mut waiting = store.lock();
         let is_there = waiting.renew(alarm.key, &mut new);
         drop(waiting);
         // Preserve the original unwind, but let a normal poll observe the panic.
@@ -162,7 +177,7 @@ impl<U> Timers<U> {
         if store.read_first() > deadline::encode(self.begin, Some(alarm.key.0)) {
             return None;
         }
-        let mut waiting = store.waiting.lock().unwrap();
+        let mut waiting = store.lock();
         let (removed, one) = waiting.cancel(alarm.key, &mut self.publication(store));
         drop(waiting);
         // The waker is code of a user.
@@ -201,7 +216,7 @@ impl<U> Timers<U> {
             if !deadline::possibly_due(self.begin, first, now) {
                 continue;
             }
-            let mut waiting = store.waiting.lock().unwrap();
+            let mut waiting = store.lock();
             let one = if gated {
                 let one =
                     waiting.fire_prefix(now, wakers, &mut self.publication(store), GATE_BATCH);
@@ -216,14 +231,14 @@ impl<U> Timers<U> {
 
     /// How many wait. Takes every lock.
     pub(crate) fn len(&self) -> usize {
-        let count = |store: &Store<U>| store.waiting.lock().unwrap().timers.len();
+        let count = |store: &Store<U>| store.lock().timers.len();
         self.stores.iter().map(count).sum()
     }
 
     /// At the end of the runtime. The count stays, because nobody reads it any more.
     pub(crate) fn take_all(&self, wakers: &mut Vec<Waker>) {
         for store in &self.stores {
-            let mut waiting = store.waiting.lock().unwrap();
+            let mut waiting = store.lock();
             wakers.extend(std::mem::take(&mut waiting.timers).into_values());
         }
     }

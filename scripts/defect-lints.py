@@ -86,6 +86,8 @@ def interrupted(node):
 
 def unearned_success(node):
     pattern, value = fields(node, 'pattern', 'value')
+    if pattern is None or b'Interrupted' not in pattern.text:
+        return False
     condition, = fields(pattern, 'condition')
     left, op, right = fields(condition, 'left', 'operator', 'right')
     if not (any(interrupted(part) for part in children(pattern)) or
@@ -109,7 +111,8 @@ def inspect(node):
         return
     if node.type == 'function_item':
         parameters, body = fields(node, 'parameters', 'body')
-        if body is not None and b'lock' in body.text:
+        text = body.text if body is not None else b''
+        if b'lock' in text and (b'wake' in text or b'clone' in text):
             wakers = set()
             for param in children(parameters):
                 name, ty = fields(param, 'pattern', 'type')
@@ -123,7 +126,8 @@ def inspect(node):
     elif node.type == 'match_arm' and unearned_success(node):
         yield node, 'interrupted-success', 'Interrupted is not progress; retry within the same budget or propagate the error'
     tests = False
-    for child in node.children:
+    # Valid punctuation cannot contain a rule, but missing punctuation is a syntax error.
+    for child in node.children if node.has_error else node.named_children:
         if child.is_extra and not child.is_error:
             continue
         if child.type == 'attribute_item':

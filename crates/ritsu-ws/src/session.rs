@@ -9,14 +9,14 @@ use crate::{
 use ritsu::{
     coop::{self, unconstrained},
     io::{append_some, AsyncRead, AsyncWrite},
-    time::timeout_at,
+    time::{self, timeout_at, Timer},
 };
 use std::{
     collections::VecDeque,
     future::{poll_fn, Future},
     io::{self, Error as IoError, ErrorKind},
     num::NonZeroUsize,
-    pin::pin,
+    pin::{pin, Pin},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -73,6 +73,47 @@ pub(crate) async fn attempt<F: Future>(
     }
 }
 
+/// Start a fresh deadline on the first pending poll, without replacing or
+/// repolling the operation while arming the timer.
+pub(crate) fn attempt_deferred<'a, F: Future + 'a, D: FnOnce() -> Option<Instant> + 'a>(
+    mut future: Pin<&'a mut F>,
+    deadline: D,
+) -> impl Future<Output = Option<F::Output>> + 'a {
+    enum State<D> {
+        Fresh(D),
+        Running(Timer),
+        Untimed,
+        Expired(u32),
+    }
+    let mut state = State::Fresh(deadline);
+    poll_fn(move |cx| {
+        if let State::Expired(left) = &mut state {
+            return poll_again(future.as_mut(), cx, left);
+        }
+        if let Poll::Ready(output) = future.as_mut().poll(cx) {
+            return Poll::Ready(Some(output));
+        }
+        if matches!(state, State::Fresh(_)) {
+            let State::Fresh(deadline) = std::mem::replace(&mut state, State::Untimed) else {
+                unreachable!()
+            };
+            if let Some(end) = deadline() {
+                state = State::Running(Timer::at(end));
+            }
+        }
+        if let State::Running(timer) = &mut state {
+            if Pin::new(timer).poll(cx).is_ready() {
+                state = State::Expired(REPEATS);
+                let State::Expired(left) = &mut state else {
+                    unreachable!()
+                };
+                return poll_again(future.as_mut(), cx, left);
+            }
+        }
+        Poll::Pending
+    })
+}
+
 /// Look once more after a limit. Pending counts only if nothing has woken the task
 /// since. An interrupted call or a spent budget wakes it, and says nothing about the
 /// peer. Such polls repeat, at most [`REPEATS`] times.
@@ -80,19 +121,21 @@ pub(crate) async fn attempt<F: Future>(
 async fn again<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
     let mut future = pin!(make());
     let mut left = REPEATS;
-    poll_fn(|cx| {
-        let alarm = Arc::new(Alarm {
-            rung: AtomicBool::new(false),
-            task: cx.waker().clone(),
-        });
-        let waker = Waker::from(alarm.clone());
-        let poll = coop::look(|| future.as_mut().poll(&mut Context::from_waker(&waker)));
-        waits::settle(
-            waits::look(poll, alarm.rung.load(Ordering::Acquire)),
-            &mut left,
-        )
-    })
-    .await
+    poll_fn(|cx| poll_again(future.as_mut(), cx, &mut left)).await
+}
+
+fn poll_again<F: Future>(
+    future: Pin<&mut F>,
+    cx: &mut Context<'_>,
+    left: &mut u32,
+) -> Poll<Option<F::Output>> {
+    let alarm = Arc::new(Alarm {
+        rung: AtomicBool::new(false),
+        task: cx.waker().clone(),
+    });
+    let waker = Waker::from(alarm.clone());
+    let poll = coop::look(|| future.poll(&mut Context::from_waker(&waker)));
+    waits::settle(waits::look(poll, alarm.rung.load(Ordering::Acquire)), left)
 }
 
 /// Limits and timing of a connection.
@@ -136,16 +179,21 @@ pub struct Config {
     /// at least 1 millisecond. Pings are only sent while a receive is pending.
     pub ping_interval: Option<Duration>,
     /// End the connection if no byte arrived for this long and a receive still
-    /// finds none. 60 seconds by default and at least 1 millisecond.
-    /// Use a multiple of `ping_interval`, so that a live peer has answered.
+    /// finds none. A read that was immediately ready is timed only if it
+    /// leaves an unfinished message or a subsequent read has to wait.
+    /// 60 seconds by default and at least 1 millisecond. Use a multiple of
+    /// `ping_interval`, so that a live peer has answered.
     pub idle_timeout: Option<Duration>,
-    /// End the connection after waiting this long in total for the rest of a
-    /// message that has begun. Neither progress nor control frames between its
-    /// fragments extend it. Only the time in which a receive waits for input
-    /// counts, and that of a blocked send that also reads, see
-    /// [`Self::read_ahead`]. So an application that pauses takes nothing from the
-    /// peer. A send that detects expiry fails with [`Error::Closed`]. Receives
-    /// deliver complete queued messages before reporting [`Error::MessageTimeout`].
+    /// End the connection when a message is still unfinished this long after its
+    /// first byte or fragment arrived. This is elapsed time on the runtime clock:
+    /// neither progress nor control frames between its fragments extend it, and
+    /// time in which the application does not receive counts too. The limit is
+    /// checked when a receive, or a blocked send that also reads (see
+    /// [`Self::read_ahead`]), needs more input, which after each read includes a
+    /// peer whose input is always ready. One more read is then tried, so decoding
+    /// continues for at most two reads of [`Self::read_buffer`] after the limit.
+    /// A send that detects expiry fails with [`Error::Closed`]. Receives deliver
+    /// complete queued messages before reporting [`Error::MessageTimeout`].
     /// 5 minutes by default and at least 1 millisecond. A message of 16 MiB, the
     /// default of [`Limits::max_message`], then needs about 56 KB/s. Raise it for
     /// larger messages or slower peers.
@@ -226,9 +274,9 @@ impl Chunk {
     // wherever this crate limits their time. The first poll then really tries,
     // so an expired deadline is not mistaken for a silent peer. The loops
     // around them have checkpoints.
-    async fn step<W: AsyncWrite>(&self, writer: &mut W) -> io::Result<Sent> {
+    async fn step<W: AsyncWrite>(rest: &[u8], writer: &mut W) -> io::Result<Sent> {
         loop {
-            let result = match self.remaining() {
+            let result = match rest {
                 [] => unconstrained(writer.flush()).await.map(|()| Sent::Flushed),
                 rest => unconstrained(writer.write(rest)).await.map(Sent::Bytes),
             };
@@ -248,28 +296,29 @@ impl Chunk {
         limit: Option<Duration>,
         finish: impl FnOnce(&mut Self, Option<io::Result<Sent>>) -> T + Send,
     ) -> T {
+        let rest = &self.bytes[self.sent..];
         let result = if let Some(limit) = limit {
-            waits::arm(&mut self.deadline, limit, Instant::now);
             loop {
-                // Each connection keeps room for this. Two steps one after the other share
-                // their memory, which `attempt` cannot do.
-                let mut result = timeout_at(self.deadline, self.step(writer)).await.ok();
-                if result.is_none() {
-                    result = again(|| self.step(writer)).await;
-                }
+                let result = {
+                    let mut step = pin!(Self::step(rest, writer));
+                    attempt_deferred(step.as_mut(), || {
+                        waits::arm(&mut self.deadline, limit, time::now)
+                    })
+                    .await
+                };
                 // A caller that was away until now gives the peer one more chance.
                 if !waits::retry_write(
                     &mut self.deadline,
                     &mut self.late,
                     result.is_some(),
                     CHANCE,
-                    Instant::now,
+                    time::now,
                 ) {
                     break result;
                 }
             }
         } else {
-            Some(self.step(writer).await)
+            Some(Self::step(rest, writer).await)
         };
         finish(self, result)
     }
@@ -317,7 +366,7 @@ fn invalid_write_counts_stop_without_replaying_the_prefix() {
 
 #[test]
 fn ping_and_message_deadlines_do_not_move_the_idle_limit() {
-    let start = Instant::now();
+    let start = time::now();
     let tick = Duration::from_secs(1);
     let ka = waits::KeepAlive {
         received: start,
@@ -342,22 +391,35 @@ fn ping_and_message_deadlines_do_not_move_the_idle_limit() {
 }
 
 #[test]
-fn buffered_data_resets_its_wait_but_interleaved_control_does_not() {
+fn a_ready_complete_message_leaves_the_clock_untouched() {
+    let config = Config::default();
+    let mut out = Outbound::new(Role::Server, &config);
+    let mut input = Inbound::new(Role::Server, &config, b"\x82\x80\0\0\0\0".to_vec());
+    let before = input.keepalive.received;
+    input.received(Ok(6), false);
+    assert!(matches!(input.step(&mut out), Step::Message(_)));
+    assert_eq!(input.begun, None);
+    assert!(input.untimed);
+    assert_eq!(input.keepalive.received, before);
+}
+
+#[test]
+fn a_message_ends_its_time_but_interleaved_control_does_not() {
     let config = Config::default();
     let mut out = Outbound::new(Role::Server, &config);
     // One byte of a fragmented UTF-8 scalar, masked with a zero key.
     let mut inbound = Inbound::new(Role::Server, &config, b"\x01\x81\0\0\0\0\xe2".to_vec());
     assert!(matches!(inbound.step(&mut out), Step::Again));
-    let waited = Duration::from_secs(1);
-    inbound.waited = waited;
+    let begun = inbound.begun;
+    assert!(begun.is_some());
     // Ping, final continuation, then a separate empty binary message in one read.
     inbound.input.bytes = b"\x89\x80\0\0\0\0\x80\x82\0\0\0\0\x82\xac\x82\x80\0\0\0\0".to_vec();
     inbound.input.start = 0;
     assert!(matches!(inbound.step(&mut out), Step::Again));
     assert!(out.pending());
-    assert_eq!(inbound.waited, waited);
+    assert_eq!(inbound.begun, begun);
     assert!(matches!(inbound.step(&mut out), Step::Message(Message::Text(text)) if text == "€"));
-    assert_eq!(inbound.waited, Duration::ZERO);
+    assert_eq!(inbound.begun, None);
     assert!(
         matches!(inbound.step(&mut out), Step::Message(Message::Binary(bytes)) if bytes.is_empty())
     );
@@ -410,7 +472,7 @@ fn interruption_does_not_renew_a_stalled_write_or_flush() {
                 bytes: vec![1],
                 sent,
                 unflushed: sent != 0,
-                deadline: Some(Instant::now()),
+                deadline: Some(time::now()),
                 late: true,
                 ..Chunk::empty()
             };
@@ -642,7 +704,7 @@ impl Outbound {
     /// same if a receive is dropped and repeated.
     fn end(&mut self, outcome: Outcome) {
         self.halt(Stop::Ended);
-        let least = Instant::now().checked_add(LEAVE);
+        let least = time::now().checked_add(LEAVE);
         self.shutdown
             .decide(outcome, least, self.closing.deadline());
     }
@@ -673,7 +735,7 @@ impl Outbound {
     }
 
     fn arm_close(&mut self) {
-        self.closing.start(self.close_timeout, Instant::now);
+        self.closing.start(self.close_timeout, time::now);
     }
 
     fn apply_control(&mut self, event: Event) {
@@ -707,13 +769,41 @@ const IDLE: usize = 1024;
 impl Input {
     /// Replace what is left by new input. Dropping the future loses none.
     pub(crate) async fn read<R: AsyncRead>(&mut self, reader: &mut R) -> io::Result<usize> {
-        // Keep a large buffer only while the peer fills it.
-        if self.bytes.len() <= IDLE && self.bytes.capacity() > IDLE {
+        // A cancelled read leaves an empty buffer, not evidence of a small read.
+        if !self.bytes.is_empty() && self.bytes.len() <= IDLE && self.bytes.capacity() > IDLE {
             self.bytes = Vec::new();
         }
         self.bytes.clear();
         self.start = 0;
         append_some(reader, &mut self.bytes, self.limit).await
+    }
+}
+
+#[test]
+fn a_pending_probe_does_not_discard_the_large_read_buffer() {
+    struct Pending;
+    impl AsyncRead for Pending {
+        async fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+    let mut bytes = vec![0; 20_000];
+    bytes.truncate(10_000);
+    let mut input = Input {
+        bytes,
+        start: 10_000,
+        limit: 16 << 10,
+    };
+    let capacity = input.bytes.capacity();
+    let mut reader = Pending;
+    for _ in 0..2 {
+        {
+            let read = pin!(input.read(&mut reader));
+            assert!(read
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+        }
+        assert_eq!(input.bytes.capacity(), capacity);
     }
 }
 
@@ -724,9 +814,10 @@ pub(crate) struct Inbound {
     message_timeout: Option<Duration>,
     /// Bytes counted towards [`TURN`].
     work: usize,
-    /// How long receives and blocked sends that read waited for the rest of the
-    /// current frame or message.
-    waited: Duration,
+    /// When the first input of the unfinished frame or message arrived.
+    begun: Option<Instant>,
+    /// A ready read has not needed a clock yet.
+    untimed: bool,
     /// The final attempt after an expired deadline was made.
     probed: bool,
     /// Complete messages that a blocked send received.
@@ -759,13 +850,14 @@ impl Inbound {
                 limit: config.read_buffer,
             },
             keepalive: waits::KeepAlive {
-                received: Instant::now(),
+                received: time::now(),
                 interval: config.ping_interval,
                 idle: config.idle_timeout,
             },
             message_timeout: config.message_timeout,
             work: 0,
-            waited: Duration::ZERO,
+            begun: None,
+            untimed: false,
             probed: false,
             inbox: VecDeque::new(),
             inbox_bytes: 0,
@@ -790,13 +882,18 @@ impl Inbound {
     }
 
     /// Record a finished read.
-    fn received(&mut self, result: io::Result<usize>) {
+    fn received(&mut self, result: io::Result<usize>, timed: bool) {
         match result {
             Ok(0) => self.ended = Some(Outcome::Eof),
             Ok(count) if count != self.input.bytes.len() => {
                 self.ended = Some(Outcome::Io(io::ErrorKind::InvalidData));
             }
-            Ok(_) => self.keepalive.received = Instant::now(),
+            Ok(_) => {
+                self.untimed = !timed;
+                if timed {
+                    self.keepalive.received = time::now();
+                }
+            }
             Err(error) => self.ended = Some(Outcome::Io(error.kind())),
         }
     }
@@ -809,11 +906,10 @@ impl Inbound {
         self.inbox_bytes < self.read_ahead && self.ended.is_none()
     }
 
-    /// Count the time of a blocked send for an unfinished message, unless the
-    /// send does not read.
-    pub(crate) fn clock(&mut self) -> Option<Stopwatch<'_>> {
-        let counts = self.unfinished() && self.reads_ahead();
-        counts.then(|| Stopwatch(&mut self.waited, Instant::now()))
+    /// How long ago the unfinished message began at `now`.
+    fn age(&self, now: Instant) -> Duration {
+        self.begun
+            .map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
     }
 
     /// Take input on behalf of a blocked send, waiting until `end` for a single
@@ -841,7 +937,9 @@ impl Inbound {
                         out.frames.closing,
                         self.unfinished(),
                         self.message_timeout,
-                        self.waited,
+                        self.begun.map_or(Duration::ZERO, |at| {
+                            time::now().saturating_duration_since(at)
+                        }),
                     );
                     if expired && self.probed {
                         self.ended = Some(Outcome::MessageTimeout);
@@ -852,14 +950,9 @@ impl Inbound {
                     }
                     may_read = false;
                     self.probed = expired;
-                    let result = {
-                        let start = self.unfinished().then(Instant::now);
-                        let _clock = start.map(|start| Stopwatch(&mut self.waited, start));
-                        attempt(end, || unconstrained(self.input.read(reader))).await
-                    };
-                    match result {
+                    match attempt(end, || unconstrained(self.input.read(reader))).await {
                         None => break,
-                        Some(result) => self.received(result),
+                        Some(result) => self.received(result, true),
                     }
                 }
             }
@@ -887,12 +980,18 @@ impl Inbound {
         match event {
             Ok(Some(Event::Message(message))) => {
                 // Delivery proves the decoder is between messages, even with unread input.
-                self.waited = Duration::ZERO;
+                self.begun = None;
                 Step::Message(message)
             }
             Ok(event) => {
                 if self.decoder.is_idle() {
-                    self.waited = Duration::ZERO;
+                    self.begun = None;
+                } else if self.begun.is_none() {
+                    if self.untimed {
+                        self.keepalive.received = time::now();
+                        self.untimed = false;
+                    }
+                    self.begun = Some(self.keepalive.received);
                 }
                 if let Some(event) = event {
                     out.apply_control(event);
@@ -942,9 +1041,9 @@ async fn wait_for_server<L: Link>(link: &mut L, input: &mut Input) {
     let end = link.with_out(|out| {
         let wait = out.role == Role::Client && !out.server_close_timeout.is_zero();
         out.closing
-            .server(wait, out.server_close_timeout, Instant::now)
+            .server(wait, out.server_close_timeout, time::now)
     });
-    while end.is_some_and(|end| Instant::now() < end) {
+    while end.is_some_and(|end| time::now() < end) {
         ritsu::coop::checkpoint().await;
         match link.wait(input, end).await {
             Waited::Read(Ok(0)) => return,
@@ -1004,23 +1103,29 @@ pub(crate) async fn receive<L: Link>(
     }
 }
 
-/// Adds the time until it is dropped, so that a dropped call counts as well.
-pub(crate) struct Stopwatch<'a>(&'a mut Duration, Instant);
-
-impl Drop for Stopwatch<'_> {
-    fn drop(&mut self) {
-        *self.0 = waits::charge(*self.0, self.1.elapsed());
-    }
-}
-
 /// Wait when there is nothing left to decode. Return an outcome only if input ended.
 async fn wait_for_input<L: Link>(link: &mut L, inbound: &mut Inbound) -> Option<Outcome> {
     if let Some(outcome) = inbound.ended {
         return Some(outcome);
     }
-    let now = Instant::now();
     let unfinished = inbound.unfinished();
-    let rest = waits::message(now, unfinished, inbound.message_timeout, inbound.waited);
+    if !unfinished && !link.with_out(|out| out.frames.closing) {
+        let result = {
+            let mut read = pin!(link.wait(&mut inbound.input, None));
+            poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx))).await
+        };
+        if let Poll::Ready(Waited::Read(result)) = result {
+            inbound.probed = false;
+            inbound.received(result, false);
+            return inbound.ended;
+        }
+    }
+    let now = time::now();
+    if inbound.untimed {
+        inbound.keepalive.received = now;
+        inbound.untimed = false;
+    }
+    let rest = waits::message(now, unfinished, inbound.message_timeout, inbound.age(now));
     let waits::Wait {
         wake,
         expired,
@@ -1043,14 +1148,10 @@ async fn wait_for_input<L: Link>(link: &mut L, inbound: &mut Inbound) -> Option<
         // extend the limit of a close.
         ritsu::coop::yield_now().await;
     }
-    let waited = {
-        let _clock = unfinished.then(|| Stopwatch(&mut inbound.waited, Instant::now()));
-        link.wait(&mut inbound.input, wake).await
-    };
-    match waited {
+    match link.wait(&mut inbound.input, wake).await {
         Waited::Read(result) => {
             inbound.probed = expired;
-            inbound.received(result);
+            inbound.received(result, true);
         }
         Waited::Expired => inbound.probed = expired,
         Waited::Changed => {}

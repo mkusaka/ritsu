@@ -54,7 +54,12 @@ class CostMap(unittest.TestCase):
         self.assertEqual(boundaries[0x400000], {"?", "read"})
 
     def test_relative_sites_and_inclusive_cost(self):
-        own, inclusive, rmw, fence = MAP["callgrind"](PROFILE.splitlines(), self.code)
+        sites = Counter(), Counter()
+        own, inclusive, rmw, fence = MAP["callgrind"](PROFILE.replace("calls=1 0x400020", "calls=92 +20").splitlines(),
+                                                     self.code, sites=sites)
+        hits, arcs = sites
+        self.assertEqual(hits[0x400000, 0x40000C], 1)
+        self.assertEqual(arcs, {(0x400000, 0x40000C, 0x400020): 1})
         self.assertEqual(own, {0x400000: 13, 0x400020: 1})
         self.assertEqual(inclusive[0x400000], 14)
         self.assertEqual(rmw.total(), 4)

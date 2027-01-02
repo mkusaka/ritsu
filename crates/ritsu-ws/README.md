@@ -156,20 +156,22 @@ replace the oldest.
 | `handshake_timeout` | 10 s | The whole opening handshake |
 | `send_timeout` | 60 s | Output of which the peer takes no byte. Slow progress is fine |
 | `idle_timeout` | 60 s | Silence of the peer. A pending receive schedules a ping after 20 s of silence |
-| `message_timeout` | 5 min | Waiting for the rest of a message that has begun |
+| `message_timeout` | 5 min | A message that has begun and is still unfinished |
 | `close_timeout` | 5 s | The closing handshake, including blocked output |
 | `server_close_timeout` | 1 s | A client that waits for the server to close the stream |
 
 `message_timeout` stops a peer that keeps up to 16 MiB of an unfinished message and
-sends a byte now and then. Neither progress nor pings between fragments extend it. It
-counts the time in which `recv` waits for input and in which a blocked `send` reads
-ahead, over all calls, also dropped ones. So an application that pauses takes nothing
-from the peer. If a blocked `send` detects expiry, it fails with `Error::Closed`.
-`recv` delivers any complete messages already queued before reporting
-`Error::MessageTimeout`. With a `read_ahead` of zero a `send` reads
-nothing and the time stands still. At the default, a message of 16 MiB
-needs about 56 KB/s. Raise the limit for larger messages or slower peers, or lower
-`max_message`.
+sends a byte now and then, or fragments without end. It is elapsed time on the
+runtime clock from the arrival of the first byte or fragment of the message.
+Neither progress nor pings between fragments extend it, and time in which the
+application does not call `recv` counts too. It is checked when `recv`, or a
+blocked `send` that reads ahead, needs more input, which also happens after each
+read of a peer whose input is always ready. One more read is tried, so decoding
+goes on for at most two reads of `read_buffer` after the limit. If a blocked
+`send` detects expiry, it fails with `Error::Closed`. `recv` delivers any
+complete messages already queued before reporting `Error::MessageTimeout`. At the
+default, a message of 16 MiB needs about 56 KB/s. Raise the limit for larger
+messages or slower peers, or lower `max_message`.
 
 After `send_timeout` expires, the writer gets one last 10 ms retry window in case the
 application resumed late. An interrupted write or flush does not restart either window.

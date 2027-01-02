@@ -181,14 +181,29 @@ def assembly_map(code, stack):
     return stats, edges, boundaries
 
 
-def callgrind(lines, code, *, lock_calls=None, ordered_access=None):
+def callgrind(lines, code, *, lock_calls=None, ordered_access=None, sites=None):
     """_Instruction_ records, not line-table totals; one Ir event only."""
+    hits, arcs = sites if sites is not None else (None, None)
     addresses = sorted(code)
     strings = {tag: {} for tag in ("ob", "fn")}
-    obj = function = callee = "?"
+    obj = function = "?"
     self_cost, callee_cost, atomics, fences = (Counter() for _ in range(4))
     address = summary = totals = 0
     arc = False
+    target_obj = target_fn = "?"
+
+    def position(pos):
+        return address if pos == "*" else address + int(pos, 0) if pos.startswith(("+", "-")) else int(pos, 0)
+
+    def locate(obj, fn, at):
+        if obj == "cost-work":
+            i = bisect_right(addresses, at) - 1
+            if i >= 0:
+                entry = addresses[i]
+                if inst := code[entry][1].get(at):
+                    return entry, inst
+        return f"[{obj}] {CLONE.sub('', fn)}", None
+
     positions = None
     for line in lines:
         if line.startswith("positions:"):
@@ -213,37 +228,37 @@ def callgrind(lines, code, *, lock_calls=None, ordered_access=None):
                 obj = Path(name).name
             elif tag == "fn":
                 function = name
+            elif tag == "cob":
+                target_obj = Path(name).name
             elif tag == "cfn":
-                callee = name
+                target_fn = name
         elif line.startswith("calls="):
             arc = True
-            if lock_calls is not None and LOCKS.search(callee) and "unlock" not in callee:
-                lock_calls[CLONE.sub('', callee)] += int(line.split()[0].split('=')[1])
+            if lock_calls is not None and LOCKS.search(target_fn) and "unlock" not in target_fn:
+                lock_calls[CLONE.sub('', target_fn)] += int(line.split()[0].split('=')[1])
+            if sites is not None:
+                _, pos, *_ = line[6:].split()
+                target, _ = locate(target_obj if target_obj != "?" else obj, target_fn, position(pos))
+                target_obj = "?"
         elif line and line[0] in "0123456789+-*" and positions:
             pos, *fields = line.split()
-            if pos != "*":
-                address = address + int(pos, 0) if pos.startswith(("+", "-")) else int(pos, 0)
+            address = position(pos)
             cost = int(fields[len(positions) - 1]) if len(fields) >= len(positions) else 0
-            label = f"[{obj}] {CLONE.sub('', function)}"
-            inst = None
-            if obj == "cost-work":
-                i = bisect_right(addresses, address) - 1
-                if i >= 0:
-                    entry = addresses[i]
-                    inst = code[entry][1].get(address)
-                    if inst is not None:
-                        label = entry
+            label, inst = locate(obj, function, address)
             if arc:
                 callee_cost[label] += cost
+                if sites is not None and cost:
+                    arcs[label, address, target] += cost
                 arc = False
             else:
                 self_cost[label] += cost
                 if inst is not None:
+                    if sites is not None and cost:
+                        hits[label, address] += cost
                     atomics[label] += cost * inst.rmw
                     fences[label] += cost * inst.fence
                     if ordered_access is not None and inst.op.startswith(("ldar", "ldapr", "ldaxr", "ldaxp", "stlr")):
                         ordered_access[label] += cost
-    summary = summary or totals
     summary = summary or totals
     if not summary or abs(summary - self_cost.total()) > max(100, summary * .001):
         raise ValueError(f"incomplete Callgrind data: {self_cost.total()} self Ir, summary {summary}")

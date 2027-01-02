@@ -26,8 +26,11 @@ class DefectLints(unittest.TestCase):
     def test_unparsed_candidate_is_not_silent(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'bad.rs'
-            path.write_text('fn item() { let lock = ; /* waker */ }')
-            self.assertEqual([rule for _, rule, _ in LINT(path)], ['unparsed-source'])
+            for source in ('fn item() { let lock = ; /* waker */ }',
+                           'fn item() { let lock = value /* waker */ }'):
+                with self.subTest(source=source):
+                    path.write_text(source)
+                    self.assertEqual([rule for _, rule, _ in LINT(path)], ['unparsed-source'])
 
     def test_http_output_preflight_must_dominate_each_route(self):
         source = b'''impl<T> Core<T> {

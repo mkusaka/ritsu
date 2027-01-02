@@ -35,8 +35,9 @@ direct  crates/ritsu-debug/src/lib.rs read
 direct  crates/ritsu-debug/src/lib.rs retire
 direct  crates/ritsu-debug/src/lib.rs spawn
 direct  crates/ritsu-debug/src/lib.rs worker
+direct  crates/ritsu-debug/src/locks.rs bump
 direct  crates/ritsu-demo/src/log.rs event
-direct  crates/ritsu-demo/src/log.rs run
+direct  crates/ritsu-demo/src/log.rs write_to
 direct  crates/ritsu-demo/src/metrics.rs add
 direct  crates/ritsu-demo/src/metrics.rs drop
 direct  crates/ritsu-demo/src/metrics.rs new

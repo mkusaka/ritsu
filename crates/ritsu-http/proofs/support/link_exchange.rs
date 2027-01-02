@@ -157,6 +157,8 @@ fn expired(io: &mut Duplex, read: bool, reading: &mut bool) -> (r: Result<Option
     ensures read && old(io).input && old(io).interrupts <= 1 ==> r == Ok::<Option<usize>, Error>(Some(1usize)),
 {
     let mut written: Option<()> = None;
+    // The expiry found by the first look at input is the one that keeps both.
+    let look = read;
     /* FIRST_PROBE */
     /* LAST */
     Ok(None)

@@ -695,7 +695,10 @@ mod tests {
         }
         struct OnDrop(Block);
         impl Wake for OnDrop {
-            fn wake(self: Arc<Self>) {}
+            fn wake(self: Arc<Self>) {
+                // A wake is not the intended last-registration drop.
+                let _ = self.0 .0.send((std::thread::current().id(), true));
+            }
         }
         impl Drop for OnDrop {
             fn drop(&mut self) {

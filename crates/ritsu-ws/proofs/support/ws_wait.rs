@@ -115,24 +115,25 @@ fn silence(mut polls: Vec<(std::task::Poll<usize>,bool)>, repeats: u32) {
 }
 
 // Continuously waiting for one unfinished message. A ping or a cancelled
-// poll is not a received byte. Time away from the application is not charged.
+// poll is not a received byte. Whatever the turns did, and however long they
+// took, the message's limit stays at its start plus the span.
 fn quiet(mut now: Instant, ka: KeepAlive, span: Duration, mut turns: Vec<(Duration,Option<Instant>)>)
     requires ka.received <= now, now + span <= u128::MAX,
         ka.interval.is_some() ==> ka.interval.unwrap() > 0,
 {
-    let ghost start = now;
+    let start = now;
     let ghost idle = after(ka.received,ka.idle);
     let mut last = None;
     let mut ping = false;
-    let mut waited = 0;
     while turns.len() != 0
-        invariant ka.received <= now, start + span <= u128::MAX, now == start + waited,
+        invariant ka.received <= now, start + span <= u128::MAX, start <= now,
             ka.interval.is_some() ==> ka.interval.unwrap() > 0,
             last.is_some() ==> last.unwrap() <= now,
             idle == after(ka.received,ka.idle),
         decreases turns.len(),
     {
         let (elapsed,retry_at) = turns.pop().unwrap();
+        let waited = now - start;
         let rest = message(now,true,Some(span),waited);
         assert(rest.is_some());
         assert(waited < span ==> rest.unwrap() == start + span);
@@ -149,7 +150,6 @@ fn quiet(mut now: Instant, ka: KeepAlive, span: Duration, mut turns: Vec<(Durati
         assert(idle.is_some() ==> end.unwrap() <= idle.unwrap());
         if let Some(next) = now.checked_add(elapsed) {
             now = next;
-            waited = charge(waited,elapsed);
         }
     }
 }
