@@ -69,14 +69,19 @@ jobs:
   stage2-attribution:
     if: inputs.replacement_pilot == 'stage2-attribution'
     uses: ./.github/workflows/stage2-attribution.yml
+  handoff:
+    if: inputs.replacement_pilot == 'fresh-spawn-pilot' && inputs.only == 'supervisor-batch'
+    uses: ./.github/workflows/supervisor-screen.yml
+    with:
+      trial: batch
   fresh-lifecycle:
     if: inputs.replacement_pilot == 'fresh-spawn-pilot' && startsWith(inputs.only, 'lifecycle')
     uses: ./.github/workflows/fresh-lifecycle.yml
     with:
       sites: ${{ inputs.only == 'lifecycle-sites' }}
-      supervisor: ${{ inputs.only == 'lifecycle-supervisor' }}
+      supervisor: ${{ inputs.only }}
   fresh-spawn-pilot:
-    if: inputs.replacement_pilot == 'fresh-spawn-pilot' && !startsWith(inputs.only, 'lifecycle')
+    if: inputs.replacement_pilot == 'fresh-spawn-pilot' && !startsWith(inputs.only, 'lifecycle') && !startsWith(inputs.only, 'supervisor-')
     uses: ./.github/workflows/fresh-spawn-pilot.yml
     with:
       retime: ${{ inputs.only == 'fresh-retime' }}

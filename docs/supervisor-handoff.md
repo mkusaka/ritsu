@@ -31,3 +31,95 @@ stream already implements its socket-lifetime contract.
   p99 ≤3 ms on each host, no-help median ≥25 ms, and passing shutdown,
   drain, admission and proof controls with detected faults. Missing evidence
   cannot pass. No production change or new round on a miss.
+
+## Where the CPU went
+
+[Diagnostic 53303838283](https://github.com/mkusaka/ritsu/actions/runs/53303838283)
+at `60201b5f`: one free host per architecture, different machines from
+round four. All 72 windows on each qualified. Values are means of A/B
+medians (three starts each). Native server µs/checked connection from
+`schedstat`, one → two workers. Separate thread snapshots bracket the
+sample slightly more widely; medians of parts need not sum. The x86-64
+server uses siblings, ARM64 two cores; the client shares neither.
+
+| Host / runtime | Total | Caller | Worker sum | Other, two workers |
+| --- | ---: | ---: | ---: | ---: |
+| V3 present | 44.62 → 45.22 | 16.03 → 16.13 | 28.37 → 28.63 | 0.42 |
+| V3 moving | 42.92 → 52.85 | 11.70 → 13.17 | 30.82 → 39.18 | 0.43 |
+| V3 Tokio | 35.11 → 41.75 | 10.63 → 10.34 | 24.57 → 31.46 | 0.01 |
+| EPYC 9V45 present | 75.81 → 76.30 | 28.70 → 28.94 | 45.94 → 46.17 | 1.14 |
+| EPYC moving | 61.14 → 65.60 | 18.14 → 16.83 | 41.67 → 47.54 | 1.23 |
+| EPYC Tokio | 54.17 → 91.78 | 17.94 → 19.14 | 36.13 → 72.30 | 0.02 |
+
+**Most of the increase is on workers.** On V3 the moving excess over
+Tokio with two workers is about 11.10 µs: 2.83 on the caller, 7.72 on
+workers and 0.42 elsewhere. On this EPYC the moving server is already
+cheaper. Neither observation decomposes the previous N2 by subtraction.
+
+A separate [poll meter](../perf/supervisor_meter.rs) reads
+`CLOCK_THREAD_CPUTIME_ID` on both sides of each synchronous poll or call,
+not across suspension. A forwarding waker times signaling the root.
+Two-worker µs per checked connection, inclusive; empty is one clock pair.
+Root includes accept, seats, submit and reaping, child includes registration
+attendance. Do **not** sum or subtract these from the native run. For
+example the meter raised V3 moving total to 59.46 µs.
+
+| Host / runtime | Root | Signal | Accept | Seat | Submit | Reap | Child | Attend | Empty |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| V3 present | 14.48 | 0.26 | 6.21 | 0.29 | 3.64 | 0.85 | 25.62 | — | 0.21 |
+| V3 moving | 14.77 | 2.47 | 4.64 | 0.31 | 3.74 | 0.96 | 27.59 | 0.24 | 0.26 |
+| V3 Tokio | 10.78 | 2.52 | 7.38 | — | 2.00 | — | 17.63 | — | 0.24 |
+| EPYC present | 25.04 | 0.56 | 13.58 | 0.56 | 3.16 | 1.41 | 42.33 | — | 0.45 |
+| EPYC moving | 20.22 | 3.04 | 8.56 | 0.55 | 3.44 | 1.44 | 34.21 | 1.46 | 0.61 |
+| EPYC Tokio | 20.28 | 2.94 | 12.70 | — | 3.63 | — | 39.07 | — | 0.60 |
+
+Every 1,000 replies took 1,000 root polls, 1,000 signals, 2,000 accept
+polls and 1,000 submits. Ritsu polled for seats 1,000 times and probed
+joins 2,000 times. Moving needed about 1,997 child polls on V3 (1,743
+on EPYC), versus about 1,004 and 1,002 on present and 1,000 on Tokio.
+V3 moving child CPU rose from 21.41 to 27.59 µs while signal, submit and
+reap changed by −0.15, −0.09 and +0.06 µs. The submit scope includes
+publication, not all subsequent queueing. This is not the cost of two
+isolated futex syscalls.
+
+### Counted V3 server
+
+Separate rebuilt sysroot, 1,000 H1 connections per A/B label. Group the
+`operations.jsonl` totals and expand `*.reasons.csv` PCs in `*.callers`.
+Use the symbols and operation names, not the earlier external fixture's
+phase labels. `lock_contended` counts failed fast acquisitions, not spins;
+`wait_retry` counts EAGAIN/EINTR syscall returns. Neither is a timing.
+
+| Count, A/B | Present | Moving | Tokio |
+| --- | ---: | ---: | ---: |
+| SeqCst loads + RMW attempts | 263770/264469 | 368057/367912 | 203716/202409 |
+| Mutex acquisitions | 70309/70403 | 70179/70152 | 47634/47207 |
+| Contended fast paths | 18/432 | 1/3 | 70/66 |
+| Futex wake successes (misses) | 1000/1001 (0/1) | 2001/2004 (0/1) | 2000/2000 (0/0) |
+| Futex waits (retry returns) | 1000/1001 (0/0) | 2201/2204 (0/0) | 2000/2000 (0/0) |
+| Worker event-role wins | — | 1997/1995 | 2904/2797 |
+
+Neither moving nor Tokio's caller won the driver role. Moving workers
+signaled the caller 1,000/1,000 times, the caller told a worker 1,000/997
+times. Only **0/2** wakes came from registration; the persistent listener
+already has coverage. The rest: clock 1/2, lookout attendance 0/2, mutex
+0/1. Tokio signaled its caller 1,000/1,000 times and split the other
+1,000 between remote submission (875/790) and search relief (125/210).
+The extra moving waits are not 200 new wake deliveries. Both Ritsu arms
+reaped 1,000 children in 2,000 probes. `Next::drop` withdraws the parent's
+registration before waiting on accept. No completion wake appeared in the
+stacks. C targets that bookkeeping, not an imaginary extra round trip.
+
+The first x86-64 counter build failed (Cargo 101) because the x86 libm
+feature cache in `compiler_builtins` could not call the injected atomic
+probe. Use portable builtins only in its rebuilt diagnostic sysroot. The
+native and poll passes above completed before the error.
+
+## Screen C: bounded reap
+
+Apply [the same edit](../perf/supervisor_trial.py) to the disposable
+moving replay and to `d6501f71` for public socket tests and proof controls.
+Reap when at least `min(32, max_connections)` handles remain; also harvest
+ready keys before forced counts. No admission or permit release is tied
+to a reap. Predict fewer eager waker installations but insufficient CPU
+savings to match Tokio on ARM64. Use the predeclared limits above.

@@ -47,9 +47,9 @@ def prepare(tree):
     return home
 
 
-def build(tree, home, out, extra=(), env=None):
+def build(tree, home, out, extra=(), env=None, *, arms=ARMS):
     binaries = {}
-    for arm in ARMS:
+    for arm in arms:
         subprocess.run([*CARGO, 'build', '--release', '--locked', '--bin', 'protocells',
                         '--features', 'replacement-candidate', *extra], cwd=home, check=True,
                        env=os.environ | (env or {}) | {'PROTOCELLS_ARM': arm})

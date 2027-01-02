@@ -216,6 +216,8 @@ def count(tree, home, out, cpus, host, client, listener=False):
     obj = tree / 'atomic_sites.o'
     arch = ['-march=armv8-a+lse', '-mno-outline-atomics'] if b.ARM else []
     if not b.ARM:
+        # The x86 libm feature cache would call the probe from compiler_builtins.
+        cut(library / 'compiler-builtins/compiler-builtins/Cargo.toml', 'default = ["arch"]', 'default = []')
         cut(source, '__builtin_return_address(0) - 4', '__builtin_return_address(0) - 1')
         cut(tree / 'perf/fresh_wakes.c', 'w->stack[j] - 4', 'w->stack[j] - 1')
     subprocess.run(['cc', '-O2', '-std=gnu11', *arch, '-c', source, '-o', obj], check=True)
