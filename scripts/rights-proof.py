@@ -55,4 +55,8 @@ def receiver_controls():
 
 if __name__ == "__main__":
     receiver_controls()
+    refuse("crates/ritsu-core-proto", "proofs/poll_waker.rs", "proofs/poll_waker.rs", [
+        ("borrow an escaping clone", "strong: self.strong+1, clones:", "strong: self.strong, clones:"),
+        ("drop a borrowed wake", "Op::WakeByRef(false) => self,", "Op::WakeByRef(false) => Self { strong: (self.strong-1) as nat, ..self },"),
+    ], expected=("postcondition not satisfied",))
     refuse("crates/ritsu-core-proto", "src/task/rights.rs", "proofs/task_rights.rs", WRONG, also=["src/state.rs"])

@@ -22,6 +22,8 @@ crates/ritsu-core-proto/src/runtime/queue/access.rs  data: unsafe { &mut *ptr },
 crates/ritsu-core-proto/src/task/cell.rs  #![allow(unsafe_code)]
 crates/ritsu-core-proto/src/task/cell.rs  unsafe impl<T: Send> Sync for Cell<T> {}
 crates/ritsu-core-proto/src/task/cell.rs  (self.0).0.with_mut(|value| access(unsafe { &mut *value }))
+crates/ritsu-core-proto/src/task/poll_waker.rs  #[allow(unsafe_code)]
+crates/ritsu-core-proto/src/task/poll_waker.rs  let borrowed = ManuallyDrop::new(Waker::from(unsafe { std::ptr::read(task) }));
 crates/ritsu-core-proto/src/task.rs  #[allow(unsafe_code)]
 crates/ritsu-core-proto/src/task.rs  Stage::Future(future) => unsafe { Pin::new_unchecked(future) }.poll(context),
 crates/ritsu-http/src/lib.rs  #![forbid(unsafe_code)]

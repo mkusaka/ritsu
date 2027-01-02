@@ -74,8 +74,10 @@ def adapters(core, tls):
           "let store = |retired| later = self.header.finished(retired); let (waker, stage) = running.end(Stage::Output(result), store);",
           "fn clear_future(&mut self) { self.with(|stage| *stage = Stage::Empty); }",
           "let destroyed = catch_unwind(AssertUnwindSafe(|| running.clear_future()));",
-          "let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));",
+          "let polled = catch_unwind(AssertUnwindSafe(|| { poll_waker::with(&self, |waker| { running.poll_future(&mut Context::from_waker(waker)) }) }));",
           "let result = self.0.lock().unwrap().take(); Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))")
+    check(core + "src/task/poll_waker.rs",
+          "let borrowed = ManuallyDrop::new(Waker::from(unsafe { std::ptr::read(task) })); poll(&borrowed)")
     check(core + "src/term.rs",
           "let mut state = self.state.lock().unwrap(); self.over.store(true, SeqCst); state.detach()",
           "let state = self.state.lock().unwrap(); let behind = last.map_or(Unbounded, Excluded); let members = state.members.range((behind, Unbounded)).take(most);")

@@ -14,6 +14,7 @@
 //! checked by Miri and by review.
 #[path = "task/cell.rs"]
 mod cell;
+mod poll_waker;
 #[path = "task/rights.rs"]
 mod rights;
 #[path = "task/word.rs"]
@@ -449,9 +450,11 @@ where
         // static, so the compiler can discard this for other schedulers.
         #[cfg(feature = "counters")]
         let _measurement = crate::metrics::poll(&self.header);
-        let waker = Waker::from(self.clone());
-        let mut context = Context::from_waker(&waker);
-        let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));
+        let polled = catch_unwind(AssertUnwindSafe(|| {
+            poll_waker::with(&self, |waker| {
+                running.poll_future(&mut Context::from_waker(waker))
+            })
+        }));
         #[cfg(feature = "metric-times")]
         crate::metrics::end_turn(_measurement);
         match polled {
@@ -532,7 +535,7 @@ impl<H: Schedule> Reference<H> {
         self.0.retired()
     }
 
-    // The task waker is made from a clone of this same Arc in Run::run.
+    // The borrowed task waker and its owning clones use this same allocation.
     #[cfg(feature = "counters")]
     pub(crate) fn identity(&self) -> (&H, *const ()) {
         (self.0.header(), Arc::as_ptr(&self.0).cast())

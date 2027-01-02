@@ -49,10 +49,11 @@ and catching a panic does not repair that.
 ## Shape of the first version
 
 - One allocation for a task that can move, `Arc<Task<F>>` with the standard `Wake`.
-  No own reference count and no raw waker. The standard library then also guards
-  against overflow of the count. Replace it only if a measurement asks for it.
-- Keep unsafe task storage and pin projection private. Queues, policy, join
-  and scopes stay safe. The [task cell trials](task-core-prototype.md#six-native-send-task-cells)
+  The standard library guards against overflow of the count. The [burst trial](tokio-burst-gap.md#poll-reference)
+  lends the poll reference to its raw-waker conversion; no custom vtable.
+- Keep unsafe task storage and pin projection private. Policy, join and
+  scopes stay safe. The trial isolates [queue access](core-park-proof.md#queue-ownership)
+  from the safe deque operations. The [task cell trials](task-core-prototype.md#six-native-send-task-cells)
   distinguish exclusive access, address stability and in-place destruction.
   Address stability and aliasing are sampled by Miri and reviewed; Verus
   [cannot check a pin into a shared cell](task-core-prototype.md#pins-in-verus).

@@ -89,6 +89,26 @@ only a still-set bit needs a clear. The watched path must do both checks.
 See the [SC proof boundary](core-park-proof.md#queue-ownership) and
 `watch.rs` (`WriteResting`, `bits_cleared`, `clear_asleep`).
 
+### Poll reference
+
+Keep `Wake` and the standard library's raw-waker vtable. Like the scoped
+borrow in [futures-task 0.3.34](https://docs.rs/crate/futures-task/0.3.34/source/src/waker_ref.rs),
+no new strong count is needed for a temporary. Instead of maintaining four
+custom vtable functions, [lend a pointer copy](../crates/ritsu-core-proto/src/task/poll_waker.rs)
+to the allocation- and atomic-free `From<Arc<_>>` conversion. `ManuallyDrop`
+suppresses the matching release even on panic. Only a shared `&Waker`
+reaches the poll; the original Arc cannot be moved until that borrow ends.
+Clones are ordinary owned wakers, including across cancellation or thread
+migration. A successful by-reference wake still clones for the queue.
+
+The [count model](../crates/ritsu-core-proto/proofs/poll_waker.rs) conserves
+`strong = other + owning clones + poll owner` by induction. The two wrong
+controls omit the clone credit or release on a borrowed wake. This trusts
+Arc, the standard conversion, no unwinding during that conversion and Rust
+lifetimes; it does not verify the pointer copy. Miri exercises a panic and
+last-owner transfer; Loom races the real task against abort and a late wake
+but doesn't model std Arc internals.
+
 ## Operations by reply step
 
 **The 50–80 lead was wrong.** Before the edits, the candidate made 13.37
@@ -535,9 +555,7 @@ unmodified shared core separately from comparisons with present and Tokio.
    increment and decrement per local schedule, not the reference transferred
    to the queue. A two-runtime regression rejects borrowing from any worker.
    This is not a borrowed `Context` waker: safe `Waker::from` consumes an
-   Arc; an escaping clone must independently outlive the poll. Owner question:
-   accept a raw-waker dependency and its unsafe lifetime argument to save
-   that other pair? Not assumed here.
+   Arc; an escaping clone must independently outlive the poll. The separate [round-three borrow](#poll-reference) was not in this pilot.
 2. **Socket loop.** Keep the `&Place` from the first successful `OnceLock`
    lookup. It lives for the whole shared borrow. Only the cold path needs
    `place()` after WouldBlock; another poll could have registered meanwhile.

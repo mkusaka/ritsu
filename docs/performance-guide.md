@@ -119,6 +119,8 @@ owner RMWs for SC fences. Count exclusive visits separately from atomic
 instructions; neither number measures the cost of a preempted visitor.
 For [idle](tokio-burst-gap.md#idle-cuts), distinguish attendance, sleep
 claims and token delivery. A queue entry is not a park notification.
+Separate [poll references](tokio-burst-gap.md#poll-reference) from escaping
+clones: removing the latter would change ownership, not just cost.
 
 ## Open questions
 

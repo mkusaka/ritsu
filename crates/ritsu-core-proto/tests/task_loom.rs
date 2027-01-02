@@ -141,6 +141,21 @@ fn bounded(preemptions: usize, test: impl Fn() + Send + Sync + 'static) {
 }
 
 #[test]
+fn an_escaping_poll_clone_survives_abort_and_the_last_handle() {
+    model(|| {
+        let it = waiting();
+        let clone = it.waker.clone();
+        drop(it.waker);
+        drop(it.handle);
+        let abort = thread::spawn(move || it.reference.abort());
+        clone.wake_by_ref();
+        abort.join().unwrap();
+        clone.wake();
+        assert_eq!(it.shared.drops.load(Relaxed), 1);
+    });
+}
+
+#[test]
 fn a_wake_makes_its_data_visible_and_the_handle_gets_the_output() {
     model(|| {
         let mut it = waiting();
