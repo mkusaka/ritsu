@@ -223,6 +223,8 @@ passed with the assigned labels, but crossing 1.20 was possible on three of its 
 hosts by relabeling unchanged builds. Report host models, within-host paired rounds and
 power for host-local losses before changing a future screen; never rescore a recorded miss.
 
+**Check who stops voting.** The [single-arrival replay](task-core-swap-checks.md#what-the-archived-controls-can-and-cannot-detect) can detect a uniform loss and still pass a loss confined to hosts whose duplicates disagree. Repeatability of selected hosts is not coverage of a CPU stratum; retain those observations and confirm the stratum separately.
+
 For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
 
 Count the observations needed before a call, not just the tick length. A wake can resume an overdue patrol or start a whole new interval. A fresh turn may then need a second interval even when work is already visible ([confirmation trial](lookout-confirmation.md)).

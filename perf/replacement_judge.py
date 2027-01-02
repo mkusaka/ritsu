@@ -12,7 +12,8 @@ from statistics import median, quantiles
 
 from baseline import (
     CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_BASE, CONFIRMATION_FIXED,
-    DEPTH_ARMS, DEPTH_ONE, HELP_BLOCKS, MICRO, REPEAT, SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
+    DEPTH_ARMS, DEPTH_ONE, HELP_BLOCKS, MICRO, REPEAT, SCREEN_ROUNDS, SINGLE_CELLS, SINGLE_MAX_HOSTS, SINGLE_VOTES,
+    STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
 )
 from gatecensus import MEMORY_CYCLES, OVERLOAD_CYCLES, HeldGrowth, LiveGrowth, check_live, check_rss
 from protocells import CELLS, SHIPPED
@@ -137,15 +138,49 @@ def screened(hosts, arms, metrics, valid, *, count, both=False, again=None, repe
     return combine(verdicts[:2 if both else 1]), ratios if any(summary) else {}, summary
 
 
+def agree(a, b, limit):
+    return a > 0 and b > 0 and max(a, b) <= limit * min(a, b)
+
+
+def single_votes(hosts, candidate):
+    """Compare two repeats per runtime; disagreement is not a CPU exclusion."""
+    arms = ('ritsu', REPEAT, candidate, f'{candidate}@again')
+    limit = SLOWER[1]
+    results, votes = {}, []
+    for host, rounds in sorted(hosts.items()):
+        valid = [{a: num(r['p99_us']) for a, r in row.items() if a in arms and not r.get('duplicate')
+                  and small_load_ok(r, burst=False) and num(r.get('p99_us'))} for row in rounds.values()]
+        common = [row for row in valid if len(row) == len(arms)]
+        matched = 5 * len(common) >= 4 * SCREEN_ROUNDS
+        columns = tuple(median(values) if (values := [r[a] for r in (common if matched else valid) if a in r])
+                        else None for a in arms)
+        p, pp, c, cc = columns
+        ratio = None
+        if not matched:
+            reason = 'fewer than eight common rounds'
+        else:
+            disagree = [arm for arm, a, b in (('present', p, pp), ('candidate', c, cc)) if not agree(a, b, limit)]
+            reason = ' / '.join(disagree) + ' duplicate disagrees' if disagree else 'votes'
+            if not disagree:
+                ratio = (c + cc) / (p + pp)
+                votes.append(ratio)
+        results[host] = columns, len(common), reason, ratio
+    if len(results) > SINGLE_MAX_HOSTS or any(not 1 <= h <= SINGLE_MAX_HOSTS for h in results) or len(votes) < SINGLE_VOTES:
+        return OPEN, results
+    return (PASS if median(votes) <= limit else MISS), results
+
+
 class Evidence:
     depth_arms = DEPTH_ARMS
 
-    def __init__(self, roots, revision, candidate=CANDIDATE):
+    def __init__(self, roots, revision, candidate=CANDIDATE, *, single_slots=None):
         self.revision = revision
         self.candidate = candidate
         self.layout = CANDIDATES[candidate]
         self.arms = (*CONTROLS, self.candidate)
         self.samples = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
+        self.single_models = defaultdict(dict)
+        self.single_slots = single_slots or {}
         self.census = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: defaultdict(list))))
         self.counts, self.wakes, self.soaks, self.arrival, self.review, self.notes = [], defaultdict(list), [], {}, {}, []
         files = set()
@@ -178,7 +213,21 @@ class Evidence:
 
     def ingest(self, path):
         name = path.name
-        if name in ('any.csv', 'micro.csv', 'swap.csv', 'quota.csv', 'busy-trace.csv', 'quota-trace.csv'):
+        if name == 'baseline-build.json':
+            meta = json_file(path)
+            if (meta.get('group') == 'any' and int(meta['workers']) == 2 and int(meta['rounds']) == SCREEN_ROUNDS
+                    and int(meta['window']) == 10000 and set(meta['runtimes'].split(',')) ==
+                    {*self.arms, REPEAT, f'{self.candidate}@again'}):
+                sha, arch = self.environment(path)
+                if sha == self.revision and arch:
+                    # A receipt without complete measurements is still a host.
+                    model = re.search(r'(?m)^Model name:\s*(.+)$', path.with_name('environment.txt').read_text())
+                    for scene in SINGLE_CELLS:
+                        if re.fullmatch(meta['only'], scene):
+                            hosts = self.single_models['any', arch, 2, scene]
+                            slot = int(meta['host'])
+                            hosts[slot] = None if slot in hosts else model[1].strip() if model else 'unknown model'
+        elif name in ('any.csv', 'micro.csv', 'swap.csv', 'quota.csv', 'busy-trace.csv', 'quota-trace.csv'):
             sha, arch = self.environment(path)
             meta = json_file(path.with_name('baseline-build.json'))
             rows = list(csv_rows(path))
@@ -189,8 +238,10 @@ class Evidence:
             arms = tuple(meta['runtimes'].split(','))
             depth = group == 'any' and arms == self.depth_arms
             confirmation = group == 'any' and arms == CONFIRMATION_ARMS and rounds == 8
+            single_repeats = group == 'any' and rounds == SCREEN_ROUNDS and set(arms) == {*self.arms, REPEAT, f'{self.candidate}@again'}
             if (group in ('busy-trace', 'quota-trace') or meta['group'] != group or rounds < 5
-                    or (not (depth or confirmation) and not set(CONTROLS) < set(arms) <= {*ARMS, *([REPEAT] if group == 'quota' else [])})):
+                    or (not (depth or confirmation or single_repeats) and
+                        not set(CONTROLS) < set(arms) <= {*ARMS, *([REPEAT] if group == 'quota' else [])})):
                 return  # Never use traced or smoke timing as uninstrumented evidence.
             width, host = int(meta['workers']), int(meta['host'])
             if group != 'micro' and int(meta['window']) != 10000:
@@ -204,6 +255,8 @@ class Evidence:
             for row in rows:
                 rnd, arm, metric = int(row['round']), row['runtime'], row['metric']
                 if not 0 <= rnd < rounds or arm not in arms:
+                    continue
+                if single_repeats and (width != 2 or row['scenario'] not in SINGLE_CELLS or not re.fullmatch(meta['only'], row['scenario'])):
                     continue
                 screen = 'depth' if depth else 'confirmation' if confirmation else group
                 data = self.series((screen, arch, width, row['scenario']), host, rnd, arm)
@@ -311,8 +364,31 @@ class Evidence:
                 print(f'#   {label}: {values}')
         return status
 
+    def single_p99(self, key):
+        samples = self.samples.get(key, {})
+        models = self.single_models.get(key, {})
+        last = max((*samples, *models, self.single_slots.get(key, STAGE1_HOSTS)))
+        # Do not allocate from arbitrary receipt host numbers above the cap.
+        slots = sorted(set(range(1, min(last, SINGLE_MAX_HOSTS) + 1)).union(samples, models))
+        status, report = single_votes({h: samples.get(h, {}) if models.get(h, '') is not None else {} for h in slots},
+                                      self.candidate)
+        votes = [ratio for _, _, _, ratio in report.values() if ratio is not None]
+        score = f'; median {median(votes):.3f}× present' if votes else ''
+        print(f'# {key}: {status}, {len(votes)}/{SINGLE_VOTES} required p99 votes from {len(slots)} slots{score}')
+        for h, (columns, common, reason, ratio) in report.items():
+            numbers = ' / '.join('—' if n is None else f'{n:.3f}' for n in columns)
+            result = f'{ratio:.3f}× present' if ratio is not None else f'no vote: {reason}'
+            model = models.get(h, 'no CPU model receipt') or 'multiple receipts for this slot'
+            print(f'#   host {h} ({model}): present/repeat/candidate/repeat p99 µs '
+                  f'{numbers}; {common} common rounds; {result}')
+        return status
+
     def screen(self, key, metrics, valid, *, count=STAGE2_HOSTS, arms=None, **kwargs):
-        status, ratios, hosts = screened(self.samples.get(key, {}), arms or self.arms, metrics, valid, count=count, **kwargs)
+        # Failed single-arrival jobs still count toward the usual CPU evidence floor.
+        roster = self.single_models.get(key, {})
+        count = max(count, max(roster, default=0), self.single_slots.get(key, 0))
+        samples = {h: rounds for h, rounds in self.samples.get(key, {}).items() if roster.get(h, '') is not None}
+        status, ratios, hosts = screened(samples, arms or self.arms, metrics, valid, count=count, **kwargs)
         if ratios:
             print(f'# {key}: {status}, {len(hosts[0])}/{len(hosts[1])} valid hosts of {count}; candidate to present/Tokio, median and range:')
             for m, limit in metrics.items():
@@ -585,9 +661,7 @@ def judge(e):
                                      arms=(f'{e.candidate}+{CONFIRMATION_BASE}', CONFIRMATION_FIXED, e.candidate),
                                      again=f'{e.candidate}@h32')
                                for a, case in itertools.product(ARCHES, ('single-5000', 'single-5000-64')))
-    # The container left a p99 loss of up to 39% open for the single call after a delivery, decision 0437.
-    single_p99 = combine(e.screen(('any', a, 2, case), dict(p99_us=slower), lambda r: small_load_ok(r, burst=False),
-                                  count=STAGE1_HOSTS) for a in ARCHES for case in ('single-5000', 'single-5000-64'))
+    single_p99 = combine(e.single_p99(('any', a, 2, case)) for a in ARCHES for case in SINGLE_CELLS)
     screens = [
         ('1 shipped protocols', combine((protocols, e.get_review('protocol-replay')))),
         ('2 sustained and after-rest tail', combine((tail, bursts))),
@@ -606,7 +680,7 @@ def judge(e):
         ('Earlier confirmation guardrails', combine((confirmation_help(e, 'blocked-worker-first'), confirmation_cpu,
                                                        e.get_review('confirmation-counts')))),
         ('Depth calibration before paid runs', depth),
-        ('Stage 1 p99 of single arrivals, decision 0437', single_p99),
+        ('Stage 1 p99 of single arrivals', single_p99),
     ]
     return conditions, screens
 
@@ -614,17 +688,26 @@ def judge(e):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--revision', required=True)
+    parser.add_argument('--single-hosts', action='append', nargs=3, default=[], metavar=('ARCH', 'CELL', 'LAST_SLOT'),
+                        help='include dispatched single-arrival slots with no receipt, from the run ledger')
     parser.add_argument('roots', type=Path, nargs='+', help='downloaded artifact directories (keep run directories separate)')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', args.revision) or any(not p.is_dir() for p in args.roots):
         parser.error('use a full checkout revision and existing artifact directories')
+    single_slots = {}
+    for arch, scene, last in args.single_hosts:
+        key = ('any', arch, 2, scene)
+        if (arch not in ARCHES or scene not in SINGLE_CELLS or not last.isdecimal()
+                or not STAGE1_HOSTS <= int(last) <= SINGLE_MAX_HOSTS or key in single_slots):
+            parser.error('--single-hosts needs an architecture, a unique single-arrival cell and a last slot from 10 to 20')
+        single_slots[key] = int(last)
     print(f'# Opt-in screen at {args.revision}; not a public-core adoption verdict.')
     print('# Shared is the main candidate and decides. Own queues are an arm of the paid cells at 8 and 12 workers only.')
     print(UNSEEN)
     results = []
     for candidate in CANDIDATES:
         print(f'\n# {candidate}')
-        e = Evidence(args.roots, args.revision, candidate)
+        e = Evidence(args.roots, args.revision, candidate, single_slots=single_slots)
         for note in e.notes or ['No evidence files found.']:
             print(f'# {note}')
         results.append(judge(e))

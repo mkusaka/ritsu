@@ -12,9 +12,10 @@ from unittest.mock import patch
 
 import baseline
 from defaults import Failure
-from replacement_dispatch import ARMS as DISPATCH_ARMS, STAGES, plan
-from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, confirmation_help, judge as judge_artifacts, main, paired, screened, small_load_ok
+from replacement_dispatch import ARMS as DISPATCH_ARMS, SINGLE_ARMS, STAGES, plan
+from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, confirmation_help, judge as judge_artifacts, main, paired, screened, single_votes, small_load_ok
 from replacement_power import DepthControls, Recorded, resample
+from replacement_repeats import rescreen
 from swap_checks import help_waits
 
 SHA = 'a' * 64
@@ -37,7 +38,9 @@ class Replacement(unittest.TestCase):
         self.assertEqual(len(confirm), 2)
         self.assertTrue(all('rounds=10' in c and 'hosts=[1,2,3,4,5,6,7,8,9,10]' in c for c in depth))
         self.assertTrue(all('rounds=8' in c and c.index('groups=["any"]') > 0 for c in confirm))
-        free = [c for c in commands if c[3] == 'prototype.yml' and c not in depth + confirm]
+        singles = [c for c in commands if 'runtimes=' + SINGLE_ARMS in c]
+        self.assertEqual(len(singles), 2)
+        free = [c for c in commands if c[3] == 'prototype.yml' and c not in depth + confirm + singles]
         quota = 'groups=["quota"]'
         self.assertTrue(all(f'runtimes={DISPATCH_ARMS}' + f',{baseline.REPEAT}' * (quota in c) in c for c in free))
         owned = [c for c in commands if 'owned' in ' '.join(c)]
@@ -51,7 +54,7 @@ class Replacement(unittest.TestCase):
         def sizes(stage, field):
             found = [next(w for w in c if w.startswith('hosts=')) for c in stages[stage] if field in c and 'rounds=10' in c]
             return [len(json.loads(w.removeprefix('hosts='))) for w in found]
-        self.assertEqual([len(stages['stage1']), sizes('stage1', 'groups=["any"]')], [4, [10] * 4])
+        self.assertEqual([len(stages['stage1']), sizes('stage1', 'groups=["any"]')], [6, [10] * 6])
         self.assertEqual(sizes('stage2', 'only=tail-busy'), [25] * 2)
         for field in ('only=burst-after-rest', 'groups=["quota"]', 'protocol_work=protocol'):
             self.assertEqual(sizes('stage2', field), [15] * 2)
@@ -60,9 +63,23 @@ class Replacement(unittest.TestCase):
         paid = next(i for i, c in enumerate(commands) if 'work=spread' in c)
         self.assertLess(smoke, protocol)
         self.assertLess(protocol, paid)
-        self.assertTrue(any('(single|burst)-5000(-64)?' in field for c in commands for field in c))
+        self.assertTrue(all('only=single-5000(-64)?' in c for c in singles))
+        self.assertTrue(any('only=burst-5000(-64)?' in c for c in commands))
         self.assertIn('seconds=9000', next(c for c in commands[paid:] if c[3] == 'core-soak.yml'))
         self.assertTrue(all('protocol_candidate=' + SHA in c for c in commands if 'protocol_prototype=true' in c))
+
+    def test_control_replay_detects_a_uniform_plant_without_hiding_it_as_instability(self):
+        result = rescreen([([100] * 10, [100] * 10)], 1.10, screens=20)
+        self.assertEqual((result['equal_pass'], result['all_loss_miss'], result['open'], result['plant']), (20, 20, 0, 0))
+
+    def test_top_up_never_reuses_slots_or_goes_past_twenty(self):
+        for start, votes, expected in ((11, (7, 8), 'hosts=[11]'), (20, (0, 0), 'hosts=[20]'),
+                                       (21, (0, 8), '# No more hosts'), (11, (9, 10), '# No more hosts'),
+                                       (12, (9, 8), 'only=single-5000-64 -f hosts=[12]')):
+            with redirect_stdout(io.StringIO()) as output:
+                plan('candidate-ref', SHA, 'stage1', top_up=('ubuntu-24.04', start, *votes))
+            self.assertIn(expected, output.getvalue().replace("'", ''))
+            self.assertEqual(output.getvalue().count('gh workflow'), not expected.startswith('#'))
 
     def test_exact_candidate_build_and_trace(self):
         with patch.object(baseline, 'run') as run:
@@ -73,6 +90,9 @@ class Replacement(unittest.TestCase):
             self.assertEqual(baseline.built(arm), baseline.built(baseline.CANDIDATE))
             self.assertIn(f'PROTO_CANDIDATE_LAYOUT={layout}', baseline.program('server', arm))
             self.assertNotIn('PROTO_OWN_EVENT_QUEUES=1', baseline.program('server', arm))
+        for arm in ('ritsu', baseline.CANDIDATE):
+            self.assertEqual(baseline.program('server', arm), baseline.program('server', f'{arm}@again'))
+            self.assertEqual(baseline.placed(arm, [0, 1]), baseline.placed(f'{arm}@again', [0, 1]))
         with patch.object(baseline, 'run') as run:
             baseline.build_prototypes((baseline.CANDIDATE,), counters=True, trace=True)
         self.assertIn('proto-candidate,proto-counters,quota-trace', run.call_args.args)
@@ -232,24 +252,20 @@ class Replacement(unittest.TestCase):
                                            near=.8 if case.startswith('burst') else .02)
                                 w.writerows((case, arm, rnd, k, v) for k, v in row.items())
 
-            def verdict(shared, owned, single=PASS):
+            def verdict(shared, owned):
                 output = io.StringIO()
                 with patch('sys.argv', ['replacement_judge.py', '--revision', SHA, folder]), redirect_stdout(output):
                     # Other screens are missing on both layouts.
-                    self.assertEqual(main(), 1 if single == MISS else 2)
+                    self.assertEqual(main(), 2)
                 rows = [line for line in output.getvalue().splitlines() if line.startswith('| ') and line[2].isdigit()]
                 self.assertEqual(len(rows), 18)
                 self.assertEqual(rows[1], f'| 2 CPU/reply, bursts and single arrivals | {shared} | {owned} |')
-                self.assertRegex(output.getvalue(), rf'\| Stage 1 p99 of single arrivals, decision 0437 \| {single} \|')
+                self.assertIn('| Stage 1 p99 of single arrivals | no verdict |', output.getvalue())
 
             for arch in ('x86_64', 'aarch64'):
                 for host in range(1, 11):
                     artifact(arch, host)
             verdict(PASS, PASS)  # Values from DictReader are strings.
-            for single, p99 in itertools.product(('single-5000', 'single-5000-64'), (109, 111)):
-                for host in range(1, 11):
-                    artifact('aarch64', host, p99=p99, single=single)
-                verdict(PASS, PASS, PASS if p99 < 110 else MISS)
             for host in range(1, 11):
                 artifact('aarch64', host)
             for host in range(1, 7):
@@ -260,7 +276,55 @@ class Replacement(unittest.TestCase):
             verdict(PASS, OPEN)
             for host in (1, 2):
                 artifact('aarch64', host, cpu=1, isolated=False)
-            verdict(OPEN, OPEN, OPEN)
+            verdict(OPEN, OPEN)
+
+    def test_single_p99_plants_and_cpu_do_not_share_the_vote_filter(self):
+        arm = baseline.CANDIDATE
+        arms = ('ritsu', baseline.REPEAT, arm, f'{arm}@again')
+        key = ('any', 'x86_64', 2, 'single-5000-64')
+
+        def hosts(values):
+            return {h: {n: {a: dict(isolated=True, replies=50000, max_us=900, client_lag_us=10, near=.02,
+                                    per_second=5000, p99_us=v, cpu_us=13 if a == arm and h == 10 else 10)
+                            for a, v in zip(arms, vs, strict=True)} for n in range(10)}
+                    for h, vs in enumerate(values, 1)}
+
+        same = (100, 100, 100, 100)
+        loss = (100, 100, 115, 115)
+        for planted, expected in (([same] * 9, PASS), ([(100, 100, 110, 110)] * 9, PASS),
+                                  ([(100, 100, 111, 111)] * 9, MISS), ([loss] * 9, MISS),
+                                  ([same] * 18 + [(100, 112, 100, 100)] * 2 + [same], OPEN),
+                                  ([same] * 8 + [(100, 112, 100, 100)] * 12, OPEN),
+                                  ([same] * 9 + [(100, 125, 115, 143.75)], PASS)):
+            self.assertEqual(single_votes(hosts(planted), arm)[0], expected)
+        self.assertEqual(single_votes(hosts([(100, 110, 110, 100)] * 9), arm)[0], PASS)
+        self.assertEqual(single_votes(hosts([(90, 100, 100, 100)] * 9), arm)[0], OPEN)
+        e = Evidence([], SHA, single_slots={key: 11})
+        e.samples[key] = hosts([same] * 9 + [(100, 125, 115, 143.75)])
+        e.single_models[key][10] = 'Test CPU'
+        with redirect_stdout(io.StringIO()) as report:
+            self.assertEqual(e.single_p99(key), PASS)  # A stratum-specific loss can hide from this vote.
+        self.assertIn('host 10 (Test CPU)', report.getvalue())
+        self.assertIn('host 11 (no CPU model receipt)', report.getvalue())
+        self.assertIn('present / candidate duplicate disagrees', report.getvalue())
+        _, _, cpu = screened(e.samples[key], e.arms, dict(cpu_us=('<', 1.03, 0)), lambda _: True, count=10)
+        self.assertEqual(cpu[0][10]['cpu_us'], 1.3)
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: x86_64-unknown-linux-gnu\nModel name: Test CPU\n')
+            (out / 'baseline-build.json').write_text(json.dumps(dict(group='any', workers=2, rounds=10,
+                window=10000, runtimes=SINGLE_ARMS, only=key[3], host=10)))
+            (out / 'placement.json').write_text('{"physical_disjoint": true}')
+            with (out / 'any.csv').open('w', newline='') as file:
+                w = csv.writer(file)
+                w.writerow(('scenario', 'runtime', 'round', 'metric', 'value'))
+                w.writerows((key[3], a, n, k, v) for n, row in e.samples[key][10].items()
+                              for a, values in row.items() for k, v in values.items() if k != 'isolated')
+            read = Evidence([out], SHA)
+            self.assertEqual(read.single_models[key], {10: 'Test CPU'})
+            self.assertEqual(single_votes(read.samples[key], arm)[1][10][:2], ((100, 125, 115, 143.75), 10))
+            (out / 'any.csv').unlink()
+            self.assertEqual(Evidence([out], SHA).single_models[key], {10: 'Test CPU'})
 
     def test_shutdown_has_an_absolute_limit(self):
         key = ('swap', 'aarch64', 8, 'lifecycle')

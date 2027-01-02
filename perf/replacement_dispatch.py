@@ -5,10 +5,12 @@ import shlex
 
 from baseline import (
     CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_CELLS, DEPTH_ARMS, REPEAT, SCREEN_ROUNDS, STAGE1_HOSTS,
-    STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
+    SINGLE_CELLS, SINGLE_MAX_HOSTS, SINGLE_VOTES, STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
 )
 
 ARMS = ','.join(('ritsu', 'tokio', CANDIDATE))  # Own queues are an arm of the paid cells only.
+SINGLE_ARMS = f'{ARMS},{REPEAT},{CANDIDATE}@again'
+SINGLE_ONLY = 'single-5000(-64)?'
 SOAK_ARMS = '["candidate"]'
 RUNNERS = ('ubuntu-24.04', 'github-arm64')  # Unconditionally free hosted runners.
 STAGES = ('correctness', 'smoke', 'stage1', 'stage2', 'diagnostics', 'paid', 'endurance')
@@ -19,7 +21,7 @@ def hosts(count):
     return str(list(range(1, count + 1))).replace(' ', '')
 
 
-def plan(ref, sha, stage):
+def plan(ref, sha, stage, *, top_up=None):
     def job(workflow, **inputs):
         fields = [arg for key, value in inputs.items() for arg in ('-f', f'{key}={value}')]
         print(shlex.join(['gh', 'workflow', 'run', f'{workflow}.yml', '--ref', ref, *fields]))
@@ -56,9 +58,25 @@ def plan(ref, sha, stage):
     elif stage == 'stage1':
         print('# After the smokes. Small load and depth, shared queues only. At most six free jobs at a time.')
         print('# Before reading ARM64: python3 perf/replacement_power.py on its own rounds.')
+        if top_up:
+            runner, start, votes_short, votes_wide = top_up
+            if runner not in RUNNERS or not STAGE1_HOSTS < start <= SINGLE_MAX_HOSTS + 1 or not all(
+                    0 <= n < start for n in (votes_short, votes_wide)):
+                raise ValueError('use the next unused host slot and both cells’ vote counts on that runner')
+            deficits = {scene: SINGLE_VOTES - n for scene, n in zip(SINGLE_CELLS, (votes_short, votes_wide), strict=True)
+                        if n < SINGLE_VOTES}
+            needed = min(SINGLE_MAX_HOSTS + 1 - start, min(deficits.values(), default=0))
+            if needed > 0:
+                screen(runner, '["any"]', runtimes=SINGLE_ARMS, only='|'.join(deficits),
+                       hosts=str(list(range(start, start + needed))).replace(' ', ''), rounds=SCREEN_ROUNDS)
+            else:
+                print('# No more hosts: both cells have nine votes or the 20-host cap was reached.')
+            return
         for runner in RUNNERS:
-            paired(runner, '["any"]', STAGE1_HOSTS, only='(single|burst)-5000(-64)?')
+            paired(runner, '["any"]', STAGE1_HOSTS, only='burst-5000(-64)?')
+            paired(runner, '["any"]', STAGE1_HOSTS, runtimes=SINGLE_ARMS, only=SINGLE_ONLY)
             paired(runner, '["any"]', STAGE1_HOSTS, runtimes=','.join(DEPTH_ARMS), workers=1, only='closed-(83|125)-64')
+        print('# If fewer than nine votes in either single cell, print a follow-up with --stage stage1 --top-up RUNNER NEXT_SLOT VOTES VOTES_64.')
     elif stage == 'stage2':
         print('# Only after stage 1 has passed on both architectures.')
         for runner, workers in zip(RUNNERS, (1, 2), strict=True):
@@ -106,12 +124,20 @@ def main():
     parser.add_argument('ref', help='immutable published candidate ref')
     parser.add_argument('sha', help='full SHA of that ref')
     parser.add_argument('--stage', choices=(*STAGES, 'all'), default='all')
+    parser.add_argument('--top-up', nargs=4, metavar=('RUNNER', 'NEXT_SLOT', 'VOTES', 'VOTES_64'),
+                        help='plan only the missing single-arrival host slots on one runner')
     args = parser.parse_args()
+    if args.top_up and args.stage != 'stage1':
+        parser.error('--top-up is only for stage1')
     if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', args.sha):
         parser.error('expected a full 40- or 64-digit lowercase commit ID')
     for stage in STAGES if args.stage == 'all' else (args.stage,):
         print(f'\n# === {stage} / {args.sha} ===')
-        plan(args.ref, args.sha, stage)
+        try:
+            top_up = (args.top_up[0], *map(int, args.top_up[1:])) if args.top_up else None
+            plan(args.ref, args.sha, stage, top_up=top_up)
+        except ValueError as error:
+            parser.error(str(error))
 
 
 if __name__ == '__main__':

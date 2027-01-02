@@ -159,7 +159,7 @@ def program(kind, runtime, counters=False, trace=False):
     if is_prototype(runtime):
         names = {"b": "PROTO_BATCH", "h": "PROTO_HAUL", "l": "PROTO_LEVEL", "s": "PROTO_SPREAD"}
         settings = [f"{names[part[0]]}={part[1:]}" if part[0] in names else f"PROTO_WATCH_US={part}"
-                    for part in options.split(":") if part and part[0] not in "wc"]
+                    for part in options.split(":") if part and part != "again" and part[0] not in "wc"]
         variant = name.partition("+")[0]
         if variant in (SHARDS, FEW_SHARDS):
             settings.append("PROTO_OWN_EVENT_QUEUES=1")
@@ -466,6 +466,8 @@ REPEAT, HELP_BLOCKS = "ritsu@again", 200
 DEPTH_CONTROLS = ("ritsu", "tokio", REPEAT)
 # The paired cells of the replacement on free runners: rounds, and hosts for each cell.
 SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS = 10, 10, 15, 25
+SINGLE_CELLS = ('single-5000', 'single-5000-64')
+SINGLE_VOTES, SINGLE_MAX_HOSTS = 9, 20
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "mean_us": "mean, us", "p50_us": "p50, us", "p90_us": "p90, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}

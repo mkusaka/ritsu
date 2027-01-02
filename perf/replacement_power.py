@@ -12,8 +12,9 @@ from pathlib import Path
 import random
 from statistics import median, quantiles
 
-from baseline import DEPTH_CONTROLS, DEPTH_ONE, SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS
-from replacement_judge import DEPTH_METRICS, Evidence, depth_ok, judge, num, screened
+from baseline import DEPTH_CONTROLS, DEPTH_ONE, REPEAT, SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS
+from replacement_judge import DEPTH_METRICS, OPEN, SLOWER, Evidence, depth_ok, judge, num, screened, small_load_ok
+from replacement_repeats import rescreen
 
 
 def build_spread(metric, scene):
@@ -63,6 +64,22 @@ class Recorded(Evidence):
             self.lines.append(f'{key}: {len(hosts)} recorded hosts, {count} in a screen; equal arms pass {share:.1%}; '
                               'found in 90%: ' + ', '.join(f'{m} {v:.1%}' for m, v in seen.items()))
         return 'no verdict'
+
+    def single_p99(self, key):
+        pools = []
+        for host, rounds in self.samples.get(key, {}).items():
+            if key in self.single_models and self.single_models[key].get(host) is None:
+                continue
+            pair = ('ritsu', REPEAT)
+            rows = [{a: num(r[a]['p99_us']) for a in pair} for r in rounds.values() if all(
+                a in r and not r[a].get('duplicate') and small_load_ok(r[a], burst=False) and num(r[a].get('p99_us')) for a in pair)]
+            if 5 * len(rows) >= 4 * SCREEN_ROUNDS:
+                present = [r[a] for r in rows for a in pair]
+                pools.append((present, present))
+        if len(pools) >= 3:
+            stats = rescreen(pools, SLOWER[1])
+            self.lines.append(f'{key}: {len(pools)} present-repeat hosts; 2000 control-only screens: {dict(sorted(stats.items()))}')
+        return OPEN
 
 
 class DepthControls(Evidence):

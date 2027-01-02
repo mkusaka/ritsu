@@ -354,9 +354,9 @@ rest, quota and the protocol cells. The free x64 hosts differ up to twofold in C
    the median over the hosts covers the layout too.
 7. **Order.** Stage 1 first. Stage 2 only after stage 1 has passed.
 8. **p99 of `single-5000` and `single-5000-64`,** added on 2027-01-01, before stage 1 ran. It judges both on both architectures from the
-   samples of condition 2: at most 1.10 of present, Tokio reported. The container could not exclude a loss for the
-   [single call after a delivery](task-core-prototype.md#the-look-before-a-sleep), decision 0437. A miss does not end the candidate
-   at once: that change is taken out (the tree before it is `1fc174c3`) and the cell is repeated.
+   samples of condition 2: at most 1.10 of present, Tokio reported. That was the attempt 1 rule, set after the container could
+   not exclude a loss from [delaying calls after delivery](task-core-prototype.md#the-look-before-a-sleep). Attempt 2 keeps 1.10
+   but uses the [same-binary vote](#single-arrival-p99-votes-for-attempt-2) below. Attempt 1 is not rejudged.
 9. **Shutdown p99 in `lifecycle`:** at most 1 ms, an absolute limit, on both architectures with 2 and with 8 workers. The
    judge takes the median over the rounds of a host and then over the hosts. **Set on 2027-01-01, after the smoke values were known:** 0.14 ms
    against 0.04 ms of present on x64 and 0.22 against 0.12 on ARM64, one round with 2 workers. Fifteen earlier x64 rounds of `74337928` with 8 workers
@@ -396,6 +396,101 @@ Idle, memory, overload and the earlier-confirmation rows keep three hosts and th
 **Own queues** take part in the paid cells at 8 and 12 workers only. Free smokes and screens run
 with shared queues. Only if own queues win there do they get free screens of their own, after a repair of their
 [missing help](#depth-reviews-and-small-loads).
+
+### Single-arrival p99 votes for attempt 2
+
+The [Xeon trials](single-tail.md) found 4.72× same-binary spread in one
+round (3.46× across ten-round medians), before the epoll waiter became
+runnable. Present also exhibits the delay; forcing one waiter exposes it
+more often. This is real client latency, not a deduction from p99. Do not
+change the scheduler or remove an architecture to clear a timing gate.
+
+Before any attempt 2 timing, set the rule separately for each architecture
+and each of the two single-arrival cells. Rotate ten rounds with `ritsu`,
+`ritsu@again`, the candidate, `candidate@again` (reuse the binaries and
+placement), and Tokio. Require eight common valid rounds across the four
+voting arms. Each same-binary pair must have larger/smaller p99 ≤1.10;
+this decision does not look at the candidate/present ratio. Combine the
+two arm medians equally, divide candidate by present on each voting host,
+and keep the 1.10 limit on the median over voters. Tokio does not veto
+p99. All valid CPU results still count under the existing rule, even if
+that host has no p99 vote. Print every slot, CPU model, four medians and
+reason for non-votes; a receipt without timings is not a vote.
+
+Start with ten slots. Add new slots only to cells that need votes,
+with a maximum of twenty per architecture; nine votes per cell are
+required, otherwise no verdict. A batch never exceeds the smallest
+outstanding deficit. Use `replacement_dispatch.py REF SHA
+--stage stage1 --top-up RUNNER NEXT_SLOT VOTES VOTES_64` to **print** the
+next free batch, using the next never-dispatched slot (failed jobs count).
+Use the exact revision and preserve the failed-host receipts and run
+ledger. Pass `--single-hosts ARCH CELL LAST_SLOT` to the judge for each
+cell whose dispatched slots may have missing receipts, so even a missing
+last slot is reported and counts toward the CPU evidence floor. Do not
+replace a failed score or treat this policy as a new
+verdict on an archived run without duplicates.
+
+#### What the archived controls can and cannot detect
+
+`python3 perf/replacement_repeats.py --attempt1 "$ATTEMPT1" --pilots
+"$IMMEDIATE" "$BASE" "$ALARM" --depth "$DEPTH" --xeon "$WAKE_TRACE"
+"$AFFINITY" --stage2 "$REHEARSAL"` reads archived windows only. Use attempt 1
+runs 53153147703, 53153153164, 53164310313 and 53164316585; pilots
+53182263562, 53197879529 and 53209767988; depth controls 53176872384;
+Xeon runs 53204926666 and 53209667828; and the Stage 2 rehearsal artifacts
+at `553099f2`. `replacement_power.py` also prints a control-only replay when
+fresh present repeats are available. No candidate timings were run for
+this evaluation.
+
+Most archives have no real duplicate. Alternate windows as a diagnostic
+split, not as ten-round votes. For power, resample the same control within a
+recorded host into four ten-window labels; draw hosts with replacement,
+2000 screens per cell, seed 1. Compare the old ten-host median with the new
+rule. Plant ×1.15 in both trial labels either on all hosts or only on the
+hosts whose duplicate will not vote. This assumes exchangeable windows
+within a host and does not model shifts longer than those windows. Five-round
+pilots and the model-selected Xeon subset cannot estimate fleet prevalence.
+
+| Present-control replay | Equal arms pass, old → new | Uniform 15% loss found, old → new | False pass with a loss only on non-voters, new |
+| --- | ---: | ---: | ---: |
+| Attempt 1 x86-64 single | 99.2% → 90.7% | 94.2% → 90.6% | 1,808/1,994 |
+| Attempt 1 x86-64 single, 64 connections | 100% → 99.3% | 98.8% → 99.3% | 1,951/1,965 |
+| Attempt 1 ARM64 singles | 100% → 100% | 100% → 100% | 977/977 and 91/91 |
+| x86-64 pilots, 64 connections | 100% → 100% | 99.85% → 99.95% | 1,698/1,698 |
+
+False-pass denominators include only screens where a loss was planted. On
+Xeon, two of three real prototype duplicates disagreed, while all three
+present duplicates agreed; the later `@w2` duplicate disagreed on four of
+ten hosts. Equalizing the present and historical same-binary prototype
+levels on the three matching Xeon hosts but retaining their different
+window variation gave 88.3% no verdicts, 10.9% detection of a uniform loss,
+and 234/2,000 false passes for a loss confined to non-voters. A no-verdict
+is not detection. With identical input windows for both runtimes these
+rates can be considerably more optimistic. The original median could
+already hide minority-host losses; withholding votes cannot prove those
+hosts safe.
+
+**Proposed repair, not a change to the approved vote:** predeclare
+CPU/topology strata and a confirmation budget before comparing binaries.
+On a stratum that leaves non-voters, run additional randomized paired
+windows with both duplicates, and require its uncertainty interval for
+the candidate/present ratio to clear the same 1.10 limit before making a
+fleet-wide claim. If it cannot, report that stratum unresolved, not that
+the nine voters cleared it. Do not select confirmations by the sign of
+the candidate difference. Archive non-voter CPU and latencies either way.
+
+| Other archived cells | Repeat check; existing rules stay in force |
+| --- | --- |
+| Stage 1 small-load CPU, both bursts and both singles | No true duplicate in attempt 1. Alternating control windows exceeded 1.03 in all eight architecture/cell combinations (up to 1.203×). Keep both CPU references and all valid hosts, not the p99 vote subset. |
+| Stage 1 depth | At one worker x86-64 `@h32` (the default haul) exceeded 1.03 p99 on 2/10 and 3/10 hosts at 83/125 connections. ARM64 one-worker present repeats crossed p99 on 1/3 hosts in each cell and the rate boundary on 1/3 at 125; two-worker ARM64 attempt 1 was unqualified. Repeat the calibrated one-worker controls, not ignore depth instability. |
+| Stage 2 tail and after-rest | No true repeats for the judged tails. Alternating `tail-busy` controls reached 4.593× x86-64 p99.9 and 1.607× ARM64; x86-64 `tail-block` and `tail-one` reached 3.264× and 2.259×. The x86-64 `tail-spike200` split stayed within the limit. ARM64 after-rest reached 1.135× last p99 (x86-64 within limit). Price longer randomized same-binary repeats before changing those rules. |
+| Stage 2 quota and help | All 36 available present-repeat metric comparisons agreed (one retained host per architecture), worst 1.010×; the x86-64 two-CPU Tokio split reached 1.261× p99. This does not qualify a quota screen or displace the absolute held bound. |
+| Stage 2 protocol | No true duplicate; 26/262 x86-64 and 19/247 ARM64 measured host-width/cell/metric combinations had at least one control split outside its own limit. The executable audit enumerates all combinations. Worst x86-64 split: H1 16 KiB paced p99 1.751×; ARM64: H1 16 KiB closed throughput 1.360×. Retain exact pacing, width and protocol; repeat unstable cells before approving any rule change. |
+
+There is no repeat-based verdict for absolute shutdown, quiet-idle floors,
+resource, recovery, security or correctness checks. Do not use the
+single-arrival filter for them or for diagnostic busy cells. The small
+rehearsals and control splits yield no new Stage 2 verdict.
 
 ### Depth, reviews and small loads
 

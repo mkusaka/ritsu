@@ -5775,3 +5775,16 @@ host versus deadline-aware attendance. Zero echo timer arms does not show
 unchanged echo calls. Next: keep deadline-aware attendance as the comparison,
 find a cheaper alarm handoff, and do not freeze or start replacement work on
 this evidence. The Xeon tail and ARM64 burst CPU remain separate questions.
+
+## 2027-01-02 — Prepare the attempt 2 single-arrival vote
+
+Merged `9ff4d30d`: the [Xeon trace](single-tail.md) locates most slow time
+before the waiter became runnable and reproduces the tail with present.
+[Decision 0467](task-core-swap-checks.md#single-arrival-p99-votes-for-attempt-2)
+keeps 1.10 and prepares symmetric duplicates, nine votes and a twenty-host
+cap without filtering CPU. Untimed plants exercise a pass, a stable-host
+miss, an excluded-stratum false pass and no verdict with too few votes.
+The archived resampling and Stage 2 repeat audit are not candidate tests.
+They show that a loss on a non-voting stratum can remain hidden. Next:
+confirm such strata separately before a fleet-wide claim, and wait for the
+idle-protocol lane before measuring attempt 2. No runtime behavior changed.
