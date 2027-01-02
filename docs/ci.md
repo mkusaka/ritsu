@@ -575,18 +575,30 @@ section 7.1 allow both.
 
 ## Before pushing and landing
 
-The shared Mac became the bottleneck. Before pushing a working branch, check
-formatting, run `python3 scripts/decisions.py`, scan the staged index for
-secrets, and run targeted tests or the proof module changed. Do not wait for
-the local-check lock. `bash scripts/check.sh affected` remains an optional
-diagnostic; it is not required before a branch push or before landing.
+Before a branch enters a train: run `cargo +stable fmt --all --check`,
+`python3 scripts/decisions.py`, a staged secret scan, targeted tests and
+proofs, and `bash scripts/check.sh defect-lints`. For WebSocket changes,
+include all three regressions:
+
+```sh
+cargo +stable test --locked -p ritsu-ws --features test-clock --test write_order --test liveness --test connection
+```
+
+Do not wait for the local-check lock. `bash scripts/check.sh affected` is an
+optional diagnostic, not an entry or landing requirement.
 
 A working branch does not need its own full dispatch when it goes into a
 [train](way-of-working.md#people-and-trains). The integrator dispatches full
 Checks on the combined integration branch with the normal runner policy.
-Only the exact green candidate may land on main. If CI fails, read the failed
-job log and repair the cause before pushing again. A local result does not
-replace full Checks.
+Only the exact green candidate may land on main. For a failed run, use
+`python3 scripts/ci-jobs.py RUN_ID` to list all unsuccessful jobs with their
+first decisive lines, and repair the whole list before pushing again. Pass
+`--expect 'JOB NAME'` for each expected matrix job in the dispatch ledger to
+also flag skipped or absent jobs; the API cannot infer those names. This is
+one paginated snapshot, not a poll. A local result does not replace full Checks.
+If a cost changes, walk the train's first-parent merges and compare each
+merge to its first parent with [`perf/costgate.py compare`](zero-cost-checks.md#compare-revisions-without-updating-limits)
+to attribute it to a branch before accepting or rejecting it.
 
 ```sh
 gh workflow run ci.yml --ref "$BRANCH" -f full=true
