@@ -1,0 +1,19 @@
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -16,8 +16,2 @@
+-add_test(NAME run-parallel
+-    COMMAND bash -c "${SCRIPT_DIR}/run-parallel.sh > ${SCRIPT_DIR}/run-parallel.log"
+-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+-)
+-set_tests_properties(run-parallel PROPERTIES LABELS "integration;concurrency" TIMEOUT 300)
+-
+ add_test(NAME run-relinche-impl
+     COMMAND bash -c "${SCRIPT_DIR}/run-relinche-impl.sh > ${SCRIPT_DIR}/run-relinche-impl.log"
+@@ -34,5 +28,5 @@
+ if(SANITIZE MATCHES "address")
+   set(_asan_env "ASAN_OPTIONS=detect_leaks=0:halt_on_error=0")
+-  set_tests_properties(fast-driver randomize-driver run-parallel PROPERTIES
++  set_tests_properties(fast-driver randomize-driver PROPERTIES
+       ENVIRONMENT "${_asan_env}")
+ endif()

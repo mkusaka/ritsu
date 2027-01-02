@@ -140,6 +140,7 @@ pub(crate) struct Driver {
     #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
     alarm_lookout: Option<Arc<crate::runtime::Lookout>>,
     bells: Box<[OwnLine<Bell>]>,
+    lookout_calling: AtomicBool,
     closed: AtomicBool,
     /// Where sources went on after this was closed, by their keys here.
     moved: Mutex<BTreeMap<u64, Arc<Place>>>,
@@ -235,6 +236,7 @@ impl Driver {
             bells: (0..bells)
                 .map(|_| Bell::new().map(OwnLine))
                 .collect::<io::Result<_>>()?,
+            lookout_calling: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             moved: Mutex::default(),
         })
@@ -252,6 +254,7 @@ impl Driver {
     /// a lock.
     pub(crate) fn deliver(&self, scratch: &mut Scratch) {
         self.collect(scratch, false);
+        self.attend_if_calling();
         #[cfg(feature = "replacement-candidate")]
         let _delivery = crate::runtime::delivering(&scratch.wakers);
         #[cfg(feature = "runtime-debug")]
@@ -271,11 +274,11 @@ impl Driver {
     }
 
     pub(crate) fn collect(&self, scratch: &mut Scratch, gated: bool) {
-        scratch.returned_events = false;
         #[cfg(feature = "runtime-debug")]
         {
-            scratch.observed_readiness = !scratch.events.is_empty();
+            scratch.observed_readiness = scratch.returned_events || !scratch.events.is_empty();
         }
+        scratch.returned_events = false;
         if !scratch.events.is_empty() {
             #[cfg(feature = "counters")]
             crate::metrics::useful();
@@ -295,6 +298,11 @@ impl Driver {
                     _ => {}
                 }
             }
+            // A second collect before delivery must not extend this prefix into timers.
+            #[cfg(feature = "runtime-debug")]
+            {
+                scratch.readiness_wakes = scratch.wakers.len();
+            }
         }
         self.collect_timers(scratch, gated);
     }
@@ -307,10 +315,6 @@ impl Driver {
 
     fn collect_timers(&self, scratch: &mut Scratch, gated: bool) {
         let end = |one| self.duty.remove(one);
-        #[cfg(feature = "runtime-debug")]
-        {
-            scratch.readiness_wakes = scratch.wakers.len();
-        }
         #[cfg(feature = "counters")]
         let before = scratch.wakers.len();
         if gated {
@@ -340,6 +344,23 @@ impl Driver {
             self.wait(0, true, None, scratch);
         }
         self.deliver(scratch);
+    }
+
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+    pub(crate) fn lookout_calling(&self, calling: bool) {
+        self.lookout_calling
+            .store(calling, sys::sync::atomic::Ordering::Release);
+        if calling {
+            // Either attendance sees the released role/search, or its holder sees this store.
+            sys::sync::atomic::fence(SeqCst);
+            self.attend(None);
+        }
+    }
+
+    pub(crate) fn attend_if_calling(&self) {
+        if self.lookout_calling.load(SeqCst) {
+            self.attend(None);
+        }
     }
 
     /// Call a sleeper if there can be events and nobody waits for them. `by` comes from the one

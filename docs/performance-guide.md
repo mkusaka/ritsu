@@ -148,6 +148,15 @@ windows** (H1 reuse uses a 32-minus-16 slope).
   p99 as noise. On ARM64, the [forced-worker-change replica](task-core-sticky.md#control-readout)
   (53207724339) found much smaller cycle costs on V3 than on N2. Count actual
   worker changes separately from steals and remote publications.
+- **Reuse is not free when a connection parks.** Count a ready train and a
+  forced idle poll separately. In the [HTTP/1.1 allocation trials](http1-allocations.md),
+  safe handler and request-head reuse saved allocations on a train but the
+  empty ownership state still made an idle connection larger. The fixed
+  Content-Type change removed a 49-byte allocation even for serial text replies.
+  The [hosted screen](trials/h1-content-type.md#round-4-2027-01-04) passed on both
+  architectures, including empty replies. The text window used 1.9% less CPU
+  per reply on both; paced p99 was near flat and some x86-64 duplicate ranges
+  were wide. Check an unchanged reply path alongside the one that saves work.
 - **The client can set the ceiling.** More closed-loop connections can
   saturate the busiest client before the server. If replies pace the next
   requests, use a separately paced cell for latency at a fixed rate. Check
@@ -156,9 +165,65 @@ windows** (H1 reuse uses a 32-minus-16 slope).
   (53164316585, 53176872384) recovered valid control pairs with fewer
   connections and separate client cores, not a qualification of the candidate.
 - Inspect physical placement and model invalid rounds as well as timing spread.
-  The [protocol control calibration](trials/protocol-control-headroom.md#check)
+  The [protocol control calibration](trials/protocol-control-headroom.md#round-1-2027-01-04)
   cleared only one of 39 placements. Resampling only valid rounds would
-  overstate the power of the planned comparison.
+  overstate the power of the planned comparison. [Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04)
+  separates fixed-load cost and p99 from capacity. Meeting a schedule
+  does not locate the throughput ceiling. Require a busy server as well
+  as spare client CPU in a closed rate comparison. Even with that separation,
+  reference spread ruled out otherwise complete ten-round hosts. Apply
+  [0677](task-core-swap-checks.md#split-protocol-decision) per placement,
+  not to a fleet median that can hide those hosts.
+
+## What not to repeat unchanged
+
+| Tried | Decision |
+| --- | --- |
+| Gate on ir-assert or exact machine-code equality | Use limits for four stable instruction counts instead; outlined work and unequal inlining mislead ([0183](decisions.md#decisions), run 52349752294). |
+| Put a link-time refusal in the global allocator | The optimized std test could not link even when the selected cut had no heap use; looking only for a direct allocator call missed the indirect wake path ([link trial](no-alloc-protocol.md#link-refusal-trial)). |
+| Count every wake as a worker activation | Use a [recipient wake assertion](finding-guards.md#observer-wake-budget) for synchronous channel, notify, timer and H2 delivery cuts; diagnose native worker activations and switches with separate counters. |
+| Lengthen prototype patrol from 1 to 4 ms | Reject: activations moved in opposite directions by load and lookout returns did not fall ([0396](decisions.md#decisions), [count trial](cost-map.md#after-rest-what-to-count-before-changing-the-scheduler)). |
+| Attribute ARM64 burst to moving connection state alone | Reject the explanation as sufficient: the replica missed the materiality prediction ([0484](decisions.md#decisions), run 53207724339). |
+| Send burst wakes back to the previous worker without offering its singleton | Reject: a blocked callback can strand work ([0485](decisions.md#decisions), [counterexample](task-core-sticky.md#reject-the-split-without-a-local-offer)). |
+| Send wakes back but offer the remaining local work | Reject: far fewer moves, still outside burst CPU limit ([0486](decisions.md#decisions), [paired pilot](task-core-sticky.md#fewer-moves-almost-the-same-cpu)). |
+| Use one active lookout clock and a direct queue timeout | Reject: better sleep calls, but sleep CPU, HTTP calls and echo CPU missed ([0487](decisions.md#decisions), [screen](task-core-swap-checks.md#one-active-clock-results)). |
+| Publish a paired verdict from archived runs without a genuine A/A repeat | Keep Attempt 1's misses; `@h32` changes policy, and the strict trial left all 44 comparisons inconclusive ([decision 0542](decisions.md#decisions), [replay](paired-screen.md#attempt-1-no-retroactive-verdict)). |
+| Replace different hosted judging rules with one vote threshold | Keep the existing gates and remove the unused trial crate: the same-revision sensitivity test hid the recorded WebSocket single-host miss ([decision 0545](decisions.md#decisions), [consumer replay](paired-screen.md#consumer-replay-no-safe-replacement)). |
+| Take a utility's short latency or zero exit status as proof that its client kept up | A 150 ms client suspension escaped oha p99, inflated wrk2 p99 and dropped k6 iterations. Keep oha and the existing TCP client, not a new generator ([decision 0546](decisions.md#decisions), [reference probes](paired-screen.md#b-native-loopback-controls)). |
+| Combine unrelated evidence under one portable test assertion | Share a report contract first: exact counters, linked-symbol witnesses and profile estimates have different blind spots ([decision 0547](decisions.md#decisions), [survey](reusable-crates.md#one-small-test-crate-not-seven)). |
+| Gate on per-path linked-artifact locks and RMWs | Keep diagnostics only: 1/10 complete real verdicts on both targets, and no translation from simple paths to per-reply counts ([decision 0548](decisions.md#decisions), [path trial](static-cost-checks.md#two-path-sensitive-rounds)). |
+| Lengthen or disable periodic help | Reject: fixed 3 ms already took about 6 ms held; off still missed burst CPU ([0488](decisions.md#decisions), run 53232203980). |
+| Defer all timer coverage to park | Reject: a foreign observer can block its poll and leave the timer late ([Decision 0523](decisions.md#decisions), [counterexample](sleep-floor.md#two-rules-and-their-breaking-schedules)). |
+| Combine a checked self-wait and in-poll offers | Reject: saved serial CPU but missed concurrent sleep and echo ([Decision 0524](decisions.md#decisions), run 53248045086). |
+| Combine self wait with timerfd and broader singleton offers | Trial rejection [Decision 0530](decisions.md#decisions): recovered short p99 and passed held help but missed concurrent CPU and burst echo ([parts](sleep-parts.md#echo-attribution), [tested protocol](https://github.com/mkusaka/ritsu/blob/a7f9cd7622e7a9ee8036b8195a881f4246ff45aaf4e42a8ccbf92530372c9ab2/crates/ritsu-core-proto/src/runtime/self_wait.rs)). |
+| Remove singleton wake offers to recover burst CPU | Reject: the three old burst crossings did not replicate, neither reversal beat duplicate spread and a forwarding callback can block ([trial](sleep-gate.md#burst-and-depth), [fixture](https://github.com/mkusaka/ritsu/blob/063c068136888a3728328df71f8ec0eb321c324a97aa22d553802cd4c1fdefa9/perf/sleep_gate.py)). |
+| Fold recognized timer offers or notify the lookout after unlocking | Reject: [run 53303791574](sleep-wakes.md#paired-results) found 1.003 / .710× candidate futex calls for batching and 1.499 / 1.090× for late notification. An apparently empty wake can still supply the event waiter. Preserve alarm and forwarded-wake coverage. |
+| Count every futex as a worker call | Reject: [3,018 WAKE entries](sleep-wakes.md#first-attribution-and-breaking-schedules) included 1,427 mutex releases and 646 lookout notifications. Join condition notifications to syscall results and next work, not just the syscall name. Keep [39c8cbef as the comparison base](sleep-gate.md#candidate-base-only), not a replacement. |
+| Group timers for 20 µs after firing, pin sleepers or combine both | Reject: grouping increased CPU on 10/10 hosts; pinning saved ARM CPU but lost p99 even with grouping. Count futex calls and voluntary switches, not only timerfd arms ([trial](sleep-gate.md#one-and-a-hundred), run 53279594123). |
+| Keep the Xeon siblings runnable with idle-priority loops | Reject as a repair: p99 rose, and the loops competed for the server CPUs ([0454 on the trial branch](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/decisions.md), run 53204926666). |
+| Pin the two workers to one logical CPU to avoid the Xeon cliff | Reject as a repair: CPU per reply rose and parallel capacity fell ([0454 on the trial branch](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/decisions.md), run 53209667828). |
+| Ring peers only after delivery | Trial rejection 0493: below duplicate CPU spread, higher user cycles and can strand work behind a blocking callback ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
+| Pad readiness records to 128 bytes | Trial rejection 0494: fewer L1D refills did not reliably save CPU ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
+| Require inline LSE in the candidate | Trial rejection 0495: real saving, not portable and still over the CPU limit ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
+| Raise the Rust floor for slice splitting or per-function size optimization | Neither source trial qualified: an isolated x86-64 scan improved, but HTTP/1 duplicate spread obscured whole-request effects and the size attribute grew `.text` on both hosts ([compiler-only control and source trials](rust-version.md#results), run 53270926783). |
+| Attribute the Rust 1.101 ARM64 spawn jump to async inlining | Removing the hint recovered only 74 present-core instructions and 14 moving-core instructions; outlined helpers explain the large change despite similar atomic counts ([released-compiler attribution](rust-version.md#spawnjoin-attribution), run 53279049296). Check which helper path actually executed before changing scheduler code. |
+| Read HTTP/1.1 payload directly into a large caller slice | Reject: only ARM64 fixed plaintext passed both timing bars; exact controls found small-request instruction increases and higher live heap under held uploads despite passing idle heap ([0519](decisions.md#decisions), [run results](h1-direct-body.md#results-drop-the-direct-read)). |
+| Combine the visible owner queue, idle cuts, and a borrowed waker | Rejected: 26.97 RMWs per reply did not buy CPU parity (1.050× Tokio, 1.115× present on ARM64); one Xeon single-tail vote was 5.54× present and another could not vote. [Paired pilot](tokio-burst-gap.md#serialized-retry-pilot). |
+
+## Open questions
+
+- Can the [detached cancellation saving](sleep-parts.md#concurrent-counts-and-cost)
+  stand alone? [Run 53285148498](sleep-gate.md#ten-thousand-and-the-timer-stores)
+  found mutex and duty-mark sites, not their dynamic share: ARM sampling
+  failed and most x86 stacks were empty. Validate stack coverage before
+  pricing insertion vs contention. Preserve foreign alarm and forwarding help.
+- How much of the ARM64 burst residual survives symmetric LSE builds, and
+  where does it run? Use separate symbolized samples and portable one-change
+  controls from the [burst trial plan](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#counting-the-operations-before-the-second-run).
+- Why are alternating waiters less exposed to the Xeon tail? The [same-binary
+  worker-count intervention](single-tail.md#change-the-waiter-not-the-binary)
+  (53209667828) reproduced the cliff without a moving task; it did not isolate
+  the Linux/guest mechanism. The original miss stands.
 
 ## Keep this page true
 

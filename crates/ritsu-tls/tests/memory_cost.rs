@@ -72,7 +72,6 @@ fn site_name(name: &str, stack: &str) -> &'static str {
         "spawn" if frame("executor::Signal", "::transition") => "signal-mutex",
         "http1" if frame("Incoming", "::reserve") => "request-fields",
         "http1" if stack.contains("parse::request_line") => "request-target",
-        "http1" if frame("Headers", "::append_bytes") => "response-fields",
         "http1" if frame("server::Response", "::text") => "response-body",
         "http1" if stack.contains("transport::futures::guarded::") => "handler-future",
         _ => "unresolved",

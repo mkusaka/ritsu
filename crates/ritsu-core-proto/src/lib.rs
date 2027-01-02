@@ -7,13 +7,13 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-#[cfg(not(ritsu_model))]
+#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
 macro_rules! runtime_lock {
     ($mutex:expr, $class:ident) => {{
-        #[cfg(feature = "runtime-debug")]
+        #[cfg(all(feature = "runtime-debug", not(ritsu_model)))]
         let guard =
             crate::debug::locks::lock($mutex, crate::debug::locks::Class::$class, false, || {});
-        #[cfg(not(feature = "runtime-debug"))]
+        #[cfg(not(all(feature = "runtime-debug", not(ritsu_model))))]
         let guard = $mutex.lock().unwrap();
         guard
     }};

@@ -7692,22 +7692,48 @@ features, exit 101). The fixture now checks that no sleeper was present and
 the first obligation was consumed. Targeted Clippy with warnings denied and
 both test targets passed again, exit 0.
 
-## 2027-01-03 — Add ordinary mutations for candidate 3
+## 2027-01-03 — Drive the H2 response while testing head release
 
-[The campaign plan](checking.md#candidate-3-ordinary-mutations) lists 3,141
-edits under the candidate's `src`, 1,267 in the wake/ownership pass. The Linux
-runner timings are budget estimates from the HTTP campaign, not candidate
-measurements. The exact feature suite runs without a mutation first; a timeout
-needs a logged hanging test to count as detected.
+In [Checks 53331847028](https://github.com/mkusaka/ritsu/actions/runs/53331847028)
+at `853ea328`, the H2 head-release test timed out after the expected
+handler panic. It joined a responding handler while the in-memory driver
+was stopped. The handler cannot return until its terminal response is
+flushed. The fixture now samples its five head charges before releasing
+handlers, and pumps the wire while polling the response join. Holding the
+response until after the prior driver's turn deterministically reproduced
+`Elapsed` with the blocking join under Ohm; the repaired acceptance suite
+passed all 83 tests. No production scheduling or protocol rule changed.
+The separate TLS instruction denial was +0.16%, below the owner's planned
+2% margin; this branch does not change the gate.
 
-On stable macOS, `cargo +stable test --locked -j4 -p ritsu-core-proto
---features replacement-candidate --lib --test runtime --test lookout --test
-shutdown` passed 173 tests with two obsolete lookout fixtures ignored after
-reproducing their failures. The generated local-task history failed (exit 101,
-`the task has ended`) when `LocalTask::forget` accepted the wrong generation,
-and passed after restoring the comparison. This is a native regression, not a
-proof of arbitrary histories or timer attendance. Next: read every Linux
-shard's verdict and triage the survivors without changing the runtime.
+## 2027-01-03 — Hand off service before a second callback can block
+
+Port the prototype and source-check parts of `475e3e17` without the
+public facade. The [audit replay](https://github.com/mkusaka/ritsu/blob/475e3e17/docs/audit-candidate-3.md#repair-and-checks)
+records six native failures across both cores with the old rule, source
+controls and bounded Shuttle and Loom schedules. The current rule
+publishes callback entry before checking attendance and rechecks after
+releasing the event role or search claim. Neither the source links nor
+those schedules prove fairness, callback termination, or kernel delivery.
+The new Linux count windows are still due.
+
+The standalone seat now starts in the unused inline write slot, not a
+box. The native regression exercised no promotion, second-reader
+promotion and writer promotion, followed by cancellation and a single
+release. The readiness size gate, socket tests, and 136 Verus readiness
+obligations passed; the source link still does not prove the reference
+counter, kernel close, or callback code.
+
+## 2027-01-03 — Strengthen the attendance guards
+
+Port the shared-prototype part of the [attendance review](https://github.com/mkusaka/ritsu/blob/67d47075/docs/audit-candidate-3.md#attendance-review-of-475e3e17).
+The native replay runs the previously ignored late-lookout order; it
+uses the shared driver rather than the owned-queue control. The 31-test
+Loom and Shuttle suite isolates the ungated fence and the delivery,
+poll, retirement and lookout-call controls. Native cases also cover a
+forgotten scoped observer running its destructor at registry drop and
+shutdown completing after two callbacks return. The destructor case does
+not force the nonblocking-look overlap. No runtime rule changed.
 
 ## 2027-01-03 — Advisory function budgets from operation windows
 
@@ -7993,6 +8019,19 @@ All four controls and 32 held-outs per architecture checked. Retained only
 maps. No tolerance, fixture, other ledger row or denial rule changed. Next:
 replay the Linux counts on this train and dispatch one full Checks.
 
+## 2027-01-04 — Merge the morning train into the standalone candidate
+
+Import `44b3fd8e` and preserve the candidate's alarm handoff, bounded
+collection, seat storage and controls. Rebase only the branch-local
+decision numbers, not the morning ledger or its cost rows. The runtime
+recorder surrounds the candidate's actual gate waits and timer-store
+locks without moving their synchronization or callback boundaries.
+The [old base cost job](https://github.com/mkusaka/ritsu/actions/runs/53343838545/job/165202373956)
+recovered from the stale apt index and ran. Its 139,857 TLS instructions
+against 139,633 are a warning under the morning rule. Refresh the index
+before installing the instruments; the next hosted receipt must run the
+same gate on the integrated revision.
+
 ## 2027-01-04 — Calibrate protocol placements without the candidate
 
 `chore/qualification-main` starts at the morning integration `d0ff1837` and
@@ -8030,7 +8069,7 @@ Next: full Checks on the combined train after morning lands.
 
 ## 2027-01-04 — One protocol placement clears the free calibration
 
-The [39-cell readout](trials/protocol-control-headroom.md#check) replays
+The [39-cell readout](trials/protocol-control-headroom.md#round-1-2027-01-04) replays
 all eight artifacts from run 53340383167. Only ARM64 paced WSS/1 MiB download
 passes: 37 common rounds across four hosts, 12.5% peak client occupancy and
 all planted losses rejected. The 38 remaining cells lack the required
@@ -8045,6 +8084,19 @@ keeps the original limits. [Run 53343721506](https://github.com/mkusaka/ritsu/ac
 was dispatched once with four free ARM64 jobs and no candidate. Next: check
 whether it preserves the isolated pacer path without repeating the unfit
 placements.
+
+## 2027-01-04 — Separate protocol cost and tail from sustained rate
+
+[Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04) fixes
+four representative loads before the free controls-only dispatch. The
+[old/new table](task-core-swap-checks.md#split-protocol-decision)
+is a proposal, not a change to the gate. `python3 perf/test_protocol_controls.py`
+checks duplicate, loss and invalid-input replays. Two Rust fixture tests and
+48 smoke replies passed; the local 150 ms pause was detected but even the
+unpaused peer missed the launch cut. These are tests, not performance or
+proof results. The hosted test trusts guest CPU topology, scheduler clocks
+and receipt identity. Next: can all four hosts per architecture deliver the
+fixed load, and which ARM64 cells actually saturate the server first?
 
 ## 2027-01-04 — Keep the HTTP listener below its open-allocation ceiling
 
@@ -8069,6 +8121,132 @@ without raising a fixed-window limit. Both hosted counts suites and
 fixed-window checks passed in [run 53346056699](https://github.com/mkusaka/ritsu/actions/runs/53346056699).
 The four legacy instruction ceilings remain x86-64-only; ARM64 reports those
 counts separately. Next: qualify the combined train with full Checks.
+
+## 2027-01-04 — Qualify fixed HTTP/1.1 response fields
+
+The [hosted readout](trials/h1-content-type.md#round-4-2027-01-04) uses the
+original judge: 42 passes, no misses or undecided cells. Windowed text used
+0.981× CPU/reply on both architectures. Both hosted warmed heap fixtures
+observed four allocations and 1,354 requested bytes; the matched local idle
+census was unchanged. ARM64 Callgrind shows fewer text instructions in both
+depths. These measurements qualify the screened revision, not the combined
+train. The targeted framing proof checks the packed view and the source
+projection; it does not establish an execution cost. Next: qualify the
+combined train while retaining its existing listener-byte and idle ceilings.
+
+## 2027-01-04 — Only ARM64 WSS download capacity clears the split calibration
+
+[Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04) replays
+all eight artifacts from run 53345693753 with `perf/protocol_controls.py`.
+All 64 eligible plants were rejected, but 11 of 12 measured cells lacked
+four usable hosts. The resampling model trusts four hosts per architecture,
+not future fleet stability. [Decision 0677](task-core-swap-checks.md#split-protocol-decision)
+requires calibration for every vote and assigns the omitted combinations.
+Next: one longer-window controls repair, then larger hosts for remaining
+cells subject to approval. No candidate, paid run or switch authorized.
+
+## 2027-01-04 — Bound the approved paid replacement reservation
+
+[Decision 0678](multicore.md#paid-replacement-qualification) fixes three
+ARM64 and three x64 reservations, at most 255 machine-minutes. Only the
+free plan job can authorize them. Local receipt fixtures rejected missing
+IDs, another candidate SHA, a red run or job, non-free placement and an
+oversized request without publishing a paid matrix. The gate trusts the
+checked-in review for coverage and uses GitHub for run identity and status;
+green status alone cannot establish a measurement verdict.
+
+The dry plan priced the six jobs at about $2.10, capped at $5.63 at the
+reference rates. No paid run, candidate measurement or full Checks was
+dispatched. Next: finish and review the free stages on one exact candidate
+before publishing any passing inventory.
+
+## 2027-01-05 — Assemble the first train after noon
+
+From noon `647cd1af`, integrate the adopted [fixed HTTP/1.1 fields](trials/h1-content-type.md)
+at `b26e773d` and the qualification harness and paid gate at `f83248b1`.
+The [repair calibration](https://github.com/mkusaka/ritsu/actions/runs/53349564188)
+has no verdict in this train; it does not authorize paid qualification by itself.
+
+Import [ARM64 burst rounds four and five](tokio-burst-gap.md#round-five-fewer-visits-still-over-budget)
+and [delayed rescue](trials/delayed-rescue.md) from `31f5c17a` as documentation
+only. The paired N2 screen rejected both visit cuts at the existing CPU limit;
+Shuttle checks support the recheck boundaries but do not measure CPU or
+prove OS service. Delayed rescue remains an archive-based prediction, not
+a built or timed arm. The collectors and patches stay at the pinned branch
+revision. Next: qualify the merged train and review calibration separately.
+
+
+
+## 2027-01-04 — Keep the second-lookout regression on the adaptive path
+
+The standalone default build in Checks 53349255152 and 53349260120 runs the
+legacy watch, not the shared adaptive protocol whose callback order the test
+asks for. Four CPU burners and three native runs reproduced the failure in
+300 trials: 284 had two worker callbacks and 16 did not see the second entry
+inside the order window. In one failure worker 1 held the event role at A1
+(50 ms), worker 0 slept on its bell with no timer deadline of its own, then
+worker 0 took the role and A0 (53 ms). Both called `attend_if_calling` before
+callback entry, but `lookout_calling` was false; no adaptive alarm lookout was
+attached. With `adaptive-lookout`, all eight traced runs reached worker A1
+then lookout A0 while T (250 ms) was still pending. In the matching trace the
+lookout set `lookout_calling`, notified attendance, and the worker holding the
+event role returned for T while the two callbacks were still blocked.
+
+The native fixture now explicitly selects the adaptive build and checks the
+identities of both callbacks as well as their threads. The features suite
+executes it without changing timing limits or retry counts. This was a wrong
+test premise, not an observed missed handoff in the audited protocol. The
+native runs do not prove progress under arbitrary scheduling; the existing
+attendance models and wrong-rule controls retain their separate bounds.
+
+The features compile failure came from the prototype Shuttle import: it
+builds the adaptive lookout with modeled mutexes but the lock macro was
+hidden. The macro now covers that configuration without using the debug
+wrapper in a model. The actual library-proofs failure was the timer source
+projection's direct lock spelling; the adapter still guards the same timer
+store and the linked proof rejected all eight planted wrong rules. The
+liveness suite itself had passed. The next open question is the exact
+post-noon Linux result, including the public fixed-window cost gates.
+
+
+## 2027-01-04 — Check native handoff and worker reaping on main
+
+[GenMC smoke 53352578466](https://github.com/mkusaka/ritsu/actions/runs/53352578466)
+passed two upstream tests and the `park` and `seat` IR cuts, rejecting both relaxed
+controls under RC11 and IMM. The orphan CTest registration is removed before
+configuration; the unresolved `spin-fmutex` count remains in the full suite.
+
+The [handoff and lifecycle ledger](core-model-gaps.md) records 20 and 21 distinct
+TLC states, Apalache safety checks through 12 steps, and one rejected fault per
+history. Native, Loom and Shuttle checks exercise corresponding code, not a
+refinement proof. Progress assumes delivery and worker/OS steps finish; there
+is no elapsed-time or whole-runtime proof. Next: recheck the Linux queue and
+attendance mappings on `exp/replacement-candidate-3` before transferring evidence.
+
+### Replacement branch replay
+
+With `8acbd124` and `c09f6356` merged, the replacement feature on stable
+macOS passed the five native system-model cases (including the deliberately
+misrouted descriptor), partial startup unwind, the Loom first-park shutdown
+race and the Shuttle migration history. These are bounded replays, not a
+whole-runtime proof. The Linux queue paths and full suite remain for Checks.
+
+## 2027-01-03 — Add ordinary mutations for candidate 3
+
+[The campaign plan](checking.md#candidate-3-ordinary-mutations) lists 3,141
+edits under the candidate's `src`, 1,267 in the wake/ownership pass. The Linux
+runner timings are budget estimates from the HTTP campaign, not candidate
+measurements. The exact feature suite runs without a mutation first; a timeout
+needs a logged hanging test to count as detected.
+
+On stable macOS, `cargo +stable test --locked -j4 -p ritsu-core-proto
+--features replacement-candidate --lib --test runtime --test lookout --test
+shutdown` passed 173 tests with two obsolete lookout fixtures ignored after
+reproducing their failures. The generated local-task history failed (exit 101,
+`the task has ended`) when `LocalTask::forget` accepted the wrong generation,
+and passed after restoring the comparison. This is a native regression, not a
+proof of arbitrary histories or timer attendance. Next: read every Linux
+shard's verdict and triage the survivors without changing the runtime.
 
 ## 2027-01-03 — Triage candidate 3 wake and ownership mutations
 

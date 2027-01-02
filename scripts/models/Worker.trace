@@ -1,0 +1,30 @@
+Spawn Spawned 0 FALSE FALSE FALSE
+Shutdown Spawned 0 TRUE TRUE FALSE
+Enter Running 0 TRUE TRUE FALSE
+Exit Exited 0 TRUE FALSE FALSE
+ThreadReturn Exited 0 TRUE FALSE TRUE
+Reap Reaped 0 TRUE FALSE TRUE
+
+Spawn Spawned 0 FALSE FALSE FALSE
+Enter Running 0 FALSE FALSE FALSE
+Shutdown Running 0 TRUE TRUE FALSE
+Exit Exited 0 TRUE FALSE FALSE
+ThreadReturn Exited 0 TRUE FALSE TRUE
+Reap Reaped 0 TRUE FALSE TRUE
+
+Spawn Spawned 0 FALSE FALSE FALSE
+Enter Running 0 FALSE FALSE FALSE
+Park Parked 0 FALSE FALSE FALSE
+Shutdown Parked 0 TRUE TRUE FALSE
+Wake Running 0 TRUE FALSE FALSE
+Exit Exited 0 TRUE FALSE FALSE
+ThreadReturn Exited 0 TRUE FALSE TRUE
+Reap Reaped 0 TRUE FALSE TRUE
+Replace Spawned 1 FALSE FALSE FALSE
+Enter Running 1 FALSE FALSE FALSE
+Park Parked 1 FALSE FALSE FALSE
+Shutdown Parked 1 TRUE TRUE FALSE
+Wake Running 1 TRUE FALSE FALSE
+Exit Exited 1 TRUE FALSE FALSE
+ThreadReturn Exited 1 TRUE FALSE TRUE
+Reap Reaped 1 TRUE FALSE TRUE

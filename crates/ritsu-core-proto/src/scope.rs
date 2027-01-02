@@ -667,6 +667,120 @@ mod tests {
         assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["ready", "retired"]);
     }
 
+    #[cfg(all(unix, not(miri)))]
+    #[test]
+    fn a_blocking_destructor_in_an_ended_scope_leaves_event_service_live() {
+        use crate::source::sleep;
+
+        const LIMIT: Duration = Duration::from_secs(5);
+        if std::thread::available_parallelism().map_or(1, usize::from) < 2 {
+            return;
+        }
+        struct Block(
+            mpsc::Sender<(std::thread::ThreadId, bool)>,
+            Mutex<mpsc::Receiver<()>>,
+        );
+        impl Block {
+            fn enter(&self) {
+                let here = std::thread::current();
+                let lookout = here.name().is_some_and(|n| n.ends_with("-lookout"));
+                let _ = self.0.send((here.id(), lookout));
+                let _ = self.1.lock().unwrap().recv_timeout(LIMIT);
+            }
+        }
+        impl Wake for Block {
+            fn wake(self: Arc<Self>) {
+                self.enter();
+            }
+        }
+        struct OnDrop(Block);
+        impl Wake for OnDrop {
+            fn wake(self: Arc<Self>) {
+                // A wake is not the intended last-registration drop.
+                let _ = self.0 .0.send((std::thread::current().id(), true));
+            }
+        }
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                self.0.enter();
+            }
+        }
+        struct Signal(mpsc::Sender<()>);
+        impl Wake for Signal {
+            fn wake(self: Arc<Self>) {
+                let _ = self.0.send(());
+            }
+        }
+        let blocker = || {
+            let (entered, on) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            (Block(entered, Mutex::new(gate)), on, release)
+        };
+        let runtime = Builder::new(2).build().unwrap();
+        let scope = Scope::new(
+            runtime.spawner(),
+            Limits {
+                tasks: Some(1),
+                ..Limits::default()
+            },
+        );
+        let (destructor, dropped, release_drop) = blocker();
+        {
+            let mut closed = scope.limit.tasks.as_ref().unwrap().closed();
+            let waker = Waker::from(Arc::new(OnDrop(destructor)));
+            assert!(Pin::new(&mut closed)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            // A forgotten borrowed observer leaves its waker in the room without retaining it.
+            std::mem::forget(closed);
+        }
+        let (up, started) = mpsc::channel();
+        let other_up = up.clone();
+        let (unblock_other, wait_other) = mpsc::channel::<()>();
+        let other = runtime.spawn(async move {
+            other_up.send(()).unwrap();
+            let _ = wait_other.recv_timeout(LIMIT);
+        });
+        let (lookout, on_lookout, release_lookout) = blocker();
+        let (held, timers) = mpsc::channel();
+        let (finish, end) = mpsc::channel::<()>();
+        let (signal, fired) = mpsc::channel();
+        scope
+            .try_spawn(async move {
+                let arm = |after, waker: Waker| {
+                    let mut timer = Box::pin(sleep(Duration::from_millis(after)));
+                    assert!(timer
+                        .as_mut()
+                        .poll(&mut Context::from_waker(&waker))
+                        .is_pending());
+                    timer
+                };
+                let first = arm(20, Waker::from(Arc::new(lookout)));
+                up.send(()).unwrap();
+                end.recv_timeout(LIMIT).unwrap();
+                let next = arm(250, Waker::from(Arc::new(Signal(signal))));
+                held.send((first, next, std::thread::current().id()))
+                    .unwrap();
+            })
+            .unwrap()
+            .detach();
+        drop(scope); // The task header now owns the last reference to the budget.
+        started.recv_timeout(LIMIT).unwrap();
+        started.recv_timeout(LIMIT).unwrap();
+        assert!(on_lookout.recv_timeout(LIMIT).unwrap().1);
+        drop(unblock_other);
+        finish.send(()).unwrap();
+        let timers = timers.recv_timeout(LIMIT).unwrap();
+        assert_eq!(dropped.recv_timeout(LIMIT).unwrap(), (timers.2, false));
+        let seen = fired.recv_timeout(Duration::from_secs(1));
+        drop((release_drop, release_lookout, timers));
+        block_on(other).unwrap();
+        assert!(
+            seen.is_ok(),
+            "a blocked registry drop and lookout left the timer unattended"
+        );
+    }
+
     fn hour(limits: Limits) -> Limits {
         Limits {
             time: Some(Duration::from_secs(3_600)),

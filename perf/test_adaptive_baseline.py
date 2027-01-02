@@ -1,7 +1,5 @@
 """Check baseline gates and split rescue plumbing without starting a benchmark."""
 from contextlib import redirect_stdout
-from io import StringIO
-from contextlib import redirect_stdout
 import csv
 from io import StringIO
 from pathlib import Path

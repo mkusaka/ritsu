@@ -159,6 +159,44 @@ protocol is modeled separately, not included in the queue-waiter theorem.
 The source checks pin the add, retry, fresh scan and fallback calls; they
 do not transfer the tracked borrow between proof roots.
 
+### Attendance across callbacks
+
+`watch.rs` does **not** prove [attendance across two blocked wakers](https://github.com/mkusaka/ritsu/blob/475e3e17/docs/audit-candidate-3.md#attendance-invariant).
+Its `Sleeper::deliver` contract starts after the role is released. It neither models
+the lookout calling user code nor obliges the adapter to call `attend` again. No duty
+transition or theorem changed. `scripts/duty-proof.py` pins the prototype
+callback paths, delivery, poll and retirement rechecks, and their role or search
+release. The same script checks the public adapter when present and rejects
+planted deletions there. A passing link is not a proof that the adapter
+implements the model.
+
+In [lookout_park](../crates/ritsu-core-proto/tests/lookout_park.rs), Shuttle tests
+both callback orders. A held event role or search, and independently an empty
+sleeper set, can refuse a call. A late sleeper rechecks and claims the free role.
+A worker check removed at delivery, poll or retirement leaves an already parked
+sleeper stranded if the lookout's earlier call was refused. Removing the late
+lookout call also strands it. The retirement case assumes a peer at its retirement
+park; the model does not derive that from global shutdown. These SC schedules
+model a call as ending the idle interval, not kernel delivery, and assume the
+fresh scan after transferring a deferred alarm.
+
+A nonblocking look or search need not cross the gate on release. These rely on the
+SC order: if the worker reads the old false flag, its SC load must precede the
+lookout's SC fence following the true store. Its earlier SC role/search release then
+precedes the lookout's attendance loads. A successor holder owes the same check.
+The gated Loom test needs no fence in the model. The separate ungated search
+litmus models the real SC search RMW with a Loom fence on the worker side
+(Loom alone weakens SC atomic accesses). Removing only the lookout's fence
+admits both stale reads there. This isolating test is not a weak-memory proof
+of the complete runtime or of the model abstraction.
+
+Native tests in both cores also block a destructor from a retired scoped task's
+forgotten observer while the lookout is in a callback; a remaining worker serves
+the timer. They test shutdown completing after two blocked callbacks return. The
+retired-scope case does not force a nonblocking look to release its role immediately
+before the destructor, and the shutdown case assumes callbacks eventually return.
+Progress also requires scheduled helpers, lock service and rings.
+
 ## Rest and rescue on the shared event queue
 
 The lookout is not a worker seat. The `asleep` bits cannot count sleepers
@@ -550,6 +588,10 @@ These are verifier limits, not runtime counterexamples.
 
 ## Shutdown at the park check
 
+The [worker and descriptor histories](core-model-gaps.md) extend the finite
+checks through first park, retirement, join and native re-registration. They
+are not part of the park proof.
+
 `Asleep::ends` uses the [shared phase decision](task-core-shutdown.md#results-and-remaining-checks).
 Grace interrupts normal park only for a pending pinned report. Both `Stopping`
 and `Ending` prevent normal park. This concerns the decision after observing
@@ -561,9 +603,10 @@ checks the calls connecting the phase decision, refusal and worker loop;
 ## Accepted connection seats
 
 `TcpListener::accept_held` admits before registering. A rejection drops
-an unregistered socket. On acceptance, the optional release is installed
-in the boxed waiter table before readiness is shared, preserving the
-inline registration size bound. `Keep` clones the readiness `Arc`, not
+an unregistered socket. On acceptance, the release occupies the inline
+write-waiter slot while it is unused. A writer or second reader promotes
+the table and moves the seat once into the boxed write row. This preserves
+the inline registration size bound. `Keep` clones the readiness `Arc`, not
 the release obligation. Normal receive, owned halves and a foreign protocol
 wrapper retain the same source. Ending or moving a wait is not retirement
 of the socket. Drop removes registrations and closes the descriptor before
@@ -576,7 +619,9 @@ adapter steps to the existing readiness proof boundary. It is a source
 link, not a proof of Rust's `Arc`, kernel teardown or user callback
 termination. The socket regression checks rejection and both release
 orders with split halves; the registration error regression checks exactly
-one release when kernel registration fails.
+one release when kernel registration fails. The waiter regression cancels
+inline and promoted tickets, checks the seat remains owned, and checks one
+release on drop after promotion by either side.
 
 ## Room
 

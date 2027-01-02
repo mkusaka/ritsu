@@ -32,7 +32,7 @@ fn setup() -> (Runtime, Driver<Socket>) {
 async fn hang(_x: Endpoint) -> Result<(), ()> {
     pending().await
 }
-fn pump<H, F>(d: &mut Driver<Socket>, h: &Arc<H>, done: impl Fn(&Driver<Socket>) -> bool)
+fn pump<H, F>(d: &mut Driver<Socket>, h: &Arc<H>, mut done: impl FnMut(&mut Driver<Socket>) -> bool)
 where
     H: Fn(Endpoint) -> F + Send + Sync + 'static,
     F: Future<Output = Result<(), ()>> + Send + 'static,
@@ -643,16 +643,26 @@ fn d15_every_exit_gives_the_open_head_back() {
     let heads = d.heads.clone();
     let open = || heads.load(Relaxed);
     let (tx, rx) = std::sync::mpsc::channel();
+    let admitted = CancellationToken::new();
+    let start = admitted.clone();
+    let respond = Arc::new(ritsu::sync::Notify::new());
+    let gate = respond.clone();
     let h = Arc::new(move |mut x: Endpoint| {
         let tx = tx.clone();
+        let start = start.clone();
+        let gate = gate.clone();
         async move {
+            start.cancelled().await;
             match x.stream_id {
                 // Returns without a response.
                 1 => Ok(()),
                 3 => panic!("the handler fails"),
                 // Hands the exchange on and returns.
                 5 => tx.send(x).map_err(drop),
-                7 => x.respond(Response::new(Status::OK), Headers::new()).await,
+                7 => {
+                    gate.notified().await;
+                    x.respond(Response::new(Status::OK), Headers::new()).await
+                }
                 _ => hang(x).await,
             }
         }
@@ -661,15 +671,27 @@ fn d15_every_exit_gives_the_open_head_back() {
     for id in [1, 3, 5, 7, 9] {
         send_head(&mut d, id, &full);
     }
-    let mut joined = 0;
     pump(&mut d, &h, |d| d.tasks.len() == 5);
     d.wire.io.frame(4, 1, 0, &[]);
     let one = open() / 5;
-    while joined < 4 {
+    admitted.cancel();
+    for _ in 0..3 {
         join(&rt, &mut d);
         d.turn(&mut cx(), 0, &h).unwrap();
-        joined += 1;
     }
+    // The handler cannot return until the driver flushes its response.
+    respond.notify_one();
+    pump(&mut d, &h, |d| {
+        use std::task::Poll;
+        let joined = std::pin::pin!(d.tasks.join_next()).poll(&mut cx());
+        let Poll::Ready(Some((_, result))) = joined else {
+            assert!(joined.is_pending(), "missing responding task");
+            return false;
+        };
+        d.joined(result.unwrap());
+        true
+    });
+    d.turn(&mut cx(), 0, &h).unwrap();
     // The handed-on exchange and the waiting handler still hold theirs.
     pump(&mut d, &h, |_| open() == 2 * one);
     drop(rx.try_recv().unwrap());

@@ -233,10 +233,8 @@ jobs:
         run: |
           tools=(valgrind strace binutils)
           if [[ "$RUNNER_ARCH" == ARM64 ]]; then tools+=(gdb); fi
-          sudo apt-get install -qy --no-install-recommends "${tools[@]}" || {
-            sudo apt-get update -q
-            sudo apt-get install -qy --no-install-recommends "${tools[@]}"
-          }
+          sudo apt-get -o APT::Update::Error-Mode=any update -q
+          sudo apt-get install -qy --no-install-recommends "${tools[@]}"
           rustup toolchain install 1.101.0 --profile minimal
           python3 perf/test_costgate.py
           python3 perf/test_function_budgets.py

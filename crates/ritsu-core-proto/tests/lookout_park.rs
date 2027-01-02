@@ -344,6 +344,179 @@ fn a_callback_is_not_a_wait_even_with_a_remembered_deadline() {
     });
 }
 
+#[test]
+fn either_the_lookout_or_the_departing_queue_waiter_asks_for_attendance() {
+    loom::model(|| {
+        use loom::sync::{
+            atomic::{AtomicBool, Ordering::*},
+            Arc, Mutex,
+        };
+        let gate = Arc::new(Mutex::new(()));
+        let calling = Arc::new(AtomicBool::new(false));
+        let held = Arc::new(AtomicBool::new(true));
+        let lookout = {
+            let (gate, calling, held) = (gate.clone(), calling.clone(), held.clone());
+            loom::thread::spawn(move || {
+                let _gate = gate.lock().unwrap();
+                calling.store(true, Release);
+                !held.load(SeqCst)
+            })
+        };
+        held.store(false, SeqCst);
+        drop(gate.lock().unwrap()); // Asleep::kept leaves the gate after end_role.
+        let worker = calling.load(SeqCst);
+        assert!(lookout.join().unwrap() || worker);
+    });
+}
+
+// Unlike the event-role test above, releasing a search claim does not lock the gate.
+fn search_release(fenced: bool) {
+    loom::model(move || {
+        use loom::sync::{
+            atomic::{fence, AtomicBool, Ordering::*},
+            Arc,
+        };
+        let calling = Arc::new(AtomicBool::new(false));
+        let searching = Arc::new(AtomicBool::new(true));
+        let lookout = {
+            let (calling, searching) = (calling.clone(), searching.clone());
+            loom::thread::spawn(move || {
+                calling.store(true, Release);
+                if fenced {
+                    fence(SeqCst);
+                }
+                !searching.load(SeqCst)
+            })
+        };
+        searching.swap(false, SeqCst);
+        // Loom treats SC atomic accesses as acquire/release. Model the ordering of
+        // the real SC search RMW here without giving the lookout an extra edge.
+        fence(SeqCst);
+        let worker = calling.load(SeqCst);
+        assert!(
+            lookout.join().unwrap() || worker,
+            "both sides missed the search handoff"
+        );
+    });
+}
+
+#[test]
+fn ungated_search_release_keeps_one_caller() {
+    search_release(true);
+}
+
+#[test]
+#[should_panic(expected = "both sides missed the search handoff")]
+fn a_release_store_alone_can_lose_the_ungated_handoff() {
+    search_release(false);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Boundary {
+    Delivery,
+    Poll,
+    Retirement,
+}
+
+// Both callbacks stop at entry. For a poll or retirement, a search (not the
+// event role) suppresses the lookout's request until the worker calls `found`.
+fn handoff(boundary: Boundary, lookout_first: bool, omit_worker: bool, omit_lookout: bool) {
+    for already_parked in [true, false] {
+        shuttle_model(move || {
+            use shuttle::{
+                sync::{
+                    atomic::{AtomicBool, Ordering::SeqCst},
+                    Arc,
+                },
+                thread,
+            };
+            const NEXT: u8 = 3;
+            let delivery = matches!(boundary, Boundary::Delivery);
+            let role = Arc::new(AtomicBool::new(delivery));
+            let searching = AtomicBool::new(!delivery);
+            let idle = Arc::new(AtomicBool::new(already_parked));
+            let serviced = Arc::new(AtomicBool::new(false));
+            let call = || {
+                // `needs_waiter`/`call` refuse an existing holder or an empty sleeper set.
+                if role.load(SeqCst) || searching.load(SeqCst) || !idle.swap(false, SeqCst) {
+                    return false;
+                }
+                serviced.store(true, SeqCst);
+                true
+            };
+            let sleeper = (!already_parked).then(|| {
+                let (role, idle, serviced) = (role.clone(), idle.clone(), serviced.clone());
+                thread::spawn(move || {
+                    idle.store(true, SeqCst);
+                    if !role.load(SeqCst) {
+                        idle.store(false, SeqCst);
+                        serviced.store(true, SeqCst); // Recheck and take the free event role.
+                    }
+                })
+            });
+            let mut alarm = AlarmLook::new();
+            if delivery {
+                alarm.begin_event_wait();
+                assert!(alarm.covers(NEXT)); // Deferred self alarm transfers to the queue scan.
+                alarm.end_event_wait();
+            }
+            alarm.follow(Some(NEXT)); // Remembering this minimum is not an attendance owner.
+            assert!(!alarm.covers(NEXT));
+            if lookout_first && !omit_lookout {
+                assert!(!call()); // The lookout really tries, but the incumbent suppresses it.
+            }
+            if delivery {
+                role.store(false, SeqCst); // end_role
+            } else {
+                searching.store(false, SeqCst); // found
+            }
+            if lookout_first && !omit_worker {
+                call();
+            }
+            if !lookout_first && !omit_lookout {
+                call();
+            }
+            if let Some(sleeper) = sleeper {
+                sleeper.join().unwrap();
+            }
+            assert!(serviced.load(SeqCst), "unattended after {boundary:?}");
+        });
+    }
+}
+
+#[test]
+fn both_entry_orders_hand_off_from_each_worker_boundary() {
+    for boundary in [Boundary::Delivery, Boundary::Poll, Boundary::Retirement] {
+        for lookout_first in [false, true] {
+            handoff(boundary, lookout_first, false, false);
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "unattended after Delivery")]
+fn removing_the_delivery_check_strands_the_self_alarm() {
+    handoff(Boundary::Delivery, true, true, false);
+}
+
+#[test]
+#[should_panic(expected = "unattended after Poll")]
+fn removing_only_the_poll_check_strands_a_sleeper() {
+    handoff(Boundary::Poll, true, true, false);
+}
+
+#[test]
+#[should_panic(expected = "unattended after Retirement")]
+fn removing_only_the_retirement_check_strands_a_sleeper() {
+    handoff(Boundary::Retirement, true, true, false);
+}
+
+#[test]
+#[should_panic(expected = "unattended after Delivery")]
+fn removing_the_late_lookout_call_strands_a_sleeper() {
+    handoff(Boundary::Delivery, false, false, true);
+}
+
 fn signal_after_unlock(recheck: bool) {
     loom::model(move || {
         use loom::sync::{Arc, Mutex};

@@ -819,10 +819,7 @@ def measure(options):
     trace_quota = group == "quota-trace"
     build()
     build_prototypes(options.runtimes)
-    if trace_quota:
-        run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "server", "--bin", "multicore_client",
-            "--features", "quota-trace", "--target-dir", TRACE_BUILD, cwd=HOME)
-        build_prototypes(options.runtimes, counters=True, trace=True)
+    group = options.group
     if group in ('any', 'micro', 'swap', 'quota'):
         from replacement_atomic import record
         needs_probe = group in ('swap', 'quota') or (group == 'any' and any(

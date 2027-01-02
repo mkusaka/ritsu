@@ -135,6 +135,108 @@ fn readable(key: u64) -> Event {
     }
 }
 
+#[cfg(feature = "runtime-debug")]
+#[test]
+fn a_second_collect_preserves_only_the_readiness_prefix() {
+    let driver = Driver::new(1, Duty::new(1, false).0).unwrap();
+    let source = Arc::new(Readiness::default());
+    let key = driver.add(source.clone(), |_, _| Ok(())).unwrap();
+    let (tx, rx) = mpsc::channel();
+    assert!(source.wait(Read, &mut None, signal(&tx, 1)));
+    let mut batch = Scratch::new(1);
+    batch.events.push(readable(key));
+    driver.alarm(Some(0), Instant::now(), signal(&tx, 2));
+    // As at the end of a queue wait with a due timer.
+    driver.collect(&mut batch, true);
+    batch.returned_events = true;
+    driver.deliver(&mut batch);
+    assert!(batch.observed_readiness);
+    assert_eq!(batch.readiness_wakes, 1);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1, 2]);
+    driver.remove(key);
+}
+
+#[cfg(all(unix, not(miri)))]
+fn descriptor_handoff(wrong_queue: bool) {
+    use crate::{
+        runtime::{block_on, nearest, Builder},
+        source::{Io, PollState},
+    };
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+        task::Context,
+        thread,
+    };
+
+    let first = Builder::new(1).watch(None).build().unwrap();
+    let second = Builder::new(1).watch(None).build().unwrap();
+    let (fd, mut peer) = UnixStream::pair().unwrap();
+    fd.set_nonblocking(true).unwrap();
+    let limit = Duration::from_secs(5);
+    let (tx, rx) = mpsc::channel();
+    let a = signal(&tx, 1);
+    let (socket, mut state, old, first_worker) = block_on(first.spawn(async move {
+        let socket = Io::new(fd);
+        let mut state = PollState::new();
+        assert!(socket
+            .poll_read_with(&mut state, &mut Context::from_waker(&a), |mut fd| fd
+                .read(&mut [0]))
+            .is_pending());
+        (socket, state, nearest().unwrap().0, thread::current().id())
+    }))
+    .unwrap();
+    let first_key = |driver: &Driver| key::encode(driver.sources().live.get(0).unwrap().0, 0);
+    let old_key = first_key(&old);
+    let mut batch = Scratch::new(1);
+    batch.events.push(readable(old_key));
+    first.shutdown(limit).unwrap();
+    assert_eq!(rx.recv_timeout(limit), Ok(1));
+
+    let b = signal(&tx, 2);
+    let (socket, state, next, next_worker) = block_on(second.spawn(async move {
+        assert!(socket
+            .poll_read_with(&mut state, &mut Context::from_waker(&b), |mut fd| fd
+                .read(&mut [0]))
+            .is_pending());
+        (socket, state, nearest().unwrap().0, thread::current().id())
+    }))
+    .unwrap();
+    assert_ne!(first_worker, next_worker);
+    assert_eq!(old_key, first_key(&next), "keys are scoped to a driver");
+    let route = if wrong_queue { &next } else { &old };
+    route.deliver(&mut batch);
+    assert!(
+        rx.try_recv().is_err(),
+        "old queue woke the successor waiter"
+    );
+    peer.write_all(b"b").unwrap();
+    assert_eq!(rx.recv_timeout(limit), Ok(2));
+    drop(state);
+    let fd = socket.into_inner().unwrap();
+    assert_eq!((old.count_sources(), next.count_sources()), (0, 0));
+    let mut byte = [0];
+    assert_eq!((&fd).read(&mut byte).unwrap(), 1);
+    assert_eq!(&byte, b"b");
+    batch.events.push(readable(old_key));
+    old.deliver(&mut batch);
+    assert!(rx.try_recv().is_err());
+    second.shutdown(limit).unwrap();
+}
+
+#[cfg(all(unix, not(miri)))]
+#[test]
+fn system_model_descriptor_handoff() {
+    descriptor_handoff(false);
+}
+
+#[cfg(all(unix, not(miri)))]
+#[test]
+#[should_panic(expected = "old queue woke the successor waiter")]
+fn system_model_descriptor_handoff_rejects_the_wrong_queue() {
+    descriptor_handoff(true);
+}
+
 #[cfg(feature = "replacement-candidate")]
 #[test]
 fn event_wait_detaches_due_timer_and_readiness_before_handoff() {

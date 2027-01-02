@@ -99,12 +99,12 @@ Tests are in [frame.rs](../crates/ritsu-ws/tests/frame.rs),
 | Empty messages that nest calls ([RUSTSEC-2026-0694](https://rustsec.org/advisories/RUSTSEC-2026-0694.html)) | Covered | The receiver is a loop. `many_empty_frames_do_not_nest` |
 | Many frames that contribute little message data | Fixed | Receives and blocked sends account for framing work separately from data bytes. `a_turn_takes_less_input_with_many_frames_than_with_much_payload` |
 | Invalid UTF-8 | Covered | Checked as it arrives. `malformed_corpus` |
-| Ping floods without reading | Covered | Only the latest 16 answers wait. `blocked_output_does_not_stop_input` | **New core:** open until `ritsu` uses it |
-| An unfinished message kept open with single bytes, pings or empty fragments | Fixed | 5 minutes after its first byte, whatever arrives. `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished`, `input_that_is_always_ready_does_not_extend_the_time_of_a_message` | **New core:** open until `ritsu` uses it |
-| Input that keeps a blocked write past `send_timeout` | Fixed | The limit holds whatever the peer sends. `input_does_not_extend_the_time_of_a_blocked_write` | **New core:** open until `ritsu` uses it |
-| Output held by slow reading | Open | It stays as long as the peer takes some bytes within each `send_timeout` | **New core:** unchanged, open on either core |
-| Close that never ends, EOF taken for a close | Covered | `close_is_bounded_and_eof_is_not_a_close` | **New core:** open until `ritsu` uses it |
-| Slow or large handshakes | Covered | 10 s and 16 KiB. `handshakes_are_bounded`, `rules_beyond_those_of_the_parser` | **New core:** open until `ritsu` uses it |
+| Ping floods without reading | Covered | Only the latest 16 answers wait. `blocked_output_does_not_stop_input`. **New core:** open until `ritsu` uses it |
+| An unfinished message kept open with single bytes, pings or empty fragments | Fixed | 5 minutes after its first byte, whatever arrives. `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished`, `input_that_is_always_ready_does_not_extend_the_time_of_a_message` **New core:** earlier timeout replay passed; the new always-ready fixture is separate |
+| Input that keeps a blocked write past `send_timeout` | Fixed | The limit holds whatever the peer sends. `input_does_not_extend_the_time_of_a_blocked_write`. **New core:** open until `ritsu` uses it |
+| Output held by slow reading | Open | It stays as long as the peer takes some bytes within each `send_timeout`. **New core:** unchanged, open on either core |
+| Close that never ends, EOF taken for a close | Covered | `close_is_bounded_and_eof_is_not_a_close`. **New core:** open until `ritsu` uses it |
+| Slow or large handshakes | Covered | 10 s and 16 KiB. `handshakes_are_bounded`, `rules_beyond_those_of_the_parser`. **New core:** open until `ritsu` uses it |
 | Pages of other sites, DNS rebinding | Covered | The same host is required by default. DNS rebinding needs `hosts`. `origin_policies`, `known_hosts_stop_dns_rebinding` |
 | Compression bombs and leaks | Not applicable | No extension is offered or accepted |
 

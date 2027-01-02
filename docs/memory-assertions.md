@@ -176,9 +176,12 @@ requests, after warming on the same connection.
 | macOS reply and signal lazy pthread mutexes | 64 + 64 | Platform/library work per fresh mutex; pooling shifts retention and needs initialization/reset guarantees. |
 
 The Linux inventory expects three spawn allocations; the exact same fixture
-found five on macOS, attributable to those two lazy mutexes. The five H1
+found five on macOS, attributable to those two lazy mutexes. At the meter baseline the five H1
 allocations totaled 1,403 requested bytes on macOS and had no growth calls.
-No task-core or protocol change is proposed here. Keep the runtime meter and
+The [fixed Content-Type trial](http1-allocations.md) removes the
+`response-fields` site; its gate expects four H1 calls. The table records the
+pre-trial sites.
+No task-core or protocol change is proposed by the meter itself. Keep the runtime meter and
 owned site gate within the workspace; a public crate would need a stronger
 stack and unwind contract, wider platform evidence, and a narrower API.
 The no-std/link barriers are separate work owned by the no-allocation protocol

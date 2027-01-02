@@ -1,0 +1,23 @@
+Capture A TRUE FALSE None 0
+Close Closed TRUE FALSE None 0
+Move B TRUE FALSE None 0
+Subscribe B TRUE TRUE None 0
+LateA B FALSE TRUE None 0
+ReadyB B FALSE TRUE Ready 0
+DeliverB B FALSE FALSE Sent 1
+Return Returned FALSE FALSE Sent 1
+
+Close Closed FALSE FALSE None 0
+Move B FALSE FALSE None 0
+ReadyB B FALSE FALSE Ready 0
+Subscribe B FALSE TRUE Ready 0
+DeliverB B FALSE FALSE Sent 1
+Return Returned FALSE FALSE Sent 1
+
+Capture A TRUE FALSE None 0
+Close Closed TRUE FALSE None 0
+Move B TRUE FALSE None 0
+Subscribe B TRUE TRUE None 0
+ReadyB B TRUE TRUE Ready 0
+Return Returned TRUE FALSE Ready 0
+LateA Returned FALSE FALSE Ready 0

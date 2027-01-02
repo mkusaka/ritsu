@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Server-only work counts for the serial GET and the 32-request train."""
+"""Server-only work counts for serial requests and the 32-request train."""
 import argparse
 from collections import Counter
 import csv
@@ -10,7 +10,7 @@ import signal
 import socket
 import subprocess
 
-from http1_screen import announcement, fixture, read_reply
+from http1_screen import SHAPES, TEXT_TYPE, announcement, fixture, read_reply
 
 DEPTHS = (1, 32)
 SAMPLES = (128, 256, 512)
@@ -18,8 +18,10 @@ TARGET = 1.10
 ARMS = ('present', 'candidate', 'hyper')
 
 
-def exchange(command, runtime, depth, count):
-    request, body = fixture('get1')
+def exchange(command, runtime, depth, count, shape):
+    request, body = fixture(shape)
+    length = f'content-length: {len(body)}\r\n'.encode()
+    content_type = TEXT_TYPE if shape == 'text1' else None
     with subprocess.Popen([*command, runtime, '--once'], stdout=subprocess.PIPE,
                           text=True, start_new_session=True) as server:
         try:
@@ -29,11 +31,11 @@ def exchange(command, runtime, depth, count):
             with socket.create_connection(('127.0.0.1', int(port)), timeout=15) as sock, sock.makefile('rb') as reader:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 sock.sendall(request)
-                read_reply(reader, body, b'content-length: 0\r\n')
+                read_reply(reader, body, length, content_type)
                 for _ in range(count // depth):
                     sock.sendall(request * depth)
                     for _ in range(depth):
-                        read_reply(reader, body, b'content-length: 0\r\n')
+                        read_reply(reader, body, length, content_type)
             if server.wait(timeout=30):
                 raise subprocess.CalledProcessError(server.returncode, server.args)
         finally:
@@ -85,12 +87,12 @@ def write_deltas(out, samples):
         writer.writerows(sorted(rows, key=lambda row: (-abs(row[-1]), row[0])))
 
 
-def profile(binary, runtime, depth, count, stem):
+def profile(binary, runtime, depth, count, stem, shape):
     raw = stem.with_suffix('.callgrind')
     trace = stem.with_suffix('.syscalls')
     exchange(['valgrind', '-q', '--tool=callgrind', '--error-exitcode=97',
-              f'--callgrind-out-file={raw}', binary], runtime, depth, count)
-    exchange(['strace', '-fqc', '-o', trace, binary], runtime, depth, count)
+              f'--callgrind-out-file={raw}', binary], runtime, depth, count, shape)
+    exchange(['strace', '-fqc', '-o', trace, binary], runtime, depth, count, shape)
     annotation = subprocess.check_output(['callgrind_annotate', '--threshold=100', '--show-percs=no',
                                           '--tree=none', '--auto=no', raw], text=True)
     stem.with_suffix('.functions').write_text(annotation)
@@ -107,6 +109,7 @@ def main():
     parser.add_argument('candidate', type=Path)
     parser.add_argument('out', type=Path)
     parser.add_argument('--smoke', action='store_true')
+    parser.add_argument('--shape', choices=SHAPES, default='get1')
     args = parser.parse_args()
     if not args.smoke and os.getenv('GITHUB_ACTIONS') != 'true':
         parser.error('profiling runs only on GitHub Actions')
@@ -119,11 +122,11 @@ def main():
         for arm, binary, runtime in zip(ARMS, (args.present, args.candidate, args.candidate),
                                         ('ritsu', 'ritsu', 'tokio'), strict=True):
             if args.smoke:
-                exchange([binary.resolve()], runtime, depth, 2 * depth)
+                exchange([binary.resolve()], runtime, depth, 2 * depth, args.shape)
                 print(f'verified {arm}, depth {depth}: warmup and two batches')
             else:
                 results = [profile(binary.resolve(), runtime, depth, n,
-                                   args.out / f'{arm}-{depth}-{n}') for n in SAMPLES]
+                                   args.out / f'{arm}-{depth}-{n}', args.shape) for n in SAMPLES]
                 totals, self_samples, syscall_samples = zip(*results, strict=True)
                 work.append(slopes(totals))
                 functions.append(self_samples)

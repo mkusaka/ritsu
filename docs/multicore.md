@@ -240,17 +240,24 @@ Against `proto-lazy`, surplus cut p99 to 0.49 / 0.46 even beside a blocked worke
 
 ## Runs and cost
 
-### Owner options for the ARM64 8/12-worker gate
+### Paid replacement qualification
 
-The replacement judge requires closed spread at both widths. The multicore
-workflow refuses qualifying ARM64 before runner allocation and labels its
-paid ARM64 route pilot-only. Neither rule is relaxed here.
+| Decision | Status | Scope and limit |
+| --- | --- | --- |
+| [0678](decisions.md#decisions), 2027-01-03 | Approved, conditional | One shared reservation for ARM64 spread and set at 8/12 workers and the protocol capacity cells on x64 and ARM64; **$2.10–$5.70 estimated together**, only after all free measurements pass on the exact candidate. Pilots still give no qualifying votes. |
 
-- Hold the switch: $0, but the judge stays open; x64 or four-core ARM64 is not a substitute.
-- Wait for a qualifying free ARM64 runner: $0 runner cost, unknown wait for 12 physical server cores plus isolated client cores.
-- Use an approved fleet of three existing isolated ARM64 machines: no new cloud bill, but three host slots and operator time; require the same receipts and rounds.
-- Approve a separate qualifying venue without changing the current workflow: obtain a quote; 55 minutes at the reference rate below is about $1.03, and 3 × 60 minutes is $3.38 per layout.
-- Use the existing paid ARM64 pilot only to explore: same estimated $1.03–$3.38 per layout and zero qualifying votes; it cannot unblock adoption.
+| Paid jobs | Work in each reservation | Nominal minutes per job | Hard minutes per job | Nominal / ceiling at reference rates |
+| --- | --- | ---: | ---: | ---: |
+| ARM64 slots 1–3 | Spread and set at 8 and 12 workers, then the four capacity representatives | 30 | 60 | $1.69 / $3.38 |
+| x64 slots 1–3 | The same four capacity representatives | 7 | 25 | $0.39 / $2.25 (premium ceiling) |
+| **Combined** | **Six jobs; no replacement host or rerun** | **111 machine-minutes** | **255 machine-minutes** | **about $2.10 / $5.63** |
+
+The free plan job prints the list and estimate before releasing the paid
+matrix. The ceilings include setup, builds and artifact upload. They use
+$0.01875/minute on ARM64 and up to $0.03/minute on x64; confirm the rates
+before dispatch. A timed-out or refused host leaves the gate open. Reuse
+its reservation for all assigned workloads, not separate `spread`, `set`
+and capacity dispatches. See the [receipt checklist](task-core-swap-checks.md#paid-qualification-after-the-free-stages).
 
 The price is $0.01875 a minute for both machines, and $0.03 if an x64 job gets
 the premium processor. The jobs on GitHub's runners are free.

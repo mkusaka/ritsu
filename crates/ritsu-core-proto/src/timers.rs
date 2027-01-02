@@ -56,7 +56,7 @@ struct Store<U> {
 impl<U> Store<U> {
     #[inline(always)]
     #[track_caller]
-    fn lock(&self) -> crate::sys::sync::MutexGuard<'_, Waiting<U, Waker>> {
+    fn lock(&self) -> sync::MutexGuard<'_, Waiting<U, Waker>> {
         // The standalone Loom tests compile this store with their own mutex.
         #[cfg(all(feature = "runtime-debug", not(test), not(ritsu_model)))]
         return crate::debug::locks::lock(

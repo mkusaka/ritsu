@@ -190,22 +190,22 @@ impl Response {
 
     /// A UTF-8 plain text response.
     pub fn text(status: Status, body: impl Into<String>) -> Self {
-        let mut response = Self::new(status).body(body.into());
-        let added = response
-            .headers
-            .append("Content-Type", "text/plain; charset=utf-8");
-        debug_assert!(added.is_ok());
-        response
+        Self {
+            status,
+            headers: Headers::plain_text(),
+            body: body.into().into_bytes(),
+        }
     }
 
     /// A response with `Content-Type: application/json` and an already encoded body.
     ///
     /// This does not serialize or validate the bytes.
     pub fn json_bytes(status: Status, body: impl Into<Vec<u8>>) -> Self {
-        Self::new(status)
-            .header("Content-Type", "application/json")
-            .expect("fixed JSON content type is valid")
-            .body(body)
+        Self {
+            status,
+            headers: Headers::json(),
+            body: body.into(),
+        }
     }
 
     /// Add a header field.

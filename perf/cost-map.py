@@ -181,7 +181,7 @@ def assembly_map(code, stack):
     return stats, edges, boundaries
 
 
-def callgrind(lines, code, *, sites=None, lock_calls=None, ordered_access=None):
+def callgrind(lines, code, *, lock_calls=None, ordered_access=None, sites=None):
     """_Instruction_ records, not line-table totals; one Ir event only."""
     hits, arcs = sites if sites is not None else (None, None)
     addresses = sorted(code)
