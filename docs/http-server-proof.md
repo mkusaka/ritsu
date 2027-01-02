@@ -174,6 +174,9 @@ That step releases poison only on success. The projected production `finish`
 returns an error without modifying a poisoned core, even when the fixed
 length is already zero. Removing that check fails verification. The cut
 regression sends two of four bytes, drops the write, then asks to finish.
+`write` also checks poison before selecting the body action. The HEAD
+regression cancels after two response-head bytes; even a would-be discarded
+body write then reports the interrupted output instead of success.
 `connection` carries the poison gate through
 all sends: at every admission the concatenation of their receipts equals
 the concatenation offered, including any previously sent interim prefix

@@ -5594,3 +5594,14 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Refuse writes after interrupted HTTP output
+
+A scripted HEAD response wrote two head bytes before `start` was dropped.
+A subsequent body write incorrectly succeeded: HEAD selected the discard
+path before consulting the broken transport. The new regression returned
+`Other` from its unexpected-success branch on the old code (exit 101).
+Checking the transport before any response body action returns `InvalidState`
+instead, without sending more. Stable macOS `cargo test --locked -p ritsu-http
+--test server_cuts` passed four cases, and `--test server` passed 40 with one
+ignored. These are output cut tests, not a new proof of scheduling or Drop.

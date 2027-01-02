@@ -536,6 +536,9 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     }
 
     async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        if self.io.is_broken() {
+            return Err(Error::InvalidState("an earlier write was interrupted"));
+        }
         let limit = wait::write(&self.config);
         match self
             .sending
@@ -901,7 +904,8 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
         core.io.flush(wait::write(&core.config)).await
     }
 
-    /// Send a piece of the response body. It is ignored for HEAD.
+    /// Send a piece of the response body. It is ignored for HEAD, but this
+    /// still fails after an interrupted or failed response write.
     pub async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
         self.core().write(data).await
     }

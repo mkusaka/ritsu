@@ -202,6 +202,30 @@ fn finish_rejects_a_cancelled_fixed_write_even_if_its_length_was_debited() {
 }
 
 #[test]
+fn head_write_rejects_a_cancelled_response_head() {
+    let (mut script, output) = Script::text(&LAST.replacen("GET", "HEAD", 1));
+    script.write_size = 2;
+    let connection = ServerConnection::new(Paused(script), ServerConfig::default());
+    let result = within(connection.run(&|mut exchange| async move {
+        let mut start = Box::pin(exchange.start(Status::OK, Headers::new(), Some(4)));
+        poll_fn(|cx| {
+            assert!(start.as_mut().poll(cx).is_pending());
+            assert!(start.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(start);
+        // Distinguish write success from automatic finish detecting poison.
+        exchange.write(b"abcd").await?;
+        Err(Error::other(
+            "write succeeded after the head was interrupted",
+        ))
+    }));
+    assert_eq!(output.bytes(), b"HT");
+    assert!(matches!(result, Err(Error::InvalidState(_))), "{result:?}");
+}
+
+#[test]
 fn cancelling_collection_releases_the_request_but_not_an_outstanding_loan() {
     let (script, output) = Script::text(LAST);
     let monitor = Monitor::new();
