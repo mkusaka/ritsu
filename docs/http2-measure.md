@@ -501,7 +501,8 @@ Fixed before the next run of either screen:
    build of the control misses the offered load by 3%. A candidate that misses it has failed.
 5. A late start of the controller costs that sample, not the host.
 6. There are four arms: two builds of the control and two of the candidate. Every build has its own source path, also
-   on every host, so no result rests on one layout. They take turns, and each odd round mirrors the one before.
+   for every host, so no result rests on one layout. Architecture build jobs provide the four binaries for each host;
+   the timing job verifies their hashes before use. They take turns, and each odd round mirrors the one before.
 7. On one host the effect is the mean of the two candidate builds over that of the two control builds, each
    build with its median over the valid rounds. A host counts with 8 valid rounds of 10.
 8. The verdict is per cell, metric and architecture, on the median over the hosts. The limits are as

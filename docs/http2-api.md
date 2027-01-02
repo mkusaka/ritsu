@@ -519,6 +519,11 @@ credit to the connection only. A stream that this DATA frame has already closed
 has nothing to reset; the next flush ends the read with the error. Siblings can continue, but still need budget
 for new allocations. Discards and resets [have limits](http2-design.md#proposed-defaults-and-boundary-tests);
 exceeding them ends the connection with best-effort ENHANCE_YOUR_CALM GOAWAY.
+**Known limit:** the GOAWAY of a connection error gets one write attempt. A socket
+with earlier output still waiting, or one that takes only part of the frame,
+gets no second one: the peer sees the connection end with no GOAWAY or with a
+cut frame. It learns neither the error code nor the last stream ID, so it cannot
+tell which requests were left unprocessed.
 A read that empties a page, discard or cancellation drops its charge. A stalled body still times
 out at 30 s. When streams and their owners are gone only the base remains.
 

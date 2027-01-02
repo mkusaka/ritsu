@@ -91,7 +91,7 @@ Directions that the owner settled on 2026-12-29. They change nothing in the orde
 | --- | --- |
 | p50 under a busy load | About 505 µs with 8 busy workers is accepted as the price of even queues. It stays something to improve, by less CPU for each reply |
 | Unsafe code | As little as possible and still the fastest, ideally none. A trial of a completely safe task compares again, with reuse of its bookkeeping and fewer locks. It is a candidate within 3% on servers and 10% for spawn and join |
-| Zero-cost abstractions | A check in CI that they stay free. ir-assert, upper limits for instructions and allocations, and [same-code.sh](../scripts/same-code.sh) are compared in a small trial, and the owner sees the result first |
+| Zero-cost abstractions | Keep the [instruction and allocation limits](zero-cost-checks.md). The [external artifact trial](static-cost-checks.md) supplies on-demand witnesses, not a second CI gate |
 | HTTP/2 | Stable native server support after step 5 and its adoption gate. Use Hyper through `ritsu-compat` for serving in the meantime and as the [supported 1.0 client](http2-gate.md#client-for-10); a native client is a feature candidate. A change of `Exchange` before that must leave room for several requests at once on one connection, as HTTP/2 and HTTP/3 have |
 | ritsu-compat | Keeps its form. Tuning if possible: reads without the copy ([0125](decisions.md)), and the futex calls of a large HTTP/2 download, counted again on the new core |
 | HTTP/3 | After HTTP/2. First examine quinn and h3 through ritsu-compat |
@@ -336,6 +336,9 @@ reference implementation.
 | B. Memory and data structures. verus-memory and queue internals | B1. Specify allocation identity, publication, visibility, retirement and last-reference release. Map one-shot locking to the [slot proof](memory.md). Establish a ring reference model | B2. Prototype a bounded multi-producer, single-consumer remote inbox against that model. Supply queue histories, progress argument and reclamation evidence before C integrates it |
 | C. Runtime. Executor, scheduler, task storage and perf | C1. Map queue insertion, pop, poll lease, result publication and retirement to the existing rights model. Separate first-spawn allocation costs from executor construction | C2. Compare task layouts using B1 identities. Trial B2 behind an opt-in switch only after the locked path meets the same safety obligations |
 | D. Native I/O. Drivers, simulation, net and fs | D1. Specify a common owned request and completion interface. Exercise the same cases through simulation, blocking file I/O and the Linux ring | D2. Share A1 notification and B1 lifetime rules. Test driver loss, short operations, saturation, cancellation, late completion and shutdown with outstanding requests |
+
+The [finding guard inventory](finding-guards.md) tracks shared checks; each
+track owns the evidence and the check for the finding it repairs.
 
 One integrator owns manifests, CI, shared proof imports, public exports and
 the [progress log](progress.md). Agree on event names, identity, ownership

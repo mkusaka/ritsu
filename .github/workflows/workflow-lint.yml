@@ -19,7 +19,7 @@ concurrency:
 permissions: {}
 jobs:
   jactionlint:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.SHORT_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -44,7 +44,7 @@ jobs:
         run: jactionlint --color --baseline
         shell: bash
   zizmor:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.SHORT_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions: {}
     steps:
@@ -61,7 +61,7 @@ jobs:
           annotations: true
           version: v1.25.2 # renovate: depName=zizmorcore/zizmor
   pinact:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.SHORT_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     steps:
