@@ -527,6 +527,7 @@ row itself only when new evidence confirms or refines it.
 | 0493 | 2027-01-02 | Use the static-cost lane's Rust syntax frontend for defect rules | adopted | Pinned Tree-sitter preserves the historical reports, detects a shadowed guard in a sixth control and rejects unsupported source syntax outside macros, with a 0.60 s local scan. | [Defect lint screen](defect-lints.md#tuning-and-disposition) |
 | 0494 | 2027-01-02 | Audit both HTTP/1 no-output routes for a transport preflight | adopted | The opt-in policy exposes both new historical false-success sites and clears them at their respective fixes without enabling a gate on a tree that still has either defect. | [Replay](defect-lints-recall.md#http-output-keep-the-preflight-rule-as-a-narrow-audit) |
 | 0495 | 2027-01-02 | Use a borrowed completion receipt for production HTTP output | open | One standalone behavior test and two compiler rejections support the boundary, but actual prefix and flush accounting have not been carried into the type. | [Trial](defect-lints-recall.md#typed-completion-receipt-trial) |
+| 0496 | 2027-01-02 | Gate foreign callback ordering with interprocedural MIR guard tracking | rejected | It caught 5/10 old failures against an 8/10 target, left the publication-role failures unresolved after two flat rounds and confirmed no actionable violation from 86 present-tree candidates. | [Recall trial](defect-lints-recall.md#callback-analysis-compiler-witnesses-are-not-a-role-model) |
 
 ## Core experiment decisions by branch
 
