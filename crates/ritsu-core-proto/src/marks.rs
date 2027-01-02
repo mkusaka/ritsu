@@ -154,7 +154,10 @@ impl Marks {
         token::arm(&mut &self.asleep, me.worker);
     }
     pub(crate) fn clear_asleep(&self, me: &mut Me) {
-        mark_clear_bit(&mut &self.asleep, me.worker);
+        // Only this worker can rearm. A clear SC observation is already the exit cut.
+        if token::sees(&self.asleep, me.worker) {
+            mark_clear_bit(&mut &self.asleep, me.worker);
+        }
     }
     /// By the worker itself, right after its sleep.
     pub(crate) fn stay_awake(&self, me: &mut Me) {

@@ -386,13 +386,13 @@ impl Duty {
     /// Be the watcher until there is a reason to leave.
     #[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
     #[cfg_attr(verus_only, verus_spec(
-        requires self.has(old(me)), old(me).pc() is Watch, old(me).is_ready(),
+        requires self.has(old(me)), self.watched, old(me).pc() is Watch, old(me).is_ready(),
         ensures self.has(final(me)), final(me).pc() is Watch,
     ))]
     fn keep_watch<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) {
         // Two looks in a row, so that rare requests do not wake the watcher each time.
         let mut quiet = false;
-        #[cfg_attr(verus_only, verus_spec(invariant self.has(me), me.pc() is Watch, me.is_ready()))]
+        #[cfg_attr(verus_only, verus_spec(invariant self.has(me), self.watched, me.pc() is Watch, me.is_ready()))]
         loop {
             let before = quiet;
             quiet = self.marks.are_asleep(self.all, me);
@@ -491,7 +491,7 @@ impl Duty {
     ))]
     fn leave<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S) {
         self.marks.clear_asleep(me);
-        if self.marks.is_resting(me) {
+        if self.watched && self.marks.is_resting(me) {
             if let Some(resting) = self.marks.take_resting(me) {
                 if let Some(ring) = self.marks.relieve(me, resting) {
                     sleeper.ring(self.marks.find(ring));

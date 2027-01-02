@@ -322,7 +322,7 @@ impl State {
             Step::PlainEnds => pc is Plain && self.place[w] != Place::Out,
             Step::WokenStays => pc is Woken,
             Step::WokenLeaves => pc is Woken,
-            Step::WriteResting => pc is Watch,
+            Step::WriteResting => pc is Watch && self.watched,
             Step::AllAsleep => pc is RestSet && forall|v: nat| v < self.n ==> self.asleep.contains(v),
             Step::NotAll => pc is RestSet,
             Step::RestEnds => pc is Rest && self.place[w] != Place::Out,
@@ -558,7 +558,7 @@ impl State {
         &&& forall|w: nat| #[trigger] self.deep.contains(w) ==> w < self.n
         &&& forall|w: nat| w < self.n && #[trigger] self.pc[w] is Wake ==> self.pc[w]->Wake_0 < self.n
         &&& forall|w: nat| w < self.n && #[trigger] self.pc[w] is Poke ==> self.pc[w]->Poke_0 < self.n
-        &&& self.resting is Some ==> self.resting->0 < self.n
+        &&& self.resting is Some ==> self.resting->0 < self.n && self.watched
         &&& forall|w: nat| w < self.n ==> (#[trigger] sole(self.pc[w]) <==> self.watcher == Some(w))
         &&& self.watcher is Some ==> self.watcher->0 < self.n
         &&& forall|w: nat| w < self.n && (Self::missed_resting(#[trigger] self.pc[w]) || self.pc[w] is Exit2) ==> !self.asleep.contains(w)
@@ -840,7 +840,7 @@ proof fn one_watcher(s: State, w: nat, step: Step)
         let t = s.next(w, step);
         &&& forall|v: nat| v < t.n && #[trigger] t.pc[v] is Wake ==> t.pc[v]->Wake_0 < t.n
         &&& forall|v: nat| v < t.n && #[trigger] t.pc[v] is Poke ==> t.pc[v]->Poke_0 < t.n
-        &&& t.resting is Some ==> t.resting->0 < t.n
+        &&& t.resting is Some ==> t.resting->0 < t.n && t.watched
         &&& forall|v: nat| v < t.n ==> (#[trigger] sole(t.pc[v]) <==> t.watcher == Some(v))
         &&& t.watcher is Some ==> t.watcher->0 < t.n
     }),
@@ -1383,7 +1383,7 @@ pub proof fn bounds(s: State)
         forall|w: nat| #[trigger] s.asleep.contains(w) ==> w < s.n,
         forall|w: nat| #[trigger] s.searching.contains(w) ==> w < s.n,
         forall|w: nat| #[trigger] s.offered.contains(w) ==> w < s.n,
-        s.resting is Some ==> s.resting->0 < s.n,
+        s.resting is Some ==> s.resting->0 < s.n && s.watched,
 {
     reveal(holds);
 }
@@ -1415,9 +1415,11 @@ proof fn bits_set(x: u64, w: u64)
 proof fn bits_cleared(x: u64, w: u64)
     requires w < 64,
     ensures
+        x & (1u64 << w) == 0 ==> x & !(1u64 << w) == x,
         forall|v: nat| #[trigger] bit(x & !(1u64 << w), v) <==> v != w && bit(x, v),
         (x & (1u64 << w) != 0) == bit(x, w as nat),
 {
+    assert(w < 64 && x & (1u64 << w) == 0 ==> x & !(1u64 << w) == x) by(bit_vector);
     assert forall|v: nat| #[trigger] bit(x & !(1u64 << w), v) <==> v != w && bit(x, v) by {
         if v < 64 {
             let u = v as u64;
@@ -1935,7 +1937,7 @@ impl Marks {
     }
     pub fn clear_asleep(&self, me: &mut Me)
         requires self.is_sound(), self.has(old(me)), old(me).pc() is Exit1 || old(me).pc() is Entering || old(me).pc() is Woken,
-        ensures final(me).went(old(me), Pc::Exit2), final(me).seen() == old(me).seen().forgotten(),
+        ensures final(me).went(old(me), if self.watched() { Pc::Exit2 } else { Pc::Exit3 }), final(me).seen() == old(me).seen().forgotten(),
     {
         let mask = 1u64 << (me.index as u64);
         open_atomic_invariant!(self.shared.borrow() => s => {
@@ -1952,6 +1954,9 @@ impl Marks {
                 if pc is Woken { step(&mut s, me.place.borrow_mut(), Step::WokenLeaves); }
                 all_names(s.state@, w);
                 step(&mut s, me.place.borrow_mut(), Step::ClearBit);
+                if !self.watched() {
+                    step(&mut s, me.place.borrow_mut(), Step::SeeNoResting);
+                }
 
             }
         });
@@ -2263,7 +2268,7 @@ impl Marks {
         });
     }
     pub fn set_resting(&self, me: &mut Me)
-        requires self.is_sound(), self.has(old(me)), old(me).pc() is Watch,
+        requires self.is_sound(), self.has(old(me)), self.watched(), old(me).pc() is Watch,
         ensures final(me).moved(old(me), Pc::RestSet),
     {
         let number = me.index + 1;

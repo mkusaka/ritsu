@@ -16,7 +16,7 @@ RELIEVE = """        if self.watched && self.marks.counted(me) == 0 {
             }
         }
 """
-REST = """        if self.marks.is_resting(me) {
+REST = """        if self.watched && self.marks.is_resting(me) {
             if let Some(resting) = self.marks.take_resting(me) {
                 if let Some(ring) = self.marks.relieve(me, resting) {
                     sleeper.ring(self.marks.find(ring));
@@ -302,7 +302,8 @@ def check_delivery():
             "if self.next.is_some_and(|next| due < next) { self.next = Some(due); true } else { false }",
         ],
         "marks.rs": [
-            "token::arm(&mut &self.asleep, me.worker);", "token::sees(&self.asleep, me.worker)",
+            "token::arm(&mut &self.asleep, me.worker);",
+            "fn sees_bit(&self, me: &mut Me) -> bool { token::sees(&self.asleep, me.worker) }",
             "seats: (0..workers).map(|_| Seat::new()).collect(),",
             "token::take(&mut &Seat::at(&self.seats, me.worker).token)",
             "Seat::parked(&self.seats, worker)",
@@ -319,7 +320,8 @@ def check_delivery():
             "fn end_role(&self, _me: &mut Me) { mark_clear(&mut &self.role); }",
             "fn try_watch(&self, me: &mut Me) -> bool { mark_claim(&mut &self.watcher, me.worker) }",
             "fn end_watch(&self, _me: &mut Me) { mark_clear(&mut &self.watcher); }",
-            "fn clear_asleep(&self, me: &mut Me) { mark_clear_bit(&mut &self.asleep, me.worker); }",
+            "fn clear_asleep(&self, me: &mut Me) { if token::sees(&self.asleep, me.worker) { "
+            "mark_clear_bit(&mut &self.asleep, me.worker); } }",
             "fn stay_awake(&self, me: &mut Me) { mark_clear_bit(&mut &self.asleep, me.worker); }",
             "fn set_deep(&self, me: &mut Me) { mark_set_bit(&mut &self.deep, me.worker); }",
             "fn clear_deep(&self, me: &mut Me) { mark_clear_bit(&mut &self.deep, me.worker); }",

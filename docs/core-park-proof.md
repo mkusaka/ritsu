@@ -107,7 +107,13 @@ that end only from the corresponding place. The runtime does not store
 proof tokens. It relies on native SeqCst operations and on the field and
 worker connections checked in [duty-proof.py](../scripts/duty-proof.py).
 
-`clear_asleep` and `stay_awake` clear only their own sleeper bit. `set_deep`
+`clear_asleep` and `stay_awake` clear only their own sleeper bit.
+In the burst trial `clear_asleep` linearizes at the SC `sees` load if
+already clear (`bits_cleared` proves the AND would not change the word),
+otherwise at the SC AND with the then-current word. No other thread sets
+this worker's bit. The watch proof models that single effect, not both
+instructions. Without worker watches `WriteResting` is unreachable;
+`ClearBit` then also pays `SeeNoResting` without touching that word. `set_deep`
 and `clear_deep` set or clear only their own deep bit. `aim`, `stop_search`
 and `clear_searching` change only the designated search bit. `count` and
 `uncount` change the limited count by one; `try_uncount` requires a positive

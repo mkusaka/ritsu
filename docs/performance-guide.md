@@ -117,6 +117,8 @@ default; a pilot on it is not a result on released Ritsu.
 The [owner queue trial](tokio-burst-gap.md#which-end-is-contested) trades
 owner RMWs for SC fences. Count exclusive visits separately from atomic
 instructions; neither number measures the cost of a preempted visitor.
+For [idle](tokio-burst-gap.md#idle-cuts), distinguish attendance, sleep
+claims and token delivery. A queue entry is not a park notification.
 
 ## Open questions
 

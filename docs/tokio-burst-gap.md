@@ -73,6 +73,22 @@ help and held p99 ≤3 ms. Keep the [duplicate vote](task-core-swap-checks.md#ru
 and validity rules; missing votes are inconclusive. No freeze or changed
 limits. Keep timer gates, accept placement and lookout policy out of scope.
 
+### Idle cuts
+
+Of 5.970 Idle RMWs at the end of round two, 2.014 were own-queue checks,
+0.028 peer checks, 2.628 lookout attendance, 0.657 arming and 0.643 park
+attempts. The local announcement replaces the first pair, not the need to
+inspect after arming. The 1.066 SC loads here check stopping and actual
+park state, neither implied by a queue. Keep both. The two gate visits
+protect attendance **before** arm and **after** leave, including a wait
+that never starts; an event wait covers neither interval. A notification
+can arrive without a queue insertion; a timed return can race a coalesced
+set. Keep the park CAS and acquiring take. On exit check the worker's bit
+instead of looking for a resting watcher in the unwatched configuration;
+only a still-set bit needs a clear. The watched path must do both checks.
+See the [SC proof boundary](core-park-proof.md#queue-ownership) and
+`watch.rs` (`WriteResting`, `bits_cleared`, `clear_asleep`).
+
 ## Operations by reply step
 
 **The 50–80 lead was wrong.** Before the edits, the candidate made 13.37
