@@ -38,6 +38,7 @@ case "${1:-all}" in
     python3 scripts/test-audit-tests.py
     python3 scripts/audit-tests.py
     python3 scripts/test-decisions.py
+    python3 scripts/test-package-links.py
     python3 scripts/decisions.py
     python3 scripts/checkers/modules.py
     ;;

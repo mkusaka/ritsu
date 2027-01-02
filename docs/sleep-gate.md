@@ -46,8 +46,8 @@ acquisition or allocation, or termination of user callbacks.
 
 ## Screen fixed before dispatch
 
-Timerfd is the working clock. [0501](sleep-parts.md#ten-host-results) still
-rejects that build. Compare against **both precision and cost**: Tokio batches
+Timerfd is the working clock. [Decision 0505](sleep-parts.md#ten-host-results)
+(0501 at `0fe551e5`) still rejects that build. Compare against **both precision and cost**: Tokio batches
 these 1 ms sleeps roughly **1.1 ms late** at small populations; low CPU per
 sleep alone does not buy the same service. At 100, present Ritsu is the better
 target: .708 / .670 µs CPU with 31 / 16 µs p99 lateness (x86-64 / ARM64).
@@ -101,8 +101,10 @@ rules. Two processes and five hosts cannot qualify a replacement.
 **Overlaps from the common moving base.** With `exp/tokio-burst-gap` at
 `a74f9ceb`: the `Shared::schedule` current borrow and pop/retirement in
 `runtime.rs`, `scripts/duty-proof.py`, both pilot workflows and the idle note.
-With `exp/stage2-attribution` at `ab0f082f`: `runtime/lookout.rs` (its test
-module, our gated collection), `prototype.yml` and the timer proof page.
+With `exp/stage2-attribution` at `82368961`: `runtime/lookout.rs` (its test
+module, our gated collection), `prototype.yml`, the timer proof page and now
+`runtime.rs` (its external `Spawner` placement), `perf/baseline.py` (its
+client PID trace hook) and `probe.rs` (its swap launcher, our sleep fixture).
 Both also touch atomic inventory, decisions, guide, principles and progress.
 Preserve both sets of controls. Reuse `count_sample` / `scheduler_counts` and
 `socket_calls.counts` as in the burst experiment, its disassembly check, and
