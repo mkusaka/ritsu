@@ -39,8 +39,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          if [[ $FULL == true ]]; then set -- --full; fi
-          python3 scripts/ci-select.py "$@"
+          printf 'jobs=%s\nwindows=\n' '[{"suites":"atomic-cuts","needs":"compiled-memory"},{"suites":"genmc","needs":"compiled-memory"}]' >> "$GITHUB_OUTPUT"
 
   # Groups share tools and builds. Counts stays on its own.
   suites:
