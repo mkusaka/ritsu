@@ -96,7 +96,7 @@ inconclusive instruction measurements still fail a qualified check. RMWs,
 allocations, reallocations, requested bytes and syscalls stay exact denials.
 Report-only and per-function rows are unchanged. A higher recorded value,
 even within 2%, still requires `record --update --reason` and a `Cost-Reason:`
-trailer. Do not confuse the warning band with calibration spread.
+trailer. An instruction denial attributed by source line to code generation alone may be recorded; a denial caused by added executed work may not. Do not confuse the warning band with calibration spread.
 
 Replayed instruction counts per 16 operations:
 

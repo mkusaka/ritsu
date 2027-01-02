@@ -7019,3 +7019,43 @@ queue and bounds runtime drain by the original service deadline plus
 never joins shared blocking stdio jobs. The stopped-clock test and all 15
 service tests pass. Keep the mixed-load assertions and repeat the 300-second
 screen in the dedicated demo workflow, not as an explanation of the failure.
+The [300-second confirmation](https://github.com/mkusaka/ritsu/actions/runs/53334700472)
+passed before the merge.
+
+## 2027-01-04 — Accept the line-attributed code generation counts
+
+[Run 53334367010](https://github.com/mkusaka/ritsu/actions/runs/53334367010)
+counts 16 operations with the same x86-64 host and official Rust 1.101.0.
+The two nonbuilding intermediates carry only the recorded WebSocket
+borrow-scope repair; their artifact directories include the overlay patch.
+The last stage replays the fault on the diagnostic head.
+
+| Revision | Echo instructions | Notify instructions |
+| --- | ---: | ---: |
+| Main `60c7d039` | 3,966 | 14,643 |
+| Bounded replies `de3516b3` plus borrow-scope overlay | 3,941 | 15,007 |
+| Function budgets `0ee96761` plus borrow-scope overlay | 3,941 | 15,007 |
+| Runtime-debug `478ec010`, feature off | 3,941 | 15,007 |
+| Night `d2bf440e` | 3,949 | 14,903 |
+| Recorder update `2dea81b4`, feature off | 3,949 | 14,903 |
+| Morning repair `c8ae8745` and diagnostic head `d0ff1837` | 4,096 | 15,001 |
+
+The archived function maps and IR attribute echo's growth against main to
++147 in [cooperative polling](../crates/ritsu/src/coop.rs#L68-L78) and +27 in
+[the window wrapper](../perf/connmem/src/cost_gate.rs#L190-L193), offset by
+−44 in the clock and owner wrappers. Notify's growth is in the lowering of
+[`Notified::poll`](../crates/ritsu/src/primitives/signals.rs#L99-L102),
+[grant subscription](../crates/ritsu/src/primitives/grant_steps.rs#L21),
+[credit polling](../crates/ritsu/src/primitives/credit_steps.rs#L57),
+[wait extraction](../crates/ritsu/src/primitives/wait_steps.rs#L155), and their
+B-tree and executor bodies. Both runtime-debug merges left the counted
+feature-off windows unchanged. RMWs, allocations, bytes, and syscalls agree
+across the lineage; the changed instructions are code generation, not extra
+semantic work. H2's +142 (+0.2%) is still a warning.
+
+Used `record --update --reason` on the four-host-per-architecture receipts
+from [run 53333156979](https://github.com/mkusaka/ritsu/actions/runs/53333156979).
+All four controls and 32 held-outs per architecture checked. Retained only
+`echo-script` and `notify` instruction rows and the matching x86-64 function
+maps. No tolerance, fixture, other ledger row or denial rule changed. Next:
+replay the Linux counts on this train and dispatch one full Checks.

@@ -80,8 +80,9 @@ before selecting anything for the joint hash. Neither branch is a pass.
   above the recorded value and deny above 2%; all exact non-instruction gates
   remain. The Linux lock-price rerun was in progress at its single status read.
   The queue/idle/waker package is [rejected](tokio-burst-gap.md#serialized-retry-pilot);
-  only its documentation is included. The morning landing gate is the Linux
-  counts replay followed by full Checks on the repaired head.
+  only its documentation is included. Two x86-64 code-generation instruction
+  values were re-recorded; the demo logger waits for the actual write result.
+  The landing gate is Linux counts followed by full Checks on the repaired head.
 
 ## Known problems
 
