@@ -197,3 +197,14 @@ still checks whether a trial is represented and supports the claim.
 | [Decision 0554](decisions.md#decisions) | Keep the 1 MiB grant. Test frame subdivision, stream-grant cadence and copying separately; hand driver delivery coalescing to the listener lane. [Handoff](http2-attribution.md#repairs-to-consider-in-order). |
 | [Decision 0555](decisions.md#decisions) | Reject the H2 packet counts that did not reconcile with verified bytes. Successful socket prefixes reconciled all three retry hosts before interpreting frame sizes or grants. |
 | [Decision 0556](decisions.md#decisions), [Decision 0557](decisions.md#decisions), [Decision 0558](decisions.md#decisions) | Don't force stream credit or halve DATA subdivisions to fix native upload CPU. Both amplified frame/receive work on complete pairs. An added whole copy cost 2.6–3.9%, not the full gap. [Counts and exclusions](http2-attribution.md#upload-retry-settings-credit-and-subdivision). |
+
+## TLS borrowed waker rejection
+
+[Run 53298201368](https://github.com/mkusaka/ritsu/actions/runs/53298201368)
+measured 9.39–10.31% fewer read-modify-write instructions for established
+records at [candidate `0c3a5f23`](https://github.com/mkusaka/ritsu/commit/0c3a5f23b237ed2413ff513fd3bb465bab7d02fbbac5c2e71247d38c7a9b0fbf).
+Some instruction counts grew and the idle heap comparison was inconclusive,
+so the [borrowed-waker patch](https://github.com/mkusaka/ritsu/commit/efc70e5b9952598ecb7809e5ef885b3e8665b7734f4cd499c7d113b5bbac51b8)
+and its new production dependency on `futures-task` are not adopted
+([decision 0601](decisions.md#decisions)). The RMW result does not establish
+lower setup or idle costs. Keep the existing wire path and limits.

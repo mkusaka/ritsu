@@ -54,8 +54,10 @@ before selecting anything for the joint hash. Neither branch is a pass.
   memory-diagnostics failures. Noon keeps the corpus in quick and runs the
   process census without libtest; the Linux-target Miri replay passed.
   The morning run still decides when noon can be dispatched.
-- Runtime-debug, server and client changes, TLS/WebSocket
-  fixes, and HTTP performance branches are not part of noon.
+- [Noon Checks](https://github.com/mkusaka/ritsu/actions/runs/53302572162)
+  run on `30b2aa37`. Afternoon adds socket-owned connection limits and the
+  opt-in runtime debugger. The TLS borrowed-waker patch is rejected and
+  recorded as evidence only. Afternoon does not dispatch Checks yet.
 
 ## Known problems
 

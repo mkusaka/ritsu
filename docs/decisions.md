@@ -632,6 +632,7 @@ row itself only when new evidence confirms or refines it.
 | 0598 | 2027-01-02 | Bridge tracing instead of defining another span API | open | Disabled spans cost about 3 ns without allocations and context survives actual migration and cancellation, while the privacy-filtered bridge remains opt-in because each recorded span boundary currently allocates. | [Application spans](runtime-debug.md#use-tracing-not-a-second-span-api) |
 | 0599 | 2027-01-02 | Screen full recording and one-in-ten spawn-site sampling on paired Linux hosts | open | A 5% CPU-per-reply bar on both echo and HTTP needs three valid comparisons per architecture, and a four-burst local smoke validated replies but had 7.9% duplicate drift. | [CPU qualification](runtime-debug.md#prior-art-and-qualification) |
 | 0600 | 2027-01-02 | Store application records inline only for the tracing bridge | open | Inline ring entries removed six allocations per warmed span and reduced the local median to 0.81 µs, still above 0.5 µs, without changing the runtime-only screen's record type. | [Span costs](runtime-debug.md#use-tracing-not-a-second-span-api) |
+| 0601 | 2027-01-03 | Borrow the TLS sender waker in production | rejected | Established records used 9.39–10.31% fewer RMWs, but some instruction counts grew, idle heap was inconclusive, and the patch adds a production dependency on `futures-task`. | [Readout and patch](performance-guide.md#tls-borrowed-waker-rejection) |
 
 ## Core experiment decisions by branch
 
