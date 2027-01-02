@@ -5879,3 +5879,16 @@ and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
 passed again (exit 0), including the replacement test that withholds the ACK
 through a partial SETTINGS write. Full Checks on the repaired candidate decide
 whether it can land; ARM64 timing pilots are outside that qualification.
+
+## 2027-01-02 — Borrow the TLS transport waker without adding idle state
+
+The [TLS sender candidate](tls-waker.md) keeps the existing fanout but
+borrows its waker for a poll instead of holding another Arc. The handoff
+model passed both wake orders and detected the stale-registration plant;
+the linked turn proof verified 13 items and rejected ten wrong cuts (exit
+0). A two-pair debug setup smoke completed on both archives, with the same
+464 B inline pair size. Live heap was 114,602 B and 114,598 B respectively;
+this checks the measurement path, not the retention limit. The hosted
+release screen compares every costgate cell and keeps setup and idle memory
+separate from the record window. The earlier 6.44–8.67% RMW saving belongs
+to a different implementation.

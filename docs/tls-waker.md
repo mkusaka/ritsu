@@ -23,7 +23,7 @@ from the borrowed adapter to owning wakers trusts `futures-task`.
 
 ## Acceptance screen
 
-[CI](../.github/workflows/tls-waker.yml) compares `4297a1fc` and this branch
+[CI](../.github/workflows/cost-map.yml) (`tls_waker=true`) compares `4297a1fc` and this branch
 with the exact same pinned `e3da1d81` costgate workload and release compiler
 on hosted x86-64 and ARM64. Three interleaved rounds include a same-binary
 base duplicate. The established-record cell must retain a measurable RMW
