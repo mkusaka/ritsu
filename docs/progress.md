@@ -6520,3 +6520,21 @@ that run cannot attribute Linux counts. Fresh Linux control and preparation
 cost evidence comes from the two-runner `function_budgets` dispatch; the
 historical replay does not establish it. Next: check that evidence and look
 for a real escaped regression before proposing deny.
+
+The [first native qualification](https://github.com/mkusaka/ritsu/actions/runs/53309511333)
+failed the masked allocation control on both Linux architectures. Its window
+had 16 native allocations but the analyzer could not reconcile Callgrind
+`calls=` with the meter: the arc counter can include calls made with
+collection off. ARM64 also returned `inconclusive` on three advisory rows
+in all ten repeats when they used the inclusive graph. The old prep maxima
+were 1.868 s on x86-64 and 0.133 s on ARM64. These are timing observations,
+not a passing qualification.
+
+The repair uses collected instructions at identified Rust allocator call
+sites and reconciles them with the existing meter. It removes inclusive
+splitting, per-function bytes and syscall stacks. All 50 narrow-policy
+verdicts on each archived host now pass using only the recorded self costs
+and whole-window zero bounds. The fresh dispatch adds a pre-window call at
+the planted allocator site and requires all ten rounds to pass on both
+architectures with at most 20 s of preparation plus evaluation per round.
+The five limits stay advisory and unchanged in value.

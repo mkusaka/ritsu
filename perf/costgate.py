@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Capture, qualify and check fixed-window operation costs (see docs/zero-cost-checks.md)."""
 import argparse
-from bisect import bisect_right
 from collections import Counter, defaultdict
 import contextlib
 import csv
@@ -84,21 +83,11 @@ def load(path):
     return json.loads(path.read_text())
 
 
-def syscall_window(lines, frame=None, stacks=None):
+def syscall_window(lines):
     active = ended = False
-    calls, pending = Counter(), set()
-    stack = None
+    calls = Counter()
     for line in lines:
-        if line.startswith(" > ") and frame is not None:
-            if stack is not None:
-                stack.append(frame(line))
-            continue
-        if stack is not None:
-            stacks[tuple(stack)] += 1
-            stack = None
-        pid = re.match(r"^\s*(\d+)\s+", line)
-        tid = pid[1] if pid else ""
-        line = line[pid.end():] if pid else line
+        line = re.sub(r"^\s*\d+\s+", "", line)
         if re.match(r'^write\(1, "costgate:start\\n"', line):
             if active or ended:
                 raise ValueError("duplicate syscall window")
@@ -110,54 +99,11 @@ def syscall_window(lines, frame=None, stacks=None):
         elif active:
             if name := re.match(r"(\w+)\(", line):
                 calls[name[1]] += 1  # The opening line of a resumed call counts once.
-                if frame is not None:
-                    if line.rstrip().endswith("<unfinished ...>"):
-                        pending.add(tid)
-                    else:
-                        stack = []
-            elif line.startswith("<... ") and tid in pending:
-                pending.remove(tid)
-                stack = []
             elif not line.startswith(("<... ", "+++ ", "--- ")):
                 raise ValueError(f"unrecognized syscall record: {line.rstrip()}")
     if not ended or active:
         raise ValueError("no complete syscall window")
     return calls
-
-
-def strace_frames(binary, code):
-    if "stack-trace" not in text("strace", "-V"):
-        print("strace has no stack support; syscall budgets use only whole-window bounds", flush=True)
-        return None
-    return frame_decoder(text("objdump", "-h", binary).splitlines(), code)
-
-
-def frame_decoder(headers, code):
-    sections = [tuple(int(x, 16) for x in match.groups()) for line in headers
-                if (match := re.match(r"\s*\d+\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+2\*\*", line))]
-    entries = sorted(code)
-
-    def decode(line):
-        match = re.fullmatch(r" > (/[^(]+)\([^\n]*\) \[0x([0-9a-f]+)\]\s*", line)
-        if not match:
-            return None  # Explicit unwind error or an unrecognized frame.
-        if Path(match[1]).name != "cost-work":
-            return ""  # Known non-executable frame, not an unknown executable name.
-        offset = int(match[2], 16)
-        # libunwind reports file offsets; libdw can report a fixed ELF's virtual address.
-        candidates = {offset + vma - start for size, vma, start in sections if start <= offset < start + size}
-        if any(vma <= offset < vma + size for size, vma, _ in sections):
-            candidates.add(offset)
-        names = set()
-        for address in candidates:
-            i = bisect_right(entries, address) - 1
-            if i >= 0:
-                name, body = code[entries[i]]
-                if address <= max(body) + 15:
-                    names.add(MAP["HASH"].sub("", name))
-        return names.pop() if len(names) == 1 else None
-
-    return decode
 
 
 def split_instructions(profile):
@@ -174,7 +120,7 @@ def split_instructions(profile):
     return gated, report
 
 
-def capture(binary, counted, code, scratch, op, core, phase, control=False, *, functions=False, frame=None, timing=None):
+def capture(binary, counted, code, scratch, op, core, phase, control=False, *, functions=False, timing=None):
     cg, trace = scratch / "callgrind", scratch / "strace"
     env = os.environ | {"COST_GATE_FILE": str(scratch / "input"), "COST_GATE_CONTROL": op if control else "",
                         "COST_GATE_PHASE": phase}
@@ -187,13 +133,12 @@ def capture(binary, counted, code, scratch, op, core, phase, control=False, *, f
         return lines
 
     def counts(size):
-        edges = {} if functions else None
-        stacks = Counter()
+        sites = (Counter(), Counter()) if functions else None
         once(("valgrind", "-q", "--tool=callgrind", "--collect-atstart=no", "--toggle-collect=*gate_window*",
               "--dump-instr=yes", "--error-exitcode=97", f"--callgrind-out-file={cg}"), binary, size)
         start = time.monotonic()
         with cg.open() as lines:
-            own, _, atomic, _ = MAP["callgrind"](lines, code, edges=edges)
+            own, _, atomic, _ = MAP["callgrind"](lines, code, sites=sites)
         if functions and timing is not None:
             timing["parse"] += time.monotonic() - start
         def name(index):
@@ -206,14 +151,9 @@ def capture(binary, counted, code, scratch, op, core, phase, control=False, *, f
                     by_name[name(index)] += count
             profiles[unit] = by_name
         profiles["instructions"], profiles["report_only_ir"] = split_instructions(profiles["instructions"])
-        trace_args = ("-k",) if frame else ()
-        start = time.monotonic()
-        once(("strace", "-fq", *trace_args, "-o", trace), binary, size)
+        once(("strace", "-fq", "-o", trace), binary, size)
         with trace.open() as lines:
-            calls = syscall_window(lines, frame, stacks)
-        if frame and timing is not None:
-            timing["trace"] += time.monotonic() - start
-        profiles["syscalls"] = calls
+            profiles["syscalls"] = syscall_window(lines)
         values = {unit: sum(parts.values()) for unit, parts in profiles.items() if unit in UNITS}
         for line in once((), counted, size):
             if line.startswith("count,"):
@@ -223,7 +163,7 @@ def capture(binary, counted, code, scratch, op, core, phase, control=False, *, f
             raise ValueError(f"incomplete measurement for {core}/{op}")
         if functions:
             start = time.monotonic()
-            profiles["function_windows"] = [budgets.window(values, own, atomic, edges, name, stacks)]
+            profiles["function_windows"] = [budgets.window(values, own, atomic, sites, name)]
             if timing is not None:
                 timing["join"] += time.monotonic() - start
         return values, profiles
@@ -263,10 +203,6 @@ def sample(options, *, root=ROOT, compiler=RUST, revision=None):
     policy = getattr(options, "budget_rows", ())
     all_functions = getattr(options, "function_windows", False)
     cells = {(r["operation"], r["core"]) for r in policy}
-    syscells = {(r["operation"], r["core"]) for r in policy if r["cost"] == "syscalls"}
-    start_frames = time.monotonic()
-    frames = strace_frames(plain, code) if all_functions or syscells else None
-    symbol_seconds = time.monotonic() - start_frames if frames else 0
     def digest(exe):
         with exe.open("rb") as file:
             return hashlib.file_digest(file, "sha256").hexdigest()
@@ -275,13 +211,14 @@ def sample(options, *, root=ROOT, compiler=RUST, revision=None):
                   boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                   github=os.getenv("GITHUB_ACTIONS") == "true", host=text("lscpu"),
                   digest=digest(plain), counted_digest=digest(counted_build), atomic_mode=mode, window=WINDOW,
-                  callgrind=text("valgrind", "--version"), libc=text("getconf", "GNU_LIBC_VERSION"), rounds=[], launches=[])
+                  callgrind=text("valgrind", "--version"), libc=text("getconf", "GNU_LIBC_VERSION"), rounds=[], launches=[],
+                  function_seconds=[])
     ops = options.operation or list(OPERATIONS)
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         scratch = Path(tmp)
         (scratch / "input").write_bytes(b"test")
         for round_num in range(options.repeats + options.validate):
-            timing = Counter(symbols=symbol_seconds) if frames else Counter()
+            timing = Counter()
             round_start = time.monotonic()
             phase = ("before", "after")[round_num % 2]
             result["launches"].append(dict(started_ns=time.time_ns(), phase=phase))
@@ -289,16 +226,15 @@ def sample(options, *, root=ROOT, compiler=RUST, revision=None):
             for op in ops:
                 for core in CORES:
                     values, profiles = capture(plain, counted_build, code, scratch, op, core, phase,
-                                               functions=all_functions or (op, core) in cells,
-                                               frame=frames if all_functions or (op, core) in syscells else None,
-                                               timing=timing)
+                                               functions=all_functions or (op, core) in cells, timing=timing)
                     round_[f"{op}/{core}"] = [values, profiles]
             result["rounds"].append(round_)
             if round_num == 0:
                 result["cold_seconds"] = round(time.monotonic() - start, 2)
             print(f"counted round {round_num + 1} in {time.monotonic() - round_start:.1f}s", flush=True)
+            result["function_seconds"].append(timing.total())
             if timing:
-                print(f"  function preparation upper bound (includes existing trace and parse work): {timing.total():.3f}s", flush=True)
+                print(f"  function preparation upper bound (includes existing Callgrind parsing): {timing.total():.3f}s", flush=True)
         result["controls"] = {op: capture(plain, counted_build, code, scratch, op, CORES[0], "after", True)
                               for op in CONTROLS if options.controls and op in ops}
     result["calibration_rounds"] = options.repeats
@@ -442,7 +378,7 @@ def history(base, path=TABLE):
             if subprocess.run(["git", "cat-file", "-e", f"{ref}:{path}"], cwd=ROOT, stderr=subprocess.DEVNULL).returncode:
                 return {}
             lines = text("git", "show", f"{ref}:{path}").splitlines()
-            return rows(lines) if path == TABLE else {budgets.policy_key(row): row for row in budgets.rows(lines, OPERATIONS, CORES)}
+            return rows(lines) if path == TABLE else {budgets.policy_key(row): row for row in csv.DictReader(lines)}
         parents = text("git", "show", "-s", "--format=%P", sha).split()
         after = at(sha)
         # An ordinary merge merely carries a previously reviewed parent value.
@@ -638,27 +574,28 @@ def function_receipt(path):
 def budget_commands(opts):
     data = [function_receipt(path) for path in opts.receipts]
     if opts.command == "budget-check":
-        baseline = function_receipt(opts.budget_baseline) if opts.budget_baseline else None
-        if baseline and (baseline["architecture"], baseline["atomic_mode"]) != (data[0]["architecture"], data[0]["atomic_mode"]):
-            raise ValueError("function baseline needs the same architecture and atomic mode")
+        receipt = data[0]
         policies = [r for r in function_rows() if not opts.operation or r["operation"] in opts.operation]
-        failed = [budgets.check(policies, measured, N, RUST, arch=data[0]["architecture"],
-                                baseline=baseline["rounds"][0] if baseline else None, quiet=opts.quiet)
-                  for measured in data[0]["rounds"]]
-        return int(any(failed))
-    def windows(cell):
-        values, profiles = cell
-        if "function_windows" in profiles:
-            return profiles["function_windows"]
-        return budgets.legacy_window(values, profiles) if opts.historical else []
-
-    rounds = [r for receipt in data for r in receipt["rounds"]]
+        if opts.qualify and (not receipt["github"] or not policies or opts.operation
+                             or len(receipt["rounds"]) != 10 or len(receipt["function_seconds"]) != 10
+                             or len({r["started_ns"] for r in receipt["launches"]}) != 10
+                             or {r["phase"] for r in receipt["launches"]} != {"before", "after"}):
+            raise ValueError("function qualification needs ten distinct hosted rounds, both clock phases and the full table")
+        failed, slowest = False, 0.
+        for i, measured in enumerate(receipt["rounds"]):
+            start = time.monotonic()
+            failed |= budgets.check(policies, measured, N, RUST, arch=receipt["architecture"],
+                                    quiet=opts.quiet, strict=opts.qualify)
+            if opts.qualify:
+                slowest = max(slowest, receipt["function_seconds"][i] + time.monotonic() - start)
+        if opts.qualify:
+            print(f"{receipt['architecture']}: ten unchanged rounds; extra-work upper bound {slowest:.3f}s (limit 20s)")
+            failed |= slowest > 20
+        return int(failed)
     if opts.command == "budget-propose":
-        budget_rounds = [{k: (v, p | {"function_windows": captures}) for k, (v, p) in r.items()
-                          if (captures := windows((v, p)))} for r in rounds]
-        budgets.write(sys.stdout, budgets.propose(budget_rounds, N, operation=opts.operation, core=opts.core,
-                                                   function=opts.function, instances=opts.instances, cost=opts.cost,
-                                                   scope=opts.scope, limit=opts.top))
+        rounds = [r for receipt in data for r in receipt["rounds"]]
+        budgets.write(sys.stdout, budgets.propose(rounds, N, operation=opts.operation, core=opts.core,
+                                                  function=opts.function, instances=opts.instances, cost=opts.cost, limit=opts.top))
         return 0
     existing = function_rows()
     with opts.proposals.open() as file:
@@ -673,13 +610,13 @@ def budget_commands(opts):
         for receipt in data:
             arch = receipt["architecture"]
             for launch, measured in zip(receipt["launches"], receipt["rounds"], strict=True):
-                captures = windows(measured.get(cell, ({}, {})))
+                captures = measured.get(cell, ({}, {}))[1].get("function_windows")
                 results = budgets.measure(row, captures, N)
                 if any(result[0] != "pass" for result in results):
                     raise ValueError(f"{arch}: proposal did not pass {cell}/{row['function']} in an unchanged window: {results}")
                 for _, _, _, callers in results:
                     reference[arch] |= callers
-                if receipt["github"] and not any(w.get("legacy") for w in captures):
+                if receipt["github"]:
                     qualified[arch].add((receipt["boot"], launch["started_ns"]))
                     revisions[arch].add(receipt["revision"])
                     binaries[arch].add((receipt["digest"], receipt["counted_digest"], receipt["atomic_mode"]))
@@ -713,27 +650,23 @@ def main():
     check.add_argument("--base", help="check that each limit raise has a commit trailer")
     check.add_argument("--quiet", action="store_true")
     check.add_argument("--update", action="store_true", help="write improvements without raising limits")
-    check.add_argument("--budget-baseline", type=Path, help="paired prior receipt for caller growth")
     commands.choices["sample"].add_argument("--function-windows", action="store_true",
                                            help="collect function receipts for all selected cells")
     for name in ("budget-propose", "budget-record", "budget-check"):
         cmd = commands.add_parser(name)
         cmd.add_argument("receipts", nargs="+" if name != "budget-check" else 1, type=Path)
-        if name != "budget-check":
-            cmd.add_argument("--historical", action="store_true", help="use prior self maps for advisory proposals only")
         if name == "budget-propose":
             cmd.add_argument("--operation", choices=OPERATIONS)
             cmd.add_argument("--core", choices=CORES)
             cmd.add_argument("--function", help="review one named promise, including zero-cost candidates")
             cmd.add_argument("--instances", choices=("exact", "each", "sum"), default="exact")
-            cmd.add_argument("--scope", choices=("self", "inclusive"))
-            cmd.add_argument("--cost", choices=budgets.COSTS)
+            cmd.add_argument("--cost", choices=budgets.SCOPES)
             cmd.add_argument("--top", type=int, choices=range(1, 11), default=3)
         elif name == "budget-record":
             cmd.add_argument("--proposals", required=True, type=Path)
             cmd.add_argument("--reason", required=True)
         else:
-            cmd.add_argument("--budget-baseline", type=Path)
+            cmd.add_argument("--qualify", action="store_true", help="require ten clean hosted rounds and at most 20 s extra")
             cmd.add_argument("--operation", choices=OPERATIONS, action="append")
             cmd.add_argument("--quiet", action="store_true")
     check.add_argument("--level", action="append", default=[], metavar="[OPERATION=]LEVEL")
@@ -794,14 +727,8 @@ def main():
         ["git", "grep", "-q", "costgate_clock", opts.base, "--", "perf/connmem/src/cost_gate.rs"],
         cwd=ROOT, stderr=subprocess.DEVNULL
     ).returncode == 0 else None
-    baseline = function_receipt(opts.budget_baseline) if opts.budget_baseline else None
-    if baseline and (baseline["architecture"], baseline["atomic_mode"]) != (arch, found["atomic_mode"]):
-        raise ValueError("function baseline needs the same architecture and atomic mode")
-    budget_start = time.monotonic()
     for measured in found["rounds"]:
-        failed |= budgets.check(opts.budget_rows, measured, N, compiler, arch=arch, quiet=opts.quiet,
-                                baseline=baseline["rounds"][0] if baseline else None, base=base)
-    print(f"function policy evaluation: {time.monotonic() - budget_start:.3f}s")
+        failed |= budgets.check(opts.budget_rows, measured, N, compiler, arch=arch, quiet=opts.quiet, base=base)
     for measured in found["rounds"]:
         failed |= check_round(arch, compiler, measured, table, profiles, quiet=opts.quiet, lowered=lowered,
                               overrides=ordered, base=base)

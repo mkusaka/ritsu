@@ -181,8 +181,9 @@ def assembly_map(code, stack):
     return stats, edges, boundaries
 
 
-def callgrind(lines, code, *, edges=None):
+def callgrind(lines, code, *, sites=None):
     """_Instruction_ records, not line-table totals; one Ir event only."""
+    hits, arcs = sites if sites is not None else (None, None)
     addresses = sorted(code)
     strings = {tag: {} for tag in ("ob", "fn")}
     obj = function = "?"
@@ -233,8 +234,8 @@ def callgrind(lines, code, *, edges=None):
                 target_fn = name
         elif line.startswith("calls="):
             arc = True
-            if edges is not None:
-                count, pos, *_ = line[6:].split()
+            if sites is not None:
+                _, pos, *_ = line[6:].split()
                 target, _ = locate(target_obj if target_obj != "?" else obj, target_fn, position(pos))
                 target_obj = "?"
         elif line and line[0] in "0123456789+-*" and positions:
@@ -244,14 +245,14 @@ def callgrind(lines, code, *, edges=None):
             label, inst = locate(obj, function, address)
             if arc:
                 callee_cost[label] += cost
-                if edges is not None:
-                    key = label, target
-                    previous = edges.get(key, (0, 0))
-                    edges[key] = previous[0] + int(count), previous[1] + cost
+                if sites is not None and cost:
+                    arcs[label, address, target] += cost
                 arc = False
             else:
                 self_cost[label] += cost
                 if inst is not None:
+                    if sites is not None and cost:
+                        hits[label, address] += cost
                     atomics[label] += cost * inst.rmw
                     fences[label] += cost * inst.fence
     summary = summary or totals
