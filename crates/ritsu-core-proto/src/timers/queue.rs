@@ -159,6 +159,27 @@ impl<U, W> Waiting<U, W> {
         batch: &mut Vec<W>,
         p: &mut Publication<'_>,
     ) -> Option<U> {
+        self.fire_prefix(now, batch, p, 0)
+    }
+
+    /// A zero limit is the full cut. A bounded cut republishes the remainder, even if due.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).valid(), old(p).valid(),
+        ensures final(self).released(old(self), out), final(p).published(old(p), final(self).timers@),
+            limit > 0 ==> final(batch)@.len() <= old(batch)@.len() + limit,
+            (limit == 0 || final(batch)@.len() < old(batch)@.len() + limit) ==>
+                (forall|k: Key| #[trigger] final(self).timers@.contains_key(k) <==>
+                    old(self).timers@.contains_key(k) && k.0 > now),
+            exists|keys: Seq<Key>| prefix(old(self).timers@, final(self).timers@, keys, now, old(batch)@, final(batch)@),
+    ))]
+    pub(super) fn fire_prefix(
+        &mut self,
+        now: Instant,
+        batch: &mut Vec<W>,
+        p: &mut Publication<'_>,
+        limit: usize,
+    ) -> Option<U> {
+        let start = batch.len();
         #[cfg(verus_only)]
         proof_decl! { let ghost mut keys = Seq::<Key>::empty(); }
         #[cfg(verus_only)]
@@ -166,12 +187,18 @@ impl<U, W> Waiting<U, W> {
         #[cfg_attr(verus_only, verus_spec(
             invariant btree_map_wf(&self.timers), self.one == old(self).one, self.last == old(self).last,
                 prefix(old(self).timers@, self.timers@, keys, now, old(batch)@, batch@),
+                start == old(batch)@.len(), limit > 0 ==> keys.len() <= limit,
             ensures btree_map_wf(&self.timers), self.one == old(self).one, self.last == old(self).last,
                 prefix(old(self).timers@, self.timers@, keys, now, old(batch)@, batch@),
-                forall|k: Key| #[trigger] self.timers@.contains_key(k) ==> k.0 > now,
+                limit > 0 ==> keys.len() <= limit,
+                (limit == 0 || keys.len() < limit) ==>
+                    (forall|k: Key| #[trigger] self.timers@.contains_key(k) ==> k.0 > now),
             decreases self.timers@.dom().len(),
         ))]
         loop {
+            if limit != 0 && batch.len() - start == limit {
+                break;
+            }
             #[cfg(verus_only)]
             proof_decl! { let ghost prior = self.timers@; }
             let Some(waker) = pop_due(&mut self.timers, now) else {

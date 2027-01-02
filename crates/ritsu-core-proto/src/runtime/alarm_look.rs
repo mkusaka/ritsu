@@ -38,7 +38,8 @@ impl<T: Copy + Ord> AlarmLook<T> {
     }
 
     pub(super) fn covers(&self, due: T) -> bool {
-        self.event_waiting || self.due.is_some_and(|old| old <= due)
+        // A remembered minimum can outlive its timer while a callback blocks.
+        self.event_waiting || (self.next.is_some() && self.due.is_some_and(|old| old <= due))
     }
 
     /// Remember an uncovered alarm even if the lookout has not entered a timed wait.

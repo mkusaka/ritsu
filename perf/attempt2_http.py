@@ -63,10 +63,9 @@ def port(public, prototype):
         method = span((prototype / 'task.rs').read_text(), '    pub(crate) fn wake_data', ref)
         body = replace(task.read_text(), ref, method + ref)
         timers = public / 'timers.rs'
-        needle = '        let (removed, one) = waiting.cancel'
-        cancel = '    pub(crate) fn cancel(&self, alarm: Alarm)'
-        timers.write_text(replace(timers.read_text(), span(timers.read_text(), cancel, needle),
-                                  moved(span((prototype / 'timers.rs').read_text(), cancel, needle))))
+        timers.write_text(moved((prototype / 'timers.rs').read_text()).replace('crate::sys', 'crate::moving_core::sys')
+                          .replace('crate::task', 'crate::moving_core::task'))
+        shutil.copy2(prototype / 'timers/queue.rs', public / 'timers/queue.rs')
         anchor = '        let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));'
         task.write_text(replace(body, anchor,
                                 '        let poll = crate::moving_core::runtime::begin_poll::<H>(&waker);\n' + anchor + '\n        drop(poll);'))
@@ -81,7 +80,16 @@ def port(public, prototype):
     method = method[:method.rindex('    #[cfg(')] if '    #[cfg(' in method else method
     text = replace(text, '    pub(crate) fn new(workers:', moved(method) + '    pub(crate) fn new(workers:')
     first = '        let end = |one| self.duty.remove(one);'
-    text = replace(text, first, moved(span(latest, '        self.collect_timers(scratch);\n    }', first)) + first)
+    if 'self.collect_timers(scratch, gated)' in latest:
+        text = replace(text, 'self.collect(scratch);\n        crate::moving_core::task::deliver',
+                       'self.collect(scratch, false);\n        crate::moving_core::task::deliver')
+        text = text.replace('self.collect(scratch);', 'self.collect(scratch, true);')
+        text = replace(text, 'fn collect(&self, scratch: &mut Scratch)', 'fn collect(&self, scratch: &mut Scratch, gated: bool)')
+        text = replace(text, first, moved(span(latest, '        self.collect_timers(scratch, gated);', first)) + first)
+        take = '        self.timers.take_due(&mut scratch.wakers, end);'
+        text = replace(text, take, span(latest, '        if gated {', '        #[cfg(feature = "counters")]').rstrip())
+    else:
+        text = replace(text, first, moved(span(latest, '        self.collect_timers(scratch);\n    }', first)) + first)
     event_cover = '    fn begin_event_wait(&self)' in latest
     alarm = latest[latest.index('    pub(crate) fn alarm('):]
     enroll = '        if let Some(lookout) = &self.alarm_lookout' if event_cover else '        if first\n            && current.is_some()'
@@ -90,8 +98,8 @@ def port(public, prototype):
     if event_cover:
         text = replace(text, '    events: Vec<Event>,', '    events: Vec<Event>,\n    returned_events: bool,')
         text = replace(text, '            events: Vec::new(),', '            events: Vec::new(),\n            returned_events: false,')
-        text = replace(text, '    pub(crate) fn collect(&self, scratch: &mut Scratch) {\n',
-                       '    pub(crate) fn collect(&self, scratch: &mut Scratch) {\n        scratch.returned_events = false;\n')
+        signature = next(line for line in text.splitlines() if 'fn collect(&self, scratch:' in line)
+        text = replace(text, signature, signature + '\n        scratch.returned_events = false;')
         event = '        } else if !scratch.events.is_empty() {'
         text = replace(text, event, event.replace('!scratch.events', 'scratch.returned_events || !scratch.events'))
         signal = '        !scratch.events.is_empty()\n            || self'

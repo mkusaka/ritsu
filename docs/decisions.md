@@ -533,6 +533,8 @@ row itself only when new evidence confirms or refines it.
 | 0499 | 2027-01-02 | Count concurrent sleep syscalls between two markers after all tasks have advanced | adopted | All 300 traced windows made progress, unlike whole-process subtraction with 48 nonpositive slopes. | [Window](sleep-parts.md#concurrent-counts-and-cost) |
 | 0500 | 2027-01-02 | Skip locked cancellation only when the published minimum is strictly later than the timer key | open | Restoring the lock at 10,000 sleepers cost 1.066 / 1.107× CPU and more on all ten hosts, but the publication link is not proved. | [Reversals](sleep-parts.md#concurrent-counts-and-cost) |
 | 0501 | 2027-01-02 | Adopt the combined timerfd self wait and repaired singleton offer | rejected | Despite .965 / .871× Tokio serial CPU, the trial missed concurrent CPU, 10,000-sleeper lateness, x86 burst calls and ARM burst CPU and p99. | [Five hosts per architecture](sleep-parts.md#ten-host-results) |
+| 0502 | 2027-01-02 | Count only committed waits as alarm coverage | adopted | At 0fe551e5 a blocked callback with a cancelled minimum silenced a worker's 20 ms alarm for the entire 1 s observation. | [Regression and Loom](sleep-gate.md#alarm-coverage) |
+| 0503 | 2027-01-02 | Limit a gated timer cut to 32 per store | open | A fixed prefix bounds removals without starving another store, and a 33-key Loom schedule retains the outstanding deadline and credit. | [Gate bound](sleep-gate.md#alarm-coverage) |
 
 ## Core experiment decisions by branch
 

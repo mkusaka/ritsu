@@ -60,6 +60,47 @@ impl Counted {
     }
 }
 
+#[test]
+fn a_tied_or_later_key_is_not_known_to_be_detached() {
+    loom::model(|| {
+        let shared = Counted::new();
+        let first = shared.add(1);
+        let tied = shared.add(1);
+        let later = shared.add(2);
+        shared.cancel(later);
+        shared.cancel(tied);
+        assert_eq!(shared.0.len(), 1);
+        assert_eq!(shared.used(), 1);
+        shared.cancel(first);
+        assert_eq!(shared.used(), 0);
+        shared.cancel(first);
+        assert_eq!(shared.used(), 0);
+    });
+}
+
+#[test]
+fn a_full_gate_batch_preserves_the_next_due_key_and_its_credit() {
+    loom::model(|| {
+        let shared = Counted::new();
+        for _ in 0..=timers::GATE_BATCH {
+            shared.add(0);
+        }
+        let other = shared.clone();
+        let enroll = thread::spawn(move || other.add(1));
+        let mut batch = Vec::new();
+        shared.0.take_batch(&mut batch, |one| shared.end(one));
+        assert_eq!(batch.len(), timers::GATE_BATCH);
+        assert_eq!(shared.0.first(), Some(after(0)));
+        assert_eq!(shared.used(), 1);
+        let last = enroll.join().unwrap();
+        shared.0.take_batch(&mut batch, |one| shared.end(one));
+        assert_eq!(batch.len(), timers::GATE_BATCH + 1);
+        assert_eq!(shared.0.first(), Some(after(1)));
+        shared.cancel(last);
+        assert_eq!(shared.used(), 0);
+    });
+}
+
 /// Whoever has a timer finds it counted, and nothing stays when all are gone.
 #[test]
 fn a_store_is_counted_while_it_has_a_timer() {

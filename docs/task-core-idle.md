@@ -78,6 +78,9 @@ visit at most 64 workers, a normal fetch takes at most the configured batch
 all waiters on one ready side are finite snapshots, **not** a constant bound
 on callback count. A strict fan-out cap would require resumable delivery and
 new timer and readiness receipt proofs; do not infer such a cap from this trial.
+The [later gate repair](sleep-gate.md#alarm-coverage) bounds timer detachment
+per locked pass, not the callback count after leaving the gate. A saved
+minimum is not coverage while the lookout is running a callback.
 
 From `f5245e3f` to this arm, `driver.rs`, `runtime/alarm_look.rs` and
 `runtime/lookout.rs` up to their unit-test modules total 1,185 → 1,198 lines,

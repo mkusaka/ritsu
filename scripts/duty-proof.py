@@ -253,7 +253,7 @@ def check_delivery():
             "drop(due); state.lock().unwrap()",
             "let gate = self.lookout.state.lock().unwrap(); if gate.clock.stopped { return; } "
             "for driver in self.event_drivers() { if driver.duty.is_used() { driver.look_owned(&mut own.scratch); "
-            "driver.collect(&mut own.scratch); } } drop(gate); let wakers = own.scratch.pending_wakers();",
+            "driver.collect(&mut own.scratch, true); } } drop(gate); let wakers = own.scratch.pending_wakers();",
             "locked.push(task).by_itself(); let left = locked.queue.movable(); drop(locked); "
             "self.offer(Pile::behind(own.me, left)); id }); task::deliver(wakers);",
             "if queue.len() > 1 && queue.front().is_some_and(|t| id.is(t)) { queue.rotate_left(1); }",
@@ -273,7 +273,7 @@ def check_delivery():
             "gate.alarm.leave_wait(); let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
             "let next = self.driver.rescue_alarms(batch); gate.alarm.follow(next); "
             "if next.is_some() { self.driver.attend(None); } drop(gate); "
-            "task::deliver(batch.pending_wakers()); gate = state.lock().unwrap(); continue; }",
+            "task::deliver(batch.pending_wakers()); gate = state.lock().unwrap(); if watch_now() >= regular { break; } continue; }",
             "if at >= regular { break; } let due = gate.alarm.wait_until(regular); "
             '#[cfg(not(ritsu_model))] let next = bell .wait_timeout(gate, due.saturating_duration_since(at)) .unwrap() .0; '
             '#[cfg(ritsu_model = "shuttle")] let next = wait_timeout(state, gate, due);',
@@ -318,7 +318,8 @@ def check_delivery():
         ],
         "runtime/alarm_look.rs": [
             "debug_assert!(!self.event_waiting); self.event_waiting = true; self.due = None;",
-            "self.event_waiting || self.due.is_some_and(|old| old <= due)",
+            "self.event_waiting || (self.next.is_some() && self.due.is_some_and(|old| old <= due))",
+            "fn leave_wait(&mut self) { self.next = None; }",
             "self.due = Some(self.due.map_or(due, |old| old.min(due))); "
             "if self.next.is_some_and(|next| due < next) { self.next = Some(due); true } else { false }",
         ],
@@ -358,7 +359,13 @@ def check_delivery():
             "match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }",
             "self.marks.take_token(me); sleeper.keep(parked); } self.marks.clear_asleep(me); self.deliver(me, sleeper);",
         ],
-        "timers.rs": ["fn first(&self) -> Option<Instant> { deadline::first(self.begin, &self.stores) }"],
+        "timers.rs": [
+            "fn first(&self) -> Option<Instant> { deadline::first(self.begin, &self.stores) }",
+            "const GATE_BATCH: usize = 32;",
+            "fn take_batch(&self, wakers: &mut Vec<Waker>, end: impl FnMut(U)) { self.take(wakers, end, true); }",
+            "let one = if gated { let one = waiting.fire_prefix(now, wakers, &mut self.publication(store), GATE_BATCH); "
+            "drop(waiting); one } else { detach::detach(waiting, now, wakers, &mut self.publication(store)) }; one.map(&mut end);",
+        ],
         # src/sys/epoll.rs is the kernel boundary of the split-wait model.
         "sys/epoll.rs": [
             "for fd in std::iter::once(&self.bell).chain(&self.timer) { epoll::delete(&self.epoll, fd)?; "
@@ -382,7 +389,7 @@ def check_delivery():
             'else if !first && crate::runtime::deferred_here() { self.cover_first(); } '
             'if first { lookout.enroll_alarm(due, || self.attend(by)); } return alarm; } '
             "if by.is_some() { self.attend(by); }",
-            "fn rescue_alarms(&self, scratch: &mut Scratch) -> Option<Instant> { self.collect_timers(scratch); self.timers.first() }",
+            "fn rescue_alarms(&self, scratch: &mut Scratch) -> Option<Instant> { self.collect_timers(scratch, true); self.timers.first() }",
             "let first = || self.timers.first(); #[cfg(all(not(ritsu_model), target_os = \"linux\", feature = \"own-event-queues\"))] "
             "if self.descriptors.is_some() { self.queue.wait_owned(raw, events, first(), limit);",
             '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] self.begin_event_wait(); '
@@ -393,13 +400,15 @@ def check_delivery():
             "self.begin_event_wait(); self.queue.wait_private(",
             "self.look_owned(scratch); self.end_event_wait(scratch);",
             "lookout.end_event_wait(|| { let first = self.timers.first(); if first.is_some_and(|due| due <= sys::time::now()) { "
-            "let had_events = !scratch.events.is_empty(); self.collect(scratch); scratch.returned_events = had_events; "
+            "let had_events = !scratch.events.is_empty(); self.collect(scratch, true); scratch.returned_events = had_events; "
             "self.timers.first() } else { first } });",
             "scratch.returned_events || !scratch.events.is_empty() || !scratch.wakers.is_empty() || self",
-            'fn deliver(&self, scratch: &mut Scratch) { self.collect(scratch); #[cfg(feature = "replacement-candidate")] '
+            'fn deliver(&self, scratch: &mut Scratch) { self.collect(scratch, false); #[cfg(feature = "replacement-candidate")] '
             'let _delivery = crate::runtime::delivering(&scratch.wakers); crate::task::deliver(&mut scratch.wakers); }',
-            "source.set(&event, &mut scratch.wakers); } _ => {} } } } self.collect_timers(scratch); }",
-            "fn collect_timers(&self, scratch: &mut Scratch) { let end = |one| self.duty.remove(one);",
+            "source.set(&event, &mut scratch.wakers); } _ => {} } } } self.collect_timers(scratch, gated); }",
+            "self.collect(scratch, true); &mut scratch.wakers",
+            "fn collect_timers(&self, scratch: &mut Scratch, gated: bool) { let end = |one| self.duty.remove(one);",
+            "if gated { self.timers.take_batch(&mut scratch.wakers, end); } else { self.timers.take_due(&mut scratch.wakers, end); }",
             "fn wake(&self, call: Wake) { if let Some(ring) = self.duty.wake(call) { self.ring(ring); } }",
             "fn ring(&self, ring: RingAt) { if ring.in_queue { self.queue.notify(); } "
             "else { self.bells[ring.worker].0.ring(); } }",

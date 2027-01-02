@@ -58,6 +58,11 @@ default; a pilot on it is not a result on released Ritsu.
 
 ## Patterns worth checking first
 
+- **Check who is actually waiting.** A cancelled minimum can survive into a
+  blocking callback. [The gate regression](sleep-gate.md#alarm-coverage)
+  lost a 20 ms timer for a second even with an idle worker. Test cancellation
+  and a later registration before trusting a reduction in wake calls.
+
 - **Extra wakes per sleep.** In the [serial-sleep trial](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/serial-sleep-cost.md#who-did-the-work)
   (run 53241812542), the registering worker usually waited, expired the timer
   and repolled, though a peer woke on most marked native sleeps and did none

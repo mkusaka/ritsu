@@ -36,7 +36,8 @@ def between(text, begin, end):
 
 
 def sources():
-    names = ['driver.rs', 'runtime.rs', 'runtime/self_wait.rs', 'task.rs', 'timers.rs']
+    names = ['driver.rs', 'runtime.rs', 'runtime/self_wait.rs', 'runtime/lookout.rs', 'runtime/alarm_look.rs',
+             'task.rs', 'timers.rs', 'timers/queue.rs']
     current = {name: (SRC / name).read_text() for name in names}
 
     def prior(rev):
@@ -74,7 +75,9 @@ def sources():
         variants[name] = arm
     variants['direct'] = dict(current, **{'driver.rs': once(current['driver.rs'], WAIT + '\n', direct)})
     variants['rescan'] = dict(current, **{'driver.rs': once(current['driver.rs'], ' && crate::runtime::deferred_here()', '')})
-    variants['relock'] = dict(current, **{'timers.rs': base['timers.rs']})
+    timers = current['timers.rs']
+    shortcut = between(timers, '        // A live key cannot precede', '        let mut waiting =')
+    variants['relock'] = dict(current, **{'timers.rs': once(timers, shortcut, '')})
     return variants, direct
 
 

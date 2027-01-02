@@ -32,6 +32,9 @@ use queue::Waiting;
 
 type Key = (Instant, u64);
 
+/// Per store so a full prefix cannot starve the next store under the lookout gate.
+pub(crate) const GATE_BATCH: usize = 32;
+
 // Verus models these two standard library cursors with keys and remove.
 fn head<W>(map: &BTreeMap<Key, W>) -> Option<Key> {
     map.first_key_value().map(|(key, _)| *key)
@@ -179,7 +182,15 @@ impl<U> Timers<U> {
 
     /// Take the wakers of all timers that are due. Reads the clock if there is a timer. Each
     /// store that is empty then gives its place to `end`.
-    pub(crate) fn take_due(&self, wakers: &mut Vec<Waker>, mut end: impl FnMut(U)) {
+    pub(crate) fn take_due(&self, wakers: &mut Vec<Waker>, end: impl FnMut(U)) {
+        self.take(wakers, end, false);
+    }
+
+    pub(crate) fn take_batch(&self, wakers: &mut Vec<Waker>, end: impl FnMut(U)) {
+        self.take(wakers, end, true);
+    }
+
+    fn take(&self, wakers: &mut Vec<Waker>, mut end: impl FnMut(U), gated: bool) {
         let mut now = None;
         for store in &self.stores {
             let first = store.read_first();
@@ -190,8 +201,15 @@ impl<U> Timers<U> {
             if !deadline::possibly_due(self.begin, first, now) {
                 continue;
             }
-            let waiting = store.waiting.lock().unwrap();
-            let one = detach::detach(waiting, now, wakers, &mut self.publication(store));
+            let mut waiting = store.waiting.lock().unwrap();
+            let one = if gated {
+                let one =
+                    waiting.fire_prefix(now, wakers, &mut self.publication(store), GATE_BATCH);
+                drop(waiting);
+                one
+            } else {
+                detach::detach(waiting, now, wakers, &mut self.publication(store))
+            };
             one.map(&mut end);
         }
     }
@@ -209,20 +227,4 @@ impl<U> Timers<U> {
             wakers.extend(std::mem::take(&mut waiting.timers).into_values());
         }
     }
-}
-
-#[cfg(all(test, feature = "replacement-candidate", not(ritsu_model)))]
-#[test]
-fn a_tied_or_later_key_is_not_known_to_be_detached() {
-    let timers = Timers::new(1);
-    let due = sys::time::now() + Duration::from_secs(1);
-    let add = |at| timers.add(Some(0), at, Waker::noop().clone(), || 7).0;
-    let first = add(due);
-    let tied = add(due);
-    let later = add(due + Duration::from_secs(1));
-    assert_eq!(timers.cancel(later), None);
-    assert_eq!(timers.cancel(tied), None);
-    assert_eq!(timers.len(), 1);
-    assert_eq!(timers.cancel(first), Some(7));
-    assert_eq!(timers.cancel(first), None);
 }
