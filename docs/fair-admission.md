@@ -66,35 +66,40 @@ how many places handed-out sockets hold: `Stats::connections` counts tasks.
   using up 512 MiB the limit has to stay below 32. Handlers, their tasks,
   WebSocket buffers and the rate of new connections are not counted.
 
-**It costs memory beyond the present limits.** [Checks of
-`74a2caac`](https://github.com/mkusaka/ritsu/actions/runs/53263221464) on Linux
+**What it costs.** [Checks of
+`cf8903df`](https://github.com/mkusaka/ritsu/actions/runs/53275445245) on Linux
 x64, with the limit for each address unset, against a run of `45a486bc`
-[without the change](https://github.com/mkusaka/ritsu/actions/runs/53262524113):
+[without the change](https://github.com/mkusaka/ritsu/actions/runs/53262524113).
+All are within [their limits](../perf/baseline/limits.csv).
 
-| Count per connection or future | Without | With | [Limit](../perf/baseline/limits.csv) |
-| --- | ---: | ---: | ---: |
-| `http_connection/open/allocations` | 10.32 | 11.32 | 10.5 |
-| `http_connection/open/bytes` | 3,115 | 3,227 | 3,123 |
-| `http_connection/idle_new/bytes` | 2,834 | 2,938 | 2,849 |
-| `http_connection/idle_used/bytes` | 3,354 | 3,458 | 3,379 |
-| `websocket_connection/idle/bytes` | 2,492 | 2,524 | 2,509 |
-| `future/echo/bytes` | 576 | 608 | 576 |
-| `future/echo_timeout/bytes` | 592 | 624 | 592 |
+| Count per connection or future | Without | With |
+| --- | ---: | ---: |
+| `http_connection/open/allocations` | 10.32 | 10.32 |
+| `http_connection/open/bytes` | 3,115 | 3,115 |
+| `http_connection/idle_new/bytes` | 2,834 | 2,818 |
+| `http_connection/idle_used/bytes` | 3,354 | 3,338 |
+| `websocket_connection/idle/bytes` | 2,492 | 2,508 |
+| `future/echo/bytes` | 576 | 576 |
 
-The limits are not raised here, so the counts suite fails and the change waits
-for the owner. Two parts cost: 16 bytes in every `TcpStream`, and one shared
-allocation for each accepted connection. A future limit of 576 bytes leaves no
-room for any field in the stream. Two ways around that were only considered:
-holding the place in the socket's registration, which differs for each backend,
-or moving it at the upgrade into `Upgraded` and `WebSocket`, which loses the
-count in `into_parts` and for an exchange moved to another task.
+The registration of a socket grew by 16 bytes, from 272 to 288 on Linux. The
+connection task now holds the peer address once, not twice, which is 32 bytes.
+Accepting, serving one request and closing took 39,667 instructions against
+40,230 without the change (callgrind on arm64, median of five
+[runs](https://github.com/mkusaka/ritsu/actions/runs/53272025119); ranges
+39,620 to 39,738 and 40,132 to 40,352). It is a count, not a time.
+
+A first form held the place in a field of `TcpStream`, as a shared allocation
+for each connection. That added 16 bytes to the stream, 32 to the echo future
+(which holds the stream twice) and one allocation, and broke seven limits.
 
 **The count is proved in part.** The number of places is the `Semaphore` of
 `max_connections`, whose [permits are conserved](../crates/ritsu/proofs/permits.rs).
+The permit of an open socket waits in a list of the server until its release.
 The count of an address is changed, under the lock of the map, by the pool's
 `reserve` and `release`, which [never pass the limit](../crates/ritsu-http/proofs/open_bound.rs);
 [source cuts](../scripts/http-links.py) pin the calls and who holds the place.
-That each owner drops its part once rests on Rust ownership. The map is not proved.
+That each owner drops its part once rests on Rust ownership. The list and the map
+are not proved.
 
 ## Where the probe disappears
 
