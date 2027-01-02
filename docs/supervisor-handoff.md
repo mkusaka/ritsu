@@ -115,6 +115,36 @@ feature cache in `compiler_builtins` could not call the injected atomic
 probe. Use portable builtins only in its rebuilt diagnostic sysroot. The
 native and poll passes above completed before the error.
 
+### Counted x86-64 retry
+
+[53305981813](https://github.com/mkusaka/ritsu/actions/runs/53305981813)
+at `69308c66` ran on a **different** CPU, Xeon Platinum 8573C. All 72
+native and metered and six counted windows qualified. Keep it separate
+from the EPYC. Native total µs/connection, one → two workers: present
+83.39 → 87.98, moving 83.29 → 98.51, Tokio 74.93 → 102.84. Moving caller
+25.18 → 24.88, workers 57.08 → 72.70. Metered child 41.29 → 56.02,
+signal 3.05 → 3.10, submission 3.81 → 3.53, reap 1.57 → 1.63. Tokio's
+two-worker signal and submission were 2.95 and 3.11. A clock pair cost
+0.39 moving and 0.38 Tokio. Once again the extra CPU was mostly on workers.
+
+Per 1,000 connections, A/B labels:
+
+| Count | Present | Moving | Tokio |
+| --- | ---: | ---: | ---: |
+| SeqCst loads + RMW attempts | 275907/275184 | 363815/364395 | 205900/204936 |
+| Mutex acquisitions | 73921/73708 | 69488/69587 | 48172/47846 |
+| Contended fast paths | 94/77 | 0/1 | 352/417 |
+| Futex wake successes (misses) | 1000/1000 (0/1) | 2003/2003 (0/1) | 2000/2000 (1/2) |
+| Futex waits (retry returns) | 1000/1000 (0/0) | 2203/2203 (0/0) | 2000/2000 (0/0) |
+| Worker event-role wins | — | 1963/1969 | 3037/2965 |
+
+Again no caller role wins, 1,000 root polls in each and 2,000 Ritsu probes
+for 1,000 joins. Moving woke the caller 1,000/1,000 times, a worker from
+submission 1,000/998 and from registration 0/2; clock and lookout added
+three on each label. Tokio's 1,000/1,000 worker wakes split 874/903
+submission and 126/97 search relief. The difference from Tokio is not
+another signaling phase, nor a retry storm.
+
 ## Screen C: bounded reap
 
 Apply [the same edit](../perf/supervisor_trial.py) to the disposable

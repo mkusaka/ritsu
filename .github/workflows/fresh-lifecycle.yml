@@ -34,7 +34,7 @@ jobs:
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } > results/environment.txt
           if [[ "$MODE" == supervisor-* ]]; then
             rustup component add rust-src --toolchain "$BASELINE_RUST"
-            RITSU_FRESH_PACER_GUARD=1 python3 perf/supervisor.py --host "$HOST" --out results
+            RITSU_FRESH_PACER_GUARD=1 python3 perf/listener_handoff.py --host "$HOST" --out results
           elif [[ "$MODE" == sites ]]; then
             sudo apt-get update -q
             sudo apt-get install -qy bpftrace
