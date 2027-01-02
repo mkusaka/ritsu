@@ -80,6 +80,10 @@ impl Source {
     fn system() -> Self {
         Self
     }
+    #[cfg(feature = "runtime-debug")]
+    fn debug_wait(&self, due: Instant) -> crate::runtime_debug::Wait {
+        crate::runtime_debug::Wait::Timer(due)
+    }
     pub(super) fn now(&self) -> Instant {
         Instant::now()
     }
@@ -205,6 +209,10 @@ impl Clock {
             state.waiting = wait;
             if let Some(wake) = wake {
                 drop(state);
+                #[cfg(feature = "runtime-debug")]
+                let _source = crate::runtime_debug::from(crate::runtime_debug::Event::Timer, 0);
+                #[cfg(feature = "runtime-debug")]
+                crate::runtime_debug::event(crate::runtime_debug::Event::Timer);
                 let _ = crate::blocking::isolated(|| wake.wake());
                 state = self.state.lock().unwrap();
             } else if let Some(due) = wait {
@@ -342,6 +350,8 @@ impl Future for Timer {
         let timer = &mut *self;
         timer.source.enroll(&mut timer.key, due, cx.waker());
         if self.key.is_some() {
+            #[cfg(feature = "runtime-debug")]
+            crate::runtime_debug::waiting(self.source.debug_wait(due));
             Poll::Pending
         } else {
             self.deadline = None;

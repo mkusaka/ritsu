@@ -48,21 +48,45 @@ pub async fn pause(times: usize) {
     }
 }
 
-struct Unpark(Thread);
+struct Unpark(
+    Thread,
+    #[cfg(feature = "runtime-debug")] ritsu::runtime_debug::Task,
+);
 impl Wake for Unpark {
     fn wake(self: Arc<Self>) {
+        #[cfg(feature = "runtime-debug")]
+        self.1.wake(|| false);
         self.0.unpark();
     }
 }
 
 /// Run a future on this thread without an executor of ritsu.
+#[cfg_attr(feature = "runtime-debug", track_caller)]
 pub fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = pin!(future);
-    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let signal = Arc::new(Unpark(
+        std::thread::current(),
+        #[cfg(feature = "runtime-debug")]
+        ritsu::runtime_debug::Task::spawn(),
+    ));
+    #[cfg(feature = "runtime-debug")]
+    let _retire = signal.1.retire_on_drop();
+    #[cfg(feature = "runtime-debug")]
+    let waker = Waker::from(signal.clone());
+    #[cfg(not(feature = "runtime-debug"))]
+    let waker = Waker::from(signal);
     loop {
+        #[cfg(feature = "runtime-debug")]
+        let turn = signal.1.poll();
         if let Poll::Ready(value) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            #[cfg(feature = "runtime-debug")]
+            turn.ready();
             return value;
         }
+        #[cfg(feature = "runtime-debug")]
+        turn.pending(|| false);
+        #[cfg(feature = "runtime-debug")]
+        ritsu::runtime_debug::event(ritsu::runtime_debug::Event::Park);
         std::thread::park();
     }
 }

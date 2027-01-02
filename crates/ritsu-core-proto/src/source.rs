@@ -486,6 +486,11 @@ impl<S: Watch> Io<S> {
                     self.promote(place)?;
                 }
                 if wait(readiness, waker) {
+                    #[cfg(feature = "runtime-debug")]
+                    crate::debug::waiting(match side {
+                        Side::Read => crate::debug::Wait::Readable,
+                        Side::Write => crate::debug::Wait::Writable,
+                    });
                     return Poll::Pending;
                 }
                 continue;
@@ -669,6 +674,8 @@ impl Future for Sleep {
             self.cancel();
             return Poll::Ready(());
         }
+        #[cfg(feature = "runtime-debug")]
+        crate::debug::waiting(crate::debug::Wait::Timer(self.due));
         if let Some((home, alarm)) = &self.alarm {
             if !away(home) && home.renew(*alarm, context.waker()) {
                 return Poll::Pending;

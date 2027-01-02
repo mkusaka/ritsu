@@ -33,6 +33,15 @@ impl Source {
     pub(super) fn system() -> Self {
         Self(None)
     }
+    #[cfg(feature = "runtime-debug")]
+    pub(super) fn debug_wait(&self, due: Instant) -> crate::runtime_debug::Wait {
+        match self.0 {
+            Some(_) => {
+                crate::runtime_debug::Wait::TestTimer(due.saturating_duration_since(self.now()))
+            }
+            None => crate::runtime_debug::Wait::Timer(due),
+        }
+    }
     pub(in crate::io) fn now(&self) -> Instant {
         match &self.0 {
             Some(shared) => shared.timeline.lock().unwrap().now(),
@@ -137,6 +146,10 @@ impl Shared {
                 check_clock(&mut timeline.queue, now).1
             };
             if let Some(wake) = wake {
+                #[cfg(feature = "runtime-debug")]
+                let _source = crate::runtime_debug::from(crate::runtime_debug::Event::Timer, 0);
+                #[cfg(feature = "runtime-debug")]
+                crate::runtime_debug::event(crate::runtime_debug::Event::Timer);
                 let _ = isolated(|| wake.wake());
             } else if self.arm() {
                 return;

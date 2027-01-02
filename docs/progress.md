@@ -5879,3 +5879,17 @@ and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
 passed again (exit 0), including the replacement test that withholds the ACK
 through a partial SETTINGS write. Full Checks on the repaired candidate decide
 whether it can land; ARM64 timing pilots are outside that qualification.
+
+## 2027-01-02 — Debug a task without waiting for its worker
+
+The [runtime debug pilot](runtime-debug.md) identified the suspended channel,
+lock acquirer and blocked poll in three executable fixtures. It checked
+ring overwrite/stale slots and compared 268,160 normalized echo-server
+instructions with the feature off (identical). The local stable arm64 CPU
+pilot measured 0.964× median CPU per validated reply with recording active;
+this is evidence on one host, not a throughput or fairness proof. The seeded
+TLS/WebSocket control passed 20 times off and 20 times on, so it supplies a
+trace of a passing path, not an explanation of the reported hang. Linux
+kernel stack access is opportunistic and user stacks are not captured.
+Next: see a failing TLS schedule under observation and repeat the cost/stack
+screen on the supported Linux runner shapes before considering adoption.

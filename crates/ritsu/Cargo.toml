@@ -26,6 +26,8 @@ name = "supervise"
 required-features = ["process"]
 
 [features]
+# Experimental, process-local task and scheduler observer.
+runtime-debug = []
 macros = ["dep:ritsu-macros"]
 diagnostics = []
 inline-readiness = []
