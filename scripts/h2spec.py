@@ -62,17 +62,18 @@ def check(report, status, port):
                 issue, = case
                 event = issue.text.splitlines()[-1] if issue.tag == 'error' else issue.tag
                 differences[key] = event
-    # v2.6.0 sends END_STREAM before the separate bad PRIORITY writes.
-    # VerifyStreamError waits past DATA, but a completed reply can retire
-    # stream 1 first (§5.1). Never accept DATA alone as evidence of a reset.
-    race = 'http2/6.3/2'
-    if differences.get(race) == 'DATA Frame (length:5, flags:0x01, stream_id:1)':
-        print(f'{race}: reply finished first; checking live stream on the wire')
-        del differences[race]
+    # These client writes are separate. A complete reply can retire the
+    # stream before the second frame arrives. The live-stream replays below
+    # still require each exact reset, even if h2spec did not see the race.
+    for race in ('http2/5.1/6', 'http2/6.3/2'):
+        if differences.get(race) == 'DATA Frame (length:5, flags:0x01, stream_id:1)':
+            print(f'{race}: reply finished first; checking live stream on the wire')
+            del differences[race]
     unexpected = any(event not in EXPECTED.get(key, ()) for key, event in differences.items())
     if counts != COUNTS or status != 1 or unexpected or differences.keys() != EXPECTED.keys():
         raise SystemExit(f'h2spec exit={status}, counts={counts}\nactual={differences}\nexpected={EXPECTED}')
-    check_priority(port)
+    check_live_reset(port, '5.1/6', REQUEST, 5)
+    check_live_reset(port, '6.3/2', '000004 02 00 00000001 80000001', 6)
     print('Matched all seven expected differences; no skips.')
 
 
@@ -141,36 +142,37 @@ def reject(port, request, disabled=False):
             del data[:size]
 
 
-def check_priority(port):
-    # Replay 6.3/2 with zero stream credit. The same GET can produce HEADERS
-    # but not the final DATA, so the malformed frame must hit a live stream.
+REQUEST = '000006 01 05 00000001 828684010178'  # GET http://x/
+
+
+def check_live_reset(port, case, second_frame, code):
+    # Zero stream credit allows response HEADERS but not the final DATA.
     with socket.create_connection(('127.0.0.1', port), timeout=3) as peer:
         peer.sendall(b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + bytes.fromhex(
-            '000006 04 00 00000000 0004 00000000 '  # SETTINGS_INITIAL_WINDOW_SIZE
-            '000006 01 05 00000001 828684010178'))  # GET http://x/
+            '000006 04 00 00000000 0004 00000000 ' + REQUEST))  # SETTINGS_INITIAL_WINDOW_SIZE
         with peer.makefile('rb') as wire:
             sent = False
             for _ in range(8):
                 header = wire.read(9)
                 size = int.from_bytes(header[:3], 'big')
                 if len(header) != 9 or size > 16384:
-                    raise SystemExit(f'6.3/2: invalid frame header {header!r}')
+                    raise SystemExit(f'{case}: invalid frame header {header!r}')
                 payload = wire.read(size)
                 if len(payload) != size:
-                    raise SystemExit('6.3/2: short frame')
+                    raise SystemExit(f'{case}: short frame')
                 if header[3:] == bytes.fromhex('04 00 00000000'):
                     peer.sendall(bytes.fromhex('000000 04 01 00000000'))
                 elif header[3] in (4, 8):
                     continue
                 elif not sent and header[3:] == bytes.fromhex('01 04 00000001'):
-                    peer.sendall(bytes.fromhex('000004 02 00 00000001 80000001'))
+                    peer.sendall(bytes.fromhex(second_frame))
                     sent = True
-                elif sent and header + payload == bytes.fromhex('000004 03 00 00000001 00000006'):
-                    print('6.3/2 live stream: RST_STREAM(1, FRAME_SIZE_ERROR)')
+                elif sent and header == bytes.fromhex('000004 03 00 00000001') and int.from_bytes(payload, 'big') == code:
+                    print(f'{case} live stream: RST_STREAM(1, {code})')
                     return
                 else:
-                    raise SystemExit(f'6.3/2: unexpected frame {header.hex()} {payload[:8].hex()}')
-            raise SystemExit('6.3/2: missing FRAME_SIZE_ERROR')
+                    raise SystemExit(f'{case}: unexpected frame {header.hex()} {payload[:8].hex()}')
+            raise SystemExit(f'{case}: missing RST_STREAM({code})')
 
 
 def main():

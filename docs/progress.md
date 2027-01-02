@@ -5607,3 +5607,11 @@ revision before landing; it removes no CI suite or proof. The calibration's
 pilot is useful without treating its greater timing spread as a regression.
 [Full Checks at the runner and expiration fixes](https://github.com/mkusaka/ritsu/actions/runs/53275352406)
 passed on `4e0be794` before the documentation and landing-policy update.
+
+The next [full run](https://github.com/mkusaka/ritsu/actions/runs/53279197853)
+failed the public h2spec gate: case 5.1/6 saw the completed reply instead of a
+stream reset (138 of 146 passed instead of 139). The test now always checks
+that case against a still-live stream on both entries and requires the exact
+reset. It accepts the known completed-reply observation only in the external
+case, which cannot force the live state. The seven baseline exceptions and all
+other gate results remain unchanged; there is no production change.
