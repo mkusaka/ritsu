@@ -264,6 +264,52 @@ control now forces an external function-pointer relocation, and the macro
 control calls the wrapper directly. Those are different controls: one tests
 GNU link redirection and the other tests budget enforcement.
 
+## Public facade copy coverage
+
+[Run 53286089049, x86 job 165019772344](https://github.com/mkusaka/ritsu/actions/runs/53286089049/job/165019772344):
+three complete 32/64 copy slopes for each of 20 cells under stable 1.101.0.
+Fixed `9807ea79`, moving `a105ab10`, same harness. Use medians per operation.
+The call/byte columns count all wrapped `memcpy` and `memmove` activity,
+including non-payload moves, before interpreting any one site. The coverage
+column compares only the named worker-side boundary with the known payload;
+it never divides all linked bytes by application bytes. A negative slope is
+process noise, not a negative copy. No payload check means no verdict.
+
+| Cell | Fixed `memcpy`, `memmove` calls/bytes | Moving `memcpy`, `memmove` calls/bytes | Payload coverage at the selected boundary, fixed / moving |
+| --- | --- | --- | --- |
+| Spawn | 0/0, 0/0 | 0/0, 0/−1.5 | No payload check |
+| Wake | 0/0, 1/−1.5 | 0/0, 1/−3 | No payload check |
+| H1 GET | 16/3,210, 5.13/3 | 15/1,930, 5/1.5 | No body; no verdict |
+| H1 fixed upload | 30/63,405, 3.75/1.5 | 30/63,189, 4/−3 | `server_input::take` and collection: 32,770/32,770 bytes (100%) in both |
+| H1 chunked upload | 59/63,729, 4.25/0 | 59/63,513, 6/0 | Same two stages: 32,770/32,770 (100%) in both |
+| Hyper H2 | 69/12,556, 0/−3 | 67.06/12,254, 0/0 | No body; no verdict |
+| Native H2 upload | 55.5/60,429, 13.88/16,367 | 53.94/59,586, 11.03/16,349 | `request_pages::read` and collection: 32,770/32,770 (100%) in both; other copies remain |
+| TLS echo | 44.69/135,400, 9/81,942 | 46.91/134,613, 9/81,943 | Plaintext queue to server read buffer (`ChunkVecBuffer::read`): 16,384/16,385 (99.994%) in both |
+| WebSocket short | 3/18, 1/0 | 3/18, 0.88/3 | `extend_masked` + reply encode: 8/8 (100%) in both |
+| WebSocket large | 9.16/51,744, 0.69/−3 | 9.22/51,745, 0.81/1.5 | Reply encode 16,385/16,385; inbound `extend_masked` only 17/16,385 (0.10%) in both |
+
+H1 and native H2 collection sites are the return PCs that each carry exactly
+16,385 bytes per operation in the echo handler; the body extraction in H1 and
+page read in H2 carry the other 16,385. For WS, the missing inbound bytes go
+through the fused mask loop, not a linked payload copy. The TLS one-byte gap
+is a coverage miss, not evidence of incorrect plaintext. These checks do not
+cover other paths, libc internals or kernel copies, and are not a regression
+threshold. Separately, native H2 moved about 16.3 KiB in the wire receive
+window and 5.7–6.3 KiB at a handler future move per request. These are
+attribution leads for the HTTP/2 upload lane, not proofs of avoidability.
+
+## Native H2 Arc attribution
+
+Run `--arcs --arc-stacks --core ritsu --operation h2-native` or select
+`trial=arc-h2`. The disposable Rust library and its callers get unwind
+tables. At each hook, match the original return PC in the unwinder and keep
+two more physical frames for both halves of a pair. A missing frame is
+unresolved; an inlined or tail-elided frame cannot be recovered by unwinding.
+The trace keeps addresses and linked names, does not dereference allocation
+identities, and is not the instruction-count build. The control distinguishes
+calls through two additional frames. No measured caller split has been
+recorded yet. Keep the H2 sources with the upload lane.
+
 ## Paired interventions
 
 `python3 perf/copy-sites.py --duplicate --plain` labels independent starts
@@ -288,10 +334,24 @@ spawn or wake operation. Spawn and foreign-wake smoke passed on the patched
 archive (0). No runtime dependency was added to the branch, and the trial
 does not change the ownership of a runnable after queue publication.
 
-The public-facade count run [53286089049](https://github.com/mkusaka/ritsu/actions/runs/53286089049)
-was dispatched with the repaired controls, but the Actions API then returned
-403 for both intervention dispatches and status reads. No new receipt was
-available when this was recorded; this is not a negative performance result.
+The two intervention dispatches initially hit Actions HTTP 403. The already
+queued [public-facade run](https://github.com/mkusaka/ritsu/actions/runs/53286089049)
+later produced the [complete x86 copy readout](#public-facade-copy-coverage).
+
+## Fixed-window trials
+
+`trial=gate-h1-borrow-shutdown` uses the [costgate lane](https://github.com/mkusaka/ritsu/blob/e3da1d8125df037ea75bf113491922a29f5cfaed70c0b7da01c11bd04c64a76a/perf/costgate.py)'s
+unchanged collector and scripted workload for both source archives. Compare
+paired 16-operation instructions and RMWs on reused H1 with one field, ten
+fields and a small body. The variant borrows the shutdown token and mutably
+borrows the transport in the same poll; it does not change which branch wins.
+It predicts one fewer strong increment/drop for each empty-buffer probe.
+The scripted test passed after correcting a selector that had selected zero
+tests. Do not adopt if one counter rises, the other saves less than 1%, or
+the direction changes among the checked windows. The gate's standard
+`spawn` uses a local executor; it does not exercise the moving worker's
+borrowed-waker variant. Likewise the scripted H1 body cell calls `read`,
+not `read_to_end`, so it cannot price the prior collection patch.
 
 ## Sites to triage, not a measured ranking
 
@@ -309,6 +369,6 @@ available when this was recorded; this is not a negative performance result.
 | [Moving core `Header::schedule`](../crates/ritsu-core-proto/src/runtime.rs), core lane | Count the temporary home reference first; remove it only in a trial with an independently held owner across publication and concurrent task retirement. |
 | [Moving core `Task::run`](../crates/ritsu-core-proto/src/task.rs), core lane | `proto-borrow-waker` tests eliminating the poll's owned waker; keep escaped clones and check wake and protocol costs before drawing a verdict. |
 
-Three patches have functional smoke tests, not paired cost results. The
+Four patches have functional smoke tests, not paired cost results. The
 copy-byte readout, remaining interventions, ranked verdicts and CI limits
 are open.

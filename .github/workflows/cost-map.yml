@@ -18,7 +18,7 @@ on:
       trial:
         description: Optional paired intervention or public-facade comparison
         type: choice
-        options: [none, duplicate, h1-collect, h2-collect, proto-borrow-waker, public-pair]
+        options: [none, duplicate, h1-collect, h2-collect, proto-borrow-waker, public-pair, arc-h2, gate-h1-borrow-shutdown]
         default: none
 permissions:
   contents: read
@@ -68,7 +68,7 @@ jobs:
           TRIAL: ${{ inputs.trial }}
         run: |
           case "$TRIAL" in
-            none) exit 0 ;;
+            none|arc-h2|gate-h1-borrow-shutdown) exit 0 ;;
             duplicate) echo 'COPY_ARMS=--duplicate' >> "$GITHUB_ENV" ;;
             h1-collect|h2-collect|proto-borrow-waker) echo "COPY_ARMS=--trial $TRIAL" >> "$GITHUB_ENV" ;;
             public-pair)
@@ -76,8 +76,14 @@ jobs:
               ;;
             *) exit 2 ;;
           esac
+      - name: Compare the HTTP/1.1 shutdown borrow in fixed windows
+        if: ${{ inputs.copies && inputs.trial == 'gate-h1-borrow-shutdown' }}
+        run: |
+          set -o pipefail
+          { git rev-parse HEAD; echo "runner=$RUNNER_ENVIRONMENT"; rustc +"$COST_TOOLCHAIN" -Vv; lscpu; } > host.txt
+          python3 perf/copy-costgate.py h1-borrow-shutdown | tee copy-costgate.tsv
       - name: Count linked copy calls and bytes by caller
-        if: ${{ inputs.copies }}
+        if: ${{ inputs.copies && inputs.trial != 'arc-h2' && inputs.trial != 'gate-h1-borrow-shutdown' }}
         env:
           N: ${{ inputs.n }}
         run: |
@@ -86,8 +92,18 @@ jobs:
           python3 perf/test_copy_sites.py -v
           read -r -a arms <<< "${COPY_ARMS:-}"
           python3 perf/copy-sites.py --n "$N" "${arms[@]}" | tee copy-sites.tsv
+      - name: Attribute native HTTP/2 Arc traffic
+        if: ${{ inputs.copies && inputs.trial == 'arc-h2' }}
+        env:
+          N: ${{ inputs.n }}
+        run: |
+          set -o pipefail
+          { git rev-parse HEAD; echo "runner=$RUNNER_ENVIRONMENT"; rustc +"$COST_TOOLCHAIN" -Vv; lscpu; } > host.txt
+          python3 perf/test_copy_sites.py -v
+          rustup component add --toolchain "$COST_TOOLCHAIN" rust-src
+          python3 perf/copy-sites.py --arcs --arc-stacks --core ritsu --operation h2-native --n "$N" | tee arc-stacks.tsv
       - name: Count Arc clone and drop sites
-        if: ${{ !cancelled() && inputs.copies }}
+        if: ${{ !cancelled() && inputs.copies && inputs.trial != 'arc-h2' && inputs.trial != 'gate-h1-borrow-shutdown' }}
         env:
           N: ${{ inputs.n }}
         run: |
@@ -96,12 +112,12 @@ jobs:
           read -r -a arms <<< "${COPY_ARMS:-}"
           python3 perf/copy-sites.py --arcs --n "$N" "${arms[@]}" | tee arc-sites.tsv
       - name: Check opt-in copy and Arc assertions
-        if: ${{ !cancelled() && inputs.copies }}
+        if: ${{ !cancelled() && inputs.copies && inputs.trial != 'arc-h2' && inputs.trial != 'gate-h1-borrow-shutdown' }}
         run: |
           python3 perf/test_copy_guard.py release-erasure
           python3 perf/test_copy_guard.py native
       - name: Count ordinary-release instructions and RMWs
-        if: ${{ !cancelled() && inputs.copies }}
+        if: ${{ !cancelled() && inputs.copies && inputs.trial != 'arc-h2' && inputs.trial != 'gate-h1-borrow-shutdown' }}
         env:
           N: ${{ inputs.n }}
         run: |
@@ -117,6 +133,8 @@ jobs:
             cost-map.tsv
             copy-sites.tsv
             arc-sites.tsv
+            arc-stacks.tsv
+            copy-costgate.tsv
             plain-sites.tsv
             comparison.tsv
             wake-counts.txt

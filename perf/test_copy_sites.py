@@ -134,6 +134,33 @@ class CopySites(unittest.TestCase):
         self.assertIn(from_addr, up)
         self.assertIn(addr, down)
 
+    def test_unwinding_retains_two_frames_and_both_pair_sides(self):
+        source_text = ARC_CONTROL.replace("int main(void) {", """
+__attribute__((noinline)) void level1(unsigned up, const void *ptr, size_t old) {
+    ritsu_arc_site(up, ptr, old);
+}
+__attribute__((noinline)) void level2(unsigned up, const void *ptr, size_t old) {
+    level1(up, ptr, old);
+}
+int main(void) {
+""").replace("    ritsu_arc_site(1,", "    level2(1,").replace("    ritsu_arc_site(0,", "    level2(0,")
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source, program, trace = (work / name for name in ("control.c", "control", "calls"))
+            source.write_text(source_text)
+            subprocess.run(["cc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
+                            "-funwind-tables", "-fno-optimize-sibling-calls", "-DRITSU_ARC_SITES", "-DRITSU_ARC_STACKS",
+                            source, PROBE["ROOT"] / "perf/copy_sites.c", "-o", program], check=True)
+            subprocess.run([program], check=True, env=os.environ | {"RITSU_COPY_SITES": str(trace)})
+            with trace.open() as stream:
+                rows = PROBE["rows"](stream)
+        [pair] = [key for key in rows if key[0] == "arc-pair"]
+        self.assertTrue(all(pair[2:]), pair)
+        self.assertEqual(pair[2], pair[3])  # Both used the same call instruction in level1.
+        self.assertEqual(pair[4], pair[6])  # Likewise level2.
+        self.assertNotEqual(pair[5], pair[7])  # Distinct source calls in main.
+        self.assertEqual(rows[pair], (1, 0))
+
     def test_arc_patch_refuses_different_sources(self):
         patch = PROBE["patch_arc"]
         source = PROBE["ARC_UP"] + "\n" + PROBE["ARC_DOWN"]

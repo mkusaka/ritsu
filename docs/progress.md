@@ -5761,3 +5761,16 @@ an executable smoke for ownership and progress on this trace, not a proof
 or a count delta. Actions rate-limited the two HTTP trial dispatches (403),
 after accepting the public-pair run; its final status and copy receipt
 could not be read. Do not qualify a threshold from the partial receipts.
+
+## 2027-01-02 — Check the copy counter against real payloads
+
+[The x86 public-pair readout](copy-lints.md#public-facade-copy-coverage)
+has 60 complete copy slopes. HTTP/1.1 and native H2 delivered 100% of the
+bytes expected at two selected copy stages, while the large masked
+WebSocket receive exposed only 17 bytes at its linked tail-copy site. The
+latter does not observe the fused decode loop. Added an optional Arc
+unwind mode with a passing two-frame C control (0), and a pinned costgate
+collector for the HTTP/1.1 shutdown-token borrow. The first gate smoke
+selector ran zero tests (0); `gate::scripted_operations_complete_on_both_owners`
+then ran one and passed (0). These are diagnostics and correctness tests;
+no product optimization, proof or limit is claimed.

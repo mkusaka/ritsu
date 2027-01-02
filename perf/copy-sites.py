@@ -40,17 +40,25 @@ fn ritsu_note_arc(increment: u32, identity: *mut (), old: usize) {
 
 def rows(lines):
     lines = [line.rstrip("\n") for line in lines]
-    if lines[:1] != ["hot-sites-v1"] or lines[-1:] != ["complete"]:
+    if not lines or lines[0] not in ("hot-sites-v1", "hot-sites-v2") or lines[-1] != "complete":
         raise ValueError("missing complete site trace")
+    width = 10 if lines[0] == "hot-sites-v2" else 6
     result = {}
     for line in lines[1:-1]:
-        op, thread, addr, from_addr, calls, size = line.split(",")
-        key = op, thread, int(addr, 16), int(from_addr, 16)
+        fields = line.split(",")
+        if len(fields) != width:
+            raise ValueError(f"invalid site record: {line}")
+        op, thread, addr, from_addr, calls, size, *stack = fields
+        chain = tuple(int(pc, 16) for pc in stack)
+        key = op, thread, int(addr, 16), int(from_addr, 16), *chain
         value = int(calls), int(size)
         if (op not in COPY + ARC or thread not in ("main", "other")
                 or key[2] <= 0 or key in result or value[0] <= 0 or value[1] < 0
                 or key[3] < 0 or bool(key[3]) != (op == "arc-pair")
-                or (op in ARC and value[1] != 0)):
+                or (op in ARC and value[1] != 0)
+                or any(pc < 0 for pc in chain)
+                or (chain and (chain[1] and not chain[0] or chain[3] and not chain[2]
+                               or not key[3] and any(chain[2:])))):
             raise ValueError(f"invalid site record: {line}")
         result[key] = value
     return result
@@ -104,7 +112,7 @@ def trial_source(work, change):
     return dest
 
 
-def build(work, mode, source=ROOT):
+def build(work, mode, source=ROOT, arc_stacks=False):
     work.mkdir(parents=True, exist_ok=True)
     toolchain = "+" + MAP["toolchain"]()
     env = os.environ | {"CARGO_INCREMENTAL": "0", "CARGO_PROFILE_RELEASE_DEBUG": "line-tables-only"}
@@ -112,6 +120,8 @@ def build(work, mode, source=ROOT):
     if mode != "plain":
         hook = work / "copy_sites.o"
         defines = ("-DRITSU_ARC_SITES",) if mode == "arcs" else ()
+        if arc_stacks:
+            defines += ("-DRITSU_ARC_STACKS", "-funwind-tables")
         run("cc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread", *defines, "-c",
             ROOT / "perf/copy_sites.c", "-o", hook)
         flags += ("-C", f"link-arg={hook}")
@@ -122,6 +132,8 @@ def build(work, mode, source=ROOT):
         arc = library / "alloc/src/rcs/arc.rs"
         arc.write_text(patch_arc(arc.read_text()))
         env |= {"RUSTC_BOOTSTRAP": "1", "__CARGO_TESTS_ONLY_SRC_ROOT": str(library)}
+        if arc_stacks:
+            env["CARGO_ENCODED_RUSTFLAGS"] = "-Cforce-unwind-tables=yes"
         # Keep this sysroot and all its Cargo artifacts disposable and away from normal releases.
         target = work / "arc-target"
         triple = f"{platform.machine()}-unknown-linux-gnu"
@@ -173,12 +185,15 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--arcs", action="store_true", help="build a disposable sysroot and count Arc events instead")
     modes.add_argument("--plain", action="store_true", help="count instructions and RMWs with uninstrumented Rust")
+    parser.add_argument("--arc-stacks", action="store_true", help="retain two additional Arc return frames")
     opts = parser.parse_args()
     if platform.system() != "Linux" or platform.machine() not in ("x86_64", "aarch64"):
         parser.error("requires Linux x86-64 or ARM64 with a GNU-compatible linker and objdump")
     if min(opts.n, opts.rounds) < 1:
         parser.error("N and rounds must be positive")
-    operations = opts.operation or TRIALS.get(opts.trial, OPS)
+    if opts.arc_stacks and not opts.arcs:
+        parser.error("--arc-stacks requires --arcs")
+    operations = opts.operation or (("h2-native",) if opts.arc_stacks else TRIALS.get(opts.trial, OPS))
     if set(operations) == {"h2-native"} and set(opts.core or CORES) == {"proto-lazy"}:
         parser.error("native H2 needs the public runtime spawner")
     with tempfile.TemporaryDirectory(prefix="copy-sites-") as directory:
@@ -197,11 +212,11 @@ def main():
                 extra = Path("perf/connmem/src/body_work.rs")
                 shutil.copyfile(ROOT / extra, source / extra)
                 print(f"# arm={label} public-revision={revision}", flush=True)
-                binaries[label] = build(work / label, mode, source)
+                binaries[label] = build(work / label, mode, source, opts.arc_stacks)
         else:
-            binaries["base"] = build(work / "base", mode)
+            binaries["base"] = build(work / "base", mode, arc_stacks=opts.arc_stacks)
         if opts.trial:
-            binaries[opts.trial] = build(work / "candidate", mode, trial_source(work, opts.trial))
+            binaries[opts.trial] = build(work / "candidate", mode, trial_source(work, opts.trial), opts.arc_stacks)
         if opts.duplicate:
             binaries["duplicate"] = binaries["base"]
         images = {}
@@ -220,7 +235,10 @@ def main():
         if opts.plain:
             print("round\tcore\top\tarm\tfunction\tinstructions/op\trmw/op")
         else:
-            print("round\tcore\top\tarm\tfunction\tthread\tevent\treturn-pc\tcall-pc\tclone-site\tclone-return-pc\tcalls/op\tbytes/op")
+            header = "round\tcore\top\tarm\tfunction\tthread\tevent\treturn-pc\tcall-pc\tclone-site\tclone-return-pc\tcalls/op\tbytes/op"
+            if opts.arc_stacks:
+                header += "\tcaller\tcaller-upstream\tclone-caller\tclone-caller-upstream"
+            print(header)
         for repeat in range(opts.rounds):
             for core in opts.core or CORES:
                 for op in operations:
@@ -241,11 +259,12 @@ def measure(image, path, repeat, core, op, label, sizes, n):
             name = code[key][0] if isinstance(key, int) else key
             print(repeat, core, op, label, name, first, second, sep="\t")
             continue
-        symbol, thread, addr, clone = key
+        symbol, thread, addr, clone, *chain = key
         name, call = site(direct, frames, symbol, addr)
         clone_name = site(direct, frames, "arc-clone", clone)[0] if clone else "-"
         print(repeat, core, op, label, name, thread, symbol, hex(addr), hex(call) if call else "?",
-              clone_name, hex(clone) if clone else "-", first, second, sep="\t")
+              clone_name, hex(clone) if clone else "-", first, second,
+              *(f"{frames.get(pc, 'unresolved')} @{pc:x}" if pc else "-" for pc in chain), sep="\t")
     print(f"# complete: {repeat} {label} {core}/{op} {n}/{2 * n}", flush=True)
 
 
