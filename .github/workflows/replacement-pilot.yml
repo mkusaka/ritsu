@@ -57,6 +57,7 @@ jobs:
             if [[ "$GROUP" == sleep-parts ]]; then pilot=sleep_parts; fi
             if [[ "$GROUP" == sleep-gate || "$GROUP" == sleep-store ]]; then pilot=sleep_gate; fi
             if [[ "$GROUP" == sleep-store ]]; then extra+=(--store); fi
+            if [[ "$GROUP" == sleep-offers ]]; then pilot=sleep_offers; fi
             BASELINE_SERVER_CGROUP="$group" python3 "perf/$pilot.py" --host "$HOST" --out results "${extra[@]}"
           else
             python3 perf/replacement_pilot.py "$GROUP" --host "$HOST" --out results
