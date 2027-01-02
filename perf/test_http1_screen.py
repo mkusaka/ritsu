@@ -14,6 +14,14 @@ from h2_count import exclusive
 
 
 class Screen(unittest.TestCase):
+    def test_text_reply_requires_its_content_type(self):
+        _, body = h1.fixture('text1')
+        length = f'content-length: {len(body)}\r\n'.encode()
+        start = b'HTTP/1.1 200 OK\r\nDate: Sat, 02 Jan 2027 00:00:00 GMT\r\n'
+        h1.read_reply(io.BytesIO(start + h1.TEXT_TYPE + length + b'\r\n' + body), body, length, h1.TEXT_TYPE)
+        with self.assertRaises(ValueError):
+            h1.read_reply(io.BytesIO(start + length + b'\r\n' + body), body, length, h1.TEXT_TYPE)
+
     def test_profile_slopes_and_screen_depths(self):
         for depth, mode in zip(profile.DEPTHS, ('serial', 'train'), strict=True):
             self.assertIn(f'get1-{mode}', h1.CASES)
@@ -141,7 +149,7 @@ totals: 17
             # The median over the 25 hosts decides, but one host may not lose more than its cap.
             (('loss', 12), 0, [f'pass: {cell} 25 hosts, candidate/present 1.000 (1.000 to 1.040)']),
             (('loss', 13), 1, [f'miss: {cell} 25 hosts, candidate/present 1.040']),
-            (('big-loss', 1), 1, [f'miss: {cell}', 'verdict: 35 pass, 1 miss']),
+            (('big-loss', 1), 1, [f'miss: {cell}', f'verdict: {3 * len(h1.CASES) - 1} pass, 1 miss']),
             (('stall', 12), 0, []),
             (('stall', 13), 1, ['miss: reply1k-paced p99_ns']),
             # Half of the offset of one control build stays in the ratio.

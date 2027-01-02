@@ -83,6 +83,12 @@ default; a pilot on it is not a result on released Ritsu.
   p99 as noise. On ARM64, the [forced-worker-change replica](task-core-sticky.md#control-readout)
   (53207724339) found much smaller cycle costs on V3 than on N2. Count actual
   worker changes separately from steals and remote publications.
+- **Reuse is not free when a connection parks.** Count a ready train and a
+  forced idle poll separately. In the [HTTP/1.1 allocation trials](http1-allocations.md),
+  safe handler and request-head reuse saved allocations on a train but the
+  empty ownership state still made an idle connection larger. The fixed
+  Content-Type trial removes a 49-byte allocation even for serial text replies;
+  rerun the empty-reply control because shared header access changed.
 - **The client can set the ceiling.** More closed-loop connections can
   saturate the busiest client before the server. If replies pace the next
   requests, use a separately paced cell for latency at a fixed rate. Check

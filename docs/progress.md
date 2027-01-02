@@ -5699,3 +5699,19 @@ comparison manual. Test release erasure with a small binary using the actual
 macro, and include the two macOS inputs. The narrow binary comparison and
 its positive optimized-test control passed locally (0); the process counter's
 aligned allocate/grow/free control passed in stable and Miri (0 each).
+
+## 2027-01-02 — HTTP/1.1 fixed fields and reuse trials
+
+The [four independent trials](http1-allocations.md) leave fixed Content-Type
+as the only merge candidate: the warmed Mac meter now sees four allocations
+and 1,354 requested bytes instead of five and 1,403, and the Linux TCP census
+removes the same 49 bytes for one and ten fields. The trial tightens both
+limits and the heap-site inventory. The two reuse prototypes grew fully
+idle connections; the static-body serial and idle controls did not decide.
+
+The header tests exercise normal and invalid edits, retained order and
+case-insensitive replacement. The framing proof checks the shared Rust
+view and compaction; it does not measure the allocator. The local ARM64
+instruction slopes are observations, not the two-architecture CPU/p99
+screen. The next question is whether the empty and text reply controls hold
+on the hosted screen at the exact candidate revision.

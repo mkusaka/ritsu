@@ -25,7 +25,7 @@ fn write_head(
         length,
         connection.map(str::as_bytes),
         connection == Some("Upgrade"),
-        (dated && !headers.contains("date")).then_some(write_date),
+        (dated && (headers.is_empty() || !headers.contains("date"))).then_some(write_date),
     )
 }
 
