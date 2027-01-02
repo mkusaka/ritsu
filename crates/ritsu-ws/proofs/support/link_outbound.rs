@@ -419,19 +419,8 @@ fn message_len(message: &Message) -> (r: usize)
 
 // The receiving side: the decoder, unread input and the wait for a message.
 struct Input { bytes: Vec<u8>, start: usize }
-impl Input {
-    fn release(&mut self, failed: bool, large_capacity: bool)
-        requires old(self).start <= old(self).bytes@.len(),
-        ensures final(self).start <= final(self).bytes@.len(),
-            !failed ==> final(self).bytes@.skip(final(self).start as int) =~=
-                old(self).bytes@.skip(old(self).start as int),
-    {
-        /* RELEASE */
-    }
-}
 enum Step { Message(Message), Again, NeedInput }
-const READ: usize = 16 * 1024;
-struct Inbound { decoder: Decoder, input: Input, work: usize, waited: Duration, received: Instant, ended: Option<Outcome>, full_read: bool }
+struct Inbound { decoder: Decoder, input: Input, work: usize, waited: Duration, received: Instant, ended: Option<Outcome> }
 
 impl Inbound {
     spec fn wf(&self) -> bool {

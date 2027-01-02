@@ -11,6 +11,9 @@ on:
       upload_base:
         description: Full main commit for the upload pilot; leave empty for the download suite
         default: ''
+      slow_candidate:
+        description: Run only the slow-upload memory check on this full candidate commit
+        default: ''
 # Measurements take turns, so that they do not hold all slots of the account.
 concurrency:
   group: ${{ inputs.upload_base != '' && 'upload-read-pilot' || 'measurements' }}
@@ -139,11 +142,16 @@ jobs:
         env:
           UPLOAD_BASE: ${{ inputs.upload_base }}
           HOST: ${{ matrix.host }}
+          SLOW_CANDIDATE: ${{ inputs.slow_candidate }}
         run: |
           mkdir -p results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } > results/environment.txt
           python3 -B perf/test_upload_reads.py
-          python3 -B perf/upload_reads.py "$UPLOAD_BASE" "$HOST" results
+          if [[ -n "$SLOW_CANDIDATE" ]]; then
+            python3 -B perf/slow_upload_memory.py "$UPLOAD_BASE" "$SLOW_CANDIDATE" results | tee results/slow.txt
+          else
+            python3 -B perf/upload_reads.py "$UPLOAD_BASE" "$HOST" results
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

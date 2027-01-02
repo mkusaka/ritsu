@@ -525,7 +525,7 @@ row itself only when new evidence confirms or refines it.
 | 0491 | 2027-01-02 | Split a TCP WebSocket without passing a splitter | adopted | The relay and client can use the owned TCP halves directly while TLS and custom streams retain the same generic splitting path. | [Loopback test](../crates/ritsu-ws/tests/loopback.rs), [candidates](feature-candidates.md#small-api-additions) |
 | 0492 | 2027-01-02 | Reject demo refill rates above one token per nanosecond | adopted | A rate of 1,000,000,001 per second rounded its period to zero and could panic on bucket construction, while zero still disables limiting. | [CLI regression](../crates/ritsu-demo/src/config.rs), [demo](demo.md#behavior) |
 | 0493 | 2027-01-02 | Refuse HTTP/1.1 response finish after cancelled output | adopted | A fixed write owed four bytes, sent two and was dropped after debiting all four, so a zero balance cannot certify completion. | [Cancellation cut](http-server-proof.md#dropping-a-suspended-connection) |
-| 0494 | 2027-01-02 | Pilot body reads directly into caller memory and bounded WebSocket data windows | open | About 132 HTTP/1.1 and 66 WebSocket attempts per MiB on the earlier subject justify testing a 64 KiB ceiling without reserving connection memory from an announced size. | [Upload pilot](upload-reads.md) |
+| 0494 | 2027-01-02 | Pilot body reads directly into caller memory and bounded WebSocket data windows | rejected | Despite 71–80% fewer plaintext TCP reads, small requests exceeded both instruction controls on all three measured hosts and one valid x64 TLS p99 rose 11.2%. | [Upload verdict](upload-reads.md#pilot-results-and-verdict) |
 
 ## Core experiment decisions by branch
 

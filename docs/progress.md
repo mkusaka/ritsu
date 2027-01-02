@@ -5668,3 +5668,12 @@ unverified window constant, so the bound is now in the shared verified body.
 The [first pilot dispatch](https://github.com/mkusaka/ritsu/actions/runs/53279278820)
 stopped before measuring because the control validator rejected SHA-256 commit
 IDs. The regression exercises this repository's exact object format.
+
+The [completed upload pilot](upload-reads.md#pilot-results-and-verdict)
+reproduced the main syscall gap on both architectures and isolated the
+HTTP/1.1 reference window with the fixed-slice control. Drop the product
+trial: all three measured hosts exceeded both small-instruction controls,
+x64 TLS missed a low-noise p99 guard, and several guard cells stayed
+inconclusive. Preserve the source and raw receipts, not the new defaults.
+The separate `slow_upload_memory_1000` check compares live heap on the
+pinned original revisions, not the now-reverted product.

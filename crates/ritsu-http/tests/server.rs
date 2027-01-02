@@ -84,48 +84,6 @@ fn pipelined_requests_answer_in_order_for_every_split() {
 }
 
 #[test]
-fn large_fixed_body_reads_keep_the_following_head() {
-    const SIZE: usize = 256 * 1024;
-    let head = format!("POST /upload HTTP/1.1\r\nHost: a\r\nContent-Length: {SIZE}\r\n\r\n");
-    let tail = "GET /next HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
-    for collect in [false, true] {
-        let mut wire = head.as_bytes().to_vec();
-        wire.extend((0..SIZE).map(|i| i as u8));
-        wire.extend_from_slice(tail.as_bytes());
-        let (script, output) = Script::new([Step::Data(wire)]);
-        within(
-            ServerConnection::new(script, config()).run(&|mut x| async move {
-                if x.request().target == "/upload" {
-                    if collect {
-                        let data = x.read_to_end(SIZE).await?;
-                        assert_eq!(data.len(), SIZE);
-                        assert!(data.iter().enumerate().all(|(i, &b)| b == i as u8));
-                    } else {
-                        let mut data = vec![0; SIZE + 1];
-                        let mut at = 0;
-                        loop {
-                            let n = x.read(&mut data[at..]).await?;
-                            if n == 0 {
-                                break;
-                            }
-                            at += n;
-                        }
-                        assert_eq!(at, SIZE);
-                        assert!(data[..at].iter().enumerate().all(|(i, &b)| b == i as u8));
-                    }
-                } else {
-                    assert_eq!(x.request().target, "/next");
-                }
-                x.respond(Response::new(Status::OK).body("ok")).await
-            }),
-        )
-        .unwrap();
-        assert_eq!(output.text(), ok("ok") + &last("ok"));
-        assert!(output.reads() < 20, "{}", output.reads());
-    }
-}
-
-#[test]
 fn an_empty_line_after_a_request_leaves_the_connection_idle() {
     let post = "POST /1 HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\nx";
     let get = "GET /2 HTTP/1.1\r\nHost: a\r\n\r\n";
@@ -242,29 +200,6 @@ fn a_timed_out_read_stays_failed_when_the_body_becomes_available() {
         exchange.start(Status::OK, Headers::new(), Some(0)).await?;
         assert!(exchange.read(&mut [0; 8]).await.is_err());
         assert!(exchange.read_to_end(8).await.is_err());
-        Err(error)
-    });
-    assert!(matches!(result, Err(Error::Timeout(Phase::Body))));
-}
-
-#[test]
-fn direct_fixed_read_still_uses_the_body_deadline() {
-    let mut limits = config();
-    limits.body_timeout = Duration::ZERO;
-    let input = Script::new([
-        Step::Data("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 32768\r\n\r\nab".into()),
-        Step::Stall,
-    ]);
-    let (_, result) = run(input, limits, |mut x| async move {
-        let mut dst = vec![0; 16 * 1024];
-        assert_eq!(x.read(&mut dst).await?, 2);
-        assert_eq!(&dst[..2], b"ab");
-        let error = x.read(&mut dst).await.unwrap_err();
-        assert!(matches!(error, Error::Timeout(Phase::Body)));
-        assert!(matches!(
-            x.read(&mut dst).await,
-            Err(Error::InvalidState(_))
-        ));
         Err(error)
     });
     assert!(matches!(result, Err(Error::Timeout(Phase::Body))));

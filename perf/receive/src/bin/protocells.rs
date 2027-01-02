@@ -907,6 +907,13 @@ fn main() -> Result<()> {
             MAX_CONNECTIONS,
             false,
         ),
+        [mode, name, up, down, cert, workers, limit] if mode == "server" => server(
+            Cell::parse(name, up, down)?,
+            cert,
+            workers.parse()?,
+            limit.parse()?,
+            false,
+        ),
         [mode, name, up, down, cert, port, lanes, requests, rate, fresh, smoke]
             if mode == "client" =>
         {

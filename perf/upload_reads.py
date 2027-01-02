@@ -38,7 +38,7 @@ def read_sizes(lines):
     return sizes
 
 
-def build(base, target, folder, instrument=False):
+def build(base, target, folder, instrument=False, candidate_root=p.ROOT):
     src = folder / 'main'
     src.mkdir(exist_ok=True)
     if not (src / 'Cargo.toml').exists():
@@ -46,7 +46,7 @@ def build(base, target, folder, instrument=False):
         shutil.rmtree(src / 'perf/receive')
         shutil.copytree(p.ROOT / 'perf/receive', src / 'perf/receive', ignore=shutil.ignore_patterns('target'))
     paths = {}
-    for arm, root in (('present', src), ('tokio', src), ('candidate', p.ROOT)):
+    for arm, root in (('present', src), ('tokio', src), ('candidate', candidate_root)):
         manifest = root / 'perf/receive/Cargo.toml'
         dest = folder / (arm + ('-census' if instrument else ''))
         subprocess.run(['cargo', '+1.101.0', 'build', '--locked', '--release', '--manifest-path', manifest,

@@ -349,7 +349,6 @@ mod buffered;
 pub use buffered::{AsyncBufRead, BufReader};
 mod append;
 pub use append::{append_from, lend, MOST_LENT};
-use append::{append_window, SOCKET_WINDOW};
 mod buffers;
 pub use buffers::{BufferPool, OwnedBuffer};
 
@@ -425,12 +424,6 @@ pub trait AsyncRead: Send {
             let count = self.read(space.bytes()).await?;
             space.keep(count)
         }
-    }
-    /// Largest append that reserves no destination memory before input arrives.
-    /// Zero means the reader does not advertise this guarantee. The returned
-    /// size is a ceiling, not a promise to fill that many bytes.
-    fn read_append_window(&self) -> usize {
-        0
     }
     /// Read into a pooled buffer and return it with the result. Dropping the
     /// future returns the buffer to its pool and loses no bytes.
@@ -564,11 +557,8 @@ macro_rules! byte_stream {
                 limit: usize,
             ) -> io::Result<usize> {
                 self.0
-                    .read_with(|mut socket| append_window(dst, limit, |space| socket.read(space)))
+                    .read_with(|mut socket| append_from(dst, limit, |space| socket.read(space)))
                     .await
-            }
-            fn read_append_window(&self) -> usize {
-                SOCKET_WINDOW
             }
         }
         impl AsyncWrite for $kind {

@@ -85,8 +85,10 @@ default; a pilot on it is not a result on released Ritsu.
 - **An upload can be capped above the kernel.** The [upload pilot](upload-reads.md)
   separates native CPU and p99 from server read-size histograms. In the HTTP/1.1
   reference, Hyper chooses the offered buffer size; the handler only checks
-  delivered frames. Match the read window in a separate diagnostic before
-  attributing extra calls to the executor ([0494](decisions.md#decisions)).
+  delivered frames. Fixing the socket offer at 8 KiB raised the same
+  Hyper/Tokio fixture from about 3 to 130–132 calls per MiB. The Ritsu
+  pilot cut calls by 71–80% but missed the small-instruction and TLS p99
+  guards, so the product change was dropped ([0494](decisions.md#decisions)).
 - **The client can set the ceiling.** More closed-loop connections can
   saturate the busiest client before the server. If replies pace the next
   requests, use a separately paced cell for latency at a fixed rate. Check

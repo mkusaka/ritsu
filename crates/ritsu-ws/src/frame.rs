@@ -339,25 +339,6 @@ impl Decoder {
         Ok(event)
     }
 
-    #[cfg_attr(verus_only, verus_spec(failed => ensures failed == self.failed().is_some()))]
-    pub(crate) fn has_failed(&self) -> bool {
-        self.failure.is_some()
-    }
-
-    /// Only an admitted data frame can justify a read past the ordinary window.
-    #[cfg_attr(verus_only, verus_spec(n => requires self.wf(), ensures
-        n > 0 ==> self.state().frame.is_some()
-            && !(self.state().frame.unwrap().opcode is Close || self.state().frame.unwrap().opcode is Ping
-                || self.state().frame.unwrap().opcode is Pong)
-            && n == self.state().frame.unwrap().length - self.state().frame.unwrap().received,
-    ))]
-    pub(crate) fn frame_left(&self) -> usize {
-        match &self.frame {
-            Some(frame) if !frame.opcode.is_control() => frame.length - frame.received,
-            _ => 0,
-        }
-    }
-
     /// Stored payload of the unfinished message.
     #[cfg_attr(verus_only, verus_spec(r => requires self.wf(), ensures r == self.held()))]
     pub(crate) fn gathered(&self) -> usize {

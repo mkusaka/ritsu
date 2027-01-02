@@ -26,8 +26,7 @@ fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
 async fn check(mut reader: impl AsyncRead, mut writer: impl AsyncWrite) {
     let mut out = b"before".to_vec();
     out.shrink_to_fit();
-    assert_eq!(reader.read_append_window(), 64 * 1024);
-    for limit in [1, reader.read_append_window(), 100_000] {
+    for limit in [1, 100_000] {
         assert!(poll_once(reader.read_append(&mut out, limit)).is_pending());
         assert_eq!(out, b"before");
     }

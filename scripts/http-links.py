@@ -385,11 +385,6 @@ def server():
                      "-> Result<Option<bool>, Error>")
     cut(transport, "server_input::drain_buffer( body, &self.input, &mut self.start, left, )?",
         ("&mut self.start", "&mut 0"), "the drain consumes the connection's input")
-    refill = body("transport.rs", "fn read_body( &mut self, body: &mut BodyDecoder, dst: &mut [u8], limit: Duration, ) -> Result<usize, Error>")
-    cut(refill, "return Ok(count); } if dst.len() > BUFFER { let window = server_input::direct_window(body, dst.len()); "
-        "if window > BUFFER { let n = read_some(&mut self.stream, &mut dst[..window]).await?; "
-        "if n == 0 { return Err(Error::UnexpectedEof); } return Ok(server_input::direct_body(body, &dst[..n])?);",
-        ("&mut dst[..window]", "dst"), "a direct read follows buffered input, clamps the offer and commits its returned prefix")
 
     # Places and byte charges are returned by ownership. Pin who owns them.
     serve = body("serve.rs", "fn accept_loop<A: Accept, C, F>( listener: A, spawner: Spawner, config: ServeConfig, "

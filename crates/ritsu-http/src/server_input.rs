@@ -53,34 +53,6 @@ pub(crate) fn take(
     Ok(result)
 }
 
-/// A direct read never reaches framing or bytes of the following request.
-#[cfg_attr(verus_only, verus_spec(n => ensures
-    n <= room, n <= 65536,
-    n > 0 ==> body.left().is_some() && n <= body.left().unwrap(),
-))]
-pub(super) fn direct_window(body: &BodyDecoder, room: usize) -> usize {
-    let Some(left) = body.remaining() else {
-        return 0;
-    };
-    room.min(left.min(64 * 1024) as usize)
-}
-
-/// Commit a successful direct read through the same decoder as a buffered one.
-#[cfg_attr(verus_only, verus_spec(r =>
-    requires old(body).wf(), old(body).left().is_some(), 0 < bytes.len() <= old(body).left().unwrap(),
-    ensures r == Ok(bytes.len()), final(body).wf(),
-        old(body).consumed(*final(body), bytes@, bytes.len() as int),
-))]
-pub(super) fn direct_body(body: &mut BodyDecoder, bytes: &[u8]) -> Result<usize, ParseError> {
-    let (n, _event) = body.decode(bytes, bytes.len())?;
-    #[cfg(verus_only)]
-    proof! {
-        assert(bytes@.take(n as int) =~= bytes@);
-        assert(match _event { BodyEvent::Data(data) => data.len() == bytes.len(), _ => false });
-    }
-    Ok(n)
-}
-
 /// None requests a refill; Some says whether another head may follow.
 #[cfg_attr(verus_only, verus_spec(out =>
     requires old(body).wf(), *old(start) <= input.len(),

@@ -551,11 +551,6 @@ impl BodyDecoder {
        requires max > 0, old(self).wf(),
        ensures final(self).wf(), !old(self).chunked() ==> old(self).plain(*final(self), input@, max, out),
          old(self).left() == Some(0) ==> *final(self) == *old(self) && out == Ok((0, BodyEvent::End)),
-         old(self).left().is_some() && 0 < input.len() <= old(self).left().unwrap() && input.len() <= max
-             ==> out.is_ok() && out.unwrap().0 == input.len() && match out.unwrap().1 {
-                 BodyEvent::Data(d) => d@ == input@,
-                 _ => false,
-             },
          match out {
          Err(_) => old(self).chunked(),
          Ok((n, event)) => n <= input.len() && old(self).consumed(*final(self),input@.take(n as int),

@@ -101,10 +101,7 @@ async fn again<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
 pub struct Config {
     /// Bounds on received frames and messages.
     pub limits: Limits,
-    /// Maximum bytes requested at once, capped at 64 KiB (the default). A receive starts
-    /// with at most 16 KiB and asks for more only inside a long data frame
-    /// after a read of at least 16 KiB, on streams that do not reserve memory
-    /// while waiting.
+    /// Bytes requested from the stream at once. 16 KiB by default.
     pub read_buffer: usize,
     /// A new message waits while at least this many encoded bytes are unsent.
     /// 64 KiB by default. One message of any size is admitted below it.
@@ -162,7 +159,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             limits: Limits::default(),
-            read_buffer: BULK_READ,
+            read_buffer: 16 << 10,
             write_buffer: 64 << 10,
             read_ahead: 64 << 10,
             fragment_size: None,
@@ -683,42 +680,20 @@ pub(crate) struct Input {
 /// Received bytes other than payload of data messages in one turn of the task. They
 /// stand for the number of frames, which can be far more than payload explains.
 const TURN: usize = 16 * 1024;
-const READ: usize = 16 * 1024;
-const BULK_READ: usize = 64 * 1024;
 
 /// Memory that stays while a connection waits, enough for short messages.
 const IDLE: usize = 1024;
 
 impl Input {
     /// Replace what is left by new input. Dropping the future loses none.
-    pub(crate) async fn read<R: AsyncRead>(
-        &mut self,
-        reader: &mut R,
-        frame_left: usize,
-    ) -> io::Result<usize> {
-        let mut limit = self.limit.min(READ);
-        if frame_left > READ {
-            let wide = frame_left
-                .min(self.limit)
-                .min(BULK_READ)
-                .min(reader.read_append_window());
-            limit = limit.max(wide);
-        }
+    pub(crate) async fn read<R: AsyncRead>(&mut self, reader: &mut R) -> io::Result<usize> {
         // Keep a large buffer only while the peer fills it.
         if self.bytes.len() <= IDLE && self.bytes.capacity() > IDLE {
             self.bytes = Vec::new();
         }
         self.bytes.clear();
         self.start = 0;
-        append_some(reader, &mut self.bytes, limit).await
-    }
-
-    fn release(&mut self, failed: bool) {
-        if self.bytes.capacity() > READ && (self.start == self.bytes.len() || failed) {
-            // Do not carry an expanded wire buffer into the next wait or message.
-            self.bytes = Vec::new();
-            self.start = 0;
-        }
+        append_some(reader, &mut self.bytes, self.limit).await
     }
 }
 
@@ -734,8 +709,6 @@ pub(crate) struct Inbound {
     waited: Duration,
     /// The final attempt after an expired deadline was made.
     probed: bool,
-    /// The last read filled at least the ordinary window.
-    full_read: bool,
     /// Complete messages that a blocked send received.
     inbox: VecDeque<Message>,
     inbox_bytes: usize,
@@ -774,7 +747,6 @@ impl Inbound {
             work: 0,
             waited: Duration::ZERO,
             probed: false,
-            full_read: false,
             inbox: VecDeque::new(),
             inbox_bytes: 0,
             read_ahead: config.read_ahead,
@@ -799,7 +771,6 @@ impl Inbound {
 
     /// Record a finished read.
     fn received(&mut self, result: io::Result<usize>) {
-        self.full_read = matches!(result, Ok(READ..));
         match result {
             Ok(0) => self.ended = Some(Outcome::Eof),
             Ok(count) if count != self.input.bytes.len() => {
@@ -864,7 +835,7 @@ impl Inbound {
                     let result = {
                         let start = self.unfinished().then(Instant::now);
                         let _clock = start.map(|start| Stopwatch(&mut self.waited, start));
-                        attempt(end, || unconstrained(self.input.read(reader, 0))).await
+                        attempt(end, || unconstrained(self.input.read(reader))).await
                     };
                     match result {
                         None => break,
@@ -878,12 +849,6 @@ impl Inbound {
     }
 
     fn step(&mut self, out: &mut Outbound) -> Step {
-        let step = self.decode_step(out);
-        self.input.release(self.decoder.has_failed());
-        step
-    }
-
-    fn decode_step(&mut self, out: &mut Outbound) -> Step {
         let Input { bytes, start, .. } = &mut self.input;
         if *start == bytes.len() {
             return Step::NeedInput;
@@ -948,7 +913,6 @@ pub(crate) trait Link: Send {
         &mut self,
         input: &mut Input,
         wake: Option<Instant>,
-        frame_left: usize,
     ) -> impl Future<Output = Waited> + Send;
 }
 
@@ -962,7 +926,7 @@ async fn wait_for_server<L: Link>(link: &mut L, input: &mut Input) {
     });
     while end.is_some_and(|end| Instant::now() < end) {
         ritsu::coop::checkpoint().await;
-        match link.wait(input, end, 0).await {
+        match link.wait(input, end).await {
             Waited::Read(Ok(0)) => return,
             Waited::Read(Err(_)) => return,
             _ => {}
@@ -1061,12 +1025,7 @@ async fn wait_for_input<L: Link>(link: &mut L, inbound: &mut Inbound) -> Option<
     }
     let waited = {
         let _clock = unfinished.then(|| Stopwatch(&mut inbound.waited, Instant::now()));
-        let frame_left = if inbound.full_read {
-            inbound.decoder.frame_left()
-        } else {
-            0
-        };
-        link.wait(&mut inbound.input, wake, frame_left).await
+        link.wait(&mut inbound.input, wake).await
     };
     match waited {
         Waited::Read(result) => {
