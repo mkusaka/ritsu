@@ -9,7 +9,7 @@ use ritsu_http_proto::h2::{
     frame::Payload,
     streams::{Fields, Key, Pace, Request, PACE},
 };
-use std::{future::Future, pin::pin, sync::Arc, time::Duration};
+use std::{future::Future, pin::pin, sync::Arc, task::Waker, time::Duration};
 
 #[path = "header_limits.rs"]
 mod header_limits;
@@ -960,7 +960,15 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         // endpoint return and task completion woke us together.
                         let notified = !again && ready.as_mut().poll(cx).is_ready();
                         if children {
-                            if let Poll::Ready(Some((_, result))) = join.as_mut().poll(cx) {
+                            // This wait is discarded on every ready return; only an actual
+                            // park needs an owned registration for the connection task.
+                            let mut probe = Context::from_waker(Waker::noop());
+                            let join_cx = if armed || again || notified {
+                                &mut probe
+                            } else {
+                                &mut *cx
+                            };
+                            if let Poll::Ready(Some((_, result))) = join.as_mut().poll(join_cx) {
                                 return Poll::Ready((Some(result), armed));
                             }
                         }
@@ -1014,8 +1022,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         self.joined(key);
                     }
                     // Match the two possible admissions per turn without waiting for a sibling.
-                    let next =
-                        poll_fn(|cx| Poll::Ready(pin!(self.tasks.join_next()).poll(cx))).await;
+                    let mut probe = Context::from_waker(Waker::noop());
+                    let next = pin!(self.tasks.join_next()).poll(&mut probe);
                     if let Poll::Ready(Some((_, Ok(key)))) = next {
                         self.joined(key);
                     }
