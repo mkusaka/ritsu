@@ -23,11 +23,11 @@
 ### Session links
 
 `scripts/ws-links.py` puts
-`Outbound::{stopped,has_room,queue,queue_checked,load,sent,first_flush,halt,end,arm_close,start_close,apply_control}`
+`Outbound::{stopped,has_room,queue,queue_checked,load,load_owed,sent,first_flush,halt,end,arm_close,start_close,apply_control}`
 and `Inbound::{checkpoint,step,received}`, and the poll of
 `ritsu::coop::yield_now`, with foreign calls replaced by models, into
 [a template](../crates/ritsu-ws/proofs/support/link_outbound.rs) over the real
-frame queue, chunk, shutdown, waits and decoder, and requires 28 wrong edits
+frame queue, chunk, shutdown, waits and decoder, and requires 31 wrong edits
 to fail. It shows that a message is queued behind everything accepted before it
 or not at all, that nothing is loaded over an unsent suffix or an unfinished
 flush, that a completion moves the cursor by what the stream took, that a stop
@@ -74,13 +74,14 @@ and split form, then resumes using `accepted()`. It checks the complete wire
 and the two flush boundaries. Repeated timer/interrupt races and arbitrary
 split waiter schedules are not proved by this replay.
 
-Nothing here proves that either pump's loop ends. Both once ran until nothing
-was pending, and a peer whose pings arrived faster than the loop wrote the pongs
-kept `send` from returning. The loops now end after two flushed chunks
-(`load_owed`). The first reason this covers everything queued at the call is a
-checked contract: `Frames::load` leaves nothing pending. The count of two and
-the callers are tested, not proved, by the `pings_` cases in
-[liveness.rs](../crates/ritsu-ws/tests/liveness.rs).
+Nothing here proves that a flush loop ends. Both once ran until nothing was
+pending, and a peer whose pings arrived faster than the loop wrote the pongs
+kept `send` from returning. They now stop after two flushed chunks. The
+[session links](#session-links) check that a new chunk takes everything queued,
+that each completed flush is counted and that `load_owed` asks for no chunk
+after two, and the script pins the calls in both loops. That the loops then end
+still needs the serviced writes and flushes assumed above; the `pings_` cases in
+[liveness.rs](../crates/ritsu-ws/tests/liveness.rs) test it.
 
 | Operation | Checked production step | What still prevents the end-to-end claim |
 | --- | --- | --- |
