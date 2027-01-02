@@ -950,6 +950,9 @@ pub mod spsc {
 }
 /// Multi-producer, single-consumer channels.
 ///
+/// `recv().await` returns `Err(RecvError)` when all senders are gone and
+/// the queue is empty, where Tokio's MPSC receiver returns `None`.
+///
 /// ```
 /// use ritsu::{channel::mpsc, LocalExecutor};
 ///

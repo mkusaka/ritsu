@@ -8,11 +8,15 @@ use crate::{
 use ritsu::{
     blocking,
     diagnostics::instrument,
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite, PollRead, PollWrite},
 };
+#[cfg(feature = "unstable-h2")]
+use ritsu_http::requests::RequestExchange as Exchange;
+#[cfg(not(feature = "unstable-h2"))]
+use ritsu_http::Exchange;
 use ritsu_http::{
     proto::{Headers, Method, Status},
-    Error, Exchange, Response,
+    Error, Response,
 };
 use ritsu_tls::Transport;
 use std::{fmt::Display, fmt::Write, io, sync::Arc, time::Instant};
@@ -89,7 +93,7 @@ async fn chaos(what: &str) -> io::Result<()> {
 /// Serve one request under its own id.
 pub async fn handle<S>(app: Arc<App>, exchange: Exchange<S>) -> Result<(), Error>
 where
-    S: Transport + AsyncRead + AsyncWrite,
+    S: Transport + AsyncRead + AsyncWrite + PollRead + PollWrite,
 {
     let number = app.metrics.requests.next();
     let id = format!("{:x}-{number}", app.run);
@@ -101,7 +105,7 @@ where
 /// Log and count the outcome.
 async fn observe<S>(app: Arc<App>, number: u64, exchange: Exchange<S>) -> Result<(), Error>
 where
-    S: Transport + AsyncRead + AsyncWrite,
+    S: Transport + AsyncRead + AsyncWrite + PollRead + PollWrite,
 {
     let start = Instant::now();
     let request = exchange.request();
@@ -134,10 +138,7 @@ where
 
 /// The Host names a page or a proxy may use. Checking them stops DNS
 /// rebinding, and together with the origin also requests forged by a page.
-fn trusted(app: &App, headers: &Headers) -> bool {
-    let Some(host) = headers.get_only("host") else {
-        return false;
-    };
+fn trusted(app: &App, host: &str, headers: &Headers) -> bool {
     let name = match host.rsplit_once(':') {
         Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
         _ => host,
@@ -153,13 +154,20 @@ fn trusted(app: &App, headers: &Headers) -> bool {
 
 async fn answer<S>(app: &Arc<App>, number: u64, mut exchange: Exchange<S>) -> Result<Status, Error>
 where
-    S: Transport + AsyncRead + AsyncWrite,
+    S: Transport + AsyncRead + AsyncWrite + PollRead + PollWrite,
 {
     let request = exchange.request();
     let read = matches!(request.method, Method::Get | Method::Head);
     let path = request.path().to_owned();
     let route = route(&path);
-    if !trusted(app, &request.headers) {
+    #[cfg(not(feature = "unstable-h2"))]
+    let (host, headers) = (
+        request.headers.get_only("host").unwrap_or_default(),
+        &request.headers,
+    );
+    #[cfg(feature = "unstable-h2")]
+    let (host, headers) = (request.authority, request.headers);
+    if !trusted(app, host, headers) {
         let response = Response::text(Status::MISDIRECTED_REQUEST, "Unknown host\n");
         return reply(&mut exchange, response).await;
     }
@@ -242,7 +250,7 @@ fn common(headers: &mut Headers) -> Result<(), Error> {
     Ok(())
 }
 
-async fn reply<S: AsyncRead + AsyncWrite>(
+async fn reply<S: AsyncRead + AsyncWrite + PollRead + PollWrite>(
     exchange: &mut Exchange<S>,
     mut response: Response,
 ) -> Result<Status, Error> {
@@ -328,7 +336,7 @@ async fn metrics(app: &App) -> String {
     app.metrics.render(&extra)
 }
 
-async fn upload<S: AsyncRead + AsyncWrite>(
+async fn upload<S: AsyncRead + AsyncWrite + PollRead + PollWrite>(
     app: &App,
     exchange: &mut Exchange<S>,
     name: String,
@@ -342,6 +350,10 @@ async fn upload<S: AsyncRead + AsyncWrite>(
         }
         Err(Error::BodyTooLarge) => {
             upload.abandon().await;
+            // The request facade has already sent 413.
+            #[cfg(feature = "unstable-h2")]
+            return Ok(Status::CONTENT_TOO_LARGE);
+            #[cfg(not(feature = "unstable-h2"))]
             Err(Refused::TooLarge)
         }
         Err(error) => {
@@ -384,7 +396,7 @@ async fn upload<S: AsyncRead + AsyncWrite>(
 }
 
 /// Copy the request body. The outer error concerns the connection.
-async fn receive<S: AsyncRead + AsyncWrite>(
+async fn receive<S: AsyncRead + AsyncWrite + PollRead + PollWrite>(
     app: &App,
     exchange: &mut Exchange<S>,
     upload: &mut Upload,
@@ -402,7 +414,7 @@ async fn receive<S: AsyncRead + AsyncWrite>(
     }
 }
 
-async fn download<S: AsyncRead + AsyncWrite>(
+async fn download<S: AsyncRead + AsyncWrite + PollRead + PollWrite>(
     app: &App,
     exchange: &mut Exchange<S>,
     name: &str,
@@ -436,7 +448,7 @@ async fn download<S: AsyncRead + AsyncWrite>(
     exchange
         .start(Status::OK, headers, Some(entry.size))
         .await?;
-    if exchange.request().method != Method::Head {
+    if !matches!(exchange.request().method, Method::Head) {
         let mut piece = vec![0; PIECE];
         loop {
             let n = AsyncRead::read(&mut file, &mut piece).await?;

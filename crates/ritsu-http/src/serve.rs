@@ -1,8 +1,9 @@
 //! An accept loop with a connection limit and graceful shutdown.
 use crate::{
+    handlers::{ConnectionHandlers, HandlerBook, Scope},
     monitor::{Event, Monitor, Stage},
     transport::{guarded_inline, now},
-    Error, Exchange, ServerConfig, ServerConnection,
+    Error, Exchange, HandlerId, ServerConfig, ServerConnection,
 };
 use ritsu::{
     future::{either, Either},
@@ -17,10 +18,9 @@ use std::{
     future::Future,
     io,
     net::SocketAddr,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
+    pin::{pin, Pin},
+    sync::Arc,
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -40,6 +40,11 @@ pub struct ServeConfig {
     /// backlog before accept fails for lack of a descriptor, so such clients
     /// are lost instead of waiting.
     pub max_connections: usize,
+    /// Maximum admitted requests per connection for `requests::serve_requests`.
+    /// The last request can finish; HTTP/2 drains every admitted stream.
+    /// `None` (default) imposes no count limit. Does not count WebSocket messages.
+    #[cfg(feature = "unstable-h2")]
+    pub max_requests_per_connection: Option<std::num::NonZeroU64>,
     /// Shared protocol storage in bytes for `requests::serve_requests` only.
     /// Defaults to 512 MiB. Excludes handlers, tasks, sockets and TLS.
     #[cfg(feature = "unstable-h2")]
@@ -76,10 +81,16 @@ pub struct ServeConfig {
 }
 impl fmt::Debug for ServeConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ServeConfig")
-            .field("connection", &self.connection)
-            .field("max_connections", &self.max_connections)
-            .field("setup_timeout", &self.setup_timeout)
+        let mut f = f.debug_struct("ServeConfig");
+        f.field("connection", &self.connection)
+            .field("max_connections", &self.max_connections);
+        #[cfg(feature = "unstable-h2")]
+        f.field(
+            "max_requests_per_connection",
+            &self.max_requests_per_connection,
+        )
+        .field("protocol_budget", &self.protocol_budget);
+        f.field("setup_timeout", &self.setup_timeout)
             .field("grace", &self.grace)
             .field("cleanup", &self.cleanup)
             .field("aborted", &self.abort.is_cancelled())
@@ -94,6 +105,8 @@ impl Default for ServeConfig {
         Self {
             connection: ServerConfig::default(),
             max_connections: 1024,
+            #[cfg(feature = "unstable-h2")]
+            max_requests_per_connection: None,
             #[cfg(feature = "unstable-h2")]
             protocol_budget: 512 << 20,
             setup_timeout: Duration::from_secs(10),
@@ -123,6 +136,12 @@ pub struct ServeReport {
     /// Their tasks still exist. They block a worker, or wait for one that
     /// another task blocks.
     pub running: Vec<SocketAddr>,
+    /// Admitted handlers not yet destroyed at the cleanup deadline. These
+    /// can outlive their driver or wire stream after cancellation.
+    /// A task that never entered a handler is not listed here.
+    pub running_handlers: Vec<HandlerId>,
+    /// Contained handler panics observed by the listener before return.
+    pub panicked_handlers: u64,
 }
 
 /// Accept TCP connections and serve each one as a task on the runtime.
@@ -140,8 +159,9 @@ pub struct ServeReport {
 ///
 /// # Limits of the bound
 /// A task cannot be dropped while it blocks its thread in a poll or a
-/// destructor. Such connections are left behind and appear in
-/// [ServeReport::running], together with others that wait for the same worker.
+/// destructor. Remaining drivers appear in [ServeReport::running], and
+/// unfinished handlers in [ServeReport::running_handlers]. No new handler
+/// can enter after the forced cut, but a blocked poll cannot be preempted.
 /// [Runtime::shutdown_timeout](ritsu::Runtime::shutdown_timeout) then names
 /// the worker. Dropping the runtime instead waits for it without limit.
 ///
@@ -238,6 +258,22 @@ impl Accept for TcpListener {
 }
 
 /// Held by a connection task until it is destroyed.
+/// A connection task that lends its entry in the book to each poll of it.
+struct Supervised<'a, F> {
+    home: &'a mut Option<ConnectionHandlers>,
+    future: Pin<&'a mut F>,
+}
+
+impl<F: Future> Future for Supervised<'_, F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let this = &mut *self;
+        let _scope = Scope::enter(this.home);
+        this.future.as_mut().poll(cx)
+    }
+}
+
 struct Seat {
     monitor: Monitor,
     peer: SocketAddr,
@@ -268,7 +304,6 @@ where
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let seats = Semaphore::new(config.max_connections);
-    let failed = Arc::new(AtomicU64::new(0));
     // Also stops connections when the server ends for another reason.
     let closing = CancellationToken::new();
     // Dropping the set cancels its tasks. A result arrives only after the task
@@ -277,6 +312,7 @@ where
     let mut tasks = spawner.join_set();
     let mut peers = HashMap::new();
     let mut report = ServeReport::default();
+    let handlers = HandlerBook::default();
     let mut backoff = config.min_backoff;
     let mut broken = 0;
 
@@ -319,7 +355,11 @@ where
         };
         backoff = config.min_backoff;
         broken = 0;
-        report.accepted += 1;
+        let Some(id) = report.accepted.checked_add(1) else {
+            break Err(io::Error::other("connection identities exhausted"));
+        };
+        report.accepted = id;
+        let connection_handlers = handlers.connection(id);
         config.monitor.connected();
         let mut seat = Seat {
             monitor: config.monitor.clone(),
@@ -328,13 +368,19 @@ where
             _permit: permit,
         };
         let (connect, closing) = (connect.clone(), closing.clone());
-        let failed = failed.clone();
         let connection = Box::pin(async move {
             // Made here, so that the task has room for it only once.
-            let result = connect(stream, peer, closing).await;
+            // Locals drop in reverse order: the future and its handler go before the entry.
+            let mut home = Some(connection_handlers);
+            let future = pin!(connect(stream, peer, closing));
+            let result = Supervised {
+                home: &mut home,
+                future,
+            }
+            .await;
             seat.ended = true;
             if let Err((stage, error)) = result {
-                failed.fetch_add(1, Ordering::Relaxed);
+                home.iter().for_each(ConnectionHandlers::failed);
                 seat.monitor.report(Event::Failed { peer, stage, error });
             }
             drop(seat);
@@ -353,28 +399,33 @@ where
     drop(listener);
     let grace_end = ritsu::time::now().checked_add(config.grace);
     closing.cancel();
-    let finished = timeout(config.grace, async {
+    let finished = timeout_at(grace_end, async {
         while let Some((key, _)) = tasks.join_next().await {
             peers.remove(&key);
         }
+        handlers.empty().await;
     });
     let finished = either(finished, config.abort.cancelled()).await;
     if !matches!(finished, Either::Left(Ok(()))) {
-        report.aborted = tasks.len();
-        tasks.abort_all();
         // An abort can come before the end of the grace period. Being late
         // must not move the deadline.
         let cut = ritsu::time::now();
         let cut = grace_end.map_or(cut, |end| end.min(cut));
+        handlers.seal();
+        report.aborted = tasks.len();
+        tasks.abort_all();
         let destroyed = async {
             while let Some((key, _)) = tasks.join_next().await {
                 peers.remove(&key);
             }
+            handlers.empty().await;
         };
         let _ = timeout_at(cut.checked_add(config.cleanup), destroyed).await;
         report.running = peers.into_values().collect();
     }
-    report.failed = failed.load(Ordering::Relaxed);
+    report.running_handlers = handlers.remaining();
+    report.panicked_handlers = handlers.panicked();
+    report.failed = handlers.failed();
     result.map(|()| report)
 }
 
@@ -437,6 +488,7 @@ fn classify(error: &io::Error) -> Failure {
 mod tests {
     use super::*;
     use ritsu::{LocalExecutor, Runtime};
+    use std::sync::atomic::Ordering;
     use std::{
         collections::VecDeque,
         future::pending,

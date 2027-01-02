@@ -42,3 +42,7 @@ pub use transport::{Transport, Unsplit, UnsplitHalf};
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct Readme;
+
+#[cfg(all(doctest, any(feature = "aws-lc-rs", feature = "ring")))]
+#[doc = include_str!("../../../docs/serve-both.md")]
+struct DualProtocolGuide;
