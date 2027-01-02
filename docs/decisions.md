@@ -531,6 +531,7 @@ row itself only when new evidence confirms or refines it.
 | 0497 | 2027-01-02 | Use the first registration lookup in the source attempt | open | An established operation now asks the OnceLock once rather than twice. The cold path still tries before registration, and a fresh read still needs WouldBlock evidence. | [Portable pilot](tokio-burst-gap.md#portable-changes-under-test) |
 | 0498 | 2027-01-02 | Start a readiness clear with the operation's snapshot | open | Saves 1 SC load on an unchanged edge. The SC CAS still checks all 32 bits; a concurrent edge can cost a failed attempt and cannot be cleared on retry. | [Portable pilot](tokio-burst-gap.md#portable-changes-under-test) |
 | 0499 | 2027-01-02 | Clear the sleeper bit once on direct return from event wait | open | The single-park route immediately clears it in leave before delivery, saving 1 SC AND. Keep the earlier clear when the worker-watch loop can park again. | [Portable pilot](tokio-burst-gap.md#portable-changes-under-test) |
+| 0500 | 2027-01-02 | Skip only the speculative empty pop using the queue hint | open | Can save 1 acquisition and 2 mutex RMWs on an empty turn. Never elide a requeue, a retirement or the locked pre-park recheck: a stale zero can hide a remote task. | [Portable pilot](tokio-burst-gap.md#portable-changes-under-test) |
 
 ## Core experiment decisions by branch
 

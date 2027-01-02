@@ -298,6 +298,7 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/runtime/lookout.rs | keep_watch | `movable.load(Relaxed)` | Relaxed | 1 | Loom follow-up | Only a scheduling hint; a thief still rechecks work under the owner queue lock. |
 | ritsu-core-proto/runtime/lookout.rs | keep_watch | `worker.movable.load(Relaxed)` | Relaxed | 1 | herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
 | ritsu-core-proto/runtime/model_tests.rs | system_model_handoff | `replacement.0.load(SeqCst)` | SeqCst | 1 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/retirement.rs | a_stale_empty_hint_cannot_authorize_sleep | `queued.store(0, SeqCst)` | SeqCst | 1 | GenMC test Usize +handoff | Plant a stale hint while the sole worker is held. Release via channel, no concurrent overwrite. |
 | ritsu-core-proto/runtime/retirement.rs | concurrent_home_selection_returns_a_home_of_the_same_runtime | `turn.store(usize::MAX - 1, SeqCst)` | SeqCst | 1 | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/runtime/retirement.rs | held | `slot.store(place, SeqCst)` | SeqCst | 1 | GenMC test U32 +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/runtime/retirement.rs | unlocking_a_queue_publishes_its_updated_hints | `worker.queued.load(SeqCst)` | SeqCst | 2 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
@@ -335,7 +336,7 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/runtime.rs | level | `movable.load(Relaxed)` | Relaxed | 2 | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
 | ritsu-core-proto/runtime.rs | has_work | `worker.pinned.load(Relaxed)` | Relaxed | 1 | Loom runtime_loom; herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
 | ritsu-core-proto/runtime.rs | work | `worker.turns.store(turn, Relaxed)` | Relaxed | 1 | Loom runtime_loom; herd7 +handoff; GenMC turns, report +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs | work | `worker.queued.load(Relaxed)` | Relaxed | 1 | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs | work | `worker.queued.load(Relaxed)` | Relaxed | 1 | Loom runtime_loom | Can skip a speculative pop only. After setting the sleep bit the worker still checks the locked queue or finds pinned work. |
 | ritsu-core-proto/runtime.rs | work | `worker.movable.load(Relaxed)` | Relaxed | 1 | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
 | ritsu-core-proto/runtime.rs | retire | `turns.store(worker.turns.load(Relaxed).wrapping_add(1), Relaxed)` | Relaxed | 1 | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
 | ritsu-core-proto/runtime.rs | retire | `worker.turns.load(Relaxed)` | Relaxed | 1 | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |

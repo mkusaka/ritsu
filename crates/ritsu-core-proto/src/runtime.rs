@@ -1269,23 +1269,28 @@ impl Shared {
             }
             // Pinned tasks of this worker and all others in turn. The former need no lock.
             let mut next = None;
-            if pinned_turn || worker.queued.load(Relaxed) == 0 {
+            let queued = worker.queued.load(Relaxed) != 0;
+            if pinned_turn || !queued {
                 next = current.pop_pinned();
             }
             pinned_turn = next.is_none();
             let mut left = worker.movable.load(Relaxed);
             if next.is_none() || again.is_some() {
-                let mut locked = worker.lock();
-                let forgotten = locked.queue.forget(current.ended.take());
-                if let Some(task) = again.take() {
-                    locked.push(task).by_itself();
+                let ended = current.ended.take();
+                // Only skip a speculative pop. Sleep rechecks under the lock after setting the bit.
+                if queued || again.is_some() || ended.is_some() {
+                    let mut locked = worker.lock();
+                    let forgotten = locked.queue.forget(ended);
+                    if let Some(task) = again.take() {
+                        locked.push(task).by_itself();
+                    }
+                    if next.is_none() {
+                        next = locked.queue.pop();
+                    }
+                    left = locked.queue.movable();
+                    drop(locked);
+                    self.forgotten(forgotten);
                 }
-                if next.is_none() {
-                    next = locked.queue.pop();
-                }
-                left = locked.queue.movable();
-                drop(locked);
-                self.forgotten(forgotten);
             }
             if next.is_none() {
                 next = current.pop_pinned();

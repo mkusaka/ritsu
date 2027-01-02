@@ -235,6 +235,29 @@ fn held(runtime: &Runtime, end: impl FnOnce() + Send + 'static) -> (Runnable<Hea
 }
 
 #[test]
+fn a_stale_empty_hint_cannot_authorize_sleep() {
+    let runtime = Builder::new(1).watch(None).build().unwrap();
+    let (busy, entered) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let blocked = runtime.spawn(poll_fn(move |_| {
+        busy.send(()).unwrap();
+        wait.recv_timeout(LONG).unwrap();
+        Poll::<()>::Pending
+    }));
+    entered.recv_timeout(LONG).unwrap();
+    let (ran, seen) = mpsc::channel();
+    let task = runtime.spawn(async move { ran.send(()).unwrap() });
+    // Simulate a stale speculative read without changing the locked queue.
+    runtime.spawner().shared().workers[0]
+        .queued
+        .store(0, SeqCst);
+    release.send(()).unwrap();
+    seen.recv_timeout(LONG).unwrap();
+    block_on(task).unwrap();
+    drop(blocked);
+}
+
+#[test]
 fn unlocking_a_queue_publishes_its_updated_hints() {
     let runtime = Builder::new(1).build().unwrap();
     let worker = super::Worker::new(0);

@@ -237,6 +237,16 @@ unmodified shared core separately from comparisons with present and Tokio.
    attendance, handoffs or SC orders. Publication and withdrawal of spare
    work and clearing the searching bit already test their masks first;
    an early observation cannot replace the final claim.
+5. **Steal and poll.** Use the existing relaxed queued-length hint only
+   to skip a speculative pop with no requeue or retirement. A stale zero
+   can send a worker to search. A successful steal enqueues under the
+   destination lock and refreshes its hints. Otherwise `has_work` still
+   checks under the lock after publishing the sleep bit, or sees local
+   pinned work and does not sleep. Later publishers must still tell the
+   sleeper. A one-worker regression plants a stale zero with the worker
+   already in a poll and help disabled. Keep the actual transfer visible:
+   eliding the destination lock by carrying the first task into the next
+   iteration would hide work across event delivery and user wakers.
 
 ## Before measuring
 
