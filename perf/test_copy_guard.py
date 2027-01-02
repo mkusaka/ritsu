@@ -67,7 +67,7 @@ def native(work, toolchain):
     arc.write_text(PROBE["patch_arc"](arc.read_text()))
     flags = [f"-Clink-arg={hook}"]
     if system == "Linux":
-        flags.extend(("-Clink-arg=-Wl,--wrap=memcpy", "-Clink-arg=-Wl,--wrap=memmove"))
+        flags.extend(("-Clink-arg=-lc", "-Clink-arg=-Wl,--wrap=memcpy", "-Clink-arg=-Wl,--wrap=memmove"))
     # An explicit target confines the patched sysroot and link args to the test executable.
     env = os.environ | {"RUSTC_BOOTSTRAP": "1", "__CARGO_TESTS_ONLY_SRC_ROOT": str(library),
                         "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags)}

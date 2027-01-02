@@ -170,8 +170,9 @@ The optimized control checks a 96-byte copy, a 31-byte overlapping move,
 a 24-byte copy from another thread and code with no wrapped calls. The
 macOS SDK's fortified macros first collided with the control's macro
 bindings (1); the corrected portable control, trace reader and return-PC
-fixture passed (0). macOS explicitly calls the shim in the control; it does
-not validate Linux linking, nor have the real workloads been measured.
+fixture passed (0). macOS explicitly calls the shim in the control; the
+[public-facade job](#public-facade-copy-coverage) supplies Linux linker and
+workload evidence.
 
 ## Arc site pilot
 
@@ -191,8 +192,8 @@ The compiled controls plant one candidate and two look-alikes with a changed
 allocation or count; they keep both PCs only for the candidate. An optimized
 standalone Rust test under the patched stable sysroot passed on macOS arm64
 (exit 0); its process trace contained adds, drops and candidate pairs, with
-libtest traffic included. No Ritsu operation was measured with this mode.
-The diagnostic sysroot and C hook are not dependencies of a normal release.
+libtest traffic included. The Ritsu measurements below use Linux. The
+diagnostic sysroot and C hook are not dependencies of a normal release.
 
 ## Block assertion
 
@@ -224,8 +225,32 @@ and `arc-increments` inside the pinned costgate window without using that
 instrumented executable to price instructions. It requires the existing
 channel control to add exactly one Arc increment per turn, and an explicit
 copy to add exactly 32 bytes in its window. Foreign work and inlined copies
-are still excluded. Extend the ledger only after exact repeats on deterministic
+are still excluded. The [hosted receipt job](https://github.com/mkusaka/ritsu/actions/runs/53289399034)
+and [configured-x86 diagnostic](https://github.com/mkusaka/ritsu/actions/runs/53290818621)
+are separate. Extend the ledger only after exact repeats on deterministic
 cells and hosted qualification; do not set a zero limit from missing coverage.
+
+### Diagnostic costgate ledger
+
+The configured and hosted x86 jobs both passed the two planted controls.
+All 16 owner/operation cells matched exactly across both hosts and all six
+rounds. These are observations per 16-turn window (H1 reuse uses 32 minus
+16), not product limits. Setup inside the measured window can contribute
+even when individual turns perform no linked copy. ARM64 job `165030154911`
+failed before sampling: GNU ld searched glibc's nonshared archive before
+the hook object, leaving `atexit` unresolved. The diagnostic now adds a
+libc search after the hook; there is no ARM64 verdict from that job.
+
+| Operation | Linked copy bytes (fixed / moving) | Arc increments (fixed / moving) |
+| --- | ---: | ---: |
+| Spawn (local executor) | 368 / 736 | 50 / 51 |
+| Wake | 368 / 736 | 2 / 3 |
+| Channel | 368 / 736 | 2 / 3 |
+| H1 reuse, one header | 30,960 / 30,960 | 178 / 178 |
+| H1 reuse, small body | 31,696 / 31,696 | 226 / 226 |
+| H2 codec stream | 3,648 / 3,648 | 1 / 2 |
+| WebSocket message | 3,720 / 5,392 | 50 / 51 |
+| TLS record | 26,096 / 26,944 | 113 / 114 |
 
 ## First x86-64 workload readout
 
@@ -266,7 +291,9 @@ so **no copy-byte readout came from this run**. The optimized macro's Linux
 copy fault also passed when it should have failed (test exit 101). The C
 control now forces an external function-pointer relocation, and the macro
 control calls the wrapper directly. Those are different controls: one tests
-GNU link redirection and the other tests budget enforcement.
+GNU link redirection and the other tests budget enforcement. The repaired
+[public-pair x86 job](https://github.com/mkusaka/ritsu/actions/runs/53286089049/job/165019772344)
+passed both, plus normal-release erasure. ARM64 remains unconfirmed.
 
 ## Public facade copy coverage
 
@@ -399,37 +426,54 @@ tests. [Run 53287605376, x86 job 165024528998](https://github.com/mkusaka/ritsu/
 measured exactly −160 instructions and −32 RMWs per 16 requests in all
 18 pairs (three HTTP shapes, both owners, three rounds). That is −10
 instructions and −2 RMWs per request: 0.043–0.055% and 3.68–4.72%,
-respectively. No row raised the other counter. Leave the change as a trial
-until a second host or architecture repeats it; this is a CPU work count,
-not a throughput or tail result. Do not adopt if one counter rises, the
-other saves less than 1%, or the direction changes among the checked windows. The gate's standard
+respectively. No row raised the other counter. Leave it as an archive patch
+for the HTTP owners; this is a CPU work count, not a
+throughput or tail result. Do not adopt if one counter rises, the other saves
+less than 1%, or the direction changes among checked windows. The gate's standard
 `spawn` uses a local executor; it does not exercise the moving worker's
 borrowed-waker variant. Likewise the scripted H1 body cell calls `read`,
 not `read_to_end`, so it cannot price the prior collection patch.
 
-`trial=gate-copy-trials` tests each of these patches against an unchanged
-archive. They are independent variants, not a stacked optimization.
+`trial=gate-copy-trials` tests these patches independently against an
+unchanged archive. [Run 53289393845, x86 job 165030136808](https://github.com/mkusaka/ritsu/actions/runs/53289393845/job/165030136808)
+and [ARM64 job 165030136535](https://github.com/mkusaka/ritsu/actions/runs/53289393845/job/165030136535)
+(`fc08d9b9`, configured x86 and GitHub-hosted ARM64) each completed 108
+control/intervention pairs. Three rounds on both owners gave 18 pairs per
+H1 patch (three shapes) and six for each WS or TLS patch (one shape). Negative
+is less work; delta ranges are per 16-operation window. All ten passed the
+scripted functional smoke first.
 
-| Patch | One predicted removal | Covered costgate path |
-| --- | --- | --- |
-| `h1-borrow-shutdown` | An Arc increment/drop while looking for a head | Reused requests; first x86 result above |
-| `h1-borrow-monitor` | The request guard's owned monitor reference on HTTP/1.1 | Reused requests; HTTP/2 keeps the owned guard |
-| `h1-inline-handler` | The boxed handler future move | Reused requests; larger parent storage is the adverse cost |
-| `h1-direct-parsed-head` | The large `Result` transfer for an already parsed head | Reused requests; partial reads still use the timed scan |
-| `ws-short-unmask` | The short receive's staged tail copy | Masked four-byte input; direct decode into the owned vector |
-| `ws-encode-four` | The slice-copy call on the short unmasked reply | Four-byte output; all other lengths and masking are unchanged |
-| `tls-cache-writer-waker` | A writer-waker clone/drop per busy poll | TLS record pump; retains an extra waker per live sender |
-| `tls-inline-write-future` | The constructor move before the TLS write is boxed | TLS record pump; may compile to the same code |
-| `tls-keep-equivalent-waker` | Replacing a sender observer that already wakes the same task | TLS record pump; misses pay an extra lock, with callbacks outside it |
-| `tls-defer-header-copy` | Moving the five-byte record header when no more header bytes are needed | TLS record pump; the optimizer may already sink this copy |
+| Patch | One predicted removal | x86 Δ instructions / RMW | ARM64 Δ instructions / RMW | Decision |
+| --- | --- | ---: | ---: | --- |
+| `h1-borrow-shutdown` | Shutdown token clone/drop on empty head input | −160 / −32 | −461 to −325 / −42 to −11 | Handoff: at least 1.27% less RMW in all windows |
+| `h1-borrow-monitor` | Owned request monitor guard | −64 / −32 | −516 to −404 / −45 to −17 | Handoff: at least 1.99% less RMW; H2 keeps its owned guard |
+| `h1-inline-handler` | Box and move of the handler future | −10,674 to −10,466 / 0 | −10,716 to −10,614 / −14 to +10 | Hold: ARM64 RMW can rise, despite fewer instructions and one fewer allocation |
+| `h1-direct-parsed-head` | Nested `Result` transfer for an already parsed head | −1,312 to −1,280 / 0 | −1,540 to −1,270 / −38 to +24 | Reject: instruction saving below 1%, RMW sometimes rises |
+| `ws-short-unmask` | Staged tail copy on a masked four-byte input | −1,136 / 0 | −952 to −944 / −2 to 0 | Hold: 1.18–1.20% fewer ARM64 instructions, 0.35% on x86 |
+| `ws-encode-four` | Slice-copy call for a four-byte unmasked reply | −384 to −288 / 0 | −388 to −376 / −1 to +2 | Reject: below 1%, RMW sometimes rises |
+| `tls-cache-writer-waker` | A writer-waker clone/drop per busy poll | −608 / −96 | −2,108 to −1,974 / −113 to −83 | Candidate: 6.44–8.67% less RMW on ARM64, 7.45–7.47% on x86; price setup and retained state before adopting |
+| `tls-inline-write-future` | Constructor move before boxing the write | 0 / 0 | −20 to +48 / −6 to +11 | Reject: no repeatable saving |
+| `tls-keep-equivalent-waker` | Replacing an equivalent sender observer | +960 / +96 | +1,983 to +2,080 / +84 to +107 | Reject: second lock on a miss raises both |
+| `tls-defer-header-copy` | Copy of an already complete five-byte header | 0 / 0 | −13 to +31 / −3 to +8 | Reject: no repeatable saving |
+
+Inlining the H1 handler also removes one allocation of 1,048 requested
+bytes per request. Short WS unmask saves four requested allocation bytes
+per message, not four measured copy bytes in this trial. Other allocation
+metrics, and all syscall counts, were unchanged. Product HTTP files remain
+with their owners.
 
 For the moving-core lanes burstgap and sleepfloor: the separate
 [`proto-borrow-waker` patch](../perf/copy-trials/proto-borrow-waker.patch)
 borrows the poll waker used by worker tasks, not the local-executor waker.
 `trial=gate-proto-borrow-waker` runs that task state directly in a costgate
 window: submit, arm join, self-wake on the first poll, finish on the second,
-and take the checked result. Worker queues, parking and foreign wakes are
-not measured. The patch leaves consuming and borrowed wake dispatch unchanged.
+and take the checked result. [Run 53289896397, x86 job 165031728760](https://github.com/mkusaka/ritsu/actions/runs/53289896397/job/165031728760):
+all three pairs went from 10,855 to 10,295 instructions (−5.16%) and 224 to
+160 RMWs (−28.57%) per 16 tasks, with no change in allocations, bytes, or
+syscalls. This saves 35 instructions and 4 RMWs per task, consistent with
+one less increment and decrement in each of the two successful polls.
+Worker queues, parking and foreign wakes are not measured. Keep the patch
+for the moving-core owners to test there; no moving pair limit.
 
 ## Sites to triage, not a measured ranking
 
@@ -447,6 +491,5 @@ not measured. The patch leaves consuming and borrowed wake dispatch unchanged.
 | [Moving core `Header::schedule`](../crates/ritsu-core-proto/src/runtime.rs), core lane | Count the temporary home reference first; remove it only in a trial with an independently held owner across publication and concurrent task retirement. |
 | [Moving core `Task::run`](../crates/ritsu-core-proto/src/task.rs), core lane | `proto-borrow-waker` tests eliminating the poll's owned waker; keep escaped clones and check wake and protocol costs before drawing a verdict. |
 
-The copy readout and H2 caller handoff are above. The ten fixed-window
-patches have one complete first-host comparison so far. The remaining
-paired verdicts and CI limits are open.
+The copy readout, H2 caller handoff and cross-architecture trial verdicts
+are above. No trial changed product code. CI limits remain open.

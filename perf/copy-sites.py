@@ -127,7 +127,8 @@ def build(work, mode, source=ROOT, arc_stacks=False):
             defines += ("-DRITSU_ARC_STACKS", "-funwind-tables")
         run("cc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread", *defines, "-c",
             ROOT / "perf/copy_sites.c", "-o", hook)
-        flags += ("-C", f"link-arg={hook}")
+        # The C hook uses atexit from glibc's nonshared archive. Search libc after the object.
+        flags += ("-C", f"link-arg={hook}", "-C", "link-arg=-lc")
     if arc_hooks:
         sysroot = Path(run("rustc", toolchain, "--print", "sysroot", stdout=subprocess.PIPE).stdout.strip())
         library = work / "library"
