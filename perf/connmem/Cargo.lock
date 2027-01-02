@@ -190,6 +190,7 @@ dependencies = [
  "ritsu",
  "ritsu-compat",
  "ritsu-core-proto",
+ "ritsu-http-proto",
  "ritsu-http-replay",
  "ritsu-tls",
  "ritsu-ws",

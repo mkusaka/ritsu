@@ -5618,6 +5618,48 @@ settings without changing the 5% limit. The existing Ubicloud pilot runs
 separately; the runner guard rejected using its runner on a push.
 The Mac scheduler mode remains available as a slow diagnostic, not a gate.
 
+## 2027-01-02 — Refuse writes after interrupted HTTP output
+
+A scripted HEAD response wrote two head bytes before `start` was dropped.
+A subsequent body write incorrectly succeeded: HEAD selected the discard
+path before consulting the broken transport. The new regression returned
+`Other` from its unexpected-success branch on the old code (exit 101).
+Checking the transport before any response body action returns `InvalidState`
+instead, without sending more. Stable macOS `cargo test --locked -p ritsu-http
+--test server_cuts` passed four cases, and `--test server` passed 40 with one
+ignored. These are output cut tests, not a new proof of scheduling or Drop.
+
+The follow-up replaces the separate write and finish checks with one framing
+accessor, also used by buffered responses. The same test commands passed
+again, with the fixed-write case now checking both explicit and automatic
+finish. The initial source projection could not distinguish the public and
+core `write` signatures; it now anchors the core method. The linked server
+check verified 52 items and refused both removal of the gate and bypassing
+it at finish. The streamed and buffered call sites are source checks, not
+proofs of their I/O. Native transport effects and arbitrary cancellation
+histories remain outside this evidence.
+
+The [first full branch run](https://github.com/mkusaka/ritsu/actions/runs/53272231088)
+confirmed the hosted Creusot install-prefix failure. The merge uses the
+upstream `hosted` input and its separate Creusot cache instead of the branch's
+own runner override.
+
+## 2027-01-02 — External static cost screen
+
+The [trial](static-cost-checks.md) decoded release controls for x86-64 and
+ARM64 in ELF and Mach-O, then screened ten functions of the real moving-core
+runtime integration artifact for both Linux targets. The tool found
+`Part::look` calling an outlined ARM64 helper; static sites are not executed
+counts. Both artifacts returned unknown for some rules, and stack metadata
+was available only in separate ELF controls. The two isolated stdio variants
+passed the byte-for-byte integration test; one removed a dynamic call and
+shrunk text, while generic output callbacks grew it by 6,400 bytes. The
+source scan lost its false alarms by narrowing to patterns with no real hits.
+These are artifact observations and targeted tests through the native stdio
+facade, not runtime performance or safety proofs; compiler metadata and the
+decoder are trusted. Next: tie a small linked witness to a counted hot-path
+workload before proposing a CI policy.
+
 ## 2027-01-02 — Small public conveniences
 
 The [candidate inventory](feature-candidates.md) is separate from the 1.0
@@ -5683,3 +5725,198 @@ claim inconclusive. Linux self captures now omit the call graph by default.
 Reproduce the policy tests with `python3 scripts/test-prof-assert.py -v`;
 three-host repeatability and paired runtime rankings remain native measurements,
 not properties established by those tests.
+
+## 2027-01-02 — The fixture replay of floods failed three times in CI
+
+Refused streams, PING and SETTINGS failed at one assertion, each naming only its case: faults of the test, not of the server or a task core. The fixture held the SETTINGS acknowledgement ahead of time, and the first turn of a connection reads before it writes. An acknowledgement of unsent SETTINGS is a protocol error, which is what the server then reported, for whichever case ran when the start gate won that race. The refused case had a second fault: one stream more than the allowance, which the refill undoes when reading takes 16 ms. The fixture now gives no input before the server has written. Sending four bursts passed on the real clock in the trial below; the integrated fixture instead keeps its original bursts and uses a stopped replay clock. No limit changed.
+
+With eight to twelve copies in parallel on one Apple M1 Max, on sources with the moving core, the old test failed 66 of 4,800 runs: 47 named a protocol error, 42 of them in the ping case, 16 waited without an end in the refused case, and 3 logs named neither. The repaired one passed 12,000 of 12,000. A start gate opened early fails the old fixture at once.
+
+The server's GOAWAY was not involved, since the test reads the server's events. After a connection error the server closes its write side and discards input until the peer's end or `drain_timeout`, so a peer that still sends does not reset the connection under the GOAWAY within that time. The GOAWAY gets one write attempt: a socket that takes none or part of it gets no more.
+
+h2spec then failed twice in CI the same way, on 6.1/2 and on 5.1/5 against `serve_requests`: WINDOW_UPDATE where it expects a reset. The case sends its bad frame in its own write, and the five-byte reply had retired the stream before it arrived. The gate accepts that only beside a replay with zero stream credit that requires RST_STREAM, as for 6.3/2, now for 5.1/5, 5.1/6, 6.1/2 and 6.3/2. The seven standing differences are all of Ritsu's own driver, none of Hyper, and stay as decided in 0216.
+
+## 2027-01-02 — Move untimed CI away from the hosted queue
+
+The [baseline job and step durations](ci.md#hosted-minutes-moved-in-january-2027)
+price the shift at about 519 gross hosted job minutes across the sampled runs,
+not net slot use or elapsed savings. Protocol screens still need four layouts
+per host: a single executable pair per architecture would remove that control.
+The producer builds all four per host and the consumer checks their SHA-256
+hashes before using them, trusting the build runners and the run's artifact store.
+The local archive fixture used stand-ins for the compiler and verified three
+bundles, including refusal after a binary changed. The first `affected` run
+passed the source and package checks but stopped at missing local Verus;
+`bash scripts/bootstrap.sh` followed by `python3 scripts/run-proofs.py --changed ''`
+passed all 23 selected checks. This changes CI scheduling and evidence, not a
+proof or a runtime performance claim. Next: compare real transfer time and
+runner waits with the old build time.
+
+## 2027-01-02 — Separate ARM64 pilots from qualification
+
+The owner allowed paid ARM64 hosts to look for effects without opening a
+qualification path. [Pilot rules](ci.md#arm64-timing-pilots) bound each
+manual run and require the actual runner environment beside the samples.
+The local guard test refuses missing and self-hosted provenance for a
+qualifying verdict. That is a workflow test, not a measurement. The short
+calibration repeats the same executable and reports its observed spread;
+no prior run is reclassified or used to relax a limit.
+
+## 2027-01-02 — Mini-Redis expiration is independent of purge order
+
+The relocated [native Mini-Redis check](https://github.com/mkusaka/ritsu/actions/runs/53267679884)
+returned the old value at its expiry deadline. The deterministic regression
+creates a database without a purger and repeats the exact deadline with a
+scoped clock. Before the fix it returned the value and exited 101. Lookup now
+checks the deadline, leaving reclamation to the background task. The existing
+loopback assertion is unchanged. This is a test of the example, not a proof of
+purge progress or a change to Ritsu's scheduling rule.
+
+## 2027-01-02 — Move the landing gate off the shared Mac
+
+The shared local-check lock delayed working-branch pushes even after the
+scope of the local verification was reduced. The [new rule](ci.md#before-pushing-and-landing)
+keeps targeted checks before push and full Checks on the exact candidate
+revision before landing; it removes no CI suite or proof. The calibration's
+[paid and hosted repeats](ci.md#arm64-timing-pilots) showed that a diagnostic
+pilot is useful without treating its greater timing spread as a regression.
+[Full Checks at the runner and expiration fixes](https://github.com/mkusaka/ritsu/actions/runs/53275352406)
+passed on `4e0be794` before the documentation and landing-policy update.
+
+The next [full run](https://github.com/mkusaka/ritsu/actions/runs/53279197853)
+failed the public h2spec gate: case 5.1/6 saw the completed reply instead of a
+stream reset (138 of 146 passed instead of 139). The test now always checks
+that case against a still-live stream on both entries and requires the exact
+reset. It accepts the known completed-reply observation only in the external
+case, which cannot force the live state. The seven baseline exceptions and all
+other gate results remain unchanged; there is no production change.
+
+The [next full run](https://github.com/mkusaka/ritsu/actions/runs/53280843684)
+failed earlier, at the public listener's fixed-time `FloodPing` replay (stable
+exit 100; Ohm passed). Use the [existing stopped-clock repair](https://github.com/mkusaka/ritsu/commit/5d320a8862eefc27c912b5ec9df9cd4c80eed9578d2861442eeb45cb6aca103b):
+propagate the test clock to the spawned connection and assert its identity
+before releasing the fixture. This preserves the fixture counts, the expected
+protocol error and the separate real-time neighbour and watchdog checks.
+
+## 2027-01-02 — Rust 1.95 floor
+
+Run [53270926783](https://github.com/mkusaka/ritsu/actions/runs/53270926783)
+kept the source and lockfile fixed for the 1.95.0–1.101.0 comparison, then
+compared two independent source changes on 1.101.0. Both Linux jobs completed.
+The [report](rust-version.md#results) gives paired instructions, separate
+allocations, stripped sizes and the identical-binary control. These counts
+are not latency or proofs. Neither source change qualified. On macOS ARM64,
+Rust 1.95.0 checked `ritsu` and `ritsu-compat` with all features and passed
+one HTTP authority/target test; that was not a fresh dependency resolution.
+The 1.95 policy is accepted. Keep the locked Linux library job and the
+standalone package checks from the release rehearsal.
+
+The [first full check of the merged branch](https://github.com/mkusaka/ritsu/actions/runs/53279041777)
+failed the public HTTP/2 `FloodSettings` replay (nextest exit 100) after
+32/32 healthy replies. The fixture could release its prebuilt SETTINGS ACK
+before the server committed its own initial write. Gate reads on that write
+as well as the healthy peer, and print any unexpected terminal event. The
+first gate implementation repolled a completed future; a direct fixture test
+caught that (exit 101). After ordering the two gates, both the direct test and
+public replay passed on macOS (exit 0). This is transport-test sequencing,
+not a change to flood limits, timing limits or the protocol implementation.
+
+## 2027-01-02 — Test lint rules against historical defects
+
+The [defect lint screen](defect-lints.md) counts 50 historical obligations,
+compares archived parent/fix sources without running broken network paths,
+and retains two conventions with a five-fault compile-only corpus. The
+stable compiler comparisons found none of the target sites. The source gate
+passed locally and ran in 0.45–0.56 s on macOS ARM64; Linux and macOS x86-64
+are separate full Checks jobs. The model shelf regression failed at its lock
+assertion before repair (101), then passed (0). The historical alarm predicate
+and idle-probe controls failed their Loom and Shuttle assertions (101) and
+the fixed controls passed (0). Those are bounded models, not native delivery
+or memory proofs. The first affected run stopped at the shelf proof-gap
+inventory (1): the new `prepare()` callback name collided with a shared
+step. The inventory now tracks `poll_take` as the same unproved transition.
+The next affected run passed the source gate but stopped for missing
+Verus (1); the repository bootstrap provisioned Verus and Kani in the
+checkout (0). When the static-cost branch became available, the defect
+check switched to the same pinned Tree-sitter frontend. It kept the archive
+signals, added a sixth planted fault for a shadowed guard, refused an
+unparsed Rust candidate, and ran in 0.60 s locally. The scanner still does
+not infer a scheduler role or a transport receipt.
+Next: check the exact branch in full Checks and find a type-level boundary
+for callbacks and in-flight I/O rather than expanding the lexical rules.
+
+## 2027-01-02 — Callback recall and the cancelled HTTP output cuts
+
+The [recall trial](defect-lints-recall.md) installed Dylint's pinned nightly
+locally. Both published controls and both historical package comparisons
+ran (0); the stock lints missed the target callback sites. A scratch
+interprocedural MIR probe found 5 of 10 archived defects, not the required
+8. The role rounds added no historical hits, and none of 86 distinct
+current-tree candidates was confirmed actionable from its witness. A failed
+archive build and unknown receiver/role boundaries did not count. The probe
+is not a gate and the eight conditional cancellation/permit cases were not
+started. No reverted network implementation was run.
+
+The optional HTTP/1 preflight catches the cancelled finish and cut HEAD
+paths on their actual source parents. The standalone receipt behavior test
+passed (0), and forging or reusing its receipt failed to compile (1). This
+checks Rust visibility and borrowing, not real transport completion or
+runtime performance. The original Checks passed both Linux lint jobs but
+ARM64 macOS failed during dependency setup: the runner's Python 3.15 had
+no wheel for the pinned parser. The follow-up pins Python 3.13 for quick
+and the platform matrix; it does not relax the file checks or timing bar.
+The pinned packages resolved as CPython 3.13 wheels for both macOS and both
+Linux architectures (0); this checked availability, not hosted execution.
+Next: retain the narrow audit and decide whether to make the
+transport/framing pair produce a typed receipt in a separate change.
+
+## 2027-01-02 — Keep the listener's budget replay on the test clock
+
+[Full Checks](https://github.com/mkusaka/ritsu/actions/runs/53279144418/job/164997863187)
+failed the fixed-input listener replay on stable (suite exit 100); the Ohm
+suite passed. A clock-identity assertion reproduced the missing scope on
+stable macOS (101): the test installed a stopped clock at the listener, but
+spawned connections still read wall time. Under `test-clock`, capture that
+clock at the accept loop and re-enter it for connection polls. With the fix,
+`cargo +stable test --locked -p ritsu-compat --all-features --test h2_driver
+native::network::public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer
+-- --exact` passed (0). The model inputs, protocol limits, expected disposition,
+healthy loopback replies and real-time watchdog are unchanged. This is a
+fixture repair, not a change to supported production clocks or a proof of
+wall-clock timing.
+
+The follow-up CI exposed a separate scheduling dependency: the second
+[branch received `Protocol`](https://github.com/mkusaka/ritsu/actions/runs/53281282509/job/165004650584)
+before the budget refusal. The fixture supplied its buffered acknowledgment
+before any server SETTINGS had been accepted. A transport-only test refused
+that ordering (101) and passed after deferring the acknowledgment until the
+initial server output is complete and flushed (0); a partial output cut
+still withholds it. Both public listener replay tests passed (0). A
+[library-proofs job](https://github.com/mkusaka/ritsu/actions/runs/53281139853/job/165004199587)
+also caught the old textual seat-boundary check (1). The updated cuts pin
+both seat retirement and submission of the boxed connection; the targeted
+HTTP server link verified 51 items and rejected ten wrong edits (0). No
+protocol budget, wall-clock responsiveness limit or theorem was changed.
+
+## 2027-01-02 — Evening integration candidate
+
+Combined the replay repairs without changing protocol limits: the input waits
+for the initial SETTINGS write, and the fixed model bursts keep their stopped
+clock. The integrated native H2 driver network tests passed (4, exit 0), as
+did the model shelf observer test, formatting, decision validation and the
+source defect checks (exit 0). The 45 CI selector tests passed (exit 0);
+plain actionlint rejected four already-present `concurrency.queue` keys,
+and reported no other diagnostics when that unsupported key was excluded.
+These are tests and source checks, not protocol or scheduling proofs.
+
+The Rust 1.95 change retains the existing locked Linux job and no experimental
+production code. The ARM64 compiler attribution is an instruction count on
+the specified hosted setup; it does not establish a measured latency change.
+The [first full Checks dispatch](https://github.com/mkusaka/ritsu/actions/runs/53283068085)
+passed stable and Ohm but rejected the stale connection-seat source cut in
+`library-proofs`. The follow-up pins retirement and boxed submission
+separately. The targeted HTTP server link verified 52 items with zero errors
+and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
+passed again (exit 0), including the replacement test that withholds the ACK
+through a partial SETTINGS write. Full Checks on the repaired candidate decide
+whether it can land; ARM64 timing pilots are outside that qualification.

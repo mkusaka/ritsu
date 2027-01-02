@@ -2,6 +2,11 @@ name: Prototype of the task core
 on:
   workflow_dispatch:
     inputs:
+      arm_mode:
+        description: Hosted qualifying evidence or an ARM64 pilot (first group or protocol request only)
+        type: choice
+        options: [qualifying, pilot]
+        default: qualifying
       runtimes:
         description: Runtimes in one comparison, see PROTOTYPES in perf/baseline.py
         default: ritsu,tokio,proto,proto-lazy
@@ -12,7 +17,7 @@ on:
         description: Regular expression for the scenarios
         default: '.*'
       runner:
-        description: x64, ARM64 using ARM_RUNNER if set, or GitHub-hosted ARM64 regardless of ARM_RUNNER
+        description: GitHub-hosted x64 or ARM64 for timing; github-arm64 also forces GitHub for smoke
         type: choice
         options: [ubuntu-24.04, ubuntu-24.04-arm, github-arm64]
         default: ubuntu-24.04
@@ -47,7 +52,7 @@ env:
   RUNTIMES: ${{ inputs.runtimes }}
 jobs:
   checks:
-    if: inputs.checks
+    if: inputs.checks && inputs.arm_mode != 'pilot'
     # No time counts for a version that fails here.
     strategy:
       fail-fast: false
@@ -97,8 +102,8 @@ jobs:
             echo "300 rounds of $program with '$VARIANT'"
           done <programs
   adaptive-checks:
-    if: inputs.checks && contains(inputs.runtimes, 'proto-lazy-adaptive')
-    runs-on: ubuntu-24.04
+    if: inputs.checks && inputs.arm_mode != 'pilot' && contains(inputs.runtimes, 'proto-lazy-adaptive')
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: '0'
@@ -110,7 +115,7 @@ jobs:
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - run: cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,ritsu-core-loom/lazy-role,ritsu-core-shuttle/lazy-role
   miri:
-    if: inputs.checks
+    if: inputs.checks && inputs.arm_mode != 'pilot'
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
@@ -122,7 +127,8 @@ jobs:
           cargo +nightly miri setup
           bash scripts/check.sh miri-proto
   counts:
-    if: inputs.checks
+    # Includes timings and bpftrace, whose kernel support differs across runners.
+    if: inputs.checks && inputs.arm_mode != 'pilot'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -147,16 +153,16 @@ jobs:
           done
           python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
-    if: inputs.groups != '[]'
-    runs-on: ${{ inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
-    timeout-minutes: 180
+    if: inputs.groups != '[]' && (inputs.arm_mode != 'pilot' || inputs.protocol_candidate == '')
+    runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || (inputs.runner == 'github-arm64' || inputs.runner == 'ubuntu-24.04-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ inputs.arm_mode == 'pilot' && 60 || 180 }}
     strategy:
       fail-fast: false
       # The account has a limit of jobs, and Checks needs them too.
       max-parallel: 3
       matrix:
-        group: ${{ fromJSON(inputs.groups) }}
-        host: ${{ fromJSON(inputs.hosts) }}
+        group: ${{ fromJSON(inputs.arm_mode == 'pilot' && format('[{0}]', toJSON(fromJSON(inputs.groups)[0])) || inputs.groups) }}
+        host: ${{ fromJSON(inputs.arm_mode == 'pilot' && '[1, 2, 3]' || inputs.hosts) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,6 +173,7 @@ jobs:
         with:
           go-version: 1.24.3
           cache: false
+      - run: python3 perf/arm-host.py start results
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - shell: bash
         run: |
@@ -222,6 +229,8 @@ jobs:
             echo "Service and settled idle: hold $hold"
             RITSU_TRIAL_LOOKOUT_HOLD=$hold cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,counters --test lookout --test counters -- --test-threads 1
           done
+      - if: always()
+        run: python3 perf/arm-host.py finish results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -230,14 +239,14 @@ jobs:
           if-no-files-found: ignore
   protocols:
     if: inputs.protocol_candidate != ''
-    # Only the untimed plumbing check can use a configured ARM runner.
-    runs-on: ${{ inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    # Overload and memory use timed load; smoke only checks plumbing.
+    runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || (inputs.protocol_work == 'smoke' && vars.SHORT_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
       max-parallel: 3
       matrix:
-        host: ${{ fromJSON(inputs.hosts) }}
+        host: ${{ fromJSON(inputs.arm_mode == 'pilot' && '[1, 2]' || inputs.hosts) }}
         width: ${{ fromJSON(inputs.protocol_work == 'memory' && '[2,8]' || '[2]') }}
     env:
       CARGO_INCREMENTAL: '0'
@@ -252,6 +261,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - run: python3 perf/arm-host.py start results
       - name: Compare checked protocol cells on three cores
         shell: bash
         run: |
@@ -277,6 +287,8 @@ jobs:
             smoke) python3 perf/protocells.py --smoke --candidate "$CANDIDATE" --host "$HOST" --out results ;;
             *) refuse 'Unsupported protocol_work; choose protocol, memory, overload or smoke' ;;
           esac
+      - if: always()
+        run: python3 perf/arm-host.py finish results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -286,7 +298,7 @@ jobs:
   protocol-report:
     needs: protocols
     if: always() && needs.protocols.result != 'skipped' && inputs.protocol_work == 'protocol'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -296,13 +308,20 @@ jobs:
         with:
           path: artifacts
           pattern: protocols-*
-      - run: |
-          set -o pipefail
-          python3 perf/protocells.py --summarize artifacts | tee -a "$GITHUB_STEP_SUMMARY"
+      - env:
+          MODE: ${{ inputs.arm_mode }}
+        shell: bash
+        run: |
+          if [[ "$MODE" == pilot ]]; then
+            python3 perf/arm-host.py review artifacts 'protocol-cells.csv' --pilot | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            python3 perf/arm-host.py review artifacts 'protocol-cells.csv' | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 perf/protocells.py --summarize artifacts | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
   report:
     needs: measure
     if: always() && needs.measure.result != 'skipped'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -312,6 +331,13 @@ jobs:
         with:
           path: artifacts
           pattern: baseline-*
-      - run: |
-          set -o pipefail
-          python3 perf/baseline.py compare artifacts --runtimes "$RUNTIMES" | tee -a "$GITHUB_STEP_SUMMARY"
+      - env:
+          MODE: ${{ inputs.arm_mode }}
+        shell: bash
+        run: |
+          if [[ "$MODE" == pilot ]]; then
+            python3 perf/arm-host.py review artifacts '*.csv' '*.jsonl' --pilot | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            python3 perf/arm-host.py review artifacts '*.csv' '*.jsonl' | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 perf/baseline.py compare artifacts --runtimes "$RUNTIMES" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

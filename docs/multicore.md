@@ -118,13 +118,12 @@ change of the rule needs a new set.
 
 ```sh
 gh workflow run multicore.yml                 # rehearse on free runners after every change
-gh workflow run multicore.yml -f work=probe   # what the machines offer, a few minutes
-gh workflow run multicore.yml -f work=test    # one round, says nothing about the runtimes
-gh workflow run multicore.yml -f work=second  # what a second worker costs, see second.py
-gh workflow run multicore.yml -f work=spread -f machines=arm64 -f commit=HASH   # how a busy load is spread over 8 and 12 workers, see spread.py
-gh workflow run multicore.yml -f work=early -f machines=arm64   # fewer cells, 1, 8 and 16 workers
-gh workflow run multicore.yml -f work=early -f commit=HASH   # a commit with green Checks, measured with the newest scripts
-gh workflow run multicore.yml -f work=set     # three jobs for each architecture
+gh workflow run multicore.yml -f work=probe -f arm_mode=pilot  # ARM64 topology probe
+gh workflow run multicore.yml -f work=test -f machines=x64    # one x64 round, says nothing about the runtimes
+gh workflow run multicore.yml -f work=second -f machines=x64  # what a second worker costs, see second.py
+gh workflow run multicore.yml -f work=spread -f arm_mode=pilot -f commit=HASH   # 8/12-worker ARM64 pilot
+gh workflow run multicore.yml -f work=early -f arm_mode=pilot                  # 1, 8 and 16 workers on ARM64
+gh workflow run multicore.yml -f work=set -f machines=x64                      # three x64 jobs
 ```
 
 The script also runs on any idle machine with Ubuntu 24.04:

@@ -345,10 +345,21 @@ def server():
     ]:
         conclude = replace(conclude, old, new)
 
-    finish = body(source, "fn finish(&mut self, trailers: &Headers) -> Result<(), Error>")
+    body_output = body(source, "fn body_output(&mut self) -> Result<&mut Sending, Error>")
     for old, new in [
         ("self.io.is_broken()", "self.broken"),
         ('Error::InvalidState("an earlier write was interrupted")', "Error::Other"),
+        ("Ok(&mut self.sending)", "Ok(self.sending)"),
+    ]:
+        body_output = replace(body_output, old, new)
+    write = body(source, "fn write(&mut self, data: &[u8]) -> Result<(), Error>", after="fn body_output(")
+    cut(write, "match self .body_output()? .debit(data.len() as u64) .map_err(Error::InvalidState)? {",
+        (".body_output()?", ".sending"), "streamed output chooses its action through the poison gate")
+    respond = body(source, "fn respond(&mut self, response: Response) -> Result<(), Error>", after="fn begin(")
+    cut(respond, "let body = match *self.body_output()? {", ("*self.body_output()?", "self.sending"),
+        "one-shot output chooses its payload through the poison gate")
+    finish = body(source, "fn finish(&mut self, trailers: &Headers) -> Result<(), Error>")
+    for old, new in [
         (".map_err(Error::InvalidState)", ".map_err(|_| Error::Other)"),
         ("encode_last_chunk(&mut self.io.out, trailers)?; self.io.flush(wait::write(&self.config)).await?;",
          "self.flush_terminal_chunk()?;"),
@@ -395,16 +406,20 @@ def server():
         "a failed accept returns its place")
     cut(serve, "ended: false, _permit: permit, };", ("_permit: permit", "_permit: other"),
         "the seat of a connection owns its place")
-    cut(serve, "seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); });",
+    cut(serve, "seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); };",
         ("drop(seat)", "std::mem::forget(seat)"), "the connection task destroys its seat")
+    cut(serve, "let connection = Box::pin(connection); match either(stop.requested(), tasks.spawn_wait(connection)).await {",
+        ("tasks.spawn_wait(connection)", "tasks.spawn_wait(other)"), "the accept loop submits that connection")
     dropped = body("h2/charges.rs", "fn drop(&mut self)")
     cut(dropped, "settlement::refund( &mut Tally(&self.budget.server.0), &mut Tally(&self.budget.used), "
         "&mut Tally(&self.budget.output), &mut self.amount, );", ("&mut self.amount", "&mut other"),
         "a dropped charge refunds the counters that it charged")
 
     verify("server", {"PREPARE": prepare, "DRAIN_SHORT": short, "DRAIN_LOOP": loop, "DRAIN_END": end,
-                      "CONCLUDE": conclude, "FINISH": finish, "SPENT": spent, "RESULT": result, "FAILED": failed}, [
-        ("finish a cancelled write after debiting its full length", "if self.broken { return Err(Error::Other); }", ""),
+                      "CONCLUDE": conclude, "BODY_OUTPUT": body_output, "FINISH": finish,
+                      "SPENT": spent, "RESULT": result, "FAILED": failed}, [
+        ("allow body output on a poisoned transport", "if self.broken { return Err(Error::Other); }", ""),
+        ("finish without checking the shared gate", "self.body_output()?.finish()", "self.sending.finish()"),
         ("keep the body charge of the last request", "self.received = 0;", ""),
         ("keep the waiting time of the last request", "self.waited = 0;", ""),
         ("keep the last request's body", "self.body = Decoder::new(head);", ""),

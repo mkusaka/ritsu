@@ -1,11 +1,26 @@
-use super::{serve, ClockScope, TcpListener, TcpStream};
-use ritsu::{runtime::Spawner, time, Runtime};
+use super::{serve, ClockScope, Db, TcpListener, TcpStream};
+use bytes::Bytes;
+use ritsu::{runtime::Spawner, time, LocalExecutor, Runtime};
 use std::{future, time::Duration};
 
 #[test]
+fn expired_key_is_invisible_before_purge() {
+    let clock = time::TestClock::new();
+    clock.run_until(&LocalExecutor::new(), async {
+        let db = Db::new(); // No background purge task.
+        let value = Bytes::from_static(b"world");
+        db.set("hello".into(), value.clone(), Some(Duration::from_secs(1)));
+        db.set("permanent".into(), value.clone(), None);
+        assert_eq!(db.get("hello"), Some(value.clone()));
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(db.get("hello"), None);
+        assert_eq!(db.get("permanent"), Some(value));
+    });
+}
+
+#[test]
 fn key_value_timeout() {
-    // The purger and handlers share one FIFO worker. Advancing time wakes the
-    // purger before sending the final GET, and both tasks see the scoped clock.
+    // The purger and handlers see the same scoped clock.
     Runtime::new(1, 256).unwrap().block_on(async {
         time::timeout(Duration::from_secs(10), check())
             .await

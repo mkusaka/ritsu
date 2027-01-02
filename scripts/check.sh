@@ -41,6 +41,13 @@ case "${1:-all}" in
     python3 scripts/test-package-links.py
     python3 scripts/decisions.py
     python3 scripts/checkers/modules.py
+    bash "$0" defect-lints
+    ;;
+  defect-lints)
+    python=.tools/source-lints/bin/python
+    [[ -x $python ]] || bash scripts/bootstrap.sh --source-lints
+    "$python" scripts/test-defect-lints.py
+    time -p "$python" scripts/defect-lints.py
     ;;
   shear)
     bash scripts/shear.sh
@@ -206,7 +213,7 @@ case "${1:-all}" in
     python3 scripts/kani_checks.py "${@:2}"
     ;;
   affected)
-    # Run this before each push. Check selection when a workflow or macOS trigger may change.
+    # Optional local diagnosis. Check selection when a workflow or macOS trigger may change.
     python3 scripts/test-ci-select.py --changed "${2:-}"
     cargo +stable fmt --all -- --check
     python3 scripts/tcb.py
@@ -220,6 +227,7 @@ case "${1:-all}" in
     python3 scripts/test-audit-tests.py
     python3 scripts/audit-tests.py
     python3 scripts/decisions.py
+    bash "$0" defect-lints
     bash scripts/packages.sh
     echo 'Not run here, only in CI: herd7, genmc, weak-loom, Flux, Prusti, Aeneas and Creusot. See docs/checkers.md'
     python3 scripts/run-proofs.py --changed "${@:2}"

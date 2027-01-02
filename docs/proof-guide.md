@@ -117,7 +117,7 @@ model. Prefer to move the decision into a plain function.
 ## Run it
 
 ```sh
-bash scripts/check.sh affected                # before every push
+bash scripts/check.sh affected                # optional wide diagnostic
 python3 scripts/run-proofs.py path/to/root.rs # one root
 python3 scripts/run-proofs.py --all           # everything this machine can check
 ```
@@ -135,8 +135,9 @@ Roots in verus-memory/irc11 need the weak-memory verifier. It is found under
 names what was skipped.
 
 The command also names the suites with negative controls that read a changed
-file. `scripts/landing.py` runs them [before a branch lands](ci.md#before-a-branch-lands),
-as far as three minutes allow, and CI runs the rest.
+file. `scripts/landing.py` can run local diagnostics, but [full Checks on CI](ci.md#before-pushing-and-landing)
+is required for landing. Run the changed proof module before pushing a working
+branch; the wider local `affected` check is optional.
 
 When a source check fails, it prints the first difference and the production
 lines that changed since it last passed. If code only moved, update the text
