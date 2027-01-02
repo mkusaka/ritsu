@@ -272,6 +272,12 @@ impl PollRead for ReplayIo {
             Self::Network(tcp) => tcp.poll_read(s, cx, dst),
             Self::Fixture(io, start) => {
                 if let Some(gate) = start {
+                    // The replay already contains an ACK. Let the driver commit
+                    // the initial SETTINGS write before delivering that ACK.
+                    if io.out.is_empty() {
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
                     if gate.as_mut().poll(cx).is_pending() {
                         return Poll::Pending;
                     }
@@ -308,6 +314,19 @@ impl PollWrite for ReplayIo {
             Self::Fixture(io, _) => io.poll_close_write(s, cx),
         }
     }
+}
+
+#[test]
+fn ready_replay_waits_for_the_initial_settings_write() {
+    let mut replay = ReplayIo::Fixture(input(Idle), Some(Box::pin(std::future::ready(()))));
+    let mut state = PollState::new();
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let mut bytes = [0; 64];
+    let settings = [0, 0, 0, 4, 0, 0, 0, 0, 0];
+    assert!(replay.poll_read(&mut state, &mut cx, &mut bytes).is_pending());
+    assert!(matches!(replay.poll_write(&mut state, &mut cx, &settings), Poll::Ready(Ok(9))));
+    assert!(matches!(replay.poll_read(&mut state, &mut cx, &mut bytes), Poll::Ready(Ok(42))));
+    assert_eq!(&bytes[33..42], &[0, 0, 0, 4, 1, 0, 0, 0, 0]);
 }
 
 #[test]
@@ -394,9 +413,10 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
             if case == "DecoderLimit" {
                 assert!(matches!(events.recv().await, Some(Event::HeaderRejected { stream: 1, .. })));
             }
-            assert!(matches!(events.recv().await, Some(Event::Failed {
+            let failure = events.recv().await;
+            assert!(matches!(failure, Some(Event::Failed {
                 stage: Stage::Protocol, error: HttpError::Http2(Error::EnhanceYourCalm), ..
-            })), "{case}");
+            })), "{case}: {failure:?}");
             stop.cancel();
         }));
         let report = report.unwrap();
