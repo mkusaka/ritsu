@@ -31,6 +31,7 @@ pub(crate) use request_pages::PAGE;
 const FULL: Error = Error::EnhanceYourCalm;
 // Two headers plus a small window remainder; only the bounded prefix may move.
 const DATA_PREFIX: usize = 9 + 16 + 9;
+const IDLE_PAGE: usize = 256;
 
 impl output::Payload for mail::Command {
     fn data(&self) -> &[u8] {
@@ -98,6 +99,7 @@ struct Wire<S> {
     idle: Option<u64>,
     patience: u64,
     heard: bool,
+    quiet_after: u64,
     controls: VecDeque<Action<'static>>,
     initial: bool,
     dirty: bool,
@@ -128,6 +130,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
             idle: Some(0),
             patience: 60000,
             heard: false,
+            quiet_after: 1000,
             controls: VecDeque::with_capacity(128),
             initial: true,
             dirty: false,
@@ -163,6 +166,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
             return Err(if slow { FULL } else { Error::NoError });
         }
         if self.pos == self.end {
+            self.prepare_input(now, header.len());
             let dst = match self.incoming {
                 Some((_, flags, len, filled)) if flags & 1 == 0 && len < PAGE / 2 => {
                     &mut self.buf[filled..len + header.len()]
@@ -176,6 +180,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
                 Poll::Ready(Ok(0) | Err(_)) => return Err(Error::Cancel),
                 Poll::Ready(Ok(n)) => {
                     self.heard = true;
+                    self.quiet_after = now.saturating_add(1000);
                     self.next_header = false;
                     self.pos = 0;
                     self.end = n;
@@ -198,6 +203,30 @@ impl<S: PollRead + PollWrite> Wire<S> {
             }
         }
         Ok(0)
+    }
+
+    fn prepare_input(&mut self, now: u64, ahead: usize) {
+        if now >= self.quiet_after && self.incoming.is_none() && self.partial.is_none() {
+            if self.buf.len() == PAGE {
+                self.buf = vec![0; IDLE_PAGE];
+                self.pos = 0;
+                self.end = 0;
+            }
+            // TLS can trim its empty window, even with parked HTTP handlers.
+            self.io.relax_read_buffer();
+        }
+        if self.buf.len() == IDLE_PAGE
+            && (self.end == IDLE_PAGE
+                || self
+                    .incoming
+                    .is_some_and(|(_, _, len, _)| len + ahead > IDLE_PAGE))
+        {
+            // A fresh zeroed page need not dirty the whole allocation on regrowth.
+            let mut page = vec![0; PAGE];
+            let filled = self.incoming.map_or(0, |(_, _, _, filled)| filled);
+            page[..filled].copy_from_slice(&self.buf[..filled]);
+            self.buf = page;
+        }
     }
 
     fn next(&mut self, now: u64) -> Result<Option<Frame<'_>>, Error> {

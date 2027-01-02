@@ -844,6 +844,41 @@ fn data_pages_expire_or_fail_without_waiting() {
 }
 
 #[test]
+fn parked_upload_releases_the_receive_page_and_resumes_a_split_frame() {
+    let (rt, mut d) = setup();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    let mut x = rx.try_recv().unwrap();
+    d.turn(&mut cx(), 999, &h).unwrap();
+    assert_eq!(d.wire.buf.len(), PAGE);
+    d.turn(&mut cx(), 1000, &h).unwrap();
+    assert_eq!(d.wire.buf.capacity(), super::IDLE_PAGE);
+    let small = d.wire.buf.as_ptr();
+    d.turn(&mut cx(), 2000, &h).unwrap();
+    assert_eq!(d.wire.buf.as_ptr(), small);
+
+    let data: Vec<_> = (0..PAGE).map(|i| (i % 251) as u8).collect();
+    d.wire.io.frame(0, 1, 1, &data);
+    d.turn(&mut cx(), 2001, &h).unwrap();
+    assert_eq!(d.wire.incoming, Some((1, 1, PAGE, super::IDLE_PAGE - 9)));
+    d.wire.io.pause_read = true;
+    d.turn(&mut cx(), 3001, &h).unwrap();
+    assert_eq!(d.wire.buf.len(), PAGE);
+    assert_eq!(d.wire.partial, Some(2001));
+    d.turn(&mut cx(), 3002, &h).unwrap();
+    assert_eq!(rt.block_on(x.read_chunk()).unwrap(), data);
+    assert!(rt.block_on(x.read_chunk()).unwrap().is_empty());
+    d.turn(&mut cx(), 4002, &h).unwrap();
+    assert_eq!(d.wire.buf.len(), super::IDLE_PAGE);
+}
+
+#[test]
 fn window_remainders_preserve_page_alignment() {
     let (rt, mut d) = setup();
     let (tx, rx) = std::sync::mpsc::channel();

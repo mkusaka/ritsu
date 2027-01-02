@@ -553,6 +553,7 @@ row itself only when new evidence confirms or refines it.
 
 | 0519 | 2027-01-02 | Isolate ready HTTP/2 upload batching and paired grants | open | The previous bundle reached 17 ready-peer wakes and signals per MiB; isolate the delivery change without idle or table changes before attributing its cost. | [Batch arm](http2-upload-2.md#batching) |
 | 0520 | 2027-01-02 | Grow the open-stream table with observed concurrency | open | The fixed 12,100 B table became 484 B with one stream and 1,936 B with sixteen in the bundled pilot; isolate old allocator classes from the current live allocation at 100 streams. | [Table arm](http2-upload-2.md#table-growth) |
+| 0521 | 2027-01-02 | Reclaim quiet HTTP/2 receive storage with parked handlers present | open | The old trim restored 34,304 requested buffer bytes when streams parked; release empty receive windows after a second without input and regrow from only the collected prefix. | [Buffer arm](http2-upload-2.md#quiet-receivers) |
 
 ## Core experiment decisions by branch
 

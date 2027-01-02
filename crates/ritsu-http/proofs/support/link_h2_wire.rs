@@ -9,6 +9,7 @@ fn main() {}
 
 verus! {
 const PAGE: usize = 16384;
+const DATA_PREFIX: usize = 9 + 16 + 9;
 #[derive(PartialEq, Eq, vstd::prelude::Structural)]
 enum Error { Cancel, Full, NoError }
 #[derive(Clone, Copy)]
@@ -167,10 +168,10 @@ struct Input {
 struct Frame { stream: u32, flags: u8, len: usize, payload: Vec<u8> }
 impl Input {
     spec fn wf(&self) -> bool {
-        &&& self.buf@.len() == PAGE && self.end <= PAGE && self.pos <= PAGE
+        &&& DATA_PREFIX <= self.buf@.len() <= PAGE && self.end <= self.buf@.len() && self.pos <= self.buf@.len()
         &&& self.incoming is Some ==> {
             let (_, _, len, filled) = self.incoming->0;
-            &&& filled < len <= PAGE && self.frame@ == self.buf@.take(filled as int)
+            &&& filled < len <= PAGE && filled <= self.buf@.len() && self.frame@ == self.buf@.take(filled as int)
         }
     }
     // poll_read_some on buf[from..to].
@@ -214,10 +215,15 @@ impl Input {
     // leaves the page before the page can move to a mailbox.
     fn read_into(&mut self, header: &mut [u8]) -> (r: Result<usize, Error>)
         requires old(self).wf(), old(header)@.len() == 0 || old(header)@.len() == 9, !old(self).io.ended@,
+            old(self).incoming is Some && old(self).pos == old(self).end ==> {
+                let (_, flags, len, _) = old(self).incoming->0;
+                let ahead = if flags & 1 == 0 && len < PAGE / 2 { old(header)@.len() } else { 0 };
+                len + ahead <= old(self).buf@.len()
+            },
         ensures
             // The end of the stream and a failed read are errors, not empty input.
             final(self).io.ended@ == (r is Err), final(self).frame == old(self).frame, final(self).incoming == old(self).incoming,
-            final(self).buf@.len() == PAGE,
+            final(self).buf@.len() == old(self).buf@.len(),
             old(self).pos != old(self).end ==> r == Ok::<usize, Error>(0) && final(self).io == old(self).io
                 && final(self).buf == old(self).buf && final(self).end == old(self).end,
             old(self).pos == old(self).end && r is Ok ==> final(self).pos == 0 && final(self).end <= PAGE && {
@@ -240,7 +246,7 @@ impl Input {
     // The DATA frame that spans reads ends with exactly its own bytes.
     fn collect(&mut self) -> (r: Option<Frame>)
         requires old(self).wf(), old(self).incoming is Some, old(self).pos == 0,
-            (old(self).incoming->0).3 + old(self).end <= (old(self).incoming->0).2,
+            (old(self).incoming->0).3 + old(self).end <= (old(self).incoming->0).2 <= old(self).buf@.len(),
         ensures ({
             let (stream, flags, len, filled) = old(self).incoming->0;
             let held = old(self).frame@ + old(self).buf@.subrange(filled as int, filled + old(self).end);

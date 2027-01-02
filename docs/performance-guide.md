@@ -120,6 +120,9 @@ default; a pilot on it is not a result on released Ritsu.
 - [0520](decisions.md#decisions): distinguish live protocol table bytes from
   allocator size classes and retained freed storage at peak concurrency.
   [Experiment](http2-upload-2.md#table-growth).
+- [0521](decisions.md#decisions): trim an empty receive window by time since
+  input, not by handler count; measure the active and quiet held plateaus
+  separately. [Experiment](http2-upload-2.md#quiet-receivers).
 
 ## Open questions
 

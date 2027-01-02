@@ -479,7 +479,11 @@ def h2_wire():
     ]:
         cut(reading[:first], expected, wrong, label)
     reading = reading[first:]
+    cut(reading, "if self.pos == self.end { self.prepare_input(now, header.len()); let dst =",
+        ("header.len()", "0"), "prepare the page before offering its slices")
     for old, new in [
+        ("self.prepare_input(now, header.len()); ", ""),
+        ("self.quiet_after = now.saturating_add(1000); ", ""),
         ("let dst = match self.incoming {", "let (from, to) = match self.incoming {"),
         ("&mut self.buf[filled..len + header.len()]", "(filled, len + header.len())"),
         ("&mut self.buf[filled..len]", "(filled, len)"),
@@ -514,6 +518,12 @@ def h2_wire():
         fail = replace(fail, old, new, count)
     cut(flat((HTTP / "src" / source).read_text()), "const DATA_PREFIX: usize = 9 + 16 + 9;",
         ("9 + 16 + 9", "PAGE + 1"), "a read ahead is only two headers and a short DATA remainder")
+    prepare = body(source, "fn prepare_input(&mut self, now: u64, ahead: usize)")
+    cut(prepare, "if now >= self.quiet_after && self.incoming.is_none() && self.partial.is_none() {",
+        ("&& self.incoming.is_none()", ""), "a quiet period cannot release a partial DATA page")
+    cut(prepare, "len + ahead > IDLE_PAGE", ("len + ahead", "len"), "growth allows the read-ahead header")
+    cut(prepare, "page[..filled].copy_from_slice(&self.buf[..filled]); self.buf = page;",
+        ("&self.buf[..filled]", "&self.buf[..0]"), "growth retains the unread DATA prefix")
     driver = flat((HTTP / "src/h2/driver.rs").read_text())
     cut(driver, "let whole = self.wire.incoming.is_none() && self.wire.pos == self.wire.end && codec.finish().is_ok();",
         ("self.wire.incoming.is_none()", "true"), "a peer that leaves inside a frame has not left cleanly")
@@ -663,7 +673,7 @@ def h2_delivery():
         "a collected DATA frame comes out before anything is decoded")
     whole = flat((HTTP / "src" / source).read_text())
     for expected, wrong, label in [
-        ("let direct = self.wire.incoming.is_some(); "
+        ("let direct = self.wire.incoming.is_some() && self.wire.buf.len() == PAGE; "
          "let Some(f) = self.wire.next(now)? else { break };",
          ("incoming.is_some()", "incoming.is_none()"), "a direct install needs a collected frame"),
         ("routes::admit( &mut self.live, routes::open(key, mail, request, command, now + 300000), );",

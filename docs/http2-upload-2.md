@@ -39,3 +39,23 @@ The second arm starts with four rows (480 B) and four order bytes, reaches
 current live classes at each depth. A previous size class returning to the
 allocator is not a live table allocation; distinguish it from resident pages.
 Admission continues to charge for the worst case.
+
+## Quiet receivers
+
+The original TLS census returned the 16,384 B HTTP/2 page and the 18,432 B
+TLS receiver (34,304 B over their two quiet allocations) when 16 streams
+parked. Their return and the 1,452 B table growth account for the observed
+roughly 35.8 kB/connection increase in the *idle-to-held requested-byte delta*
+relative to base. Both native arms still allocated 6,560 B per guarded handler.
+This identifies the TLS heap transition, not the cause or allocator classes
+of the separate cleartext RSS loss.
+
+The third arm trims empty receive windows after a second without positive
+input even when handlers are parked. Neither a live handler nor its unread
+mailbox pages are modified. A partial frame still pins its bytes, an empty
+TLS window can be replaced without losing records, and regrowth copies only
+the collected DATA prefix to a fresh zeroed page. The borrowed-stream
+forwarding test exercises the new hint rather than excluding it from the
+trait census. Compare immediate and quiet held plateaus, so that recovering
+quiet memory cannot hide a regression while receiving. The one-second cutoff
+uses the existing driver patrol; it does not add a sleep before reading.

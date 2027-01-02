@@ -32,6 +32,10 @@ where
         }
         result
     }
+
+    fn relax_read_buffer(&mut self) {
+        self.receiver.relax();
+    }
 }
 
 impl<S: Transport> steps::Source<io::Error>
@@ -117,6 +121,10 @@ where
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>> {
         self.read.poll_read(state, cx, dst)
+    }
+
+    fn relax_read_buffer(&mut self) {
+        self.read.relax_read_buffer();
     }
 }
 

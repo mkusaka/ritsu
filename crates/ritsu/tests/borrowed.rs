@@ -99,6 +99,9 @@ impl PollRead for Noting {
         self.note("poll_read");
         Poll::Ready(Ok(1))
     }
+    fn relax_read_buffer(&mut self) {
+        self.note("relax_read_buffer");
+    }
 }
 impl PollWrite for Noting {
     fn poll_write(
@@ -195,6 +198,7 @@ fn every_poll_reaches_a_borrowed_stream() {
             stream.poll_write_vectored(state, cx, &[]),
             Poll::Ready(Ok(3))
         ));
+        stream.relax_read_buffer();
         assert!(stream.poll_flush(state, cx).is_ready());
         assert!(stream.poll_close_write(state, cx).is_ready());
     }

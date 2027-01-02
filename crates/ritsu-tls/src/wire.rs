@@ -72,8 +72,14 @@ impl<R: AsyncRead> Receiver<R> {
 
     pub(crate) fn consume(&mut self, count: usize) {
         self.window.consume(count);
-        if cfg!(ritsu_tls_idle) {
+        if self.input.len() < INPUT {
             self.resize(false);
+        }
+    }
+
+    pub(crate) fn relax(&mut self) {
+        if self.input.len() == INPUT {
+            self.resize(true);
         }
     }
 
@@ -82,6 +88,35 @@ impl<R: AsyncRead> Receiver<R> {
             self.input = vec![0; len];
         }
     }
+}
+
+#[test]
+fn idle_receiver_releases_only_an_empty_window() {
+    struct NoRead;
+    impl AsyncRead for NoRead {
+        async fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            unreachable!()
+        }
+    }
+
+    let mut r = Receiver::new(NoRead);
+    r.input[0] = 42;
+    r.window.refill(1);
+    r.relax();
+    assert_eq!(r.input(), [42]);
+    assert_eq!(r.input.len(), INPUT);
+    r.consume(1);
+    r.relax();
+    assert_eq!(r.input.len(), 256);
+    let ptr = r.input.as_ptr();
+    r.relax();
+    assert_eq!(r.input.as_ptr(), ptr);
+    r.window.refill(256);
+    r.consume(255);
+    assert_eq!(r.input.len(), 256);
+    r.consume(1);
+    assert_eq!(r.input.len(), INPUT);
+    assert!(r.input().is_empty());
 }
 
 pub(crate) enum Task {

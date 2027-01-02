@@ -338,7 +338,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         let ahead = self.wire.read_into(cx, now, &mut header)?;
         let bytes = if read { self.wire.end + ahead } else { 0 };
         while self.frames < 32 && *blocks < limit {
-            let direct = self.wire.incoming.is_some();
+            let direct = self.wire.incoming.is_some() && self.wire.buf.len() == PAGE;
             let Some(f) = self.wire.next(now)? else { break };
             self.frames += 1;
             let complete = matches!(f.payload, Payload::Headers(_) | Payload::Continuation(_))
