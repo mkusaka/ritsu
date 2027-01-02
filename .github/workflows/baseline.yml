@@ -1,249 +1,85 @@
-name: Baseline against Tokio, smol and Go
+name: Paired handler-book exact counts
 on:
   workflow_dispatch:
     inputs:
-      counts_only:
-        description: Run the same Linux counts suite as Checks, without timing screens
-        type: boolean
-        default: false
-      arm_mode:
-        description: Hosted qualifying evidence or a three-host ARM64 readiness pilot
-        type: choice
-        options: [qualifying, pilot]
-        default: qualifying
-      runtime_debug:
-        description: Pair runtime debug echo and HTTP CPU on three free hosts per architecture
-        type: boolean
-        default: false
-      readiness:
-        description: Pair retained readiness against control (five fixed rounds, both architectures)
-        type: boolean
-        default: false
-      rounds:
-        description: Rounds of all runtimes for each scenario
-        default: '5'
-# Timing screens take turns; the isolated counts suite uses one runner.
-concurrency:
-  group: ${{ inputs.counts_only && format('baseline-counts-{0}', github.ref) || 'measurements' }}
-  queue: max
+      candidate:
+        description: Exact noon revision
+        required: true
+        type: string
+      present:
+        description: Exact morning revision
+        required: true
+        type: string
 permissions:
   contents: read
-env:
-  BASELINE_RUST: 1.101.0
 jobs:
   counts:
-    if: inputs.counts_only
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 1.24.3
-          cache: false
-      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal --component clippy,rustfmt
-      - run: |
-          sudo apt-get install -qy --no-install-recommends valgrind strace || {
-            sudo apt-get update -q
-            sudo apt-get install -qy --no-install-recommends valgrind strace
-          }
-      - run: bash scripts/check.sh counts
-  plan:
-    if: ${{ !inputs.counts_only && !inputs.runtime_debug }}
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: State the scenarios and rules before anything is measured
-        if: ${{ !inputs.readiness && inputs.arm_mode != 'pilot' }}
-        run: |
-          set -o pipefail
-          python3 perf/baseline.py plan | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: inputs.readiness || inputs.arm_mode == 'pilot'
-        run: |
-          python3 perf/test_readiness.py
-          awk '/^## Paired Linux/{show=1} /^## Mechanical/{show=0} show' docs/readiness-loop.md >> "$GITHUB_STEP_SUMMARY"
-  measure:
-    needs: plan
-    runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || matrix.group == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ (inputs.readiness || inputs.arm_mode == 'pilot') && 55 || 30 }}
-    strategy:
-      max-parallel: 3
-      fail-fast: false
-      matrix:
-        group: ${{ fromJSON(inputs.arm_mode == 'pilot' && '["aarch64"]' || inputs.readiness && '["x86_64","aarch64"]' || '["micro","echo","skew"]') }}
-        # Three hosts for each group show how much a result depends on one.
-        host: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: python3 perf/arm-host.py start results
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 1.24.3
-          cache: false
-      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
-      - name: Record the revision, compilers and CPU topology beside the samples
-        shell: bash
-        run: |
-          set -o pipefail
-          mkdir -p results
-          {
-            git rev-parse HEAD
-            rustc "+$BASELINE_RUST" -vV
-            go version
-            uname -srmo
-            lscpu
-          } | tee results/environment.txt
-      - name: Measure
-        env:
-          GROUP: ${{ matrix.group }}
-          HOST: ${{ matrix.host }}
-          ROUNDS: ${{ inputs.rounds }}
-        run: |
-          sudo prlimit --pid $$ --nofile=65536:65536
-          # Closed connections of earlier samples must not use up the ports.
-          sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.ipv4.tcp_max_tw_buckets=2000
-          if [[ "$GROUP" == x86_64 || "$GROUP" == aarch64 ]]; then
-            test "$(uname -m)" = "$GROUP"
-            cd results
-            python3 ../perf/paired_readiness.py measure "$HOST"
-          else
-            python3 perf/baseline.py "$GROUP" --host "$HOST" --rounds "$ROUNDS" --out results
-          fi
-      - if: always()
-        run: python3 perf/arm-host.py finish results
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: baseline-${{ matrix.group }}-${{ matrix.host }}
-          path: results
-          if-no-files-found: ignore
-  report:
-    needs: measure
-    if: always() && !inputs.counts_only && !inputs.runtime_debug
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: artifacts
-          pattern: baseline-*
-      - if: inputs.arm_mode == 'pilot'
-        run: python3 perf/arm-host.py review artifacts '*.jsonl' --pilot | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - if: inputs.arm_mode != 'pilot' && inputs.readiness
-        run: |
-          python3 perf/arm-host.py review artifacts '*.jsonl' | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 perf/paired_readiness.py report artifacts | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - if: inputs.arm_mode != 'pilot' && !inputs.readiness
-        run: |
-          set -o pipefail
-          python3 perf/arm-host.py review artifacts '*.csv' | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 perf/baseline.py report artifacts --csv baseline.csv | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && !inputs.readiness
-        with:
-          name: summary
-          path: baseline.csv
-          if-no-files-found: ignore
-  runtime-debug:
-    if: inputs.runtime_debug && !inputs.counts_only
     strategy:
       fail-fast: false
-      max-parallel: 3
       matrix:
-        arch: [x86_64, aarch64]
-        host: [1, 2, 3]
-    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 23
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
-      - name: Compare full and sampled recording, with and without locks, on the same host
+      - name: Count the same listener census at all three revisions
+        shell: bash
         env:
-          ARCH: ${{ matrix.arch }}
+          NIGHT: c8ae8745
+          BASE: ${{ inputs.present }}
+          HEAD_SHA: ${{ inputs.candidate }}
         run: |
           set -euo pipefail
-          test "$(uname -m)" = "$ARCH"
-          python3 perf/test_runtime_debug.py
-          mkdir -p results binaries
-          { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; lscpu; } > results/environment.txt
-          export CARGO_TARGET_DIR="$PWD/target"
-          for arm in off on; do
-            features=proto
-            http=()
-            if [[ "$arm" == on ]]; then
-              features=proto-runtime-debug
-              http=(--features runtime-debug)
-            fi
-            cargo "+$BASELINE_RUST" build --locked --release --manifest-path perf/baseline/Cargo.toml --features "$features" --bin server
-            cp target/release/server "binaries/echo-$arm"
-            cargo "+$BASELINE_RUST" build --locked --release -p ritsu-core-proto --example debug_http "${http[@]}"
-            cp target/release/examples/debug_http "binaries/http-$arm"
+          [[ "$BASE" =~ ^[a-f0-9]{64}$ && "$HEAD_SHA" =~ ^[a-f0-9]{64}$ ]]
+          git merge-base --is-ancestor "$BASE" "$HEAD_SHA"
+          rustup toolchain install 1.101.0 --profile minimal
+          mkdir -p results
+          { uname -sm; rustc +1.101.0 -vV; git rev-parse "$NIGHT" "$BASE" "$HEAD_SHA"; } | tee results/environment.txt
+          for arm in night morning noon; do
+            case "$arm" in
+              night) rev=$NIGHT ;;
+              morning) rev=$BASE ;;
+              noon) rev=$HEAD_SHA ;;
+            esac
+            git show "$rev:perf/baseline/src/bin/counts.rs" | cmp - perf/baseline/src/bin/counts.rs
+            mkdir "$RUNNER_TEMP/source"
+            git archive "$rev" | tar -x -C "$RUNNER_TEMP/source"
+            cargo +1.101.0 build --locked --release --bin counts \
+              --manifest-path "$RUNNER_TEMP/source/perf/baseline/Cargo.toml" --target-dir "$RUNNER_TEMP/target"
+            cp "$RUNNER_TEMP/target/release/counts" "$RUNNER_TEMP/$arm"
+            rm -rf "$RUNNER_TEMP/source"
           done
-          for protocol in echo http; do
-            python3 perf/runtime_debug.py "binaries/$protocol-off" "binaries/$protocol-on" --protocol "$protocol" --compare-locks --json "results/$protocol.json" | tee -a "$GITHUB_STEP_SUMMARY"
-            python3 perf/runtime_debug.py "binaries/$protocol-off" "binaries/$protocol-on" --protocol "$protocol" --every 10 --compare-locks --json "results/$protocol-sampled.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          for round in 1 2 3; do
+            case "$round" in
+              1) arms=(night morning noon) ;;
+              2) arms=(noon night morning) ;;
+              3) arms=(morning noon night) ;;
+            esac
+            for arm in "${arms[@]}"; do
+              echo "### $arm, round $round" | tee -a "$GITHUB_STEP_SUMMARY"
+              "$RUNNER_TEMP/$arm" http | tee "results/$arm-$round.csv" -a "$GITHUB_STEP_SUMMARY"
+            done
           done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+      - name: Pair the fixed-window HTTP/1.1 counts
+        shell: bash
+        env:
+          BASE: ${{ inputs.present }}
+          HEAD_SHA: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends valgrind strace binutils gdb
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then rustup toolchain install 1.100.0 --profile minimal; fi
+          args=()
+          for op in h1-first-{1,10,body} h1-reuse-{1,10,body}; do args+=(--operation "$op"); done
+          python3 perf/costgate.py compare "$BASE" "$HEAD_SHA" "${args[@]}" --repeats 3 --out results/windows.json \
+            | tee results/windows.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: runtime-debug-${{ matrix.arch }}-${{ matrix.host }}
-          path: results
+          name: book-exact-${{ matrix.os }}
+          path: results/
           if-no-files-found: error
-  runtime-debug-result:
-    needs: runtime-debug
-    if: always() && inputs.runtime_debug
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: runtime-debug-results
-          pattern: runtime-debug-*
-      - run: |
-          set -o pipefail
-          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          import json
-          from pathlib import Path
-
-          root = Path('runtime-debug-results')
-          passed = []
-          for suffix, locks in (('', False), ('-sampled', False), ('', True), ('-sampled', True)):
-              rows = []
-              label = ('sampled' if suffix else 'full') + (' + locks' if locks else '')
-              for arch in ('x86_64', 'aarch64'):
-                  for protocol in ('echo', 'http'):
-                      cell = []
-                      for host in (1, 2, 3):
-                          path = root / f'runtime-debug-{arch}-{host}' / f'{protocol}{suffix}.json'
-                          if not path.is_file():
-                              cell.append('missing')
-                              rows.append(False)
-                              continue
-                          r = json.loads(path.read_text())
-                          if locks:
-                              r = r['locks']
-                          extra = f", vs recorder {r['incremental_ratio']:.3f}" if locks else ''
-                          cell.append(f"{r['ratio']:.3f} ({r['status']}; drift {r['drift']:.1%}, "
-                                      f"client {r['client_share']:.1%}, late {r['late_share']:.2%}{extra})")
-                          rows.append(r['status'] == 'pass')
-                      print(f"{arch} {protocol} {label}: {', '.join(cell)}")
-              if all(rows):
-                  passed.append(label)
-          print('Qualified CPU profiles:', ', '.join(passed) if passed else 'none')
-          raise SystemExit(0 if passed else 1)
-          PY
