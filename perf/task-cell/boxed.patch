@@ -1,0 +1,70 @@
+--- a/crates/ritsu-core-proto/src/task.rs
++++ b/crates/ritsu-core-proto/src/task.rs
+@@ -1,17 +1,4 @@
+-//! One allocation for a task: its word, its future or output, and the waker of its
+-//! handle.
+-//!
+-//! Who may touch the future, the output and the waker is a matter of types, see
+-//! [`rights`]. This file has one unsafe operation, the projection of the pin. It relies on
+-//! this:
+-//!
+-//! - The future is created inside the allocation. It is only reached through `Pin`, and
+-//!   dropped in place before its memory gets another value.
+-//! - Nobody makes a shared reference to it, not even to read a field beside it. That
+-//!   would end the borrows that the future keeps into itself.
+-//!
+-//! What Verus proves is the exclusive access. Pinning, aliasing, unwinding and leaks are
+-//! checked by Miri and by review.
++//! Measurement only: isolate the cost of pinning a concrete future in its own box.
+ #[path = "task/cell.rs"]
+ mod cell;
+ #[path = "task/rights.rs"]
+@@ -172,19 +159,16 @@
+ }
+
+ enum Stage<F, K> {
+-    Future(F),
++    Future(Pin<Box<F>>),
+     Output(Result<K, JoinError>),
+     Empty,
+ }
+
+ impl<F: Future, K> Running<'_, Stage<F, K>, Option<Waker>> {
+     #[inline]
+-    #[allow(unsafe_code)]
+     fn poll_future(&mut self, context: &mut Context<'_>) -> Poll<F::Output> {
+         self.with(|stage| match stage {
+-            // SAFETY: the execution right is unique. The task's Arc keeps the stage
+-            // in place, and clear_future destroys a live future without moving it.
+-            Stage::Future(future) => unsafe { Pin::new_unchecked(future) }.poll(context),
++            Stage::Future(future) => future.as_mut().poll(context),
+             _ => broken(),
+         })
+     }
+@@ -310,13 +294,10 @@
+     F::Output: Send + 'static,
+     H: Schedule,
+ {
+-    // Both sizes are constants, so one of the four is compiled for each future.
+-    let large_output = mem::size_of::<F::Output>() > LARGE;
+-    match (mem::size_of::<F>() > LARGE, large_output) {
+-        (false, false) => allocate::<F, F::Output, H>(future, header),
+-        (true, false) => allocate::<_, F::Output, H>(Box::pin(future), header),
+-        (false, true) => allocate::<F, Box<F::Output>, H>(future, header),
+-        (true, true) => allocate::<_, Box<F::Output>, H>(Box::pin(future), header),
++    if mem::size_of::<F::Output>() > LARGE {
++        allocate::<F, Box<F::Output>, H>(future, header)
++    } else {
++        allocate::<F, F::Output, H>(future, header)
+     }
+ }
+
+@@ -327,7 +308,7 @@
+     K: Keep<F::Output>,
+     H: Schedule,
+ {
+-    let (cells, token) = Cells::new(Stage::Future(future), None);
++    let (cells, token) = Cells::new(Stage::Future(Box::pin(future)), None);
+     let task = Arc::new(Task::<F, K, H> { header, cells });
+     // The cells stay here until the last reference is gone.
+     let side = task.cells.side(token);

@@ -1,0 +1,179 @@
+--- a/crates/ritsu-core-proto/src/task/cell.rs
++++ b/crates/ritsu-core-proto/src/task/cell.rs
+@@ -1,7 +1,5 @@
+-//! The memory of a task that is neither atomic nor constant. The access to a cell and its
+-//! `Sync` are two of the three unsafe places of a task.
+-#![allow(unsafe_code)]
+-use crate::sys::cell::UnsafeCell;
++//! Measurement only: check each short access.
++use crate::sys::sync::Mutex;
+
+ /// The place of a value, to tell tasks apart.
+ pub(crate) fn address<T>(of: &T) -> usize {
+@@ -32,15 +30,11 @@
+     }
+ }
+
+-pub(crate) struct Cell<T>(UnsafeCell<T>);
+-
+-// SAFETY: the value is reached through `Owned` only. That exists once at a time, on
+-// any thread, so the value moves between threads but is never shared.
+-unsafe impl<T: Send> Sync for Cell<T> {}
++pub(crate) struct Cell<T>(Mutex<T>);
+
+ impl<T> Cell<T> {
+     pub(crate) fn new(value: T) -> Self {
+-        Self(UnsafeCell::new(value))
++        Self(Mutex::new(value))
+     }
+ }
+
+@@ -56,9 +50,7 @@
+
+     #[inline(always)]
+     pub(crate) fn with<R>(&mut self, access: impl FnOnce(&mut T) -> R) -> R {
+-        // SAFETY: this is the only right to the cell, and it is borrowed exclusively
+-        // until `access` returns. The cell lives as long as the right.
+-        (self.0).0.with_mut(|value| access(unsafe { &mut *value }))
++        access(&mut (self.0).0.lock().unwrap())
+     }
+
+     /// Give the cell up.
+--- a/crates/ritsu-core-proto/src/task.rs
++++ b/crates/ritsu-core-proto/src/task.rs
+@@ -1,17 +1,4 @@
+-//! One allocation for a task: its word, its future or output, and the waker of its
+-//! handle.
+-//!
+-//! Who may touch the future, the output and the waker is a matter of types, see
+-//! [`rights`]. This file has one unsafe operation, the projection of the pin. It relies on
+-//! this:
+-//!
+-//! - The future is created inside the allocation. It is only reached through `Pin`, and
+-//!   dropped in place before its memory gets another value.
+-//! - Nobody makes a shared reference to it, not even to read a field beside it. That
+-//!   would end the borrows that the future keeps into itself.
+-//!
+-//! What Verus proves is the exclusive access. Pinning, aliasing, unwinding and leaks are
+-//! checked by Miri and by review.
++//! Measurement only: a mutex protects the handoff, never poll or drop.
+ #[path = "task/cell.rs"]
+ mod cell;
+ #[path = "task/rights.rs"]
+@@ -172,27 +159,18 @@
+ }
+
+ enum Stage<F, K> {
+-    Future(F),
++    Future(Pin<Box<F>>),
+     Output(Result<K, JoinError>),
+     Empty,
+ }
+
+ impl<F: Future, K> Running<'_, Stage<F, K>, Option<Waker>> {
+     #[inline]
+-    #[allow(unsafe_code)]
+-    fn poll_future(&mut self, context: &mut Context<'_>) -> Poll<F::Output> {
+-        self.with(|stage| match stage {
+-            // SAFETY: the execution right is unique. The task's Arc keeps the stage
+-            // in place, and clear_future destroys a live future without moving it.
+-            Stage::Future(future) => unsafe { Pin::new_unchecked(future) }.poll(context),
++    fn take_future(&mut self) -> Pin<Box<F>> {
++        self.with(|stage| match mem::replace(stage, Stage::Empty) {
++            Stage::Future(future) => future,
+             _ => broken(),
+         })
+-    }
+-
+-    #[inline]
+-    fn clear_future(&mut self) {
+-        // Assignment drops the future in its original slot.
+-        self.with(|stage| *stage = Stage::Empty);
+     }
+ }
+
+@@ -310,13 +288,10 @@
+     F::Output: Send + 'static,
+     H: Schedule,
+ {
+-    // Both sizes are constants, so one of the four is compiled for each future.
+-    let large_output = mem::size_of::<F::Output>() > LARGE;
+-    match (mem::size_of::<F>() > LARGE, large_output) {
+-        (false, false) => allocate::<F, F::Output, H>(future, header),
+-        (true, false) => allocate::<_, F::Output, H>(Box::pin(future), header),
+-        (false, true) => allocate::<F, Box<F::Output>, H>(future, header),
+-        (true, true) => allocate::<_, Box<F::Output>, H>(Box::pin(future), header),
++    if mem::size_of::<F::Output>() > LARGE {
++        allocate::<F, Box<F::Output>, H>(future, header)
++    } else {
++        allocate::<F, F::Output, H>(future, header)
+     }
+ }
+
+@@ -327,7 +302,7 @@
+     K: Keep<F::Output>,
+     H: Schedule,
+ {
+-    let (cells, token) = Cells::new(Stage::Future(future), None);
++    let (cells, token) = Cells::new(Stage::Future(Box::pin(future)), None);
+     let task = Arc::new(Task::<F, K, H> { header, cells });
+     // The cells stay here until the last reference is gone.
+     let side = task.cells.side(token);
+@@ -352,10 +327,11 @@
+     /// Destroy the future, publish the result and deliver it.
+     fn finish(
+         &self,
+-        mut running: Running<'_, Stage<F, K>, Option<Waker>>,
++        running: Running<'_, Stage<F, K>, Option<Waker>>,
++        future: Pin<Box<F>>,
+         mut result: Result<K, JoinError>,
+     ) {
+-        let destroyed = catch_unwind(AssertUnwindSafe(|| running.clear_future()));
++        let destroyed = catch_unwind(AssertUnwindSafe(|| drop(future)));
+         if let Err(panic) = destroyed {
+             if matches!(result, Err(JoinError::Panicked(_))) {
+                 // The first panic is the cause.
+@@ -441,8 +417,9 @@
+
+     fn run(self: Arc<Self>) -> Option<Runnable<H>> {
+         let (mut running, cancel) = self.cells.begin();
++        let mut future = running.take_future();
+         if cancel {
+-            self.finish(running, Err(self.header.aborted()));
++            self.finish(running, future, Err(self.header.aborted()));
+             return None;
+         }
+         // Only successful Begin, never a cancellation turn. The header type is
+@@ -451,24 +428,27 @@
+         let _measurement = crate::metrics::poll(&self.header);
+         let waker = Waker::from(self.clone());
+         let mut context = Context::from_waker(&waker);
+-        let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));
++        let polled = catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut context)));
+         #[cfg(feature = "metric-times")]
+         crate::metrics::end_turn(_measurement);
+         match polled {
+             Ok(Poll::Pending) => {
++                // Put the box back before a wake can win the next turn.
++                running.with(|stage| *stage = Stage::Future(future));
+                 let kept = running.pause();
+                 return kept.then(|| Runnable(Some(self)));
+             }
+-            Ok(Poll::Ready(output)) => self.finish(running, Ok(K::keep(output))),
++            Ok(Poll::Ready(output)) => self.finish(running, future, Ok(K::keep(output))),
+             Err(panic) => {
+-                self.finish(running, Err(JoinError::Panicked(panicked(panic))));
++                self.finish(running, future, Err(JoinError::Panicked(panicked(panic))));
+             }
+         }
+         None
+     }
+
+     fn cancel(&self) {
+-        let (running, _) = self.cells.begin();
+-        self.finish(running, Err(self.header.aborted()));
++        let (mut running, _) = self.cells.begin();
++        let future = running.take_future();
++        self.finish(running, future, Err(self.header.aborted()));
+     }
+ }
