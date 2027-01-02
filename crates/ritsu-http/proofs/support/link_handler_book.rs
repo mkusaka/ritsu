@@ -1,7 +1,6 @@
-//! scripts/http-links.py puts the handler book of the listener here. The lock is
-//! an exclusive reference and the ordered tree is a map. What Rust destroys
-//! before a value's Drop runs is not proved: the source cuts of the script pin
-//! the declaration orders.
+//! scripts/http-links.py projects the listener book here. One atomic word
+//! operation is one step; neither the store/load fence nor Rust's destruction
+//! order is proved by this projection.
 #![allow(unused_imports, unused_mut, unused_variables, dead_code)]
 use vstd::prelude::*;
 fn main() {}
@@ -24,20 +23,37 @@ impl Tree {
         ensures final(self).view@ == old(self).view@.remove(*key),
     { unimplemented!() }
     fn is_empty(&self) -> bool { false }
-    // range(first..=last).next() over the HTTP/1 identities of one connection.
-    #[verifier::external_body]
-    fn first_http1(&self, connection: u64) -> (r: Option<Key>)
-        ensures match r {
-            Some(k) => self.view@.dom().contains(k) && k.0 == connection && k.1 is Http1,
-            None => forall|n: u64| !self.view@.dom().contains((connection, HandlerStream::Http1(n))),
-        },
-    { unimplemented!() }
 }
 struct State { sealed: bool, awaited: bool, active: Tree }
 struct Shared { state: State }
 
-// The identities that a handler of this connection and number holds.
-spec fn own(connection: u64, n: u64) -> Key { (connection, HandlerStream::Http1(n)) }
+const CUT: u64 = u64::MAX;
+struct ConnectionEntry { connection: u64, phase: u64 }
+struct Cut { entries: Ghost<Map<u64, u64>> }
+impl Cut {
+    #[verifier::external_body]
+    fn insert(&mut self, connection: u64, phase: u64)
+        ensures final(self).entries@ == old(self).entries@.insert(connection, phase),
+    { unimplemented!() }
+}
+
+impl ConnectionEntry {
+    fn capture(&mut self, cut: &mut Cut)
+        requires old(self).phase != CUT,
+        ensures final(self).phase == CUT, final(self).connection == old(self).connection,
+            final(cut).entries@ == if old(self).phase & 1 != 0 {
+                old(cut).entries@.insert(old(self).connection, old(self).phase)
+            } else { old(cut).entries@ },
+    {
+        /* CAPTURE */
+    }
+
+    fn unfinished(&self) -> (reported: bool)
+        ensures reported == (self.phase == CUT),
+    {
+        /* UNFINISHED */
+    }
+}
 
 impl Shared {
     fn remove(&mut self, key: &Key)
@@ -48,8 +64,21 @@ impl Shared {
     }
 }
 
-struct ConnectionHandlers { connection: u64, requests: u64, shared: Shared }
+struct ConnectionHandlers { entry: ConnectionEntry, shared: Shared }
 impl ConnectionHandlers {
+    fn announce(&mut self) -> (phase: Option<u64>)
+        requires old(self).entry.phase >= CUT - 1 || old(self).entry.phase % 2 == 0,
+        ensures phase.is_some() == (old(self).entry.phase < CUT - 1),
+            phase.is_some() ==> phase.unwrap() == old(self).entry.phase + 1
+                && final(self).entry.phase == phase.unwrap() && phase.unwrap() % 2 == 1,
+    {
+        /* ANNOUNCE */
+    }
+
+}
+
+struct StreamHandlers { connection: u64, shared: Shared }
+impl StreamHandlers {
     fn insert(&mut self, peer: Peer, stream: HandlerStream) -> (admitted: bool)
         requires !old(self).shared.state.active.view@.dom().contains((old(self).connection, stream)),
         ensures admitted == !old(self).shared.state.sealed,
@@ -57,42 +86,19 @@ impl ConnectionHandlers {
             final(self).connection == old(self).connection,
             final(self).shared.state.active.view@ == if admitted {
                 old(self).shared.state.active.view@.insert((old(self).connection, stream), peer)
-            } else {
-                old(self).shared.state.active.view@
-            },
+            } else { old(self).shared.state.active.view@ },
     {
         /* INSERT */
     }
-
-    // The connection's own future is gone. Only its HTTP/1 entries go.
-    #[verifier::exec_allows_no_decreases_clause]
-    fn drop_entry(&mut self)
-        requires old(self).requests == 0 ==> forall|n: u64|
-            !old(self).shared.state.active.view@.dom().contains(own(old(self).connection, n)),
-        ensures forall|n: u64|
-                !final(self).shared.state.active.view@.dom().contains(own(old(self).connection, n)),
-            forall|k: Key| (k.0 != old(self).connection || !(k.1 is Http1)) ==>
-                (#[trigger] final(self).shared.state.active.view@.dom().contains(k)
-                    == old(self).shared.state.active.view@.dom().contains(k)),
-    {
-        /* CONNECTION */
-    }
 }
 
-struct Registered(u64);
+struct Registered { phase: u64 }
 impl Registered {
-    // Removes its own identity under the connection that the thread polls, and
-    // nothing else: never that of a handler which is still there.
-    fn drop_handler(&mut self, current: Option<&mut ConnectionHandlers>, panicking: bool)
-        ensures current.is_some() ==> forall|k: Key|
-            k != own(old(current.unwrap()).connection, old(self).0) ==>
-                (#[trigger] final(current.unwrap()).shared.state.active.view@.dom().contains(k)
-                    == old(current.unwrap()).shared.state.active.view@.dom().contains(k)),
-            current.is_some() && old(self).0 == 0 ==>
-                final(current.unwrap()).shared.state.active.view@
-                    == old(current.unwrap()).shared.state.active.view@,
-            current.is_some() && old(self).0 != 0 ==> !final(current.unwrap()).shared.state.active
-                .view@.dom().contains(own(old(current.unwrap()).connection, old(self).0)),
+    fn drop_handler(&self, own: &mut ConnectionEntry, other: &mut ConnectionEntry)
+        requires self.phase < CUT - 1, self.phase % 2 == 1,
+            old(own).phase == self.phase || old(own).phase == CUT,
+        ensures final(own).phase == self.phase + 1, final(own).phase != CUT,
+            final(other).phase == old(other).phase,
     {
         /* REGISTERED */
     }

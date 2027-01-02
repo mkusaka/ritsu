@@ -2,8 +2,10 @@
 
 Start by reproducing the slow **cell**, not by changing the scheduler. Use
 untraced runs to judge the regression and separate diagnostic runs to explain
-it. The linked reports own the measurements, commands and receipts; the
-[decision log](decisions.md) owns the verdicts. The moving core is not the
+it. Use the [trial board](trials/README.md) for open and running ideas and
+[rejected trials](trials/README.md#rejected) to avoid repeating a failed design.
+Trial pages own the measurements and receipts; the [decision log](decisions.md)
+owns the verdicts. The moving core is not the
 default; a pilot on it is not a result on released Ritsu.
 
 ## Order of work
@@ -55,7 +57,7 @@ default; a pilot on it is not a result on released Ritsu.
 | ir-assert | Check a narrow LLVM IR question such as a call or panic in a wrapper. | Rejected as a gate: it misses atomics as a distinct cost (locked add passed as plain add) and an indirect call passed the no-call check. Line counts can shrink when code moves behind a call; it checks a different build. | [Recorded trial, no maintained invocation](zero-cost-checks.md#the-trial); use `scripts/same-code.sh` for a manual emitted-code comparison, checking inlining on both sides. |
 | `ir-debug` | Explain a release function's remaining work, async state and inlining, or compare it against another revision. | Statically emitted sites are not execution counts; the backend and linker can change what ultimately runs. | `python3 scripts/ir-debug.py PACKAGE::MODULE::ITEM --against REV`; [worked replay](ir-debug.md). |
 | External release-artifact screen | Locate a concrete allocator, panic, lock or outlined-atomic witness, even behind a direct call or in an inline frame. | On-demand only: an unresolved callee means unknown, stack needs complete compiler metadata, and static RMW sites do not count executions. Both stdio trials were dropped: the read path had no demonstrated runtime gain and generic stdout/stderr dispatch grew code. | [Trial, controls and replay](static-cost-checks.md). |
-| Callgrind | Find executed user instructions and call edges when you suspect extra work. Compare per-operation slopes; sum self costs, not inclusive totals. | No kernel work, atomic latency, contention or native timing; Valgrind changes schedules. Inlining can move a cost between rows. Native TCP echo instructions stay report-only. | `python3 perf/cost-map.py --compare BASE HEAD`; [map and workflow](cost-map.md), [fixed-window gate](zero-cost-checks.md#fixed-window-operation-costs). |
+| Callgrind | Find executed user instructions and call edges when you suspect extra work. Compare per-operation slopes; sum self costs, not inclusive totals. | No kernel work, atomic latency, contention or native timing; Valgrind changes schedules. Inlining can move a cost between rows. Native TCP echo instructions stay report-only. | `python3 perf/cost-map.py --compare BASE HEAD`; [map and workflow](cost-map.md), [fixed-window gate](zero-cost-checks.md#fixed-window-operation-costs). For listener-only work use the [plain `serve` line counts](one-server.md#count-and-replace-the-h1-request-entries), not the hand-served H1 reuse ledger. Diagnostic line counts do not reset either gate. |
 | `perf record` with symbols | Locate on-CPU leaves and call stacks when CPU is high. Keep the matching optimized executable with symbols/unwind data and kernel symbols; report unresolved stacks and lost samples. | Samples do not measure sleep or price one atomic; truncated or unsymbolized stacks leave unattributed CPU. In the [serial-sleep trial](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/serial-sleep-cost.md#results), ARM64 sampling failed even though jobs were green. | `python3 perf/h2.py --native --profile`; [H2 CPU-clock recipe](http2-measure.md#server-cpu-attribution-criteria-before-dispatch) uses DWARF stacks. |
 | `prof-assert` (trial) | View validated self-share by thread and available privilege mode; compare revisions against duplicate launches. | Self share needs a resolved sampled address, not a caller stack. Caller rules still refuse bad unwinds. Mac scheduler capture is slow mode. Keep sampling advisory and exact counts for CI. | `python3 scripts/prof-assert.py workload --out target/profile-spawn spawn`; [rules, trials and limits](prof-assert.md). |
 | `perf stat` | Compare cycles, instructions and cycles per instruction (CPI); split by `:u` and `:k`. Use software switch counts or schedstat as a fallback, not as cycle counts. | Free runners vary: the [sticky control](task-core-sticky.md#control-readout) got no x86 hardware counts; the [burst trial](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#what-the-counters-locate) got ARM64 cycles/instructions and L1D refills (raw `03`), L2D refills (raw `17`) on V3 but not N2. Check each host and use fully scheduled events; refills are not cache-to-cache transfers. Counting support does not imply sampling support. | [Burst trial collector](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/perf/tokio_gap.py); probe with `perf stat -e cycles:u,cycles:k,instructions:u,instructions:k -- command`. |
@@ -65,8 +67,8 @@ default; a pilot on it is not a result on released Ritsu.
 | `strace` | Count calls (including failed calls) and identify the calling thread or wait primitive. | Changes batching; extra epoll calls under tracing did not reproduce in untraced scheduler counts in the [burst trial](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/tokio-burst-gap.md#what-the-counters-locate). A call count has no native CPU weight. | `strace -f -c`, via [perf/cost-map.py](../perf/cost-map.py); use the [wake-count replay](cost-map.md#after-rest-what-to-count-before-changing-the-scheduler) separately. |
 | Fixed-window operation counts | Catch regressions in a completed, scripted operation and rank the functions that grew. | Calibrate per architecture on four hosted runners; qualify exact ARM64 heap and syscall counters independently of its instruction/RMW pair. Freeze the benchmark clock and report named library self costs separately; moving-core results remain diagnostic, not a latency or contention claim. Gungraun and iai-callgrind do not supply this calibration and acceptance flow. | `python3 perf/costgate.py check --base origin/main`; [calibration](zero-cost-checks.md#qualification-rule), [141 x86-64 and 95 ARM64 limits](zero-cost-checks.md#fixed-clock-requalification). |
 | Role traces | Join registration, waiter, expiry and next poll by thread and operation. For p99, join `sched_waking`, `sched_wakeup`, switch-in and driver/user marks; validate with a planted delay. | Do not infer the actor from a role bit or impute missing joins. Tracing and marks perturb timing; guest events do not reveal physical CPU sleep or hypervisor delay. | [Single-tail trace dispatch](single-tail.md#before-tracing); [marked sleep trial collector](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/perf/sleep_attribution.py). |
-| Runtime flight recorder | Separate time spent polling, ready for a worker, and suspended; find the longest individual poll and scheduling delay by timestamp. | Full recording missed the 5% CPU bar on both paced workloads and architectures. Sampling one task in ten passed the first screen but missed on one ARM64 HTTP host in the lock-era repeat. Use it for diagnosis, not as a CPU guarantee. A wait hint is not proof of a lost wake. The separately opt-in tracing bridge removed warmed allocations but has not qualified at 0.5 µs per span. | [Task timeline, Perfetto and paired CPU controls](runtime-debug.md). |
-| Lock recording | Rank application locks by cumulative wait and distinguish holds across pending polls from expensive acquisition counts. Use the worker-local counters to see where runtime lock calls fall back to blocking. | Keep the switch off outside targeted captures: full ARM64 HTTP with locks cost 1.165–1.178× feature-off in the paced screen. The repair skips the shared suspension lookup when the task has no observed holds; the hosted cost is not yet measured after that change. Never infer kernel sleeping from a failed `try_lock` or deadlock from an inversion. | [Lock report, controls and cost](runtime-debug.md#lock-recording). |
+| Runtime flight recorder | Separate time spent polling, ready for a worker, and suspended; find the longest individual poll and scheduling delay by timestamp. | Full recording did not qualify across both paced workloads and architectures. Sampling one task in ten passed the first screen but missed on two of three ARM64 HTTP hosts in the repair rerun, even with locks off. Use it for diagnosis, not as a CPU guarantee. A wait hint is not proof of a lost wake. The separately opt-in tracing bridge removed warmed allocations but has not qualified at 0.5 µs per span. | [Task timeline, Perfetto and paired CPU controls](runtime-debug.md). |
+| Lock recording | Rank application locks by cumulative wait and distinguish holds across pending polls from expensive acquisition counts. Use the worker-local counters to see where runtime lock calls fall back to blocking. | Keep the switch off outside targeted captures: even after the repair skipped the shared suspension lookup for tasks with no observed holds, full ARM64 HTTP with locks cost 1.127–1.153× feature-off in the paced rerun. Never infer kernel sleeping from a failed `try_lock` or deadlock from an inversion. | [Lock report, controls and cost](runtime-debug.md#lock-recording). |
 | Allocation counts | Tell allocation churn from retained live blocks/bytes. Count setup, steady work and return from idle separately. | Rust global allocator counts are not RSS, all libc allocations or allocator time. A smaller idle footprint may move work to the next request. | `python3 perf/cost-map.py` (separate instrumented allocator run); [scoped dev assertions](scopebudget.md), [idle census and reuse](connection-memory.md), [gate inputs](../perf/baseline/limits.csv). |
 | Heap-site and poll-stack checks | Find a new allocation site in a warmed HTTP/1.1 request or worker spawn; sample how far measured protocol polls write into their worker stack. | Trace capture perturbs work. Optimized unwinding may omit inlined names. A painted watermark is a lower observation, not an upper bound or a worker stack setting. | [Memory assertions and reproduction](memory-assertions.md#heap-sites-on-hot-paths), [site inventory](../perf/baseline/heap-sites.csv). |
 | Core-only build | Refuse ordinary heap APIs in shared wire rules before link time. | Coverage stops at the features and bodies actually compiled; this is not a runtime count or a guarantee for std callers. | [Bare-metal check and planted control](no-alloc-protocol.md#build-boundary). |
@@ -153,6 +155,10 @@ windows** (H1 reuse uses a 32-minus-16 slope).
   quantized sends into bursts. The [ARM64 depth calibration](task-core-swap-checks.md#arm64-depth-calibration)
   (53164316585, 53176872384) recovered valid control pairs with fewer
   connections and separate client cores, not a qualification of the candidate.
+- Inspect physical placement and model invalid rounds as well as timing spread.
+  The [protocol control calibration](trials/protocol-control-headroom.md#check)
+  cleared only one of 39 placements. Resampling only valid rounds would
+  overstate the power of the planned comparison.
 
 ## What not to repeat unchanged
 
@@ -206,31 +212,9 @@ windows** (H1 reuse uses a 32-minus-16 slope).
 
 ## Keep this page true
 
-Update this guide in the same commit as the performance trial's decision row,
-including a miss or inconclusive result. Give every empirical claim a commit
-or run receipt (directly or through the linked evidence); label unmerged facts
-as trials and link to a fixed GitHub commit. Correct or delete stale lines.
-Keep raw evidence in its report rather than pasting it here. The existing
-`python3 scripts/decisions.py` checks tracked local links and headings; review
-still checks whether a trial is represented and supports the claim.
-
-## HTTP/2 diagnostic decisions
-
-| Row | What it means for the next comparison |
-| --- | --- |
-| [Decision 0552](decisions.md#decisions) | Hyper through `ritsu-compat` is the supported 1.0 H2 client, not a native client requirement. |
-| [Decision 0553](decisions.md#decisions) | Reuse the isolated protocol pacer without relaxing lag or CPU cuts. Mixed recovered 248/252 samples; burst remains inconclusive. [Readout](http2-attribution.md#first-linux-readout). |
-| [Decision 0554](decisions.md#decisions) | Keep the 1 MiB grant. Test frame subdivision, stream-grant cadence and copying separately; hand driver delivery coalescing to the listener lane. [Handoff](http2-attribution.md#repairs-to-consider-in-order). |
-| [Decision 0555](decisions.md#decisions) | Reject the H2 packet counts that did not reconcile with verified bytes. Successful socket prefixes reconciled all three retry hosts before interpreting frame sizes or grants. |
-| [Decision 0556](decisions.md#decisions), [Decision 0557](decisions.md#decisions), [Decision 0558](decisions.md#decisions) | Don't force stream credit or halve DATA subdivisions to fix native upload CPU. Both amplified frame/receive work on complete pairs. An added whole copy cost 2.6–3.9%, not the full gap. [Counts and exclusions](http2-attribution.md#upload-retry-settings-credit-and-subdivision). |
-
-## TLS borrowed waker rejection
-
-[Run 53298201368](https://github.com/mkusaka/ritsu/actions/runs/53298201368)
-measured 9.39–10.31% fewer read-modify-write instructions for established
-records at [candidate `0c3a5f23`](https://github.com/mkusaka/ritsu/commit/0c3a5f23b237ed2413ff513fd3bb465bab7d02fbbac5c2e71247d38c7a9b0fbf).
-Some instruction counts grew and the idle heap comparison was inconclusive,
-so the [borrowed-waker patch](https://github.com/mkusaka/ritsu/commit/efc70e5b9952598ecb7809e5ef885b3e8665b7734f4cd499c7d113b5bbac51b8)
-and its new production dependency on `futures-task` are not adopted
-([decision 0601](decisions.md#decisions)). The RMW result does not establish
-lower setup or idle costs. Keep the existing wire path and limits.
+During Act, move any lasting lesson here. Put plans, trial states, rejected
+variants and next ideas on the [trial board](trials/README.md) in the same
+commit as the decision. Keep raw evidence on the trial page; link a revision
+or run for empirical claims and say whether a result is from an unmerged trial.
+`python3 scripts/decisions.py` checks local links and the board's page coverage;
+review still checks whether the evidence supports the lesson.

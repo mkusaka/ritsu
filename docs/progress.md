@@ -7411,7 +7411,7 @@ run still rejects the debug crate in its lockfile and passed with all six
 user crates; 23 packaged examples passed. All six quick suites and the
 observer, FIFO, duty, wake and channel controls passed locally.
 
-The TLS waker experiment remains [rejected](performance-guide.md#tls-borrowed-waker-rejection);
+The TLS waker experiment remains [rejected](trials/README.md#rejected);
 its patch is linked but not part of the train. No full Checks are dispatched
 for this candidate yet.
 
@@ -7906,7 +7906,45 @@ only the morning train.
 
 The [paired CPU verdict](runtime-debug.md#paced-linux-verdict-at-105) retains all 24 valid task-only cells from `53306137001` and all 46 valid lock-era cells from `53316250077`. Full recording missed all four workload/architecture groups in both screens. One-in-ten passed the first screen; in the repeat, ARM64 HTTP recorded a valid 1.0525× miss and one sampled ARM64 echo host had 9.48% duplicate drift. Full recording plus locks cost 1.1651–1.1777× on ARM64 HTTP. Use the sampled recorder with locks off for targeted diagnosis and keep recording off when the 1.05× ceiling is required.
 
-Release IR located the separate event clocks and serialized ring writes. A local macOS `prof-assert` HTTP capture showed mutex-wait samples under the shared application suspension check, but is neither a paired attribution nor a Linux CPU percentage. The one repair skips that lookup when a task's upper bound on observed holds is zero. The stopped-clock test carries a hold across workers, clears a stale hint after a foreign release and proves an empty poll completes while the tracker is locked. The planted and clean runtime controls and Clippy passed. `bash scripts/same-code.sh 6a8bfff7 proto` matched 268,731 normalized instruction lines and 6,685 symbols. These tests cover the observer path and feature-off build, not Linux timing. Next: read the single paired rerun without changing its workload or acceptance rule.
+Release IR located the separate event clocks and serialized ring writes. A local macOS `prof-assert` HTTP capture showed mutex-wait samples under the shared application suspension check, but is neither a paired attribution nor a Linux CPU percentage. The one repair skips that lookup when a task's upper bound on observed holds is zero. The stopped-clock test carries a hold across workers, clears a stale hint after a foreign release and proves an empty poll completes while the tracker is locked. The planted and clean runtime controls and Clippy passed. `bash scripts/same-code.sh 6a8bfff7 proto` matched 268,731 normalized instruction lines and 6,685 symbols. These tests cover the observer path and feature-off build, not Linux timing. The [paired rerun](https://github.com/mkusaka/ritsu/actions/runs/53324240996) at `e79f9275` had 48 valid comparisons but no profile met the 5% CPU rule on both architectures and both workloads. Sampled ARM64 HTTP passed one of three hosts with or without locks and peaked at 1.0655× without and 1.0880× with them. Keep one-in-ten with locks off for diagnosis only.
+
+## 2027-01-04 — The HTTP/1.1 peer row clears the CPU rule
+
+The [paired screen and line counts](one-server.md#the-peer-row-design-passes-the-paired-screen)
+qualify `b7ae7b98` against `bbcf284b`, closing decision 0612: all 16 timing
+checks pass, with CPU at most 1.006 and p99 at most 1.005. Replaying the 50 raw
+host artifacts through `perf/http1_screen.py judge --handler-book` gives the
+same verdict. The two separate Callgrind jobs reduced book-attributed self
+instructions from 216.469 to 32 on x86-64 and 200.469 to 28 on ARM64; the new
+builds acquire no book mutex on the request path. The x86-64 SC fence still
+executes one locked instruction. The Apple ARM64 driver layout and peer row
+save 24 requested bytes before allocator rounding, not measured Linux RSS.
+
+The linked Verus row proof checks ownership, publication and retirement with
+stale, wrong-row and missing-report controls; it trusts the atomic steps and
+Rust drop order. The local listener and handover tests cover selected
+schedules only. On macOS ARM64, release `perf/baseline` `counts http` on the
+merge against `c8ae8745` measured 64 fewer live bytes per idle connection but
+16 more requested bytes per reply for both head sizes, and approximately one
+more allocation per open (16.830 → 17.825). These are local observations, not
+fixed Linux limits. The next train must check the exact merge's Linux counts;
+the `serve` line receipts and the macOS comparison qualify no limit decrease.
+
+## 2027-01-03 — Backfill the performance and tooling trial index
+
+The [trial board](trials/README.md) and [earlier history](trials/history.md)
+now share one ID space. The reconciliation counts the numbered decisions
+separately from attempts; the dated rounds link legacy reports and pin
+branch-only receipts. `python3 scripts/decisions.py` checks both indexes, and
+`python3 scripts/test-decisions.py` covers a duplicate ID across them and a
+trial page linked only from history. These checks validate the index, not the
+underlying performance results.
+
+The HTTP/2 batching [exact screen](trials/h2-ready-batch.md) found no count
+growth on either architecture after the split frame header was completed in
+the wire page. That is a paired count observation on one host per architecture,
+not a timing or adoption verdict. Next: time the repaired batch on the new
+core before trying the combined payload/header read.
 
 ## 2027-01-04 — A delayed demo log write is not a dropped line
 
@@ -7993,3 +8031,112 @@ recovered from the stale apt index and ran. Its 139,857 TLS instructions
 against 139,633 are a warning under the morning rule. Refresh the index
 before installing the instruments; the next hosted receipt must run the
 same gate on the integrated revision.
+
+## 2027-01-04 — Calibrate protocol placements without the candidate
+
+`chore/qualification-main` starts at the morning integration `d0ff1837` and
+changes no product crates. The candidate-specific adoption judge and its
+layout fixtures stay on the candidate-based branch. The portable judge
+passed the equal-repeat, plant, missing-host and narrow-placement controls.
+The local H1 smoke checked 12 replies across three fresh processes, the
+HTTP/2 fixture verified the close barrier, and the local quick suites passed.
+These are fixture and replay checks, not hosted performance evidence.
+
+[Run 53340383167](https://github.com/mkusaka/ritsu/actions/runs/53340383167)
+uses `cc7f1631` and eight free jobs for the [39 control cells](trials/protocol-control-headroom.md).
+No full Checks or candidate measurement was dispatched. The replay trusts
+host topology and the executable receipts; a narrow placement cannot pass
+for a wide one. Next: review the completed artifacts once and leave any
+unfit or missing cell open.
+
+## 2027-01-04 — Close the handler-book allocation check on noon
+
+The [hosted comparison and source attribution](one-server.md#exact-allocation-follow-up-on-the-noon-train)
+found the listener cost in the book, not the morning train, on x86-64 and
+ARM64. Keep the independently owned driver row and the request's lifetime
+marker across the handler await. Specialize standalone H1 to use no marker;
+all six fixed-window checks passed three rounds per architecture at the
+unchanged limits, with 128 fewer requested bytes per 16 replies than morning.
+The listener still spends one more allocation per open and 16 requested
+bytes per reply while retaining 64 fewer idle bytes per connection.
+
+The listener tests cover selected schedules; the linked handler-book module
+checks state transitions and rejects the planted wrong rules. The allocation
+attribution uses release IR and the hosted counts, not an OS allocator or RSS
+proof. The earlier native CPU verdict stays attached to its measured commit.
+Next: full Checks on the combined train after morning lands.
+
+
+## 2027-01-04 — One protocol placement clears the free calibration
+
+The [39-cell readout](trials/protocol-control-headroom.md#check) replays
+all eight artifacts from run 53340383167. Only ARM64 paced WSS/1 MiB download
+passes: 37 common rounds across four hosts, 12.5% peak client occupancy and
+all planted losses rejected. The 38 remaining cells lack the required
+physical placement. The closed samples are saturation scouts; x64 paced
+was not measured. Present/Tokio ratios are calibration, not adoption evidence.
+
+A paired bootstrap with the recorded invalid rounds estimates that 36.22%
+of 15-host screens retain enough eligible hosts; it does not establish a
+90%-detected loss unconditionally. It trusts the four recorded hosts as a
+pool and does not price new binaries. The [Stage 2 checklist](task-core-swap-checks.md#stage-2-checklist-the-calibrated-protocol-slice)
+keeps the original limits. [Run 53343721506](https://github.com/mkusaka/ritsu/actions/runs/53343721506)
+was dispatched once with four free ARM64 jobs and no candidate. Next: check
+whether it preserves the isolated pacer path without repeating the unfit
+placements.
+
+## 2027-01-04 — Keep the HTTP listener below its open-allocation ceiling
+
+The [paired listener census](trials/handler-peer-row.md#round-8-2027-01-04) on
+hosted x86-64 and ARM64 measured 10.325 allocations per open against the
+unchanged 10.5 limit, 3,106.960 requested bytes per open, and 8 fewer idle
+bytes. Direct submission shares the runtime's existing task box; the seat
+keeps one driver handle while the listener still owns its reference to the
+peer row. The served book line tables agree after excluding the controller's
+changing PID. The focused proof linked both owners to the same row and
+rejected the planted wrong transitions; it still trusts Rust drop order and
+atomic ordering, not timing.
+
+[Full Checks 53344237065](https://github.com/mkusaka/ritsu/actions/runs/53344237065)
+denied the open allocation count and two served reply-byte totals, reported
+an items-after-test-module lint, and denied x86-64 `notify` at 15,519
+instructions per window. Record only the two accepted reply-byte totals;
+leave the open and idle limits alone. Move the handler test module to the
+end of its file. Inlining the unchanged credit transition returned x86-64
+`notify` to 14,025 instructions with 264 RMWs, one allocation and 368 bytes,
+without raising a fixed-window limit. Both hosted counts suites and
+fixed-window checks passed in [run 53346056699](https://github.com/mkusaka/ritsu/actions/runs/53346056699).
+The four legacy instruction ceilings remain x86-64-only; ARM64 reports those
+counts separately. Next: qualify the combined train with full Checks.
+
+
+## 2027-01-04 — Keep the second-lookout regression on the adaptive path
+
+The standalone default build in Checks 53349255152 and 53349260120 runs the
+legacy watch, not the shared adaptive protocol whose callback order the test
+asks for. Four CPU burners and three native runs reproduced the failure in
+300 trials: 284 had two worker callbacks and 16 did not see the second entry
+inside the order window. In one failure worker 1 held the event role at A1
+(50 ms), worker 0 slept on its bell with no timer deadline of its own, then
+worker 0 took the role and A0 (53 ms). Both called `attend_if_calling` before
+callback entry, but `lookout_calling` was false; no adaptive alarm lookout was
+attached. With `adaptive-lookout`, all eight traced runs reached worker A1
+then lookout A0 while T (250 ms) was still pending. In the matching trace the
+lookout set `lookout_calling`, notified attendance, and the worker holding the
+event role returned for T while the two callbacks were still blocked.
+
+The native fixture now explicitly selects the adaptive build and checks the
+identities of both callbacks as well as their threads. The features suite
+executes it without changing timing limits or retry counts. This was a wrong
+test premise, not an observed missed handoff in the audited protocol. The
+native runs do not prove progress under arbitrary scheduling; the existing
+attendance models and wrong-rule controls retain their separate bounds.
+
+The features compile failure came from the prototype Shuttle import: it
+builds the adaptive lookout with modeled mutexes but the lock macro was
+hidden. The macro now covers that configuration without using the debug
+wrapper in a model. The actual library-proofs failure was the timer source
+projection's direct lock spelling; the adapter still guards the same timer
+store and the linked proof rejected all eight planted wrong rules. The
+liveness suite itself had passed. The next open question is the exact
+post-noon Linux result, including the public fixed-window cost gates.

@@ -240,6 +240,18 @@ Against `proto-lazy`, surplus cut p99 to 0.49 / 0.46 even beside a blocked worke
 
 ## Runs and cost
 
+### Owner options for the ARM64 8/12-worker gate
+
+The replacement judge requires closed spread at both widths. The multicore
+workflow refuses qualifying ARM64 before runner allocation and labels its
+paid ARM64 route pilot-only. Neither rule is relaxed here.
+
+- Hold the switch: $0, but the judge stays open; x64 or four-core ARM64 is not a substitute.
+- Wait for a qualifying free ARM64 runner: $0 runner cost, unknown wait for 12 physical server cores plus isolated client cores.
+- Use an approved fleet of three existing isolated ARM64 machines: no new cloud bill, but three host slots and operator time; require the same receipts and rounds.
+- Approve a separate qualifying venue without changing the current workflow: obtain a quote; 55 minutes at the reference rate below is about $1.03, and 3 × 60 minutes is $3.38 per layout.
+- Use the existing paid ARM64 pilot only to explore: same estimated $1.03–$3.38 per layout and zero qualifying votes; it cannot unblock adoption.
+
 The price is $0.01875 a minute for both machines, and $0.03 if an x64 job gets
 the premium processor. The jobs on GitHub's runners are free.
 

@@ -303,6 +303,18 @@ def stock():
 
 
 def timers():
+    # Both branches acquire the same waiting mutex; debug only observes contention.
+    lock_body = block("timers.rs", "fn lock(&self) -> sync::MutexGuard<'_, Waiting<U, Waker>>")
+    expected = '''{
+        #[cfg(all(feature = "runtime-debug", not(test), not(ritsu_model)))]
+        return crate::debug::locks::lock(
+            &self.waiting, crate::debug::locks::Class::TimerStore, false, || {},
+        );
+        #[cfg(not(all(feature = "runtime-debug", not(test), not(ritsu_model))))]
+        self.waiting.lock().unwrap()
+    }'''
+    if "".join(blank(lock_body).split()) != "".join(blank(expected).split()):
+        raise ValueError("review the timer store lock adapter")
     deadline = (CRATE / "src/timers/deadline.rs").read_text()
     # A proof slot has the native word and its separate store identity. Only
     # the specification's spelling of the projected sample changes here.
@@ -310,7 +322,7 @@ def timers():
     publication = block("timers.rs", "fn publication<'a>(&self, store: &'a Store<U>) -> Publication<'a>")
     publication = replace(publication, "slot: &store.first,", "slot: &store.first, value: store.first.word,")
     add = block("timers.rs", "fn add( &self, current: Option<usize>, due: Instant, waker: Waker, take: impl FnOnce() -> U, ) -> (Alarm, bool)")
-    add = replace(add, "let mut waiting = store.waiting.lock().unwrap();", "let waiting = &store.waiting;")
+    add = replace(add, "let mut waiting = store.lock();", "let waiting = &store.waiting;")
     add = replace(add, "waiting.add(due, waker, take,", "waiting.add(due,")
     driver = block("driver.rs", "fn alarm(&self, current: Option<usize>, due: Instant, waker: Waker) -> Alarm")
     head = """let mut by = None;
@@ -372,7 +384,7 @@ def timers():
         raise ValueError("review the per-store continuation boundaries")
     due = replace(due.replace("continue;", "return false;"),
                   "let now = *now.get_or_insert_with(sys::time::now);", "let now = clock;")
-    due = replace(due, "let mut waiting = store.waiting.lock().unwrap();", "let waiting = &store.waiting;")
+    due = replace(due, "let mut waiting = store.lock();", "let waiting = &store.waiting;")
     # The existing visit proof is for the unbounded entry. The gated prefix
     # has a distinct store contract and the 33-key timers_loom control.
     due = replace(due, """let one = if gated {

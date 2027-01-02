@@ -182,6 +182,7 @@ case "${1:-all}" in
     cargo +stable test --locked -p ritsu --features test-clock --doc test_clock
     cargo +stable nextest run --locked -p ritsu-http --features test-clock --test age --test recovery
     cargo +stable test --locked -p ritsu-core-proto --features runtime-debug --test debug_locks --test runtime_debug
+    cargo +stable test --locked -p ritsu-core-proto --features adaptive-lookout --test lookout -- a_lookout_that_blocks_second_hands_off_the_timer --exact
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin retirement

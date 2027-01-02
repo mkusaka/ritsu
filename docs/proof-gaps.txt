@@ -47,12 +47,16 @@ direct  crates/ritsu-demo/src/store.rs drop
 direct  crates/ritsu-demo/src/store.rs fresh_name
 direct  crates/ritsu-demo/src/store.rs publish
 direct  crates/ritsu-demo/src/store.rs upload
-direct  crates/ritsu-http/src/handlers.rs drop
+direct  crates/ritsu-http/src/handlers.rs announce
+direct  crates/ritsu-http/src/handlers.rs capture
 direct  crates/ritsu-http/src/handlers.rs drop
 direct  crates/ritsu-http/src/handlers.rs failed
 direct  crates/ritsu-http/src/handlers.rs insert
 direct  crates/ritsu-http/src/handlers.rs panicked
+direct  crates/ritsu-http/src/handlers.rs remaining
 direct  crates/ritsu-http/src/handlers.rs remove
+direct  crates/ritsu-http/src/handlers.rs seal
+direct  crates/ritsu-http/src/handlers.rs unfinished
 direct  crates/ritsu-http/src/monitor.rs connected
 direct  crates/ritsu-http/src/monitor.rs disconnected
 direct  crates/ritsu-http/src/monitor.rs drop

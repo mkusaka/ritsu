@@ -54,6 +54,7 @@ pub(super) fn give<W>(
                 && *final(free) + (if old(ticket).is_none() { 1int } else { 0int }) == *old(free)
         },
 ))]
+#[inline]
 pub(super) fn poll_credit<W>(
     q: &mut BTreeMap<u128, W>,
     next: &mut u128,

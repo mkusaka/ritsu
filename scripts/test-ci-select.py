@@ -519,10 +519,16 @@ class Coverage(unittest.TestCase):
         workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
         job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
         self.assertIn('options: [protocol, protocol-controls, protocol-headroom, protocol-headroom-one, '
-                      'protocol-headroom-eight, protocol-headroom-tail, memory, overload, smoke]\n        default: protocol', workflow)
+                      'protocol-headroom-eight, protocol-headroom-tail, memory, overload, smoke, calibrate, protocol-stage2]\n        default: protocol', workflow)
         self.assertIn('calibration+=(--controls)', job)
         self.assertIn('protocol-headroom*) calibration+=(--controls --headroom)', job)
         self.assertIn('--only "$PROTOCOL_ONLY"', job)
+        self.assertIn("inputs.protocol_work == 'protocol-stage2' && 'ubuntu-24.04-arm'", job)
+        self.assertIn('python3 perf/protocells.py "${args[@]}" --stage2-paced', job)
+        calibration = workflow.split('\n  protocol-calibration:\n')[1].split('\n  protocols:')[0]
+        self.assertIn('runner: [ubuntu-24.04, ubuntu-24.04-arm]\n        host: [1, 2, 3, 4]', calibration)
+        self.assertIn('inputs.protocol_candidate !=', calibration)
+        self.assertNotRegex(calibration, r'vars\.|ubicloud|--candidate')
         self.assertIn('timeout-minutes: 55', job)
         self.assertIn("inputs.protocol_work == 'memory' && '[2,8]'", job)
         self.assertIn('memory|overload)', job)

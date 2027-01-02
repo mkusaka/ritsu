@@ -39,6 +39,7 @@ permissions:
 env:
   RITSU_MULTICORE_CANDIDATE: ${{ inputs.candidate }}
   PROTO_CANDIDATE_LAYOUT: ${{ inputs.candidate_layout }}
+  ARM_MODE: ${{ inputs.arm_mode }}
 jobs:
   plan:
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
@@ -49,7 +50,6 @@ jobs:
           persist-credentials: false
       - name: State the rules before a paid machine starts
         env:
-          ARM_MODE: ${{ inputs.arm_mode }}
           MACHINES: ${{ inputs.machines }}
           WORK: ${{ inputs.work }}
           COMMIT: ${{ inputs.commit }}
@@ -90,7 +90,7 @@ jobs:
           fetch-depth: 0
       - name: Measure with the newest scripts
         if: inputs.commit != ''
-        run: git checkout "$GITHUB_SHA" -- perf/multicore perf/baseline.py perf/defaults.py
+        run: git checkout "$GITHUB_SHA" -- perf/multicore perf/baseline.py perf/defaults.py perf/lse-probe.rs perf/lse-receipt.py perf/replacement_atomic.py
       - run: perf/multicore/setup.sh
       - run: python3 perf/multicore/measure.py probe
       - run: git show "$GITHUB_SHA:perf/arm-host.py" > arm-host.py && python3 arm-host.py start runner
@@ -142,10 +142,16 @@ jobs:
           fetch-depth: 0
       - name: Measure with the newest scripts
         if: inputs.commit != ''
-        run: git checkout "$GITHUB_SHA" -- perf/multicore perf/baseline.py perf/defaults.py
+        run: git checkout "$GITHUB_SHA" -- perf/multicore perf/baseline.py perf/defaults.py perf/lse-probe.rs perf/lse-receipt.py perf/replacement_atomic.py
       - run: git show "$GITHUB_SHA:perf/arm-host.py" > arm-host.py && python3 arm-host.py start "runner/$HOST_KEY"
         env:
           HOST_KEY: ${{ matrix.machine }}-${{ matrix.job }}
+      - if: runner.arch == 'ARM64'
+        run: |
+          echo 'BASELINE_RUST=1.100.0' >> "$GITHUB_ENV"
+          if [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]; then
+            echo 'REPLACEMENT_ATOMICS=1' >> "$GITHUB_ENV"
+          fi
       - run: perf/multicore/setup.sh
       - run: python3 perf/multicore/measure.py probe
       - name: Measure
