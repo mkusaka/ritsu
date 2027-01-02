@@ -1,8 +1,8 @@
 # HTTP/1.1 allocation trials
 
 Fixed Content-Type saves one allocation and 49 requested bytes on every
-ordinary text reply. It is the only candidate on this branch. Do not merge
-until the screen settles its instruction, idle and timing controls. Reuse of
+ordinary text reply and matches the local idle census. It is the only
+candidate on this branch. Do not merge until the hosted screen qualifies it. Reuse of
 handler or head storage failed the idle budget; the static-body API still
 needs serial and idle confirmation.
 
@@ -53,7 +53,7 @@ physical host, not a substitute for the hosted screen.
 | Independent intervention | Allocations / bytes | Ir per reply, early → late (control / trial) | Idle | Verdict |
 | --- | --- | --- | --- | --- |
 | Safe handler slot, drop storage on a pending head read | TCP serial text: 5.000 / 1,387 → 4.458 / 701, on the subset where the next read did not suspend; scripted ready train: 5.032 / 1,387 → 4.063 / 395 | Empty GET train: 6,912 → 6,913 / 6,313 → 6,214; serial drifted | +16 bytes in the TCP idle census both before and after the first request | Reject: release loses the guaranteed serial allocation saving and the frame still grows. |
-| Fixed Content-Type records | TCP serial text: 5 / 1,387 → 4 / 1,338, and 5 / 1,841 → 4 / 1,792 for ten fields; Mac meter: 5 / 1,403 → 4 / 1,354 | Text serial: 9,889 → 9,728 / 8,872 → 8,835; text train: 8,195 → 8,250 / 7,502 → 7,437 | Same frame size, no live header backing while idle; Linux new 2,834 both, used 3,354 → 3,358 in separate process captures | Keep on the trial branch with tighter allocation gates; hosted timing and idle confirmation required before merging. |
+| Fixed Content-Type records | TCP serial text: 5 / 1,387 → 4 / 1,338, and 5 / 1,841 → 4 / 1,792 for ten fields; Mac meter: 5 / 1,403 → 4 / 1,354 | Text serial: 9,889 → 9,728 / 8,872 → 8,835; text train: 8,195 → 8,250 / 7,502 → 7,437 | Same frame size and no live header backing while idle; the tuned TCP census matches at 2,833.960 new and 3,353.520 used bytes per connection | Keep on the trial branch with tighter allocation gates; hosted timing and idle confirmation required before merging. |
 | Return the target and packed fields from `Exchange::drop`, cap each at 1 KiB and release before idle reads | TCP serial text: 5 / 1,387 → 5 / 1,394; scripted train: 5.032 / 1,387 → 3.094 / 1,348 | Empty GET train: 6,917 → 7,053 / 6,676 → 6,695; serial drifted | +88 bytes in the TCP idle census even after the buffers were released | Reject: the return and parser scratch state itself costs idle memory. |
 | Separate `Response<&'static [u8]>` from owned `Response<Vec<u8>>` | Scripted 1 KiB train: 4.063 / 2,387 → 3.063 / 1,363 | 1 KiB train: 7,451 → 7,392 / 7,069 → 7,196; serial control drifted | Same scripted future size; +12 live bytes in the forced-serial snapshot, no change at depth 32 | Open: confirm idle and serial instructions, then screen the same API on the listener integration. |
 
@@ -87,5 +87,17 @@ Reproduce the TCP allocations with the release `counts http` binary from
 its ancestral meter merge as `present`, and `profile_shape=text1`. Include
 `text1-paced,text1-window,get1-serial,get1-train,reply1k-paced` to measure the
 literal and unrelated responses. The local one-guest timing attempts used
-the screen peer and server-CPU clock but missed start or end windows; they
-are not CPU/request or p99 acceptance evidence.
+the screen peer and server-CPU clock but missed start or end windows, or
+failed the peer limits. A fixed-completion diagnostic used the same wire
+checks, 32 warm batches, 8,192 measured replies per process and six pairs
+with alternating order. The [raw pairs](../perf/http1-allocations-local.csv)
+yield the separate-arm medians below, shown only to indicate scale: just the
+control text CPU/request ranged from 69 to 492 µs. Neither
+set is CPU/request or p99 acceptance evidence.
+
+| Diagnostic only | Server CPU per reply, µs (control → trial) | Client p99, ms (control → trial) |
+| --- | ---: | ---: |
+| Handler slot, empty train | 32.7 → 51.1 | 93.1 → 92.0 |
+| Fixed fields, serial text | 157.8 → 99.5 | 21.3 → 15.2 |
+| Head buffers, empty train | 27.3 → 23.0 | 40.6 → 38.1 |
+| Static body, serial 1 KiB | 176.5 → 129.0 | 23.0 → 15.2 |
