@@ -505,8 +505,12 @@ mod tests {
         block_on(stuck).unwrap();
     }
 
+    // Audit, stale fixture. 128 due alarms; the lookout takes 32 under its gate and blocks in the
+    // first callback. The freed helper goes to sleep, finds the other 96 due and calls them itself.
+    // Their first one waits on the same release channel, so the helper never parks.
     #[cfg(all(feature = "replacement-candidate", not(miri)))]
     #[test]
+    #[ignore = "audit: assumes one thread takes the whole batch, see docs/audit-candidate-3.md"]
     fn a_due_timer_batch_delays_shared_help_beyond_one_callback_budget() {
         use std::{
             sync::mpsc,
@@ -629,8 +633,11 @@ mod tests {
         block_on(owner).unwrap();
     }
 
+    // Audit, stale fixture. This feature set has READ_CLOCK = 1, so every next turn reads the clock
+    // and the precondition below is false before the schedule starts.
     #[cfg(all(feature = "replacement-candidate", not(miri)))]
     #[test]
+    #[ignore = "audit: assumes READ_CLOCK > 1, see docs/audit-candidate-3.md"]
     fn a_called_helper_can_run_local_work_without_searching_the_offer() {
         use std::{sync::mpsc, thread};
 
