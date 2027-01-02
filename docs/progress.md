@@ -6422,3 +6422,16 @@ show scheduling-related kernel symbols leading both cores, not the callers
 or a cause. One fixture host missed the fixed sample minimum, so the x86-64
 spread is inconclusive. Neither those observations nor the 11 targeted
 policy tests are proofs of runtime behavior.
+
+## 2027-01-02 — Explain static costs by source site
+
+The [ir-debug replay](ir-debug.md) uses the workload's release recipe and
+compiler-produced locations, coroutine layout and inlining reasons. On
+stable 1.101.0, an independent rebuild produced empty IR diffs for the
+present signal and moving parker; the five planted costs were attributed to
+their five outer lines. The moving process future's 1,296 B suspension
+state is not its 1,312 B allocation-free poll type. The cached native
+replays on both cores finished below five seconds per query. These are
+compiler-artifact tests, not bounds on dynamic calls or a production timing
+measurement. When IR and the measured binary disagree, use the linked
+artifact to locate backend and linker changes.

@@ -322,6 +322,9 @@ executes. Conversely, an erased call can keep code small: in the
 [stdio trial](static-cost-checks.md#source-and-dynamic-dispatch), specializing
 one producer shrank text, while specializing two output callbacks duplicated
 channel and future code. Check both the call site and the whole artifact.
+Use [compiler source and inline locations](ir-debug.md) to identify the
+operation before pricing it; an await state's field extent is not the full
+future layout, and neither size implies a retained allocation.
 
 **Name both the work and the resource.** The [memory assertion trials](memory-assertions.md)
 show why a thread's allocation delta does not own the blocks another thread

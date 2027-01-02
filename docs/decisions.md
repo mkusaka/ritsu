@@ -619,6 +619,7 @@ row itself only when new evidence confirms or refines it.
 | 0585 | 2027-01-02 | Validate the recorded event before launching a Linux workload | adopted | Two perf probes exited 0 but silently substituted task-clock for cycles, so a successful open is not enough to label the profile. | [Follow-up results](prof-assert.md#follow-up-results) |
 | 0586 | 2027-01-02 | Gate self shares and caller claims separately | adopted | The 23.68% bad-stack rate cannot decide whether the sampled addresses are usable, so keep the 5% leaf limit for self shares and require caller quality only when the question uses callers. | [Profile criteria](prof-assert.md#criteria-before-collecting-data) |
 | 0587 | 2027-01-02 | Report whole-process profile shares beside fixed-window counts | adopted | All ten whole-process captures passed the leaf gate (0.29–4.97% unattributed weight), although none qualified for the user-only catalog. | [Profiles and counts](performance-guide.md#where-the-two-cores-spend-cpu) |
+| 0588 | 2027-01-02 | Use compiler artifacts for on-demand source cost diagnosis | open | No single screened tool joined layouts, cost sites and a normalized diff; the Cargo wrapper found five planted sites and native warm replays on both cores took under five seconds each. | [Replay and tool screen](ir-debug.md) |
 
 ## Core experiment decisions by branch
 
