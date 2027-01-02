@@ -1,5 +1,8 @@
 //! The same wrapper over async-io, for targets without a native driver.
-use super::polling::{PollState, Waiters};
+use super::{
+    polling::{PollState, Waiters},
+    Held,
+};
 use crate::{coop, primitives::Listener};
 #[cfg(unix)]
 use std::os::{
@@ -30,7 +33,12 @@ impl Wake for Fanout {
 pub struct Async<T> {
     inner: async_io::Async<T>,
     polls: Polls,
+    // Shared with the Keep of a counted socket. Dropped after the socket.
+    held: Kept,
 }
+
+/// What [crate::io::Keep] owns.
+pub(super) type Kept = Option<Arc<Held>>;
 
 // Drops after the inner registration, including when into_inner moves it out.
 #[derive(Default)]
@@ -68,7 +76,12 @@ impl<T> Async<T> {
         Self {
             inner,
             polls: Polls::default(),
+            held: None,
         }
+    }
+
+    pub(super) fn keep(&self) -> Kept {
+        self.held.clone()
     }
 
     /// Borrow the descriptor. Do not clear its nonblocking mode.
@@ -218,8 +231,21 @@ impl Async<TcpListener> {
     }
     /// See [`TcpListener::accept`](super::TcpListener::accept).
     pub async fn accept(&self) -> io::Result<(Async<TcpStream>, SocketAddr)> {
+        let (stream, addr) = self.accept_held(|_| Some(None)).await?;
+        Ok((stream.expect("admitted"), addr))
+    }
+    /// [accept](Self::accept), closing the socket if `admit` says None.
+    pub(super) async fn accept_held(
+        &self,
+        admit: impl FnOnce(SocketAddr) -> Option<Option<Held>>,
+    ) -> io::Result<(Option<Async<TcpStream>>, SocketAddr)> {
         let (stream, addr) = self.read_with(|listener| listener.accept()).await?;
-        Ok((Async::new(stream)?, addr))
+        let Some(held) = admit(addr) else {
+            return Ok((None, addr));
+        };
+        let mut stream = Async::new(stream)?;
+        stream.held = held.map(Arc::new);
+        Ok((Some(stream), addr))
     }
 }
 impl Async<TcpStream> {

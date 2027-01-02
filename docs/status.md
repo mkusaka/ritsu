@@ -62,8 +62,8 @@ before selecting anything for the joint hash. Neither branch is a pass.
 - [Held HTTP/2 streams](http2-api.md#held-streams-can-fill-the-servers-budget)
   can fill the server budget. [Connection age](accept-scope.md#what-is-bounded-today)
   does not end active exchanges, upgraded sessions or detached work.
-- [WebSocket handoff](task-core-swap-checks.md#websocket-handoff-limit) leaves
-  the HTTP connection limit; the proposed application permit is not in place.
+- A handed-on WebSocket counts toward `max_connections` (default 1,024), so a
+  server with more open sockets has to [raise it](coming-from-tokio.md#updating-an-earlier-ritsu).
 - Inherited descriptors on macOS and forgotten waiter permits remain
   [audit limits](security-runtime.md). See the [design review](security-design.md)
   for other gaps.

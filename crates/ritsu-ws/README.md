@@ -92,6 +92,12 @@ async fn echo<S: AsyncRead + AsyncWrite>(exchange: Exchange<S>) -> Result<(), Er
 }
 ```
 
+A WebSocket keeps its connection's place in the server's
+[`max_connections`](https://github.com/mkusaka/ritsu/blob/main/docs/fair-admission.md#a-limit-for-each-address)
+(default 1,024) until it is closed, also after the handler handed it to another
+task. A server with more open sockets than that has to raise the limit; it
+reports `Event::ConnectionLimit` when it is full.
+
 `http::connect` does the same for a `ClientConnection`. With any other HTTP
 library, use `ServerOptions::respond`, and pass `WebSocket::new` the stream and the
 bytes read beyond the request head.

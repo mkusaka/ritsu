@@ -16,6 +16,35 @@ impl capacity::Counter for &AtomicUsize {
     }
 }
 
+// The listener counts the connections of an address with these. The Loom test of
+// the pool includes this file without a listener, so they are unused there.
+impl capacity::Counter for usize {
+    fn read(&self) -> usize {
+        *self
+    }
+    fn increment(&mut self) {
+        *self += 1;
+    }
+    fn decrement(&mut self) {
+        *self -= 1;
+    }
+}
+
+/// One more for a count under `limit`, and one less again, with the proved
+/// steps of the pool. The caller holds the lock of the count.
+#[allow(dead_code)]
+pub(crate) fn count_in(count: &mut usize, limit: usize) -> bool {
+    matches!(
+        reserve(count, limit, || None::<()>),
+        capacity::Reservation::Fresh
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn count_out(count: &mut usize) {
+    release(count);
+}
+
 pub(super) struct OriginSlots {
     pub(super) permits: Semaphore,
     pub(super) open: AtomicUsize,
