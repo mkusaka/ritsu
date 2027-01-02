@@ -6159,3 +6159,23 @@ This is evidence about decoded artifacts and compiler unwind metadata, not
 about poll frequencies, contention, or atomics per reply. Keep the checker
 on demand. The source-hint families remain refused after the shared MIR trial
 below; the run-time heap and stack meter is a separate experiment.
+
+## 2027-01-02 — Read the native ARM64 LSE matrix
+
+[Run 53287610908](https://github.com/mkusaka/ritsu/actions/runs/53287610908)
+completed on Neoverse N2. Default musl timed 4.18 ns per atomic with LSE on
+in 1.100.0 and 4.75 ns with it off in 1.101.0; the tested distributed beta
+and nightly recovered. GNU receipts reported `on` even for the slow
+constructor-less cells, so use the [linker split and qualification note](rust-version.md#native-matrix-results),
+not the raw receipt alone. The native spawn, echo and notify measurements
+are a wall-time diagnostic, not the burst CPU gate. The open question is
+how much the executed dispatch changes server CPU in a matched burst run.
+
+## 2027-01-02 — Trace the ARM64 receipt from its call site
+
+Qualification pins portable official Rust 1.100.0 on both ARM64 arms and
+reports a confirmation on then-current stable under unchanged limits.
+The receipt now traces the actual linked add, CAS and swap probes and
+checks each loaded dispatch byte against the taken branch. The new native
+controls distinguish outlined on/off and inline LSE; an unrecognized or
+mixed trace cannot qualify a comparison.

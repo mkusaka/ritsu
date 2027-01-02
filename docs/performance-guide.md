@@ -78,7 +78,9 @@ default; a pilot on it is not a result on released Ritsu.
   ordering. It does not tell which site stalled or what equally targeting Tokio buys.
   Record a [running LSE receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt)
   from each released binary. `cost-map.py --compare` refuses a pair with
-  unknown or unequal dispatch bytes: a CPU advertising LSE is not enough.
+  unknown or unequal dispatch bytes. The [native matrix](rust-version.md#native-matrix-results)
+  found that old GNU name-based receipts could misread the slow path. Follow
+  the actual helper call and verify its loaded byte against the branch taken.
 - **Regular looks can be cheap relative to the miss.** The [fixed-build
   sweep](help-cost.md#results) (53232203980) left excess serial-sleep CPU and
   an ARM64 burst CPU floor with looks off. Price the observation separately
