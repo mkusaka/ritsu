@@ -6863,3 +6863,28 @@ The five limits stay advisory and unchanged in value.
 `bash scripts/same-code.sh 4a93cf34 proto` matched 268,721 normalized feature-off instructions and 6,685 symbols. The default fixture matched 157,413 instruction lines and 2,686 symbols. Feature-on Clippy, the atomic inventory, FIFO and observer source mutations, and the native channel, duty and gap-close proof controls passed. The lock instrumentation has no authority over admission; transfer and release still use the same cuts.
 
 The single status read of the prior paced screen found it queued. On macOS the local recorder-only/lock-on ratios were 1.087×/1.027× for echo and 1.006×/1.117× for HTTP, both inconclusive because the client missed slots; HTTP also missed the duplicate limit. Next: read the paired Linux arm with and without locks on three valid hosts per architecture and workload. Keep the separate lock switch in the meantime.
+
+## 2027-01-03 — Night: bounded replies, advisory budgets and lock reports
+
+The bounded-replies x86-64 gate attributed broadcast's +15 instructions to
+executor `with_budget` and test-clock TLS code. Notify's +355 net instructions
+came from different B-tree helper, polling, and executor code generation; the
+bounded-replies branch did not change those runtime bodies. The H1 +384 B in
+each first-request cell was the evening's 256 B monitor charge and 128 B of
+configuration padding per 16 connections, already accounted for and removed,
+respectively, on main. The WebSocket +3,227 instructions and +260 RMWs were
+mostly the test-clock `now` calls; the map also showed the old extra bounded
+load that evening removed. Ready input no longer starts a timer for a complete
+message and ready output arms no stall timer. An unfinished message keeps its
+first timestamp across waits and continuations. The ready-path change does not
+move the cap or remove the bounded flush or its checkpoints. Confirm costs at
+the integrated Linux revision before recording any operation-wide increases.
+
+The [function-budget qualification](https://github.com/mkusaka/ritsu/actions/runs/53315553946)
+bounded extra work at 0.056 s on x86-64 and 0.123 s on ARM64, below 20 s.
+The five budgets are advisory and cover only the named collected work. The
+[runtime-debug Checks receipt](https://github.com/mkusaka/ritsu/actions/runs/53316255086)
+showed one Ohm failure in the guard layout test. Its bound now includes the
+16-byte hold token only with `runtime-debug`; the ordinary bound and address
+stability checks remain. The separate lock switch stays opt-in until its cost
+qualifies. Next: hosted costs of the exact integration train.

@@ -76,7 +76,7 @@ has recipes and limits.
 | What happens at a deadline, and how often is the observer told? | [Stopped clock replays](http-deadlines.md#http1-client-deadline-replay) and [`scopebudget::assert_wakes!`](scopebudget.md). An observer wake is not a worker activation. |
 | Does a selected test allocate, or how much stack did it touch? | [Scopebudget](scopebudget.md) for heap counters, future layout and an optional stack watermark. A watermark is not a bound. |
 | How much exact work per operation? | [Fixed-clock `costgate`](zero-cost-checks.md) with Callgrind, allocation counters and syscall traces. Use the [ARM64 executed-helper receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt) before comparing outlined atomics. |
-| Did a named function grow while the operation still met its limit? | [Advisory function budgets](zero-cost-checks.md#function-budgets-in-the-same-window) reuse the same `costgate` windows. Use the caller and inline evidence to review a hit. |
+| Did a named function grow while the operation still met its limit? | [Advisory function budgets](zero-cost-checks.md#function-budgets-in-the-same-window) reuse the same `costgate` windows; they do not change the operation gate. Qualification bounded extra work at 0.056 s on x86-64 and 0.123 s on ARM64 against 20 s. Use caller and inline evidence to review a hit. |
 | Which linked copies or strong-reference operations ran? | [Copy and Arc probes](copy-lints.md#diagnostic-costgate-ledger) report only what the diagnostic binary intercepted; their columns are not limits. |
 | What takes the largest share of CPU time? | A sampled CPU profile with symbols. Use the [public HTTP/2 rehearsal and attribution](http2-gate.md) for that workload; its calibration is not an adoption verdict. |
 | Are sampled CPU shares and caller claims supported? | [`prof-assert`](prof-assert.md) separates leaf and caller quality, event units and duplicate noise. A VM unlock sample is not proof of contention. |
@@ -85,7 +85,7 @@ has recipes and limits.
 | Who waits for whom? | Join scheduler and runtime traces by thread and operation; check the join with a planted delay. |
 | Which task was running, ready or suspended before the stall? | The opt-in [runtime flight recorder and task dump](runtime-debug.md) retain bounded history and export a local Perfetto trace. Missing events are not evidence of no wake. |
 | Which application span or await surrounds that task interval? | The separate [tracing bridge](runtime-debug.md#use-tracing-not-a-second-span-api) preserves poll-scoped span context. Capture no field values unless explicitly allowed. |
-| Which locks cost tasks time? | [Opt-in lock recording](runtime-debug.md#lock-recording) ranks application sites by cumulative wait, not acquisitions, and reports per-worker runtime contention. An inversion is not a deadlock. |
+| Which locks cost tasks time? | [Opt-in lock recording](runtime-debug.md#lock-recording) has a separate switch from task recording. It ranks application sites by cumulative wait, not acquisitions, and reports per-worker runtime contention. An inversion is not a deadlock. |
 
 Counts are not time. Judge CPU and latency in separate, untraced runs. Use
 matching builds on both arms: the same official stable compiler, target flags

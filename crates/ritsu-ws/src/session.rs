@@ -136,8 +136,10 @@ pub struct Config {
     /// at least 1 millisecond. Pings are only sent while a receive is pending.
     pub ping_interval: Option<Duration>,
     /// End the connection if no byte arrived for this long and a receive still
-    /// finds none. 60 seconds by default and at least 1 millisecond.
-    /// Use a multiple of `ping_interval`, so that a live peer has answered.
+    /// finds none. A read that was immediately ready is timed only if it
+    /// leaves an unfinished message or a subsequent read has to wait.
+    /// 60 seconds by default and at least 1 millisecond. Use a multiple of
+    /// `ping_interval`, so that a live peer has answered.
     pub idle_timeout: Option<Duration>,
     /// End the connection when a message is still unfinished this long after its
     /// first byte or fragment arrived. This is elapsed time on the runtime clock:

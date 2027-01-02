@@ -2,7 +2,7 @@ use crate::{
     frame::Role,
     handshake::{hidden, ClientRequest, RequestReader, ServerOptions},
     session::{
-        attempt, receive, waits, Chunk, Config, Inbound, Input, Link, Outbound, Stop, Waited,
+        attempt, receive, waits, Chunk, Config, Inbound, Input, Link, Outbound, Sent, Stop, Waited,
     },
     split::{self, Receiver, Sender},
     CloseFrame, Error, Message, Payload,
@@ -275,13 +275,12 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
         while self.link.load_owed(start)? {
             ritsu::coop::checkpoint().await;
             // Look once before building the timed wait, if no other wait needs service.
-            if self.link.chunk.flush_pending()
-                && self.link.turn.is_none()
+            if self.link.turn.is_none()
                 && !self.link.out.is_closing()
                 && !self.inbound.unfinished()
-                && poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await?
+                && poll_fn(|cx| Poll::Ready(self.link.poll_output(cx))).await?
             {
-                if !self.link.out.pending() {
+                if self.link.chunk.is_done() && !self.link.out.pending() {
                     break;
                 }
                 continue;
@@ -474,9 +473,24 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
             })
     }
 
-    /// Poll the flush once. False if it has to go on in the timed wait, which starts
-    /// with its full limit. A flush that is dropped while pending has no effect.
-    fn poll_flush(&mut self, cx: &mut Context<'_>) -> Result<bool, Error> {
+    /// Try ready output without arming a stall timer. An existing timed write
+    /// still gets its deadline and final retry in `step`.
+    fn poll_output(&mut self, cx: &mut Context<'_>) -> Result<bool, Error> {
+        if !self.chunk.flush_pending() {
+            if self.chunk.deadline.is_some() {
+                return Ok(false);
+            }
+            let result = pin!(unconstrained(self.stream.write(self.chunk.remaining()))).poll(cx);
+            return match result {
+                Poll::Pending => Ok(false),
+                Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
+                Poll::Ready(result) => {
+                    self.out
+                        .sent(&mut self.chunk, Some(result.map(Sent::Bytes)))?;
+                    Ok(true)
+                }
+            };
+        }
         let done = match pin!(unconstrained(self.stream.flush())).poll(cx) {
             Poll::Ready(Err(error)) if error.kind() != io::ErrorKind::Interrupted => {
                 self.out.sent(&mut self.chunk, Some(Err(error)))?;
