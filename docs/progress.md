@@ -5858,3 +5858,15 @@ ARM64 burst CPU still missed both controls without regular looks. Native
 timings are observations, not scheduling or kernel proofs. Next: separate
 the remaining event and sharing costs before proposing another design.
 No candidate frozen and no limit changed.
+
+## 2027-01-02 — Attribute the serial sleep excess without changing the runtime
+
+[Serial-sleep attribution](serial-sleep-cost.md#results) paired three free
+hosts on each architecture and separated untraced CPU, stack samples and
+syscall/role traces on `f5245e3f`. Fixed 1 ms avoids most early-alarm peer
+calls; the worker usually handles its own expiry and resumes its own task.
+Shortening Tokio's observed sleep reduced CPU on every host, so the later
+resumption did not buy the CPU advantage. Unresolved x86-64 kernel stacks
+and absent ARM64 perf samples leave the 90% code-attribution requirement
+open. No repair meets the evidence threshold. The ARM64 burst question
+stays with the owner; no freeze, limit change or qualification run.
