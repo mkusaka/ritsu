@@ -1008,7 +1008,6 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
     }
 
     /// As [run](Self::run), also telling which part failed.
-    #[optimize(size)]
     pub async fn run_staged<H, F>(self, handler: &H) -> Result<(), (Stage, Error)>
     where
         H: Fn(Exchange<S>) -> F,
