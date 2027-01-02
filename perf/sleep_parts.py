@@ -98,8 +98,9 @@ def build(scratch):
             for exe in ('probe', 'server'):
                 shutil.copy2(target / 'release' / exe, scratch / f'{name}-{exe}')
             if name in ('base', 'old', 'trial'):
+                # The late C object needs the libc linker script again for the ARM64 stack guard.
                 sp.run([*cargo, 'rustc', *args, '--config', 'profile.release.package.ritsu-core-proto.debug=1',
-                        '--', '-Cdebuginfo=1', f'-Clink-arg={scratch}/profile.o'], cwd=b.HOME, check=True)
+                        '--', '-Cdebuginfo=1', f'-Clink-arg={scratch}/profile.o', '-Clink-arg=-lc'], cwd=b.HOME, check=True)
                 shutil.copy2(target / 'release/probe', scratch / f'{name}-profile')
     finally:
         for path, text in variants['trial'].items():

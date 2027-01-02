@@ -14,7 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        # Retry a failed ARM build without repeating valid x86-64 measurements.
+        runner: ${{ fromJSON(inputs.group == 'sleep-parts' && github.event.inputs.runner == 'github-arm64' && '["ubuntu-24.04-arm"]' || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
         host: ${{ fromJSON(inputs.group == 'sleep-trace' && '[1]' || inputs.group == 'sleep-parts' && '[1, 2, 3, 4, 5]' || '[1, 2, 3]') }}
     runs-on: ${{ matrix.runner }}
     env:

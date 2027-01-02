@@ -117,6 +117,15 @@ resumption after a callback forwards one wake then blocks for 50 ms. Require
 zero loss and **every** held p99 ≤3 ms after subtracting only observed
 throttling. Keep unadjusted values. Tests and a bounded model are not proofs.
 
+## Pilot log
+
+The first [dispatch](https://github.com/mkusaka/ritsu/actions/runs/53259751497)
+at `35311290` could not link the ARM64 profile probe. The sampler object came
+after libc, so the link missed the stack guard. Repeat the libc linker script
+after that object without disabling stack protection. Retry only ARM64 with
+`runner=github-arm64`; do not rerun valid x86-64 measurements. No change to
+any timed executable or the count method.
+
 **Overlap with the burst lane:** `runtime.rs` (poll, offer and patrol),
 `task.rs` (waker identity only), `driver.rs` (delivery and timers), the
 prototype feature list and two pilot workflow files may need coordination.
