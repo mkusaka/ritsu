@@ -2,8 +2,10 @@
 # Run cargo-mutants for the night job on Linux with systemd, in a group of processes with a
 # limit of memory. Names each mutation when it starts.
 #
-#     scripts/mutate.sh SOURCES TESTS PART/PARTS
+#     scripts/mutate.sh SOURCES TESTS PART/PARTS [--list]
 #
+# SOURCES is a space-separated list of source roots or exact .rs paths. TESTS and
+# optional MUTATION_PACKAGES are comma-separated Cargo package names.
 # scripts/mutation-gaps.py judges the results in mutants.out.
 #
 # A runner was lost once, probably to a mutation that allocated without end (see
@@ -12,6 +14,24 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 limit=12G
+args=(--no-shuffle --sharding "${MUTATION_SHARDING:-slice}" --shard "$3"
+      -e 'kani_*.rs' -e '**/../**' --test-package "$2" --cargo-arg=--locked)
+read -r -a sources <<< "$1"
+for source in "${sources[@]}"; do
+    if [[ $source == *.rs ]]; then
+        args+=(-f "$source")
+    else
+        args+=(-f "$source.rs" -f "$source/**/*.rs")
+    fi
+done
+names=${MUTATION_PACKAGES:-}
+for name in ${names//,/ }; do args+=(-p "$name"); done
+if [[ -n ${MUTATION_FEATURES:-} ]]; then args+=(--features "$MUTATION_FEATURES"); fi
+case "${4:-}" in
+    --list) exec cargo mutants "${args[@]}" --list --json ;;
+    '') ;;
+    *) echo 'Expected --list or no fourth argument' >&2; exit 2 ;;
+esac
 
 # Everything that starts in here counts together. The kernel ends the largest process, which
 # is the test, and the others go on.
@@ -36,16 +56,17 @@ fi
 # cargo-mutants tests only the mutated package without a mutation. A test of another one that always
 # fails would then notice everything. So all of them run first as they will later, in a copy
 # without .git. If they fail, there are no results and scripts/mutation-gaps.py says so.
-packages=()
-for name in ${2//,/ }; do packages+=("--package=$name"); done
+test_args=(--locked --verbose)
+for name in ${2//,/ }; do test_args+=("--package=$name"); done
+if [[ -n ${MUTATION_FEATURES:-} ]]; then test_args+=(--features "$MUTATION_FEATURES"); fi
 copy=$(mktemp -d)
+trap 'rm -rf "$copy"' EXIT
 git archive HEAD | tar -x -C "$copy"
-if ! (cd "$copy" && limited cargo test --no-run --verbose "${packages[@]}" &&
-    limited timeout 400 cargo test --verbose "${packages[@]}"); then
+if ! (cd "$copy" && limited timeout 600 cargo test --no-run "${test_args[@]}" &&
+    limited timeout 400 cargo test "${test_args[@]}"); then
     echo "The tests fail without a mutation, so no mutation was tested" >&2
     exit 1
 fi
-rm -rf "$copy"
 
 # cargo-mutants opens a log for each mutation when it begins, and reports only the end.
 announce() {
@@ -62,12 +83,12 @@ announce() {
 }
 announce &
 watcher=$!
-trap 'kill $watcher' EXIT
+trap 'kill "$watcher" 2>/dev/null || true; rm -rf "$copy"' EXIT
 
-# All tests need up to 180 seconds. A limit close to that would hide survivors as hangs.
+# Reuse the preflight build in the private copy rather than compile it again.
+output=$PWD
 code=0
-# Only Kani compiles its harnesses, so no test can notice a change there.
-limited cargo mutants --no-shuffle --shard "$3" -f "$1.rs" -f "$1/**/*.rs" -e 'kani_*.rs' \
-    --test-package "$2" --timeout 400 || code=$?
+(cd "$copy" && limited cargo mutants "${args[@]}" --in-place --output "$output" \
+    --baseline skip --build-timeout 600 --timeout 400) || code=$?
 # 2 and 3 are survivors and hangs, which the list decides about.
 case $code in 0 | 2 | 3) ;; *) exit "$code" ;; esac
