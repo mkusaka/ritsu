@@ -128,7 +128,9 @@ fn system_model_core() {
                 "Look" => {
                     let action = gate.look(&[0; 3], &[0; 3]);
                     if action == Action::Collect && !first && driver.duty.is_used() {
-                        crate::task::deliver(driver.rescue(&mut Scratch::new(4)));
+                        let mut batch = Scratch::new(4);
+                        driver.rescue(&mut batch);
+                        batch.deliver_wakers();
                     }
                     first = action == Action::Rest;
                 }

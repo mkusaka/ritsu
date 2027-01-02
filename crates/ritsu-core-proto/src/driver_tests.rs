@@ -149,10 +149,39 @@ fn a_second_collect_preserves_only_the_readiness_prefix() {
     // As at the end of a queue wait with a due timer.
     driver.collect(&mut batch, true);
     batch.returned_events = true;
-    driver.deliver(&mut batch);
-    assert!(batch.observed_readiness);
-    assert_eq!(batch.readiness_wakes, 1);
+    driver.collect(&mut batch, false);
+    assert_eq!(
+        batch.readiness_wakes.as_slice(),
+        std::slice::from_ref(&(0..1))
+    );
+    batch.deliver_wakers();
+    assert!(batch.readiness_wakes.is_empty());
     assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1, 2]);
+    driver.remove(key);
+}
+
+#[cfg(feature = "runtime-debug")]
+#[test]
+fn a_later_readiness_batch_does_not_relabel_earlier_timers() {
+    let driver = Driver::new(1, Duty::new(1, false).0).unwrap();
+    let source = Arc::new(Readiness::default());
+    let key = driver.add(source.clone(), |_, _| Ok(())).unwrap();
+    let (tx, rx) = mpsc::channel();
+    assert!(source.wait(Read, &mut None, signal(&tx, 2)));
+    let mut batch = Scratch::new(1);
+    driver.alarm(Some(0), Instant::now(), signal(&tx, 1));
+    driver.collect(&mut batch, true);
+    batch.events.push(readable(key));
+    driver.alarm(Some(0), Instant::now(), signal(&tx, 3));
+    driver.collect(&mut batch, true);
+    assert_eq!(
+        batch.readiness_wakes.as_slice(),
+        std::slice::from_ref(&(1..2)),
+        "the preceding timer is not readiness"
+    );
+    driver.deliver(&mut batch);
+    assert!(batch.readiness_wakes.is_empty());
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1, 2, 3]);
     driver.remove(key);
 }
 
@@ -260,7 +289,7 @@ fn event_wait_detaches_due_timer_and_readiness_before_handoff() {
     assert_eq!(scratch.wakers.len(), 2);
     assert_eq!(driver.timers.first(), Some(late));
     assert!(rx.try_recv().is_err());
-    crate::task::deliver(scratch.pending_wakers());
+    scratch.deliver_wakers();
     assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1, 2]);
 
     driver.begin_event_wait();
@@ -274,26 +303,27 @@ fn event_wait_detaches_due_timer_and_readiness_before_handoff() {
 
 #[cfg(all(feature = "replacement-candidate", feature = "runtime-debug"))]
 #[test]
-#[ignore = "known trace defect: delivery clears readiness already detached in end_event_wait"]
 fn trace_preserves_readiness_detached_at_event_wait_return() {
     let driver = Driver::new(1, Duty::new(1, true).0)
         .unwrap()
         .with_alarm_lookout(Arc::new(crate::runtime::Lookout::new()));
     let source = Arc::new(Readiness::default());
     let key = driver.add(source.clone(), |_, _| Ok(())).unwrap();
-    assert!(source.wait(Read, &mut None, Waker::noop().clone()));
-    driver.alarm(Some(0), Instant::now(), Waker::noop().clone());
+    let (tx, rx) = mpsc::channel();
+    assert!(source.wait(Read, &mut None, signal(&tx, 1)));
+    driver.alarm(Some(0), Instant::now(), signal(&tx, 2));
     let mut scratch = Scratch::new(1);
     scratch.events.push(readable(key));
     driver.begin_event_wait();
     driver.end_event_wait(&mut scratch);
-    assert!(scratch.observed_readiness);
-    assert_eq!(scratch.readiness_wakes, 1);
-    driver.deliver(&mut scratch);
-    assert!(
-        scratch.observed_readiness,
-        "the returned readiness became a timer trace"
+    driver.collect(&mut scratch, false);
+    assert_eq!(
+        scratch.readiness_wakes.as_slice(),
+        std::slice::from_ref(&(0..1))
     );
+    scratch.deliver_wakers();
+    assert!(scratch.readiness_wakes.is_empty());
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1, 2]);
     driver.remove(key);
 }
 

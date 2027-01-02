@@ -201,8 +201,9 @@ impl Shared {
             }
         }
         drop(gate);
-        let wakers = own.scratch.pending_wakers();
-        if wakers.is_empty() {
+        if own.scratch.pending_wakers().is_empty() {
+            #[cfg(feature = "runtime-debug")]
+            own.scratch.deliver_wakers();
             return;
         }
         self.measure();
@@ -220,7 +221,7 @@ impl Shared {
             id
         });
         // Deliver here, without scattering the first read to another worker.
-        task::deliver(wakers);
+        own.scratch.deliver_wakers();
         if let Some(id) = yielded {
             let mut locked = worker.lock();
             let queue = &mut locked.queue.movable;
@@ -268,7 +269,7 @@ impl Shared {
                     self.driver
                         .lookout_calling(!batch.pending_wakers().is_empty());
                     drop(gate);
-                    task::deliver(batch.pending_wakers());
+                    batch.deliver_wakers();
                     gate = runtime_lock!(state, LookoutGate);
                     self.driver.lookout_calling(false);
                     // A chain of due batches must not displace a regular patrol.
@@ -366,9 +367,8 @@ impl Shared {
                         self.offer(Pile::behind(worker, 1));
                     }
                     if let Some(batch) = &mut scratch {
-                        let wakers = batch.pending_wakers();
-                        found_io = !wakers.is_empty();
-                        task::deliver(wakers);
+                        found_io = !batch.pending_wakers().is_empty();
+                        batch.deliver_wakers();
                     }
                     gate = runtime_lock!(state, LookoutGate);
                 }
@@ -401,13 +401,11 @@ impl Shared {
                 }
                 Action::Collect if !first && self.driver.duty.is_used() => {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
-                    let wakers = self.driver.rescue(batch);
-                    self.driver.lookout_calling(!wakers.is_empty());
+                    self.driver.rescue(batch);
+                    self.driver
+                        .lookout_calling(!batch.pending_wakers().is_empty());
                     drop(gate);
-                    #[cfg(feature = "runtime-debug")]
-                    batch.deliver_traced();
-                    #[cfg(not(feature = "runtime-debug"))]
-                    task::deliver(wakers);
+                    batch.deliver_wakers();
                     gate = runtime_lock!(state, LookoutGate);
                     self.driver.lookout_calling(false);
                 }

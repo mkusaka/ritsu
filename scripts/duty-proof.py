@@ -253,10 +253,10 @@ def check_delivery():
             "drop(due); state.lock().unwrap()",
             "let gate = self.lookout.state.lock().unwrap(); if gate.clock.stopped { return; } "
             "for driver in self.event_drivers() { if driver.duty.is_used() { driver.look_owned(&mut own.scratch); "
-            "driver.collect(&mut own.scratch, true); } } drop(gate); let wakers = own.scratch.pending_wakers();",
+            "driver.collect(&mut own.scratch, true); } } drop(gate); if own.scratch.pending_wakers().is_empty() {",
             "self.measure(); self.driver.duty.found(place); self.driver.attend_if_calling();",
             "locked.push(task).by_itself(); let left = locked.queue.movable(); drop(locked); "
-            "self.offer(Pile::behind(own.me, left)); id }); task::deliver(wakers);",
+            "self.offer(Pile::behind(own.me, left)); id }); own.scratch.deliver_wakers();",
             "if queue.len() > 1 && queue.front().is_some_and(|t| id.is(t)) { queue.rotate_left(1); }",
             "if adaptive { elapsed.as_millis().min(u8::MAX.into()) as u8 } else { u8::MAX }",
             "let mut state = runtime_lock!(&self.state, LookoutGate); if state.clock.leave() { #[cfg(feature = \"counters\")] "
@@ -274,7 +274,7 @@ def check_delivery():
             "gate.alarm.leave_wait(); let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
             "let next = self.driver.rescue_alarms(batch); gate.alarm.follow(next); "
             "self.driver .lookout_calling(!batch.pending_wakers().is_empty()); drop(gate); "
-            "task::deliver(batch.pending_wakers()); gate = runtime_lock!(state, LookoutGate); self.driver.lookout_calling(false); "
+            "batch.deliver_wakers(); gate = runtime_lock!(state, LookoutGate); self.driver.lookout_calling(false); "
             "if watch_now() >= regular { break; } continue; }",
             "if at >= regular { break; } let due = gate.alarm.wait_until(regular); "
             '#[cfg(all(feature = "runtime-debug", not(ritsu_model)))] locks::condvar_park(Class::LookoutGate); '
@@ -317,14 +317,12 @@ def check_delivery():
             "Action::Wait | Action::Collect if owned => { let asleep = parked_owners.load(Relaxed);",
             "if asleep & bit != 0 { continue; }",
             "if used { let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); driver.rescue(batch); } } drop(gate);",
-            "if let Some(batch) = &mut scratch { let wakers = batch.pending_wakers(); "
-            "found_io = !wakers.is_empty(); task::deliver(wakers); } gate = runtime_lock!(state, LookoutGate);",
+            "if let Some(batch) = &mut scratch { found_io = !batch.pending_wakers().is_empty(); "
+            "batch.deliver_wakers(); } gate = runtime_lock!(state, LookoutGate);",
             "Action::Collect if !first && self.driver.duty.is_used() => { "
             "let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
-            "let wakers = self.driver.rescue(batch); self.driver.lookout_calling(!wakers.is_empty()); drop(gate); "
-            '#[cfg(feature = "runtime-debug")] batch.deliver_traced(); '
-            '#[cfg(not(feature = "runtime-debug"))] task::deliver(wakers); '
-            'gate = runtime_lock!(state, LookoutGate); self.driver.lookout_calling(false);',
+            "self.driver.rescue(batch); self.driver .lookout_calling(!batch.pending_wakers().is_empty()); drop(gate); "
+            "batch.deliver_wakers(); gate = runtime_lock!(state, LookoutGate); self.driver.lookout_calling(false);",
         ],
         "runtime/alarm_look.rs": [
             "debug_assert!(!self.event_waiting); self.event_waiting = true; self.due = None;",
@@ -387,19 +385,12 @@ def check_delivery():
         "sys/alarm.rs": ["let mut current = self.0.lock().unwrap(); let Some(due) = first() else { return; }; "
                          "arm::update(&mut current, due, time::now(), set);"],
         "driver.rs": [
-            ' '.join('''#[cfg(feature = "runtime-debug")] pub(crate) fn deliver_traced(&mut self) {
-                use crate::debug::{self, Event};
-                if self.observed_readiness {
-                    let _source = debug::from(Event::Readiness, 0);
-                    debug::event(Event::Readiness);
-                    for waker in self.wakers.drain(..self.readiness_wakes) { crate::task::call(waker); }
-                }
-                if !self.wakers.is_empty() {
-                    let _source = debug::from(Event::Timer, 0);
-                    debug::event(Event::Timer);
-                    crate::task::deliver(&mut self.wakers);
-                }
-            }'''.split()),
+            '#[cfg(feature = "runtime-debug")] self.deliver_traced(); '
+            '#[cfg(not(feature = "runtime-debug"))] crate::task::deliver(&mut self.wakers);',
+            'let _source = debug::from(event, 0); debug::event(event); '
+            'for waker in pending.by_ref().take(count) { crate::task::call(waker); }',
+            'for range in self.readiness_wakes.drain(..) { if at < range.start { deliver(Event::Timer, range.start - at); } '
+            'deliver(Event::Readiness, range.len()); at = range.end; } if at < total { deliver(Event::Timer, total - at); }',
             "let mut driver = Self::build(Kind::Worker, 0, 0, duty)?; driver.descriptors = Some(descriptors);",
             "let (alarm, first) = self.timers.add(current, due, waker, || { let (one, attend) = self.duty.add(); "
             "by = Some(attend); one }); if self.bells.is_empty() { if first && current.is_none() { self.queue.notify(); } "
@@ -431,13 +422,11 @@ def check_delivery():
             'fn attend_if_calling(&self) { if self.lookout_calling.load(SeqCst) { self.attend(None); } }',
             'fn deliver(&self, scratch: &mut Scratch) { self.collect(scratch, false); self.attend_if_calling(); '
             '#[cfg(feature = "replacement-candidate")] '
-            'let _delivery = crate::runtime::delivering(&scratch.wakers); '
-            '#[cfg(feature = "runtime-debug")] scratch.deliver_traced(); '
-            '#[cfg(not(feature = "runtime-debug"))] crate::task::deliver(&mut scratch.wakers); }',
-            'scratch.observed_readiness = scratch.returned_events || !scratch.events.is_empty(); } scratch.returned_events = false;',
-            'source.set(&event, &mut scratch.wakers); } _ => {} } } '
-            '#[cfg(feature = "runtime-debug")] { scratch.readiness_wakes = scratch.wakers.len(); } } self.collect_timers(scratch, gated); }',
-            "self.collect(scratch, true); &mut scratch.wakers",
+            'let _delivery = crate::runtime::delivering(&scratch.wakers); scratch.deliver_wakers(); }',
+            'scratch.returned_events = false; if !scratch.events.is_empty() { '
+            '#[cfg(feature = "runtime-debug")] let first = scratch.wakers.len();',
+            'source.set(&event, &mut scratch.wakers); } _ => {} } } #[cfg(feature = "runtime-debug")] '
+            '{ drop(sources); scratch.readiness_wakes.push(first..scratch.wakers.len()); } } self.collect_timers(scratch, gated); }',
             "fn collect_timers(&self, scratch: &mut Scratch, gated: bool) { let end = |one| self.duty.remove(one);",
             "if gated { self.timers.take_batch(&mut scratch.wakers, end); } else { self.timers.take_due(&mut scratch.wakers, end); }",
             "fn wake(&self, call: Wake) { if let Some(ring) = self.duty.wake(call) { self.ring(ring); } }",

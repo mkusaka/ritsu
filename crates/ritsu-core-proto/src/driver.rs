@@ -155,9 +155,7 @@ pub(crate) struct Scratch {
     returned_events: bool,
     wakers: Vec<Waker>,
     #[cfg(feature = "runtime-debug")]
-    readiness_wakes: usize,
-    #[cfg(feature = "runtime-debug")]
-    observed_readiness: bool,
+    readiness_wakes: Vec<std::ops::Range<usize>>,
 }
 impl Scratch {
     pub(crate) fn new(events: usize) -> Self {
@@ -169,32 +167,45 @@ impl Scratch {
             returned_events: false,
             wakers: Vec::new(),
             #[cfg(feature = "runtime-debug")]
-            readiness_wakes: 0,
-            #[cfg(feature = "runtime-debug")]
-            observed_readiness: false,
+            readiness_wakes: Vec::new(),
         }
     }
 
+    pub(crate) fn deliver_wakers(&mut self) {
+        #[cfg(feature = "runtime-debug")]
+        self.deliver_traced();
+        #[cfg(not(feature = "runtime-debug"))]
+        crate::task::deliver(&mut self.wakers);
+    }
+
     #[cfg(feature = "runtime-debug")]
-    pub(crate) fn deliver_traced(&mut self) {
+    fn deliver_traced(&mut self) {
         use crate::debug::{self, Event};
-        if self.observed_readiness {
-            let _source = debug::from(Event::Readiness, 0);
-            debug::event(Event::Readiness);
-            for waker in self.wakers.drain(..self.readiness_wakes) {
+        let total = self.wakers.len();
+        let mut pending = self.wakers.drain(..);
+        let mut deliver = |event, count| {
+            let _source = debug::from(event, 0);
+            debug::event(event);
+            for waker in pending.by_ref().take(count) {
                 crate::task::call(waker);
             }
+        };
+        let mut at = 0;
+        for range in self.readiness_wakes.drain(..) {
+            if at < range.start {
+                deliver(Event::Timer, range.start - at);
+            }
+            deliver(Event::Readiness, range.len());
+            at = range.end;
         }
-        if !self.wakers.is_empty() {
-            let _source = debug::from(Event::Timer, 0);
-            debug::event(Event::Timer);
-            crate::task::deliver(&mut self.wakers);
+        if at < total {
+            deliver(Event::Timer, total - at);
         }
     }
 
     #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
-    pub(crate) fn pending_wakers(&mut self) -> &mut Vec<Waker> {
-        &mut self.wakers
+    pub(crate) fn pending_wakers(&self) -> &[Waker] {
+        &self.wakers
     }
 }
 
@@ -257,29 +268,23 @@ impl Driver {
         self.attend_if_calling();
         #[cfg(feature = "replacement-candidate")]
         let _delivery = crate::runtime::delivering(&scratch.wakers);
-        #[cfg(feature = "runtime-debug")]
-        scratch.deliver_traced();
-        #[cfg(not(feature = "runtime-debug"))]
-        crate::task::deliver(&mut scratch.wakers);
+        scratch.deliver_wakers();
     }
 
     // The caller excludes park and driver retirement until the wakers are detached.
     #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
-    pub(crate) fn rescue<'a>(&self, scratch: &'a mut Scratch) -> &'a mut Vec<Waker> {
+    pub(crate) fn rescue(&self, scratch: &mut Scratch) {
         self.look_owned(scratch);
         #[cfg(feature = "counters")]
         crate::metrics::add(43, scratch.events.len() as u64);
         self.collect(scratch, true);
-        &mut scratch.wakers
     }
 
     pub(crate) fn collect(&self, scratch: &mut Scratch, gated: bool) {
-        #[cfg(feature = "runtime-debug")]
-        {
-            scratch.observed_readiness = scratch.returned_events || !scratch.events.is_empty();
-        }
         scratch.returned_events = false;
         if !scratch.events.is_empty() {
+            #[cfg(feature = "runtime-debug")]
+            let first = scratch.wakers.len();
             #[cfg(feature = "counters")]
             crate::metrics::useful();
             // Under the lock, because a reference of its own could be the last one after it. Then the waker
@@ -298,10 +303,11 @@ impl Driver {
                     _ => {}
                 }
             }
-            // A second collect before delivery must not extend this prefix into timers.
+            // Several detaches can append to this batch before any callback runs.
             #[cfg(feature = "runtime-debug")]
             {
-                scratch.readiness_wakes = scratch.wakers.len();
+                drop(sources);
+                scratch.readiness_wakes.push(first..scratch.wakers.len());
             }
         }
         self.collect_timers(scratch, gated);
