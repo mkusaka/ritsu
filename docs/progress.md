@@ -6145,3 +6145,17 @@ HTTP, WebSocket, readiness, and the archived promotion judge passed their
 26 targeted Python fixtures (exit 0). The [assertion-family survey](reusable-crates.md#one-small-test-crate-not-seven)
 recommends sharing a test-report contract before extracting a small scoped
 assertion crate; next establish independent consumers and backend limits.
+
+## 2027-01-02 — Path-scoped artifact cost follow-up
+
+The [two rounds](static-cost-checks.md#two-path-sensitive-rounds) separated
+Rust ELF landing pads, named panic exits and marked cold boundaries from
+ordinary returns. The two Linux targets passed the planted scope and
+simple-path RMW controls, including a two-branch maximum of two rather than
+three. Exact-site assumptions are tied to a release-image digest and refused
+when stale or unused. One of ten real roots resolved on each architecture;
+the two planned task-dispatch exclusions were unused, not passing results.
+This is evidence about decoded artifacts and compiler unwind metadata, not
+about poll frequencies, contention, or atomics per reply. Keep the checker
+on demand. The source-hint families remain refused after the shared MIR trial
+below; the run-time heap and stack meter is a separate experiment.

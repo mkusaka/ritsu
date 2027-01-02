@@ -579,6 +579,7 @@ row itself only when new evidence confirms or refines it.
 | 0545 | 2027-01-02 | Replace existing performance judges with the standalone Rust trial | rejected | No judge could be replaced without changing its evidence contract, and the revision-only sensitivity probe turned 155 passes and one WebSocket miss into inconclusive results. | [Consumer replay](paired-screen.md#consumer-replay-no-safe-replacement) |
 | 0546 | 2027-01-02 | Build another paced generator | rejected | Use oha for ordinary HTTP runs and the existing TCP client where pacing and busiest-thread headroom need to be checked together. | [Loopback probes](paired-screen.md#b-native-loopback-controls) |
 | 0547 | 2027-01-02 | Combine the new guard lanes into one published test crate | open | A shared report contract and small opt-in scoped test assertion are plausible, but seven backends observe different evidence and no independent consumer yet requires their combined API. | [Assertion-family survey](reusable-crates.md#one-small-test-crate-not-seven) |
+| 0548 | 2027-01-02 | Gate on path-scoped linked-artifact cost policies | rejected | Panic, unwind and cold controls separated cleanly and simple paths counted exclusive arms correctly, but only one of ten real roots resolved on both architectures and the task-run assumptions were unused. | [Path-sensitive rounds](static-cost-checks.md#two-path-sensitive-rounds) |
 
 ## Core experiment decisions by branch
 
