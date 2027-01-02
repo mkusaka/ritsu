@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON((inputs.group == 'tokio-gap' || inputs.group == 'tokio-sites') && '["ubuntu-24.04-arm"]' || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
+        runner: ${{ fromJSON((startsWith(inputs.group, 'tokio-') && inputs.group != 'tokio-sum') && '["ubuntu-24.04-arm"]' || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
         host: ${{ fromJSON(startsWith(inputs.group, 'tokio-') && '[1, 2, 3, 4, 5]' || inputs.group == 'sleep-trace' && '[1]' || '[1, 2, 3]') }}
         exclude:
           - {runner: ubuntu-24.04, host: 4}
@@ -45,9 +45,11 @@ jobs:
           sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.ipv4.tcp_max_tw_buckets=2000
           mkdir -p results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; lscpu; strace -V; perf version; } > results/environment.txt
-          if [[ "$GROUP" == tokio-sites ]]; then
+          if [[ "$GROUP" == tokio-sites || "$GROUP" == tokio-trace ]]; then
             rustup component add --toolchain "$BASELINE_RUST" rust-src
-            python3 perf/tokio_sites.py --host "$HOST" --out results
+            extra=()
+            if [[ "$GROUP" == tokio-trace ]]; then extra+=(--trace-only); fi
+            python3 perf/tokio_sites.py --host "$HOST" --out results "${extra[@]}"
           elif [[ "$GROUP" == tokio-gap ]]; then
             uname -sr >> results/environment.txt
             python3 perf/tokio_gap.py --host "$HOST" --out results
