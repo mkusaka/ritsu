@@ -46,7 +46,7 @@ pub struct Line<W> {
     last: Number,
     waiting: VecDeque<(Number, W)>,
     // A charged socket uses the boxed table; the inline table stays small.
-    #[cfg(all(unix, not(any(ritsu_model, ritsu_core_model)), not(verus_only)))]
+    #[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
     held: Option<super::readiness::Held>,
 }
 
@@ -99,7 +99,7 @@ impl<W> Line<W> {
         Self {
             last,
             waiting,
-            #[cfg(all(unix, not(any(ritsu_model, ritsu_core_model)), not(verus_only)))]
+            #[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
             held: None,
         }
     }
@@ -307,7 +307,7 @@ impl<W> Table<W> {
     }
 }
 
-#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model)), not(verus_only)))]
+#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
 impl<W> Table<W> {
     pub(crate) fn holding(held: super::readiness::Held) -> Self {
         let mut read = Line::promote(NonZeroU32::MIN, None);

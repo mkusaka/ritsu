@@ -249,13 +249,13 @@ impl<W> Default for Readiness<W> {
     }
 }
 
-#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model)), not(verus_only)))]
+#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
 /// A callback shared among registrations, invoked once per admitted socket.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct Release(std::sync::Arc<Box<dyn Fn() + Send + Sync>>);
 
-#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model)), not(verus_only)))]
+#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
 impl Release {
     pub fn new(release: impl Fn() + Send + Sync + 'static) -> Self {
         Self(std::sync::Arc::new(Box::new(release)))
@@ -266,22 +266,22 @@ impl Release {
     }
 }
 
-#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model)), not(verus_only)))]
+#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
 pub(crate) struct Held(pub(crate) Release);
 
-#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model)), not(verus_only)))]
+#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
 impl Drop for Held {
     fn drop(&mut self) {
         self.0.run();
     }
 }
 
-#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model)), not(verus_only)))]
+#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
 impl<W> Readiness<W> {
-    pub(crate) fn holding(held: Held) -> Self {
+    pub(crate) fn with_table(table: Mutex<Table<W>>) -> Self {
         Self {
-            table: Mutex::new(Table::holding(held)),
-            ..Self::default()
+            words: [AtomicU32::new(0), AtomicU32::new(0)],
+            table,
         }
     }
 }
