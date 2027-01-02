@@ -300,3 +300,16 @@ and use `python3 perf/supervisor_report.py results/RUN batch` (or `pump`).
 The first `candidate` digest in `binaries.txt` identifies unmodified moving,
 the last the trial. `native.jsonl` labels them separately. Do not promote
 partial host medians, a missing control or an unavailable proof to a pass.
+
+## Verification note
+
+[Full Checks at 4e8027ed](https://github.com/mkusaka/ritsu/actions/runs/53327248332/job/165149659769)
+failed the public HTTP/2 budget replay after 32/32 healthy replies. The
+old assertion did not print the unexpected event. A direct regression
+reproduced premature acknowledgment in the in-memory fixture (exit 101).
+Reuse the [existing main repair](https://github.com/mkusaka/ritsu/commit/1bd73aabd66885aa89c109d7e0d7f7fb58d09a27bee70a3c1851b98e7524c744):
+withhold the ACK through a partial write and release it only after the
+complete server SETTINGS flush. The regression and public replay passed
+locally with all seven cases. Keep the exact error assertion, print any
+unexpected event, and leave clocks, budgets and the real peer unchanged.
+This test-only backport is independent of both measured H1 archives.

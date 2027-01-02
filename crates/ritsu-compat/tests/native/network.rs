@@ -263,21 +263,36 @@ fn public_entry_keeps_serving_a_neighbour_during_peer_replays() {
 // transport. The healthy neighbour goes through a real loopback connection.
 enum ReplayIo {
     Network(TcpStream),
-    Fixture(Socket, Option<Pin<Box<dyn Future<Output = ()> + Send>>>),
+    Fixture {
+        io: Socket,
+        start: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+        before_ack: Option<usize>,
+    },
 }
 
 impl PollRead for ReplayIo {
     fn poll_read(&mut self, s: &mut PollState, cx: &mut Context<'_>, dst: &mut [u8]) -> Poll<io::Result<usize>> {
         match self {
             Self::Network(tcp) => tcp.poll_read(s, cx, dst),
-            Self::Fixture(io, start) => {
+            Self::Fixture { io, start, before_ack } => {
                 if let Some(gate) = start {
                     if gate.as_mut().poll(cx).is_pending() {
                         return Poll::Pending;
                     }
                     *start = None;
                 }
-                io.poll_read(s, cx, dst)
+                match before_ack {
+                    Some(0) => Poll::Pending,
+                    Some(left) => {
+                        let limit = (*left).min(dst.len());
+                        let result = io.poll_read(s, cx, &mut dst[..limit]);
+                        if let Poll::Ready(Ok(read)) = &result {
+                            *left -= read;
+                        }
+                        result
+                    }
+                    None => io.poll_read(s, cx, dst),
+                }
             }
         }
     }
@@ -287,27 +302,73 @@ impl PollWrite for ReplayIo {
     fn poll_write(&mut self, s: &mut PollState, cx: &mut Context<'_>, src: &[u8]) -> Poll<io::Result<usize>> {
         match self {
             Self::Network(io) => io.poll_write(s, cx, src),
-            Self::Fixture(io, _) => io.poll_write(s, cx, src),
+            Self::Fixture { io, .. } => io.poll_write(s, cx, src),
         }
     }
     fn poll_write_vectored(&mut self, s: &mut PollState, cx: &mut Context<'_>, src: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
         match self {
             Self::Network(io) => io.poll_write_vectored(s, cx, src),
-            Self::Fixture(io, _) => io.poll_write_vectored(s, cx, src),
+            Self::Fixture { io, .. } => io.poll_write_vectored(s, cx, src),
         }
     }
     fn poll_flush(&mut self, s: &mut PollState, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self {
             Self::Network(io) => io.poll_flush(s, cx),
-            Self::Fixture(io, _) => io.poll_flush(s, cx),
+            Self::Fixture { io, before_ack, .. } => {
+                let result = io.poll_flush(s, cx);
+                if before_ack.is_some() && matches!(&result, Poll::Ready(Ok(()))) {
+                    // The fixture must not acknowledge SETTINGS it has not received.
+                    if let Some(header) = io.out.get(..9) {
+                        let length = u32::from_be_bytes([0, header[0], header[1], header[2]]) as usize;
+                        if io.out.len() >= 9 + length {
+                            assert_eq!(&header[3..9], &[4, 0, 0, 0, 0, 0]);
+                            *before_ack = None;
+                            cx.waker().wake_by_ref();
+                        }
+                    }
+                }
+                result
+            }
         }
     }
     fn poll_close_write(&mut self, s: &mut PollState, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self {
             Self::Network(io) => io.poll_close_write(s, cx),
-            Self::Fixture(io, _) => io.poll_close_write(s, cx),
+            Self::Fixture { io, .. } => io.poll_close_write(s, cx),
         }
     }
+}
+
+fn budget_replay() -> (Socket, usize) {
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[]);
+    let before_ack = io.input.len();
+    io.frame(4, 1, 0, &[]);
+    (io, before_ack)
+}
+
+#[test]
+fn replay_ack_waits_for_the_complete_server_settings() {
+    let (io, before_ack) = budget_replay();
+    let mut replay = ReplayIo::Fixture {
+        io,
+        start: Some(Box::pin(std::future::ready(()))),
+        before_ack: Some(before_ack),
+    };
+    let mut state = PollState::default();
+    let cx = &mut Context::from_waker(std::task::Waker::noop());
+    let mut input = [0; 64];
+    let settings = frame::Codec::new();
+    let (partial, last) = settings.pending().split_at(settings.pending().len() - 1);
+    assert!(matches!(replay.poll_read(&mut state, cx, &mut input), Poll::Ready(Ok(n)) if n == before_ack));
+    assert!(replay.poll_read(&mut state, cx, &mut input).is_pending());
+    assert!(matches!(replay.poll_write(&mut state, cx, partial), Poll::Ready(Ok(n)) if n == partial.len()));
+    assert!(matches!(replay.poll_flush(&mut state, cx), Poll::Ready(Ok(()))));
+    assert!(replay.poll_read(&mut state, cx, &mut input).is_pending());
+    assert!(matches!(replay.poll_write(&mut state, cx, last), Poll::Ready(Ok(1))));
+    assert!(matches!(replay.poll_flush(&mut state, cx), Poll::Ready(Ok(()))));
+    assert!(matches!(replay.poll_read(&mut state, cx, &mut input), Poll::Ready(Ok(9))));
+    assert_eq!(&input[..9], &[0, 0, 0, 4, 1, 0, 0, 0, 0]);
 }
 
 #[test]
@@ -326,7 +387,7 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
         let executor = HyperExecutor::new(rt.spawner());
         let (listener, addr) = bind();
         let stop = CancellationToken::new();
-        let mut wire = input(Idle);
+        let (mut wire, before_ack) = budget_replay();
         match case {
             "ContinuationLimit" => {
                 for (i, len) in fields::CONTINUATION_PIECES.into_iter().enumerate() {
@@ -374,7 +435,11 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
         let serve = serve_requests(listener, rt.spawner(), config, stop.clone(), move |tcp| {
             let io = fixture.lock().unwrap().take().map_or_else(|| ReplayIo::Network(tcp), |wire| {
                 let gate = gate.clone();
-                ReplayIo::Fixture(wire, Some(Box::pin(async move { gate.cancelled().await })))
+                ReplayIo::Fixture {
+                    io: wire,
+                    start: Some(Box::pin(async move { gate.cancelled().await })),
+                    before_ack: Some(before_ack),
+                }
             });
             async move { Ok((io, Protocol::H2)) }
         }, |mut x| async move {
@@ -394,9 +459,10 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
             if case == "DecoderLimit" {
                 assert!(matches!(events.recv().await, Some(Event::HeaderRejected { stream: 1, .. })));
             }
-            assert!(matches!(events.recv().await, Some(Event::Failed {
+            let failure = events.recv().await;
+            assert!(matches!(&failure, Some(Event::Failed {
                 stage: Stage::Protocol, error: HttpError::Http2(Error::EnhanceYourCalm), ..
-            })), "{case}");
+            })), "{case}: {failure:?}");
             stop.cancel();
         }));
         let report = report.unwrap();

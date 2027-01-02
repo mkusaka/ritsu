@@ -564,6 +564,7 @@ row itself only when new evidence confirms or refines it.
 | 0530 | 2027-01-02 | Let the block_on caller occupy a worker slot | rejected | With one worker and no active caller, no thread would serve an already submitted task. Requires a standby and unwind protocol, not just starting N−1 threads. | [Schedules](supervisor-design.md) |
 | 0531 | 2027-01-02 | Defer probing the join set until 32 keys or the connection limit | rejected | V3 reaping took 0.96 µs with no separate wake; batching still cost 1.420× Tokio CPU on ARM64 and 1.284× on x86-64. | [Paired screens](supervisor-handoff.md#paired-screen-results) |
 | 0532 | 2027-01-02 | Run only the accept pump as movable work | rejected | Despite rescue p99 ≤1.260 ms and 14.6% less CPU than moving on ARM64, fresh CPU remained 1.089× present and 1.163× Tokio and x86-64 reuse qualified on only four hosts. | [Paired screens](supervisor-handoff.md#paired-screen-results), [first stall](supervisor-handoff.md#help-and-shutdown) |
+| 0533 | 2027-01-02 | Backport the public listener replay's SETTINGS ordering check | adopted | Checks failed after 32 healthy replies; the fixture exposed the ACK before server output, so reuse main's partial-write control without changing protocol or timing limits. | [Test repair](supervisor-handoff.md#verification-note) |
 
 ## Core experiment decisions by branch
 
