@@ -521,6 +521,10 @@ row itself only when new evidence confirms or refines it.
 | 0487 | 2027-01-02 | Let one 1 ms active lookout wait cover a shared worker's next poll and use a direct queue timeout | rejected | Despite 2.054 / 2.058 calls per sleep and held p99 below 3 ms, paired sleep CPU was 1.539 / 1.315 times Tokio, HTTP took 7.442 / 7.118 calls and all four echo CPU medians rose on both architectures. | [Chain and controls](task-core-idle.md#one-task-and-one-deadline), [pilot](task-core-swap-checks.md#one-active-clock-results) |
 | 0488 | 2027-01-02 | Lengthen the lookout period to meet CPU and 3 ms held help together | rejected | At fixed 3 ms held p99 was already about 6 ms; with regular looks off ARM64 burst still cost 1.116× present and 1.049× Tokio. The no-look floor does not price a new placement design. | [Cost curve](help-cost.md#results) |
 
+| 0489 | 2027-01-02 | Gate on external linked-artifact cost assertions | rejected | The prototype caught the non-stack faults on four targets and the stack control on ELF, but only seven of ten ARM64 and none of ten x86-64 real policies had a verdict for every instance and rule. | [Artifact trial](static-cost-checks.md#artifact-readout) |
+| 0490 | 2027-01-02 | Gate on source suggestions for heap, dynamic dispatch and unsafe replacement | rejected | The narrow syntax pass found no production hits, and the broad unsafe hints found four wrong and one unclear suggestion before refinement. | [Source review](static-cost-checks.md#source-and-dynamic-dispatch) |
+| 0491 | 2027-01-02 | Replace both stdio write callbacks with generic specialization | rejected | The functional test still passed but the two specializations increased linked text by 6,400 bytes, while the separate stdin cut removed indirect sites and shrank text by 384 bytes. | [Dispatch interventions](static-cost-checks.md#source-and-dynamic-dispatch) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

@@ -303,6 +303,13 @@ Principle 1 came from faults that no test had looked for. [celld](https://github
 
 It does not run its model in CI and updates it by hand. The proofs of Ritsu read the production text, which is the stronger form.
 
+A static artifact can show a cost that a per-operation counter merges into
+other work, such as an outlined atomic. It cannot tell how often that code
+executes. Conversely, an erased call can keep code small: in the
+[stdio trial](static-cost-checks.md#source-and-dynamic-dispatch), specializing
+one producer shrank text, while specializing two output callbacks duplicated
+channel and future code. Check both the call site and the whole artifact.
+
 ## Where they fail
 
 | Principle | Counterexample |

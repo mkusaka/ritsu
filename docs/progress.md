@@ -5560,3 +5560,19 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — External static cost screen
+
+The [trial](static-cost-checks.md) decoded release controls for x86-64 and
+ARM64 in ELF and Mach-O, then screened ten functions of the real moving-core
+runtime integration artifact for both Linux targets. The tool found
+`Part::look` calling an outlined ARM64 helper; static sites are not executed
+counts. Both artifacts returned unknown for some rules, and stack metadata
+was available only in separate ELF controls. The two isolated stdio variants
+passed the byte-for-byte integration test; one removed a dynamic call and
+shrunk text, while generic output callbacks grew it by 6,400 bytes. The
+source scan lost its false alarms by narrowing to patterns with no real hits.
+These are artifact observations and targeted tests through the native stdio
+facade, not runtime performance or safety proofs; compiler metadata and the
+decoder are trusted. Next: tie a small linked witness to a counted hot-path
+workload before proposing a CI policy.
