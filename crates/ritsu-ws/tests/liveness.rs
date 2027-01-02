@@ -4,7 +4,7 @@ use common::{pipe, run, End, ReadEnd, Shape, WriteEnd, WIDE};
 use ritsu::{
     future::{join, race},
     io::{AsyncRead, AsyncWrite, Transfer},
-    time::{sleep, timeout},
+    time::{sleep, timeout, TestClock},
 };
 use ritsu_ws::{
     frame::{Decoder, Event, Limits, Role},
@@ -619,8 +619,67 @@ fn a_peer_cannot_keep_a_message_unfinished() {
     }
 }
 
+/// An endless message of empty fragments. Input is always ready, and every read
+/// takes ten milliseconds of the test clock. The stream ends after 100 reads.
+struct Flood {
+    clock: TestClock,
+    reads: Arc<AtomicUsize>,
+    sent: usize,
+}
+impl AsyncRead for Flood {
+    async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        if self.reads.fetch_add(1, Ordering::Relaxed) == 100 {
+            return Ok(0);
+        }
+        self.clock.advance(Duration::from_millis(10));
+        for byte in &mut *dst {
+            // A text frame without payload or end, then empty continuations,
+            // all with a zero masking key.
+            *byte = match self.sent % 6 {
+                0 => u8::from(self.sent == 0),
+                1 => 0x80,
+                _ => 0,
+            };
+            self.sent += 1;
+        }
+        Ok(dst.len())
+    }
+}
+impl AsyncWrite for Flood {
+    async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        Ok(src.len())
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
-fn a_pause_of_the_application_takes_no_time_from_a_message() {
+fn input_that_is_always_ready_does_not_extend_the_time_of_a_message() {
+    let clock = TestClock::new();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let stream = Flood {
+        clock: clock.clone(),
+        reads: reads.clone(),
+        sent: 0,
+    };
+    let mut config = quiet();
+    config.message_timeout = Some(Duration::from_millis(100));
+    run(clock.scope(async {
+        let mut socket = WebSocket::new(stream, Role::Server, config, vec![]).unwrap();
+        let received = socket.recv().await;
+        assert!(
+            matches!(received, Err(Error::MessageTimeout)),
+            "{received:?}"
+        );
+    }));
+    // The first read begins the message. Ten more reach the limit, and one more
+    // is the last look.
+    assert!(reads.load(Ordering::Relaxed) <= 13, "{reads:?}");
+}
+
+#[test]
+fn the_time_of_a_message_runs_while_the_application_pauses() {
     let mut config = quiet();
     config.message_timeout = Some(4 * SHORT);
     // The rest takes several reads.
@@ -633,8 +692,9 @@ fn a_pause_of_the_application_takes_no_time_from_a_message() {
             .is_err());
         feed(&mut peer, &BIG).await;
         sleep(5 * SHORT).await;
-        let received = socket.recv().await.unwrap();
-        assert_eq!(received, Some(Message::Binary(BIG.to_vec())));
+        let received = socket.recv().await;
+        let ended = matches!(received, Err(Error::MessageTimeout));
+        assert!(ended, "{received:?}");
     });
 }
 
@@ -782,10 +842,11 @@ fn a_blocked_send_does_not_keep_a_message_unfinished() {
 }
 
 #[test]
-fn a_send_that_does_not_read_takes_no_time_from_a_message() {
+fn the_time_of_a_message_runs_during_a_send_that_does_not_read() {
     let mut config = quiet();
     config.message_timeout = Some(4 * SHORT);
     config.read_ahead = 0;
+    config.read_buffer = 100;
     let (mut peer, mut socket) = server(SMALL, config);
     run(async {
         feed(&mut peer, LARGE).await;
@@ -793,8 +854,15 @@ fn a_send_that_does_not_read_takes_no_time_from_a_message() {
         assert!(first.is_err());
         socket.queue(&BIG[..]).unwrap();
         assert!(timeout(5 * SHORT, socket.flush()).await.is_err());
-        let (received, ()) = join(socket.recv(), feed(&mut peer, &BIG)).await;
-        assert_eq!(received.unwrap(), Some(Message::Binary(BIG.to_vec())));
+        let receive = async {
+            let received = socket.recv().await;
+            let ended = matches!(received, Err(Error::MessageTimeout));
+            assert!(ended, "{received:?}");
+        };
+        race(feed(&mut peer, &BIG), async {
+            receive.await;
+        })
+        .await;
     });
 }
 

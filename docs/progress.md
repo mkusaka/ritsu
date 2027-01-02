@@ -6716,22 +6716,295 @@ available to the isolated reader workspace.
 
 ## 2027-01-02 — The handler book misses the CPU rule for plain serve
 
-Under the rule fixed before the first run, at most 1.01 in CPU per request in every cell, the [request-cost screen](one-server.md#cost-of-the-handler-book-for-plain-serve) puts the listener's handler book over it: up to 1.024 on ARM64 and, after removing an unneeded signal, still 1.017 on x86-64. p99 stayed within 1.05. Registration under a listener-wide lock for each HTTP/1.1 request was the likely cost; the workflow's original counts ran the single-connection server.
+Under the rule fixed before the first run, at most 1.01 in CPU per request in every cell, the [request-cost screen](one-server.md#cost-of-the-handler-book-for-plain-serve) puts the listener's handler book over it: up to 1.024 on ARM64 and, after removing an unneeded signal, still 1.017 on x86-64. p99 stayed within 1.05. Registration under a listener-wide lock for each HTTP/1.1 request is the likely cost (inferred, not counted in `serve` mode: the workflow's instruction counts run the single-connection server). The open question is whether to accept it or to redesign the registration.
 
-## 2027-01-02 — Give the H1 handler book the accept task's peer row
+## 2027-01-02 — The recorder's client, not its qualification, hit a limit
 
-The [count and design ledger](one-server.md#count-and-replace-the-h1-request-entries)
-separates request work from per-poll TLS exchanges and from the force cut.
-The release IR exposes two mutex sites and the tree operations in the old
-`serve`; in the new ordinary path only the per-row stores, fence and seal
-load remain for H1 accounting. In the Apple ARM64 release fixture the net
-requested storage falls by 24 B per live driver row, before allocator rounding.
+[Screen 53299809911](runtime-debug.md) reported nine raw ratios above 1.05×
+but no valid host/profile/workload cell: all 24 client CPU peaks exceeded
+85%, and one ARM64 sampled echo duplicate also exceeded 5% drift. This
+cannot distinguish clock costs from other recorder costs. Release IR shows
+the clock dispatch and lock paths, not a sampled Linux attribution. The
+follow-up keeps the recorder unchanged, paces eight validated replies per
+2 ms slot and rejects runs with at least 1% late slots. A stopped-clock
+pacing test checks lost slots and no catch-up; local socket smokes exercise
+both transports, not a performance result. Next: read the one paced Linux
+screen before changing recorder timing or reporting a qualified price.
 
-`cargo +stable test --locked -p ritsu-http --features unstable-h2 --lib
---test serve` passed 130 tests, including the two-row cut and a guard destroyed
-on a different thread. The `ritsu-ws --test http` handed-out socket regression
-passed. The projected handler-book proof reports 12 verified items; seven
-planted faults were refused. The proof does not establish the memory model or
-the OS deadline. Next: read the two native instruction receipts and the one
-free paired `serve` run under the unchanged CPU and p99 rule; neither local
-layout nor the proof qualifies performance.
+## 2027-01-03 — Evening: socket seats and the accept-loop handler book
+
+Merged `d8bf9125` (upstream [full Checks](https://github.com/mkusaka/ritsu/actions/runs/53303972239)),
+retaining socket-owned seats and restricting the handler book to accepted
+connections. `python3 scripts/http-links.py` passed both sets of proof links
+and their negative controls. The links trust Rust's drop order and the
+standard synchronization primitives; they do not prove the runtime socket
+model. The HTTP and Compat tests exercised the 1 MiB head cap and its refunds,
+real-socket floods beside a healthy peer, and the ALPN matrix. The release
+listener census read 33,234 B for idle H1 and 58,987 B for idle H2 per
+connection on macOS (charges 226,544 B and 458,752 B); the mixed H2 census
+returned the same live bytes and objects after 55 and 550 connections. These
+are local checks, not the Linux baseline counts gate for this combined train.
+
+Decision 0216 and best-effort connection-error GOAWAY stay; refusals keep
+`HeaderRejected`. The handler book still misses the 1% CPU bar: the book lane
+will redesign registration. Added the three pacing controls from `5430788d`;
+the paced Linux recorder cost is not qualified. The direct-body trial is
+[recorded](h1-direct-body.md), not merged. Next: qualify the exact train's
+Linux counts and run full Checks when requested.
+
+## 2027-01-03 — Attribute the afternoon cost gate failures
+
+[Checks 53305729686](https://github.com/mkusaka/ritsu/actions/runs/53305729686)
+left the HTTP/1 first-connection cells, x86 spawn and x86 WebSocket over
+budget. Each HTTP/1 fixture constructs one `ServerConnection`, which
+creates a `Monitor` shared allocation. Client isolation adds exactly two
+8-byte counters to that allocation, `peer_limit_rejections` and
+`connection_limit_hits`. The synthetic transport never takes a listening
+socket seat. Each cell gained 256 requested bytes per 16 connections on
+both architectures, with no increase in allocation or reallocation count.
+`ir-debug.py --against origin/main` on the Mac confirms that `Monitor::new`
+makes the same allocation with size 112 instead of 96. The extra bytes pay
+for visibility into the connection limits, not for a socket permit allocation.
+
+The x86 spawn increase of 16 self instructions is entirely in
+`Output::poll` (`executor_output.rs:50`); no other function grew in that
+profile. The executor, cleanup and delivery source is unchanged from the
+recorded window and Cargo resolves only `internals` and `test-clock` on the
+fixture's `ritsu` dependency. The Mac release IR for the same monomorphization
+is unchanged against main; that does not identify the particular x86 machine
+instruction. A one-instruction increase on this compiled path does not
+justify changing the ordering of future destruction and result publication.
+
+The x86 WebSocket increase of 576 instructions splits into 480 in
+`Outbound::load_owed`, 80 in `WebSocket::flush` and 16 in `Whole::poll_flush`,
+with unchanged RMW and allocation counts. All are part of the bounded flush
+path. The [fast-exit trial](https://github.com/mkusaka/ritsu/actions/runs/53309008029)
+avoids reloading after a successful flush probe with no queued work. In
+three x86 windows it changed 49,682 to 48,978 instructions, below the old
+49,106 limit, without changing any other unit. On ARM64 the range was
+50,253–50,257 instructions versus 50,813, and 109–110 RMWs versus 109, inside
+the recorded report-only RMW band. The stalled and split paths retain the
+two-chunk guard. Both liveness regressions passed and the outbound proof
+verified 209 items with zero errors; the local negative-control suite timed
+out after rejecting eight wrong rules. The extra exit is pinned to an empty
+outgoing queue. Adopt the fast exit without raising the WebSocket limit.
+
+[Qualification 53308419455](https://github.com/mkusaka/ritsu/actions/runs/53308419455)
+recorded the pre-fast-exit revision on four distinct boots per architecture.
+The local `record --update --reason` calls caught the planted controls and
+passed 32 held-out suite runs per architecture. Only the six HTTP/1
+byte rows and the x86-64 spawn instruction row were copied from those
+qualified results, in separate commits with reasons and unchanged zero
+tolerances. The WebSocket exit has its own paired screen and retains its
+existing ceiling. The final integrated revision still needs full Checks.
+
+## 2027-01-03 — Remove the listener book flag's configuration padding
+
+The evening [hosted count screen](https://github.com/mkusaka/ritsu/actions/runs/53312378235)
+at `9cd2b223` measured 128 extra requested bytes per 16 connections in each
+H1 first-request window, with unchanged allocation counts. One x86-64 and two
+ARM64 receipts agreed across all 11 launches per host, with no other deny miss.
+The equivalent macOS release IR shows the configuration allocation grows from
+256 to 264 B. The extra bytes also affect standalone
+connections that never use the book. Select registration statically at the two
+listener call sites instead, leaving public methods and the registration policy
+unchanged. The macOS allocation returns to 256 B with the original 1,392 B
+fixture future. The linked book proof and nested manual-connection regression
+cover that boundary; socket-seat ownership is unchanged. Do not raise a ceiling
+for this padding or tighten a ceiling from these diagnostic changes. Next: check the repaired
+revision in full Checks, including the Linux budgets.
+
+## 2027-01-03 — Advisory function budgets from operation windows
+
+The [function-budget table](zero-cost-checks.md#function-budgets-in-the-same-window)
+records five promises at warn. Ten launches on each architecture from the
+[fixed-clock qualification](https://github.com/mkusaka/ritsu/actions/runs/53290798414)
+replayed the five seed observations without a miss (50 verdicts per
+architecture). Those are historical self counts or zero whole-window bounds,
+not fresh call-arc qualification. The operation limits did not change.
+
+The local Python tests cover masked costs and uncertainty in measure/check,
+crossing and disappearing generic matches, compressed Callgrind arcs and
+incomplete syscall stacks. `python3 scripts/test-ir-debug.py` independently
+finds the inlined allocator under the surviving owner. These are executable
+controls and compiler-artifact tests, not a runtime proof. The first
+[hosted probe](https://github.com/mkusaka/ritsu/actions/runs/53307015276)
+showed that the installed ARM64 strace lacks stack support. The collector now
+keeps the original syscall trace there and uses whole-window bounds rather
+than guessing a caller. Both release control binaries also completed on the
+local ARM64 Mac with exactly 16 allocations and 128 requested bytes, but
+that run cannot attribute Linux counts. Fresh Linux control and preparation
+cost evidence comes from the two-runner `function_budgets` dispatch; the
+historical replay does not establish it. Next: check that evidence and look
+for a real escaped regression before proposing deny.
+
+The [first native qualification](https://github.com/mkusaka/ritsu/actions/runs/53309511333)
+failed the masked allocation control on both Linux architectures. Its window
+had 16 native allocations but the analyzer could not reconcile Callgrind
+`calls=` with the meter: the arc counter can include calls made with
+collection off. ARM64 also returned `inconclusive` on three advisory rows
+in all ten repeats when they used the inclusive graph. The old prep maxima
+were 1.868 s on x86-64 and 0.133 s on ARM64. These are timing observations,
+not a passing qualification.
+
+The repair uses collected instructions at identified Rust allocator call
+sites and reconciles them with the existing meter. It removes inclusive
+splitting, per-function bytes and syscall stacks. All 50 narrow-policy
+verdicts on each archived host now pass using only the recorded self costs
+and whole-window zero bounds. The fresh dispatch adds a pre-window call at
+the planted allocator site and requires all ten rounds to pass on both
+architectures with at most 20 s of preparation plus evaluation per round.
+The five limits stay advisory and unchanged in value.
+
+## 2027-01-03 — Rank locks by time spent waiting
+
+`cargo +stable test --locked -p ritsu-core-proto --features runtime-debug --test debug_locks --test runtime_debug` exercised real locks on the moving core. The planted waiter exceeded 60 ms, the 1,200-take lock stayed below it, and the report showed the holder and await lines and one reversed order. The clean run had no application contention, hold across await or inversion. The tests assume successful polls and releases reach the observation hooks; the data is not a wait-for graph or a lock protocol proof.
+
+`bash scripts/same-code.sh 4a93cf34 proto` matched 268,721 normalized feature-off instructions and 6,685 symbols. The default fixture matched 157,413 instruction lines and 2,686 symbols. Feature-on Clippy, the atomic inventory, FIFO and observer source mutations, and the native channel, duty and gap-close proof controls passed. The lock instrumentation has no authority over admission; transfer and release still use the same cuts.
+
+The single status read of the prior paced screen found it queued. On macOS the local recorder-only/lock-on ratios were 1.087×/1.027× for echo and 1.006×/1.117× for HTTP, both inconclusive because the client missed slots; HTTP also missed the duplicate limit. Next: read the paired Linux arm with and without locks on three valid hosts per architecture and workload. Keep the separate lock switch in the meantime.
+
+## 2027-01-03 — Night: bounded replies, advisory budgets and lock reports
+
+The bounded-replies x86-64 gate attributed broadcast's +15 instructions to
+executor `with_budget` and test-clock TLS code. Notify's +355 net instructions
+came from different B-tree helper, polling, and executor code generation; the
+bounded-replies branch did not change those runtime bodies. The H1 +384 B in
+each first-request cell was the evening's 256 B monitor charge and 128 B of
+configuration padding per 16 connections, already accounted for and removed,
+respectively, on main. The WebSocket +3,227 instructions and +260 RMWs were
+mostly the test-clock `now` calls; the map also showed the old extra bounded
+load that evening removed. Ready input no longer starts a timer for a complete
+message and ready output arms no stall timer. An unfinished message keeps its
+first timestamp across waits and continuations. The ready-path change does not
+move the cap or remove the bounded flush or its checkpoints. Confirm costs at
+the integrated Linux revision before recording any operation-wide increases.
+
+The [function-budget qualification](https://github.com/mkusaka/ritsu/actions/runs/53315553946)
+bounded extra work at 0.056 s on x86-64 and 0.123 s on ARM64, below 20 s.
+The five budgets are advisory and cover only the named collected work. The
+[runtime-debug Checks receipt](https://github.com/mkusaka/ritsu/actions/runs/53316255086)
+showed one Ohm failure in the guard layout test. Its bound now includes the
+16-byte hold token only with `runtime-debug`; the ordinary bound and address
+stability checks remain. The separate lock switch stays opt-in until its cost
+qualifies.
+
+[Partial hosted counts](https://github.com/mkusaka/ritsu/actions/runs/53320437683)
+of `ea309857`: one x86-64 and three ARM64 receipts matched the H1 byte gates.
+On x86-64, broadcast counted 9,501 instructions, notify 13,774, and the
+WebSocket window 34,885 instructions and 44 RMWs, all below their ceilings.
+The new H2 stream miss (72,446 vs 71,984 instructions) was +480 in generic
+result drop glue, offset by −18 elsewhere. The fixture now binds and drops
+the already validated head explicitly inside the same window instead of
+dropping the generic action-and-fields tuple. Its stream/response checks,
+workload, and ceiling stay in place. Next: validate that shape in full Checks
+on the final head; do not record new operation limits from partial receipts.
+
+## 2027-01-03 — Preserve pending-write order and requalify night counts
+
+[Checks 53322120906](https://github.com/mkusaka/ritsu/actions/runs/53322120906)
+found an x86-64 H2 miss of 142 instructions per 16 streams, a Stable failure
+for verifier-only executable lock switches, and an Ohm write-order failure.
+An untimed write probe discarded its pending future, so the timed fallback
+polled a replacement in the same turn and could complete before the timer
+ever owned its observer. The first pending poll now arms the timer for that
+same operation; the successful step still commits before retiring the outer
+timer. Lock recording is selected by ordinary features, not by the verifier.
+The observer test and its wire assertion were not changed.
+
+[Hosted counts 53323965502](https://github.com/mkusaka/ritsu/actions/runs/53323965502)
+at `af93be46` used four boots and 32 held-out launches per architecture. The
+planted controls triggered and the new counts repeated. The recorder job
+stopped because limit increases need an explicit reason. WebSocket stayed
+within budget at 38,830 instructions and 44 RMWs per 16 messages on x86-64.
+Keep the fixture, runtime behavior, and zero tolerances. Adopt only these
+three x86-64 instruction values per 16 operations:
+
+| Window | Old → new | Executed source and reason |
+| --- | ---: | --- |
+| `broadcast` | 9,622 → 9,654 | All +32 are in [`with_budget`](../crates/ritsu/src/coop.rs#L68) around the executor poll; the fan-out path did not grow. Keep the cooperative budget and wake order. |
+| `notify` | 14,643 → 14,903 | The same [`Notified::poll`](../crates/ritsu/src/primitives/signals.rs#L99) consumes the same grant; the map shifts instructions from subscribe/extract/credit bodies into B-tree `insert_entry`, `remove_kv`, iterator `next` and the poll wrappers. Keep the existing wait and grant order rather than changing it for compiler outlining. |
+| `h2-stream` | 71,984 → 72,128 | All +144 are in [`H2::stream`](../perf/connmem/src/cost_gate.rs#L166), nine per request; `Streams::receive`, codec calls and allocation counts match. Keep decoding, dropping the decoded head, and checking and committing the full response in the same window. |
+
+The function map localizes executed work to these source bodies; it does not
+prove why LLVM chose its particular instruction sequence. No fixture or
+production HTTP/2 source was changed in this repair. The other recorded and
+advisory rows are untouched.
+
+## 2027-01-04 — Keep an exact instruction reference without failing on small drift
+
+Decision 0641 keeps the reference fixed, warns on any growth, and denies
+above 2%. Replayed six archived instruction observations through the check:
+five code-generation cases now warn, including notify at +1.78%; the real
+WebSocket clock regression still denies at +6.57%. Restored the four older
+x86-64 reference values and their function maps; the H2 drop-glue spike was
+not recorded. [All four planted faults](zero-cost-checks.md#instruction-warnings-and-the-2-denial-threshold)
+still deny on their non-instruction counters. The same archived night
+qualification still checks 32 silent held-outs per architecture under the
+unchanged calibration rule. Synthetic +1% instruction-only controls warn;
+they are not native counts. Next: watch for recurring warnings without moving
+the reference and require a qualified reason before any future increase.
+
+Merged the task-recorder price table and the empty lock-lookup repair; the
+[rerun](https://github.com/mkusaka/ritsu/actions/runs/53324240996) was in
+progress at its single status read. Imported the
+[rejected burst package report](tokio-burst-gap.md#serialized-retry-pilot),
+not its queue, idle, or waker code.
+
+## 2027-01-04 — Repair the night failures on morning
+
+Night [53322120906](https://github.com/mkusaka/ritsu/actions/runs/53322120906)
+also failed `suites / counts`: job `165133374560` measured 1.958 allocations
+and 19,592.668 requested bytes per 10 KiB echo. This was omitted from the
+initial report. Both that run and
+[53326668768](https://github.com/mkusaka/ritsu/actions/runs/53326668768) hit
+the same buffer bug: cancelling the first read left a zero-length vector,
+and the timed retry treated it as a short completed read and discarded its
+capacity. The latter run also exceeded the idle WebSocket limit at 2619.840 B
+per connection after the write-order repair increased the echo task frame.
+
+Keep capacity after an empty cancelled read, not after a short completed
+read. A new test polls two cancelled reads over one large buffer. Borrow the
+pinned step from the deferred timer state, share the output wait, and keep
+single output polls from storing a pump across suspension. The native macOS
+release smoke changed the 10 KiB echo from 1.978 allocations / 19,782.820 B to
+1 / 10,000 B, and idle live bytes from 3076.160 to 2933.440 per connection.
+The repaired task is 1984 B in the macOS compiler layout. These readings
+reproduce the extra allocation and show the frame reduction, not a Linux
+limit verdict. Use the baseline workflow's `counts_only` input to run the
+unchanged `scripts/check.sh counts` on x86-64 Linux before full Checks.
+
+The other failure on `53326668768` was the macOS defect-lint wall deadline,
+not a finding. Skip valid punctuation and branches with no candidate while
+retaining syntax checks on erroneous subtrees, including missing punctuation.
+The exact CI command with the unchanged five-second cap passed three times
+on macOS (scan wall time 1.80–2.32 s). Next: check Linux counts and dispatch
+only the morning train.
+
+## 2027-01-03 — Price the recorder on paced Linux bursts
+
+The [paired CPU verdict](runtime-debug.md#paced-linux-verdict-at-105) retains all 24 valid task-only cells from `53306137001` and all 46 valid lock-era cells from `53316250077`. Full recording missed all four workload/architecture groups in both screens. One-in-ten passed the first screen; in the repeat, ARM64 HTTP recorded a valid 1.0525× miss and one sampled ARM64 echo host had 9.48% duplicate drift. Full recording plus locks cost 1.1651–1.1777× on ARM64 HTTP. Use the sampled recorder with locks off for targeted diagnosis and keep recording off when the 1.05× ceiling is required.
+
+Release IR located the separate event clocks and serialized ring writes. A local macOS `prof-assert` HTTP capture showed mutex-wait samples under the shared application suspension check, but is neither a paired attribution nor a Linux CPU percentage. The one repair skips that lookup when a task's upper bound on observed holds is zero. The stopped-clock test carries a hold across workers, clears a stale hint after a foreign release and proves an empty poll completes while the tracker is locked. The planted and clean runtime controls and Clippy passed. `bash scripts/same-code.sh 6a8bfff7 proto` matched 268,731 normalized instruction lines and 6,685 symbols. These tests cover the observer path and feature-off build, not Linux timing. Next: read the single paired rerun without changing its workload or acceptance rule.
+
+## 2027-01-04 — The HTTP/1.1 peer row clears the CPU rule
+
+The [paired screen and line counts](one-server.md#the-peer-row-design-passes-the-paired-screen)
+qualify `b7ae7b98` against `bbcf284b`, closing decision 0612: all 16 timing
+checks pass, with CPU at most 1.006 and p99 at most 1.005. Replaying the 50 raw
+host artifacts through `perf/http1_screen.py judge --handler-book` gives the
+same verdict. The two separate Callgrind jobs reduced book-attributed self
+instructions from 216.469 to 32 on x86-64 and 200.469 to 28 on ARM64; the new
+builds acquire no book mutex on the request path. The x86-64 SC fence still
+executes one locked instruction. The Apple ARM64 driver layout and peer row
+save 24 requested bytes before allocator rounding, not measured Linux RSS.
+
+The linked Verus row proof checks ownership, publication and retirement with
+stale, wrong-row and missing-report controls; it trusts the atomic steps and
+Rust drop order. The local listener and handover tests cover selected
+schedules only. On macOS ARM64, release `perf/baseline` `counts http` on the
+merge against `c8ae8745` measured 64 fewer live bytes per idle connection but
+16 more requested bytes per reply for both head sizes, and approximately one
+more allocation per open (16.830 → 17.825). These are local observations, not
+fixed Linux limits. The next train must check the exact merge's Linux counts;
+the `serve` line receipts and the macOS comparison qualify no limit decrease.

@@ -475,6 +475,36 @@ def resolve(modules, query):
     return exact[0] if exact else None
 
 
+def inline_facts(modules, query):
+    """Locate optimized instructions whose inline chain contains an absent body."""
+    key = name_key(query_key(query))
+    for module in modules:
+        scopes = set()
+        for ident, record in module.meta.items():
+            if '!DISubprogram(' not in record:
+                continue
+            name = name_key(module.namespace(ident).removeprefix('::'))
+            if (name == key or ('<' not in key and strip_generics(name) == key)
+                    or module.attr(ident, 'linkageName') == query):
+                scopes.add(ident)
+        if not scopes:
+            continue
+        sites = {ident for ident, record in module.meta.items() if '!DILocation(' in record
+                 and any(frame[-1] in scopes for frame in module.chain(ident)[:-1])}
+        if not sites:
+            continue
+        pattern = re.compile(rb'!dbg !(?:' + b'|'.join(k.encode() for k in sites) + rb')(?!\d)')
+        bodies = {f.offset: f for f in module.hits(pattern)}
+        for _, body in sorted(bodies.items()):
+            for _, _, dbg, _ in body.records():
+                if dbg in sites:
+                    location = place(module.chain(dbg))
+                    yield fact('inline body', 'release LLVM debug locations',
+                               f'inlined into {short_name(body.name)} @ {location}',
+                               name=body.name, symbol=body.symbol, location=location)
+                    break
+
+
 def place(chain):
     return ' <- '.join(f'{path}:{line or "?"}' + (f':{col}' if col else '') for path, line, _, col, _ in chain) or 'location unavailable'
 
@@ -993,7 +1023,14 @@ def compare(old_modules, new_modules, opts):
                                   fromfile=opts.against, tofile='working tree', n=0, lineterm='')) or ['no changes']
     else:
         lines = view(new, opts.view, False) or ['no missed-inline remarks']
-    return [fact('view', f'compiler {opts.view}', line) for line in lines]
+    out = list(inline_facts(new_modules, old.name)) if old and not new else []
+    if old and not new and not out:
+        before = {f.name for m in old_modules for f in m.functions}
+        added = sorted({f.name for m in new_modules for f in m.functions} - before)
+        out.extend(fact('suggestion', 'release LLVM IR', f'new name (possible rename): {name}',
+                        name=name, selector=name, asm_instructions=None, package=opts.package)
+                   for name in get_close_matches(old.name, added, n=3, cutoff=.5))
+    return out + [fact('view', f'compiler {opts.view}', line) for line in lines]
 
 
 def build_options(opts):
@@ -1227,7 +1264,8 @@ def main():
             if not matches and isinstance(error, NotFound) and not span:
                 names = sorted({f.name for m in after for f in m.functions})
                 matches = [(name, name, None) for name in get_close_matches(query_key(query), names, n=8, cutoff=.52)]
-            facts = [fact('error', 'release LLVM IR / source', str(error)), *(
+            inline = list(inline_facts(after, query)) if isinstance(error, NotFound) and not span else []
+            facts = [fact('error', 'release LLVM IR / source', str(error)), *inline, *(
                 fact('suggestion', 'release LLVM IR / asm', f'did you mean {name}?' +
                      (f' {size} asm insns;' if size else '') + f' (-- {shlex.quote(sym)})',
                      name=name, selector=sym, asm_instructions=size, package=opts.package)

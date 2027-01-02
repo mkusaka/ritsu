@@ -225,11 +225,6 @@ pub(crate) fn exhausted(probed: &mut bool, expired: bool) -> bool {
     *probed
 }
 
-#[cfg_attr(verus_only, verus_spec(r => ensures r == if total + elapsed > u128::MAX { u128::MAX } else { (total + elapsed) as u128 }))]
-pub(crate) fn charge(total: Duration, elapsed: Duration) -> Duration {
-    total.saturating_add(elapsed)
-}
-
 #[cfg_attr(verus_only, verus_verify)]
 pub(crate) struct KeepAlive {
     pub(crate) received: Instant,

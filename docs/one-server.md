@@ -276,9 +276,9 @@ over on one architecture decides and other work waited for the runners.
 | `get1-serial` | 1.006 | 0.996 | 0.996 |
 | `get1-train` | **1.017** | 1.016 | 1.023 |
 
-Removing the signal lock did not clear the CPU miss. The difference between
-runs (up to 0.8 percentage points on x86-64) does not isolate the cost of that
-lock.
+Removing the signal lock did not clear the CPU miss, so the integrator did not
+accept that version's cost. The difference between runs (up to 0.8 percentage
+points on x86-64) does not isolate the cost of that lock.
 
 ### Count and replace the H1 request entries
 
@@ -295,18 +295,31 @@ the socket-owned seats. Stable 1.101.0 arm64 `ir-debug` on the release
 | 246–247 | Acquire and release the mutex and remove the request from the tree | One lock, two uncontended Linux RMW operations, one removal |
 | 251 | Wake the book waiter | Zero before shutdown after the signal fix |
 
-Those are path counts, not executed instruction totals. The released
-`costgate` function ledger uses hand-served connections for `h1-reuse-*` and
-cannot count these listener sites. The hosted screen separately reuses its
-Callgrind/disassembly parser on a `serve` train (384 minus 128 replies) and
-records by-line self Ir, linked RMWs, ARM outlined-RMW calls and fences for
-before and after. It does not charge out-of-line descendants to a line or use
-counts as elapsed CPU. Timing still decides whether those changes matter.
+The hosted [x86-64](https://github.com/mkusaka/ritsu/actions/runs/53310193348/job/165095391993)
+and [ARM64](https://github.com/mkusaka/ritsu/actions/runs/53310193348/job/165095392322)
+receipts reuse the `costgate` parser on a plain `serve` train (384 minus 128
+replies), comparing `412b08d8` with `b7ae7b98`. They count self instructions
+attributed to lines in `handlers.rs`, not out-of-line descendants or time.
+
+| Architecture | Self instructions/reply | Linked RMWs/reply | Outlined RMW calls/reply | Fences/reply (mnemonic) | Book mutex acquisitions/reply |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | 216.469 → 32 | 4 → 1 | 0 → 0 | 0 → 0 | 2 → 0 |
+| ARM64 | 200.469 → 28 | 0 → 0 | 4 → 0 | 0 → 1 | 2 → 0 |
+
+The old mutexes account for two acquire/release pairs (lines 178/185 and
+246/249); tree insertion alone was 38/30 self instructions (x86-64/ARM64,
+line 182). After the change the SC fence at line 220 is the one x86-64
+locked instruction (not a mutex) or one ARM64 barrier; the seal load/branch
+at line 221 is four instructions on each. The completion store and its
+addressing take five instructions per reply on each (line 288). Line numbers
+refer to each measured revision. The `costgate` ledger uses a hand-served H1
+fixture, and the listener allocation/live-byte gate is a different census;
+these diagnostic receipts do not qualify a lower value in either limits file.
 
 H1 now writes a sequence word in the accept task's peer row, in place of the
 TLS owner and per-request map entry. Entry and exit each store once, relaxed;
 the entry also fences before it checks the seal. In ordinary requests there is
-no book lock, book RMW, book allocation or TLS exchange. The accept loop and
+no book mutex, allocation or TLS exchange. The accept loop and
 its task share the peer row instead of each storing a peer address. The socket
 registration cannot hold it: it can be released by setup, or outlive the
 handler after WebSocket handover. The listener monitor can span multiple
@@ -327,10 +340,26 @@ with the locked H2 map. H1 never needs a wake on retirement: the driver join
 already waits for its handler to be destroyed. The SC ordering argument and
 Rust drop order remain review obligations, separate from the Verus checks.
 
-The next comparison uses the same four cells and unchanged 1.01 CPU / 1.05 p99
-rule against `bbcf284b`. For this historical control the build checks active
-registry pins and features on each architecture, with each revision's own
-lockfile (the complete fixture locks differ in now-unused capabilities).
+### The peer-row design passes the paired screen
+
+[Run 53310193348](https://github.com/mkusaka/ritsu/actions/runs/53310193348)
+qualifies `b7ae7b98` against `bbcf284b`: all 55 jobs succeeded and all 16
+cell/architecture/metric checks passed, none inconclusive. For the historical
+control, both builds matched active registry pins and features and used their
+own archived lockfiles. These are medians over valid hosts, not the fastest
+samples. The duplicate column is `present2/present` CPU, median [host range].
+
+| Cell | Valid hosts/arch | CPU x86-64 / ARM64 | p99 x86-64 / ARM64 | CPU duplicate x86-64 | CPU duplicate ARM64 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `get1-serial` | 10 | 1.005 / 0.995 | 1.001 / 1.000 | 1.001 [0.983–1.012] | 0.999 [0.947–1.024] |
+| `get1-paced` | 25 | 1.006 / 0.997 | 1.005 / 1.004 | 1.003 [0.960–1.023] | 0.998 [0.923–1.045] |
+| `get1-window` | 10 | 1.001 / 0.994 | 1.004 / 0.998 | 0.997 [0.986–1.012] | 0.999 [0.992–1.005] |
+| `get1-train` | 10 | 1.001 / 0.989 | 1.005 / 0.990 | 0.998 [0.979–1.016] | 1.000 [0.991–1.008] |
+
+The duplicate CPU medians were within 0.35% in every cell, despite larger
+individual-host swings (especially paced). Three ARM64 rounds failed the
+screen's peer check and were excluded; all hosts retained at least nine valid
+rounds. Timing qualifies the tested commit, not the subsequent train merge.
 
 ## Decisions before stabilization
 
@@ -343,4 +372,6 @@ the server for release or supersede the adoption gate.
 | What does absent ALPN mean? | HTTP/1.1 on mixed HTTPS only; use explicit h2-only setup when needed and never sniff | Changing the fallback disconnects older clients; a new explicit policy is additive |
 | Is HTTP/2 WebSocket a release condition? | No. Keep RFC 6455 on HTTP/1.1 and defer RFC 8441 until stream-backed upgrades have flow-control, cancellation and admission tests | Later support adds a stream session variant; promising a raw socket for every upgrade would block it |
 | How strict should common limits be? | Keep today's defaults, including fixed codec caps and the unset optional request count. The [receive window](http2-window-sharing.md) stays 1 MiB and cancels the oldest unread holder when a used-up window keeps another stream waiting | A new default changes which clients survive; changing accounting needs measured memory and executable checks |
+| Keep the seven h2spec differences? | Yes (decision 0216). These are Ritsu's differences, not the comparison servers'. RFC 9113 allows the closed-stream handling without retaining closed-stream state. | The live-stream replay still requires the exact reset. |
+| Keep the existing refusal report and connection-error GOAWAY behavior? | Yes. Retain `HeaderRejected` for budget refusals. Accept the documented best-effort GOAWAY loss on a connection error (decision 0607). | Graceful stop and age GOAWAYs still use their normal turns. |
 | What must the release report promise? | Keep driver counts distinct from exact unfinished handler identities, in both versions, including handlers whose driver can be joined already | Accurate stream totals/stragglers need retained identities beyond driver drop, not another error string |

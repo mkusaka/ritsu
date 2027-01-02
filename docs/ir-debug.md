@@ -15,7 +15,10 @@ or `--view asm`, `--view mir`, or `--view remarks` for the other compiler
 records. Select the actual workload with `-p`, `--test`, `--bin`, `--example`,
 `--manifest-path`, `--features`, `--target`, `--profile`, and `--toolchain` as
 needed. `--list [FILTER]` lists emitted names; use a quoted exact name to
-pick a monomorphization. Missing or ambiguous bodies are reported, not guessed. Pass several selectors
+pick a monomorphization. Missing or ambiguous bodies are reported, not guessed. An
+absent body can still have an `inline body` witness naming the optimized
+owner and its inline chain. This does not turn the missing body into a pass.
+A revision comparison may suggest new names but does not prove a rename. Pass several selectors
 at once; use `-p` or a workload selector for short or exact mangled names.
 Without an explicit build selector, package-qualified names and source paths
 under a package select that library. For shared files (e.g. the moving core
@@ -84,6 +87,7 @@ are capped at 100 facts. In `data`, the keys are determined by `kind`:
 | `kind` | `data` fields and source |
 | --- | --- |
 | `body`, `instance` | `name`, `symbol`, nullable `asm_instructions`; `body` adds `counts` (map from recognized LLVM cost kind to static site count). Instance size is instruction count, not a linked byte size. |
+| `inline body` | `name`, `symbol` of the enclosing body, and `location` (the leaf-to-owner chain). The queried function has no standalone body in this build. |
 | `callers`, `callees` | `name`, `symbol`, `count` (direct call/invoke sites in captured IR, one hop; no indirect, inlined-away or link-only edges). |
 | `site` | `cost`, `detail`, `location` (inline chain), nullable `reason` (matching missed-inline remark). |
 | `future`, `state` | `future`: `name`, `bytes`. `state`: `state`, `location`, `extent_bytes`, `fields` (list of `name`, `bytes`, `offset`), nullable `await_line_match`. LLVM type layout, not sampled memory. |

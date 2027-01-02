@@ -7,6 +7,18 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(not(ritsu_model))]
+macro_rules! runtime_lock {
+    ($mutex:expr, $class:ident) => {{
+        #[cfg(feature = "runtime-debug")]
+        let guard =
+            crate::debug::locks::lock($mutex, crate::debug::locks::Class::$class, false, || {});
+        #[cfg(not(feature = "runtime-debug"))]
+        let guard = $mutex.lock().unwrap();
+        guard
+    }};
+}
+
 mod base;
 pub mod closing;
 #[cfg(all(unix, not(ritsu_model)))]

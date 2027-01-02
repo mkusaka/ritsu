@@ -51,9 +51,11 @@ def capture(binary, n, raw):
 
 def line_counts(binary, code, dump):
     instructions = {pc: insn for _, body in code.values() for pc, insn in body.items()}
+    hits = Counter()
     with dump.open() as stream:
-        own, _, rmw, fences = MAP['callgrind'](stream, code, by_instruction=True)
-    addresses = sorted(pc for pc, count in own.items() if isinstance(pc, int) and count)
+        MAP['callgrind'](stream, code, sites=(hits, Counter()))
+    own = {pc: count for (_, pc), count in hits.items()}
+    addresses = sorted(own)
     source = subprocess.check_output(['addr2line', '-a', '-i', '-e', binary], text=True,
                                      input=''.join(f'{pc:x}\n' for pc in addresses))
     totals = [Counter() for _ in range(4)]
@@ -64,9 +66,10 @@ def line_counts(binary, code, dump):
         elif pc not in used and (at := BOOK.search(line)):
             used.add(pc)
             key = int(at[2])
-            for table, count in zip(totals, (own[pc], rmw[pc], fences[pc],
-                                           own[pc] if OUTLINED.search(instructions[pc].args) else 0), strict=True):
-                table[key] += count
+            insn = instructions[pc]
+            for table, present in zip(totals, (True, insn.rmw, insn.fence, OUTLINED.search(insn.args)), strict=True):
+                if present:
+                    table[key] += own[pc]
     if not used:
         raise ValueError('no instructions attributed to handlers.rs')
     return totals
