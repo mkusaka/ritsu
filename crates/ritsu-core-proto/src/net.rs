@@ -7,7 +7,16 @@ use std::{
     future::Future,
     io,
     net::{self, SocketAddr},
+    sync::Arc,
 };
+
+use crate::readiness::Held;
+#[doc(hidden)]
+pub use crate::readiness::Release;
+
+/// Keep the registration's seat after the socket has been dropped.
+#[doc(hidden)]
+pub struct Keep(#[allow(dead_code)] Arc<crate::source::Readiness>);
 
 /// A listening socket.
 #[derive(Debug)]
@@ -31,6 +40,40 @@ impl TcpListener {
         let stream = self.0.read_with(accept).await?;
         Ok(TcpStream(Async::own(stream)))
     }
+
+    /// Admit before registering; the registration and its `Keep` share one seat.
+    #[doc(hidden)]
+    pub async fn accept_held(
+        &self,
+        admit: impl FnOnce(SocketAddr) -> Option<Release>,
+    ) -> io::Result<(Option<(TcpStream, Keep)>, SocketAddr)> {
+        let (socket, peer) = self.0.read_with(accept_peer).await?;
+        let kept = match admit(peer) {
+            Some(release) => {
+                let (io, registration) = crate::source::Io::own_held(socket, Held(release))?;
+                Some((TcpStream(Async(io)), Keep(registration)))
+            }
+            None => None,
+        };
+        Ok((kept, peer))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn accept_peer(listener: &net::TcpListener) -> io::Result<(net::TcpStream, SocketAddr)> {
+    use rustix::net::{acceptfrom_with, SocketFlags};
+    let (socket, peer) = acceptfrom_with(listener, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC)?;
+    Ok((
+        socket.into(),
+        peer.ok_or(io::ErrorKind::InvalidData)?.try_into()?,
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn accept_peer(listener: &net::TcpListener) -> io::Result<(net::TcpStream, SocketAddr)> {
+    let (socket, peer) = listener.accept()?;
+    socket.set_nonblocking(true)?;
+    Ok((socket, peer))
 }
 
 #[cfg(target_os = "linux")]

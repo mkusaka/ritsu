@@ -679,6 +679,8 @@ row itself only when new evidence confirms or refines it.
 | 0645 | 2027-01-02 | Remove outside-poll or all singleton wake offers for burst echo | rejected | Neither reversal cleared duplicate spread on five new hosts per architecture and both can strand a forwarded wake behind its callback. | [Contrasts](sleep-gate.md#burst-and-depth) |
 | 0646 | 2027-01-02 | Promote the gated self-wait combination | rejected | At 2.108 / 2.104 calls the trial still missed one serial p99 window, x86 CPU at 100, ARM burst CPU and depth against Tokio. | [Full screen](sleep-gate.md#burst-and-depth) |
 | 0647 | 2027-01-02 | Move timer service to the registering worker | open | The trees are already per worker and 33,383 of 45,556 x86 trial stacks were empty, so the cost saved by changing service ownership remains unknown. | [Sites and design](sleep-gate.md#ten-thousand-and-the-timer-stores) |
+| 0648 | 2027-01-03 | Include the selected sleep-floor clock and cover in candidate 3 | open | `39c8cbef` meets the 2.7-call serial sleep limit at 2.108 / 2.104 and cuts CPU to about one third of base, but x86-64 at 100 sleepers costs 1.152× base and one serial p99 window reached 105 µs. | [Candidate 3](sleep-gate.md#candidate-3-decision-and-burst-merge-plan) |
+| 0649 | 2027-01-03 | Give the moving TCP registration the accepted socket's admission seat | adopted | A hidden `Keep` shares the readiness registration across split, TLS or upgrade handoff and the last owner releases the seat once, without charging an unadmitted socket. | [Registration link](core-park-proof.md#accepted-connection-seats) |
 
 ## Core experiment decisions by branch
 

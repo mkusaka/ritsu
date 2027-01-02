@@ -5,6 +5,27 @@ burst crossings did not repeat, but the [written echo and depth limits](#burst-a
 still fail. [Grouping costs more](#one-and-a-hundred) and worker affinity
 trades ARM CPU for delay. Neither change is in the runtime.
 
+## Candidate 3 decision and burst merge plan
+
+The integrator selected `39c8cbef` for the unfrozen candidate-3 base.
+The earlier rejection below is the result against the trial's stricter
+bars, not against the written 2.7-call sleep ceiling: the selected arm
+used 2.108 / 2.104 calls per sleep vs 8.970 / 7.436, and serial CPU
+was 0.336 / 0.302 of base. Open: x86-64 CPU at 100 sleepers was 1.152×
+base; one of 30 serial p99 windows reached 105.088 µs. No later sleep
+commit is selected here.
+
+The current burst record at `9881c4d6` rejects the queue package against
+both ARM64 controls; it is not a merge authorization. For a later
+selected patch, start with the already merged sleep path:
+
+| Shared cut | Integration and test |
+| --- | --- |
+| `task.rs` poll waker and `runtime/self_wait.rs` poll identity | If the borrowed-waker patch is selected, enter and leave `begin_poll` inside `poll_waker::with`, including unwinding, and keep the foreign-waker test; a token belongs to the actually polled task, not the registrar. Recheck the poll-waker and rights links, task Loom, and Miri under both borrow models. |
+| `Shared::{schedule,work,steal,search}` and wake batching | Preserve timer-only deferral and immediate offers before foreign callbacks. Do not transplant a rejected reservation or batching rule, or suppress a singleton after a miss in the ready table. Recheck queue and duty links, post-nap patrol, the GenMC queue controls if a reservation changes, and the blocked-callback regression and its negative control. |
+| `Driver::{alarm,collect_timers,cover_first}` and `Lookout::keep_watch` | Keep live-wait coverage and the 32-per-store gated drain. Neither a cached minimum nor a batch of socket notifications is a committed timer wait. Recheck timer-store and wait links, the 33-key Loom race, cancellation, late observation and held help under quota. |
+| `scripts/duty-proof.py`, pilot workflows and ledgers | Retain distinct timing/count windows and exact receipts for both experiments; merge the link guards against the selected source, not by picking the newest file. Recalibrate both ARM64 controls and re-run serial and 100-sleeper cases before judging a combined build. |
+
 ## Alarm coverage
 
 **The previous trial did not fix the audit finding.** At `0fe551e5` an
