@@ -1277,6 +1277,10 @@ shutdown. Keep native migrated-callback and sealed-roll shutdown tests,
 platform and protocol coverage, the fixed benchmark control and the
 contiguous-range rollback check. No deletion or rollback was authorized.
 
+The [public operation-cost readout](candidate-3-public-costs.md) records
+all 24 present-to-moving rows from Checks 53305007547 and the diagnostics
+before the fixed-clock build. It does not reset any gate or timing baseline.
+
 ## Coverage to carry over
 
 Use `git diff --name-status "$BASE..$SHA" -- 'crates/*/proofs/*' 'crates/*/temporal/*' 'crates/*/irc11/*' '*loom*' 'fuzz/*' 'scripts/*'` and the changes to `scripts/check.sh`, `scripts/ci-select.py`, `docs/proof-gaps.txt` and `docs/mutation-gaps.txt` as the file inventory. Compare with the same command for the historical rehearsals (`421b9879^..c67a2972` and `bfcf662a..08e05a30`). A removed mechanism may retire its implementation-specific proof; the invariant it enforced still needs a disposition. Review mixed roots per claim, not per file.

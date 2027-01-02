@@ -290,11 +290,10 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
                 self.link.turn = None;
                 ritsu::coop::yield_now().await;
             }
-            let first = Turn::Output {
+            match *self.link.turn.get_or_insert_with(|| Turn::Output {
                 end: now + SLICE,
                 pause: SLICE,
-            };
-            match *self.link.turn.get_or_insert(first) {
+            }) {
                 Turn::Output { end, pause } => {
                     let end = deadline.map_or(end, |deadline| deadline.min(end));
                     let step = {

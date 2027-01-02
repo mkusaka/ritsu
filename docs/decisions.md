@@ -691,6 +691,10 @@ row itself only when new evidence confirms or refines it.
 | 0657 | 2027-01-01 | Defer attendance for local alarms to the local park or lookout | open | The counts-only branch decreased calls per sleep from 4.594 to 2.208 and per HTTP request from 6.692 to 5.352 but changes the measured handoff and needs a separate progress and cost replay. | [Counts-only trial](task-core-step1.md#paired-attribution-and-wrapper-repair) |
 | 0658 | 2027-01-02 | Drain a single stock part without a version vector | adopted | The successful atomic clear observes the whole stock at once. The existing retirement probe reported 8,192 allocations over 4,096 refused submissions and reports zero after the single-part cut; multi-part collection is unchanged. | [Retirement probe](../perf/src/bin/retirement.rs) |
 
+| 0659 | 2027-01-03 | Materialize only the pending first-poll timeout state in the public rehearsal | open | The archived H1 map attributed up to 3,296 extra instructions per 16 operations to `Limit::timer`. Skip the disabled and already running states without changing expiry or the gate; new fixed-clock counts remain due. | [Cost readout](candidate-3-public-costs.md#where-the-counts-grew) |
+
+| 0660 | 2027-01-03 | Hint TLS sender-loan acquisition to inline | rejected | `tls-record` already used 5,296 fewer instructions; the denied +2 RMWs also appear in other executor windows. Paired local release IR reported no cost-site change for `sending`; do not keep an unmeasured hint. | [Cost readout](candidate-3-public-costs.md#where-the-counts-grew) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

@@ -124,7 +124,10 @@ impl<F: Future> Future for Limited<F> {
         let spent = crate::coop::exhausted() && !matches!(this.limit, Limit::Over);
         // Relative waits sample the start, and virtual waits capture their
         // clock, before the operation runs. System absolute waits need neither.
-        if matches!(this.limit, Limit::After(_)) || cfg!(feature = "test-clock") {
+        if matches!(this.limit, Limit::After(_))
+            || cfg!(feature = "test-clock")
+                && matches!(this.limit, Limit::At(Some(_)) | Limit::Over)
+        {
             this.limit.timer();
         }
         let result = std::task::ready!(poll_race(operation, this.limit, cx));
