@@ -97,9 +97,12 @@ def check(root, cases, *, controls=True):
         env["RUSTFLAGS"] += ' --cfg=feature="unstable-h2" --cfg=feature="unstable-h3"'
     with tempfile.TemporaryDirectory(prefix="ritsu-kani-") as temp:
         work = Path(temp)
+        http = root == HTTP + "lib.rs"
+        # Leave solver bounds intact; don't contend for memory on the local Mac.
+        local_http = http and sys.platform == "darwin"
         args = [tool, "--output-format", "terse", "--target-dir", work / "out",
-                "-Z", "unstable-options", "--harness-timeout", "90s"]
-        jobs = ["-j", "2"] if root == HTTP + "lib.rs" and len(cases) > 1 else []
+                "-Z", "unstable-options", "--harness-timeout", "180s" if local_http else "90s"]
+        jobs = ["-j", "2"] if http and not local_http and len(cases) > 1 else []
         if root == "scripts/checkers/runtime_words.rs":
             args.extend(["-Z", "function-contracts"])
         if root == "scripts/checkers/task_pin.rs":
@@ -120,11 +123,7 @@ def check(root, cases, *, controls=True):
             source = (ROOT / path).read_text()
             (work / path).write_text(mutate(source, old, new))
             try:
-                control = args.copy()
-                # The QPACK mutant can take longer to reach its counterexample on macOS.
-                if sys.platform == "darwin" and harness == "qpack_static_section":
-                    control[control.index("--harness-timeout") + 1] = "180s"
-                result = subprocess.run([*control, "--harness", harness], cwd=work, env=env,
+                result = subprocess.run([*args, "--harness", harness], cwd=work, env=env,
                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 # A compiler error, timeout or unrelated assertion is not a rejected defect.
                 failure = next((line for line in result.stdout.splitlines()
