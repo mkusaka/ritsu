@@ -251,10 +251,10 @@ private-symbol dependency or change either task core to compensate.
 On a real Linux ARM64 host with LSE, save this as `atomic-repro.rs`.
 Build with `rustc +1.100.0 -O atomic-repro.rs -o old` and
 `rustc +1.101.0 -O atomic-repro.rs -o new`. Run each with `1000000`;
-stdout is elapsed nanoseconds, excluding startup. Use
-`python3 perf/lse-receipt.py ./old ./new` to read the dispatch bytes after
-startup and refuse the pair if they differ. The feature assertion detects
-an unsuitable host. No Ritsu or custom assembly is needed.
+stdout is elapsed nanoseconds, excluding startup. The feature assertion
+checks CPU support, not the dispatch mode. The native matrix adds the
+`--lse-receipt` entry point to the same source to check what executes.
+No Ritsu or custom assembly is needed for the timer.
 
 <!-- msrv-atomic-repro -->
 ```rust
@@ -320,14 +320,16 @@ into an observed mode. Keep raw within-arm timings even when a cross-arm
 comparison is refused. These native timings are separate from the earlier
 Callgrind instruction sweep.
 
-The [receipt](../perf/lse-receipt.py) reads the byte consumed by representative
-linked helpers in a stopped native process after constructors have run. It
-refuses unequal modes, missing helpers and unrecognized layouts. The native
-run exposed a further limit: this probe resolves helper names but does not
-record which code address the hot call actually reaches; matching `on`
-receipts alone cannot certify matched dispatch where the other evidence
-contradicts them. Preserve the check, and confirm the actual call/branch
-and binary or loaded object before qualifying such a pair.
+The first [receipt](../perf/lse-receipt.py) resolved helper names and did not
+follow the hot call; matching historical `on` receipts are not proof of
+matched execution. The replacement traces actual `fetch_add`, CAS and swap
+call sites in a `--lse-receipt` invocation of the measurement binary. It
+reads the byte the reached helper loads, checks the taken branch, and
+requires the three probes to agree. Inline LSE and inline LL/SC have
+separate values; an unrecognized, mixed or failed probe returns `unknown`
+and cannot qualify a pair. It measures these three linked call sites, not
+every helper in every loaded object. Use `arm_lse_controls=true` to check
+the two default builds, static CRT, mold and inline LSE on a native host.
 
 ### Native matrix results
 
@@ -402,8 +404,9 @@ rebuilt-std CPU control still missed 1.03 (1.047→1.060).
 **Qualification:** Pin both ARM64 arms to the same portable GNU build of
 official stable Rust and verify the actual called helpers have equal mode;
 use 1.100.0 as the known-good stable pin while 1.101.0's GNU evidence
-conflicts, move to the first verified fixed stable release, and keep
-symmetric `+lse` as a diagnostic rather than a new qualification default.
+conflicts. Report a confirming run on the then-current official stable
+beside the pinned verdict; see the [swap rules](task-core-swap-checks.md).
+Symmetric `+lse` remains diagnostic, and no limit changes.
 
 ### Which burst runs to revisit
 

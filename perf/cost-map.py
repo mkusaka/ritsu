@@ -15,7 +15,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = Path("perf/connmem/Cargo.toml")
-HARNESS = (MANIFEST, MANIFEST.with_name("Cargo.lock"), MANIFEST.parent / "src/bin/cost_work.rs")
+HARNESS = (MANIFEST, MANIFEST.with_name("Cargo.lock"), MANIFEST.parent / "src/bin/cost_work.rs",
+           Path("perf/lse-probe.rs"))
 CORES = ("ritsu", "proto-lazy", "tokio")
 OPS = ("spawn", "wake", "channel", "timer", "echo", "h1", "ws", "h2")
 SYSCALLS = re.compile(r"^(?:__libc_|__)?(?:futex\w*|epoll_\w+|eventfd2?|readv?|writev?|close|accept4?|recv\w*|send\w*|mmap64?|munmap|mprotect|madvise|[gs]etsockopt|socket|connect|bind|listen|shutdown|fcntl64?|ioctl|clock_\w+|nanosleep|sched_\w+|getrandom|syscall|pipe2?|poll|ppoll|clone3?)$")
@@ -451,7 +452,7 @@ def main():
             else:
                 binary = build(source, work / f"target-{i}")
                 if lse is not None:
-                    state = lse['receipt'](binary, 'ritsu', 'spawn', '1')
+                    state = lse['receipt'](binary)
                     print(f'# outlined-atomic LSE: {state}', flush=True)
                     states.append(state)
                     if args.compare:

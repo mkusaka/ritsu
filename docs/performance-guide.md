@@ -73,9 +73,9 @@ default; a pilot on it is not a result on released Ritsu.
   Record a [running LSE receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt)
   from each released binary. `cost-map.py --compare` refuses a pair with
   unknown or unequal dispatch bytes. In the [native matrix](rust-version.md#native-matrix-results),
-  GNU name-based receipts said `on` even for the slow loop without a
-  constructor; confirm the actual called helper and branch rather than
-  treating `on` or CPU HWCAP as conclusive.
+  the old GNU name-based receipts said `on` even for the slow loop without
+  a constructor. The replacement follows real calls and checks the loaded
+  byte against the branch taken; no match is inferred from CPU HWCAP.
 - **Regular looks can be cheap relative to the miss.** The [fixed-build
   sweep](help-cost.md#results) (53232203980) left excess serial-sleep CPU and
   an ARM64 burst CPU floor with looks off. Price the observation separately

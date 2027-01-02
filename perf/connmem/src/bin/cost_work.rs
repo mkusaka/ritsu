@@ -501,8 +501,17 @@ mod counts {
     }
 }
 
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+#[path = "../../../lse-probe.rs"]
+mod lse_probe;
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    if args.get(1).is_some_and(|arg| arg == "--lse-receipt") {
+        lse_probe::run();
+        return;
+    }
     let [_, core, op, n] = &args[..] else {
         panic!("usage: cost-work CORE OP N")
     };
