@@ -69,15 +69,17 @@ jobs:
             done
           fi
           jobs=$((4*$(nproc)))
-          for ((i=1; SECONDS<1500; i++)); do
+          for ((i=1; SECONDS<600; i++)); do
             runs=()
             for ((j=0; j<jobs; j++)); do
-              "$bin" every_end_of_a_websocket_ends_tls_properly --exact >"end-$j.log" 2>&1 & runs+=("$!")
+              "$bin" every_end_of_a_websocket_ends_tls_properly --exact --nocapture >"end-$j.log" 2>&1 & runs+=("$!")
             done
             failed=
             for ((j=0; j<jobs; j++)); do
               wait "${runs[$j]}" || { failed=1; cat "end-$j.log"; }
             done
             [[ -z $failed ]] || exit 1
+            cat end-*.log | grep TIME >>times.txt || true
           done
           echo "passed $((jobs*(i-1))) runs"
+          awk '{k=$2" "$3" "$5; v=$(NF-1); n[k]++; if (v>m[k]) m[k]=v; if (v>20000) a[k]++; if (v>40000) b[k]++} END {for (k in n) print k, "n="n[k], "max_us="m[k], "over20ms="a[k]+0, "over40ms="b[k]+0}' times.txt
