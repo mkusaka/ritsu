@@ -32,7 +32,9 @@ fills up.
 The seam is `TcpListener::accept_held` of `ritsu`, hidden and outside the stable
 promise. The release is one thin pointer inside the registration, shared by all
 sockets of a server (of one address with that limit), so a connection allocates
-nothing more and `TcpStream` keeps its size.
+nothing more and `TcpStream` keeps its size. With the limit for each address
+set, the first socket of an address allocates its map entry and release. That
+case is not measured.
 
 **`max_connections_per_peer`, default `None`.** The key is the address of the TCP
 peer, IPv6 cut to /64 and an IPv4-mapped address read as IPv4. An excess
@@ -67,7 +69,7 @@ how many places handed-out sockets hold: `Stats::connections` counts tasks.
   WebSocket buffers and the rate of new connections are not counted.
 
 **What it costs.** [Checks of
-`cf8903df`](https://github.com/mkusaka/ritsu/actions/runs/53275445245) on Linux
+`bd52a907`](https://github.com/mkusaka/ritsu/actions/runs/53281158444) on Linux
 x64, with the limit for each address unset, against a run of `45a486bc`
 [without the change](https://github.com/mkusaka/ritsu/actions/runs/53262524113).
 All are within [their limits](../perf/baseline/limits.csv).
