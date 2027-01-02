@@ -538,19 +538,24 @@ fn main() {
             #[cfg(feature = "cost-counts")]
             counts::print(before);
         }
-        "rest" | "light" => {
-            let mut peers = if op == "rest" {
-                setup_peers("rest", 8)
-            } else {
+        "burst" | "rest" | "light" => {
+            let mut peers = if op == "light" {
                 setup_peers("light", 1)
+            } else {
+                setup_peers("rest", 8)
+            };
+            let pause = || {
+                if op != "burst" {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             };
             burst(&mut peers);
-            std::thread::sleep(Duration::from_millis(100));
+            pause();
             #[cfg(feature = "cost-counts")]
             let before = counts::snapshot();
             for _ in 0..n {
                 burst(&mut peers);
-                std::thread::sleep(Duration::from_millis(100));
+                pause();
             }
             #[cfg(feature = "cost-counts")]
             counts::print(before);

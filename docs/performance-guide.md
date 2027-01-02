@@ -76,6 +76,9 @@ default; a pilot on it is not a result on released Ritsu.
   user instruction counts. Disassemble the linked release binary for helpers
   versus inline LSE; the candidate-only LSE build saved CPU without changing
   ordering. It does not tell which site stalled or what equally targeting Tokio buys.
+  Record a [running LSE receipt](rust-version.md#scope-supported-builds-and-the-ci-receipt)
+  from each released binary. `cost-map.py --compare` refuses a pair with
+  unknown or unequal dispatch bytes: a CPU advertising LSE is not enough.
 - **Regular looks can be cheap relative to the miss.** The [fixed-build
   sweep](help-cost.md#results) (53232203980) left excess serial-sleep CPU and
   an ARM64 burst CPU floor with looks off. Price the observation separately
@@ -116,6 +119,7 @@ default; a pilot on it is not a result on released Ritsu.
 | Pad readiness records to 128 bytes | Trial rejection 0494: fewer L1D refills did not reliably save CPU ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
 | Require inline LSE in the candidate | Trial rejection 0495: real saving, not portable and still over the CPU limit ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
 | Raise the Rust floor for slice splitting or per-function size optimization | Neither source trial qualified: an isolated x86-64 scan improved, but HTTP/1 duplicate spread obscured whole-request effects and the size attribute grew `.text` on both hosts ([compiler-only control and source trials](rust-version.md#results), run 53270926783). |
+| Attribute the Rust 1.101 ARM64 spawn jump to async inlining | Removing the hint recovered only 74 present-core instructions and 14 moving-core instructions; outlined helpers explain the large change despite similar atomic counts ([released-compiler attribution](rust-version.md#spawnjoin-attribution), run 53279049296). Check which helper path actually executed before changing scheduler code. |
 
 ## Open questions
 

@@ -11,7 +11,7 @@ suites a commit can affect and groups them by setup and duration.
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
 | `windows` | Clippy and tests on Windows, plus a build check for all `ritsu-compat` features |
 | `api` | [Informational public API comparison](#public-api) and unmeasured operation inventory, outside the suite queue and pass cache |
-| `Deterministic operation costs` | [Fixed-window costs](zero-cost-checks.md#fixed-window-operation-costs) on a standard Linux x86-64 runner, capped at four minutes |
+| `Deterministic operation costs` | [Fixed-window costs](zero-cost-checks.md#fixed-window-operation-costs) on standard Linux x86-64 and ARM64 runners, capped at four minutes per job |
 | `Mini-Redis (native)` / `Mini-Redis (compat)` | Independent Linux checks of the [standalone port](../examples/mini-redis/README.md), outside the suite queue and pass cache |
 | `One server (curl)` | Runs the [unstable server trial](one-server.md) with an HTTP/2-capable curl, then the demo service tests on that build |
 | `Rust 1.95 (locked libraries)` | Checks the six user libraries on Linux at [the 1.95 floor](rust-version.md) with representative stable features and [the core-only HTTP wire code](no-alloc-protocol.md) on `thumbv7em-none-eabi`, within a five-minute job budget. It does not check fresh registry resolution. |

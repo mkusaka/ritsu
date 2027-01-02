@@ -52,7 +52,11 @@ smaller than one event per operation. On ARM64 a heap or syscall counter
 must be identical in every launch; instructions and RMW must both repeat
 for the operation to gate either one. The recorder names fields left
 report-only and checks that the ARM64 allocation and syscall controls are
-denied. Moving-core results stay report-only. File instruction, RMW and syscall totals are
+denied. ARM64 records native outlined-atomic dispatch with the
+[GDB receipt](rust-version.md#which-burst-runs-to-revisit) for the plain and
+counted binaries; recording and checking refuse unequal modes. This native
+receipt does not measure the dispatch byte inside Valgrind. Moving-core
+results stay report-only. File instruction, RMW and syscall totals are
 diagnostic: the helper-thread race can change which work is counted. The
 file's allocator counters still cover the complete window. TLS includes
 provider work and must repeat across the runner CPUs like any other path.
@@ -65,8 +69,10 @@ limit to accommodate a miss. The new Checks job has a four-minute total
 budget including the cold build and tool setup, independently of the
 legacy Tokio/smol/Go comparison. Neither Callgrind nor RMW counts price
 atomics, and RMW only includes instructions identified in the linked
-executable. The global allocator measures Rust allocations, reallocations
-and requested bytes, not RSS or every library allocation.
+executable. The [shared process meter](memory-assertions.md#which-counters-to-use)
+counts successful Rust allocation and reallocation calls and requested
+bytes, not RSS or every library allocation. Site checks cover different
+fixtures and do not provide a second ledger for these windows.
 
 [Gungraun 0.20.2](https://github.com/gungraun/gungraun/blob/v0.20.2/docs/src/regressions.md)
 and [iai-callgrind 0.16.2](https://github.com/gungraun/gungraun/blob/v0.16.2/docs/src/regressions.md)
@@ -84,7 +90,7 @@ and benchmark package. Levels (`allow`, `warn`, `deny`) and verdicts (`pass`,
    verdict; check the workload and runner first.
 2. Reproduce on the reported Linux architecture with the pinned tools:
    `python3 perf/costgate.py check --operation OP --base origin/main`. Use the
-   run's `operation-costs` artifact to compare the exact CI measurements.
+   run's `operation-costs-*` artifact to compare the exact CI measurements.
 3. Fix unintended work. For a repeatable improvement, run `check --update`
    without the operation filter and review the lowered rows. For a necessary
    increase, qualify again on the hosted runners, run the acceptance command

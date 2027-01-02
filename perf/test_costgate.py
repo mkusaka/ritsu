@@ -41,7 +41,7 @@ class CostGate(unittest.TestCase):
         ops = {"h2-stream": (), "spawn": ()}
         arch = "aarch64"
         keys = [(arch, gate.RUST, op, "ritsu", unit) for op in ops for unit in gate.UNITS]
-        table = {k: dict(zip(gate.FIELDS, (*k, 100, 0, "deny"), strict=True)) for k in keys}
+        table = {k: dict(zip(gate.FIELDS, (*k, 100, 0, "deny", "off"), strict=True)) for k in keys}
         original = {unit: 100 for unit in gate.UNITS}
         rounds = [{"h2-stream/ritsu": [original, {}], "spawn/ritsu": [original, {}]}] * 3
         held_out = {"h2-stream/ritsu": [original | {"rmw": 101}, {}],
@@ -56,10 +56,18 @@ class CostGate(unittest.TestCase):
                 self.assertIn(f"{op}/{unit}", output.getvalue())
             self.assertEqual((row["value"], row["tolerance"]), (100, 0))
 
+    def test_arm_dispatch_mode_must_match_the_ledger(self):
+        key = ("aarch64", gate.RUST, "h2-stream", "ritsu", "instructions")
+        gate.match_modes({"off"}, {key: {"atomic_mode": "off"}})
+        with self.assertRaisesRegex(ValueError, "incomparable ARM64"):
+            gate.match_modes({"on"}, {key: {"atomic_mode": "off"}})
+        with self.assertRaisesRegex(ValueError, "incomparable ARM64"):
+            gate.match_modes({"unobserved"}, {})
+
     def test_verdicts_limits_and_exact_update_command(self):
         arch, compiler = "x86_64", gate.RUST
         k = arch, compiler, "notify", "ritsu", "rmw"
-        row = dict(zip(gate.FIELDS, (*k, 100, 2, "deny"), strict=True))
+        row = dict(zip(gate.FIELDS, (*k, 100, 2, "deny", "n/a"), strict=True))
         table = {k: row}
         profiles = {gate.profile_key(k): {"notify": 100}}
         lowered = {}

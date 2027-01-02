@@ -106,11 +106,14 @@ and 44,534 → 44,576 for h2, both below the unchanged charges (226,544 and
 claim equal process totals. `connmem` and counted `cost-work` compile (0);
 no paired timing or seven-binary equality claim follows from that check.
 
-For costgate's fixed window (`perf/cost-regressions`, `cee9aa59`), take
-`counts::heap()` on both sides of `gate_window(f)` and emit the differences
-of `allocations`, `reallocations` and `bytes` from those same snapshots.
-Preserve the meter overlay in archived cost-map builds. Requested bytes include
-the full new size of a successful realloc; do not substitute only the growth.
+Costgate's fixed window takes `counts::heap()` on both sides of `gate_window(f)`
+and emits `allocations`, `reallocations` and `bytes` from those same snapshots.
+Archived cost-map builds include the same meter. Requested bytes include the
+full new size of a successful realloc, not just the growth. The fixed-window
+ledger owns aggregate counts for scripted empty replies and local-owner spawn.
+The site inventory owns identities and multiplicities for its different
+fixtures: a real-socket text reply and a worker's remote spawn. Do not put an
+aggregate bound for either of those site windows in the fixed-window ledger.
 
 ## Stack evidence, not a proof of an upper bound
 

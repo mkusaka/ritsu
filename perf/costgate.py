@@ -17,6 +17,7 @@ import tempfile
 import time
 
 MAP = runpy.run_path(str(Path(__file__).with_name("cost-map.py")))
+LSE = runpy.run_path(str(Path(__file__).with_name("lse-receipt.py")))
 ROOT = MAP["ROOT"]
 TABLE = Path("perf/baseline/costgate.csv")
 FUNCTIONS = TABLE.with_name("costgate-functions.json")
@@ -49,7 +50,7 @@ OPERATIONS = {
     "echo-script": ("ritsu::io::Transfer::read_exact", "ritsu::io::Transfer::write_all"),
 }
 CONTROLS = {"channel": "rmw", "join": "allocations", "echo-script": "syscalls", "notify": "rmw"}
-FIELDS = ("architecture", "compiler", "operation", "core", "unit", "value", "tolerance", "level")
+FIELDS = ("architecture", "compiler", "operation", "core", "unit", "value", "tolerance", "level", "atomic_mode")
 
 
 def run(*args, **kwargs):
@@ -153,6 +154,12 @@ def sample(options):
     plain.unlink(missing_ok=True)
     os.link(binary, plain)
     counted_build = MAP["build"](ROOT, work, counted=True, gate=True)
+    mode = "n/a"
+    if arch == "aarch64":
+        states = [LSE["receipt"](str(exe), "ritsu", "gate-lock", "1") for exe in (plain, counted_build)]
+        LSE["require_match"](states)
+        mode = states[0]
+        print(f"ARM64 native outlined-atomic dispatch: {mode}")
     code = MAP["disassemble"](text("objdump", "-dw", "--no-show-raw-insn", "--demangle=rust", plain).splitlines())
     with plain.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
@@ -160,7 +167,7 @@ def sample(options):
     result = dict(architecture=arch, compiler=RUST, n=N, revision=text("git", "rev-parse", "HEAD"),
                   boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                   github=os.getenv("GITHUB_ACTIONS") == "true", host=text("lscpu"),
-                  digest=digest,
+                  digest=digest, atomic_mode=mode,
                   callgrind=text("valgrind", "--version"), libc=text("getconf", "GNU_LIBC_VERSION"), rounds=[])
     ops = options.operation or list(OPERATIONS)
     with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -195,10 +202,14 @@ def rowkey(row):
 def rows(lines):
     items = {}
     reader = csv.DictReader(lines)
-    if tuple(reader.fieldnames or ()) != FIELDS:
+    if tuple(reader.fieldnames or ()) not in (FIELDS, FIELDS[:-1]):
         raise ValueError("invalid costgate ledger header")
     for row in reader:
         k = rowkey(row)
+        mode = row.setdefault("atomic_mode", "unobserved" if k[0] == "aarch64" else "n/a")
+        if (k[0] == "aarch64" and mode not in ("on", "off") and (mode != "unobserved" or row["level"] != "allow")
+                or k[0] != "aarch64" and mode != "n/a"):
+            raise ValueError(f"invalid ledger atomic mode: {row}")
         if (k in items or None in row or row["level"] not in LEVELS or k[2] not in OPERATIONS
                 or k[3] not in CORES or k[4] not in UNITS or any(int(row[f]) < 0 for f in ("value", "tolerance"))):
             raise ValueError(f"invalid ledger row: {row}")
@@ -233,6 +244,11 @@ def calibrate(receipts):
         raise ValueError("qualify x86-64 first")
     table, profiles = {}, {}
     for arch, hosts in grouped.items():
+        mode = "n/a"
+        if arch == "aarch64":
+            states = [h.get("atomic_mode", "unobserved") for h in hosts]
+            LSE["require_match"](states)
+            mode = states[0]
         if len({h["boot"] for h in hosts}) < HOSTS or len({h["boot"] for h in hosts}) != len(hosts):
             raise ValueError(f"{arch}: need at least {HOSTS} distinct runner boots")
         for field in ("revision", "compiler", "callgrind", "libc"):
@@ -253,7 +269,7 @@ def calibrate(receipts):
                         print(f"inconclusive [warn] {profile_key(k)}: negative window slope ({value}, spread {spread})")
                         continue
                     level = "deny" if can_deny(arch, op, core, unit, spread) else "allow"
-                    table[k] = dict(zip(FIELDS, (*k, value, spread, level), strict=True))
+                    table[k] = dict(zip(FIELDS, (*k, value, spread, level, mode), strict=True))
                     if unit in best[1] and core == CORES[0]:
                         profiles[profile_key(k)] = best[1][unit]
     return table, profiles
@@ -304,7 +320,7 @@ def check_round(arch, compiler, measured, table, profiles, *, quiet=False, lower
     failure = False
     for k, row in sorted(table.items()):
         row_arch, row_compiler, op, core, unit = k
-        if (arch, compiler) != (row_arch, row_compiler):
+        if (arch, compiler) != (row_arch, row_compiler) or row.get("atomic_mode") == "unobserved":
             continue
         level = (overrides or {}).get(op, (overrides or {}).get("", row["level"]))
         label = f"{op}/{core}/{unit}"
@@ -403,6 +419,7 @@ def record(options):
     table, profiles = calibrate(receipts)
     qualify_arches(receipts, table, profiles)
     previous = current_table()
+    match_modes({row["atomic_mode"] for k, row in table.items() if k[0] == "aarch64"}, previous)
     # Requalifying one architecture does not delete the other.
     arches = {item["architecture"] for item in receipts}
     table |= {k: row for k, row in previous.items() if k[0] not in arches}
@@ -415,6 +432,13 @@ def record(options):
     if options.update:
         write_table(table, profiles)
     print(f"{'wrote' if options.update else 'qualified'} {len(table)} rows, {sum(r['level'] == 'deny' for r in table.values())} deny")
+
+
+def match_modes(states, table):
+    if states:
+        stored = {row["atomic_mode"] for k, row in table.items()
+                  if k[0] == "aarch64" and row["atomic_mode"] != "unobserved"}
+        LSE["require_match"](sorted(states | stored))
 
 
 def inventory(path):
@@ -494,7 +518,9 @@ def main():
         return 0
     failed, lowered = False, {}
     arch, compiler = found["architecture"], found["compiler"]
-    if not any(k[:2] == (arch, compiler) for k in table):
+    if arch == "aarch64":
+        match_modes({found["atomic_mode"]}, table)
+    if not any(k[:2] == (arch, compiler) and row["atomic_mode"] != "unobserved" for k, row in table.items()):
         print(f"inconclusive [warn] no qualified limits for {arch}/{compiler}")
     for measured in found["rounds"]:
         failed |= check_round(arch, compiler, measured, table, profiles, quiet=opts.quiet, lowered=lowered, overrides=ordered)
