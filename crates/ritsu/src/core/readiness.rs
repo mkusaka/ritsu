@@ -252,9 +252,15 @@ impl<W> Default for Readiness<W> {
 #[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
 /// A callback shared among registrations, invoked once per admitted socket.
 #[doc(hidden)]
-#[derive(Clone)]
 #[cfg_attr(verus_only, verus_verify, verifier::external_body)]
 pub struct Release(std::sync::Arc<Box<dyn Fn() + Send + Sync>>);
+
+#[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
+impl Clone for Release {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
 
 #[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
 impl Release {
