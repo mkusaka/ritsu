@@ -521,6 +521,7 @@ row itself only when new evidence confirms or refines it.
 | 0487 | 2027-01-02 | Let one 1 ms active lookout wait cover a shared worker's next poll and use a direct queue timeout | rejected | Despite 2.054 / 2.058 calls per sleep and held p99 below 3 ms, paired sleep CPU was 1.539 / 1.315 times Tokio, HTTP took 7.442 / 7.118 calls and all four echo CPU medians rose on both architectures. | [Chain and controls](task-core-idle.md#one-task-and-one-deadline), [pilot](task-core-swap-checks.md#one-active-clock-results) |
 | 0488 | 2027-01-02 | Lengthen the lookout period to meet CPU and 3 ms held help together | rejected | At fixed 3 ms held p99 was already about 6 ms; with regular looks off ARM64 burst still cost 1.116× present and 1.049× Tokio. The no-look floor does not price a new placement design. | [Cost curve](help-cost.md#results) |
 | 0489 | 2027-01-02 | Keep small conveniences off the 1.0 critical path | adopted | The owner chose to build only small additive changes with a repository caller and keep the remaining proposals in one inventory. | [Candidates](feature-candidates.md) |
+| 0490 | 2027-01-02 | Construct an HTTP JSON response from encoded bytes | adopted | Two repository callers can replace a fallible fixed header and body chain with one constructor without choosing a serializer or copying a moved buffer. | [Test](../crates/ritsu-http/tests/server.rs), [candidates](feature-candidates.md#small-api-additions) |
 
 ## Core experiment decisions by branch
 
