@@ -6741,3 +6741,12 @@ two-chunk guard. Both liveness regressions passed and the outbound proof
 verified 209 items with zero errors; the local negative-control suite timed
 out after rejecting eight wrong rules. The extra exit is pinned to an empty
 outgoing queue. Adopt the fast exit without raising the WebSocket limit.
+
+[Qualification 53308419455](https://github.com/mkusaka/ritsu/actions/runs/53308419455)
+recorded the pre-fast-exit revision on four distinct boots per architecture.
+The local `record --update --reason` calls caught the planted controls and
+passed 32 held-out suite runs per architecture. Only the six HTTP/1
+byte rows and the x86-64 spawn instruction row were copied from those
+qualified results, in separate commits with reasons and unchanged zero
+tolerances. The WebSocket exit has its own paired screen and retains its
+existing ceiling. The final integrated revision still needs full Checks.
