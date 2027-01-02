@@ -513,7 +513,9 @@ class Coverage(unittest.TestCase):
     def test_connection_census_dispatch(self):
         workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
         job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
-        self.assertIn('options: [protocol, memory, overload, smoke]\n        default: protocol', workflow)
+        self.assertIn('options: [protocol, protocol-controls, memory, overload, smoke]\n        default: protocol', workflow)
+        self.assertIn('calibration+=(--controls)', job)
+        self.assertIn('--only "$PROTOCOL_ONLY"', job)
         self.assertIn('timeout-minutes: 55', job)
         self.assertIn("inputs.protocol_work == 'memory' && '[2,8]'", job)
         self.assertIn('memory|overload)', job)

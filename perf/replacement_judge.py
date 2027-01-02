@@ -295,7 +295,7 @@ class Evidence:
             if not self.provenance(path, meta.get('candidate'), f'{len(rows)} service rows, {meta.get("arch")}'):
                 return
             if (meta.get('mode') != 'prototype' or meta.get('layout') != self.layout
-                    or meta.get('present') != self.revision or meta.get('smoke')
+                    or meta.get('present') != self.revision or meta.get('smoke') or meta.get('calibration')
                     or meta.get('arch') not in ARCHES or meta.get('toolchain') != '1.101.0' or int(meta['rounds']) < 5
                     or not meta.get('server_cpus') or not meta.get('client_cpu')
                     or {meta['client_cpu'], meta.get('second_client_cpu')} & set(meta['server_cpus'].split(','))):

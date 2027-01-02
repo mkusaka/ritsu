@@ -99,6 +99,27 @@ class Replacement(unittest.TestCase):
         self.assertIn('proto-candidate,proto-counters,quota-trace', run.call_args.args)
         self.assertIn('--bin', run.call_args.args)
 
+    def test_confirmation_predecessor_builds_the_current_fixture(self):
+        commit = baseline.CONFIRMATION_BASE
+        with TemporaryDirectory() as folder:
+            home = Path(folder)
+            fixture = home / 'target' / 'at' / commit / 'perf' / 'baseline' / 'src'
+
+            def archive(args, **kwargs):
+                if args[:2] == ['git', 'archive']:
+                    return baseline.subprocess.CompletedProcess(args, 0, stdout=args[2].encode())
+                fixture.mkdir(parents=True, exist_ok=True)
+                name = 'current.rs' if kwargs['input'] == b'HEAD' else 'obsolete.rs'
+                (fixture / name).touch()
+
+            with patch.object(baseline, 'HOME', home), patch.object(baseline, 'run') as run, \
+                    patch.object(baseline.subprocess, 'run', side_effect=archive):
+                baseline.build_prototypes((f'{baseline.CANDIDATE}+{commit}',))
+            self.assertEqual([p.name for p in fixture.iterdir()], ['current.rs'])
+            self.assertEqual(run.call_args.kwargs['cwd'], fixture.parent)
+            self.assertIn('perf/baseline/Cargo.lock', run.call_args_list[0].args)
+            self.assertEqual(run.call_args_list[1].args[-3:], ('HEAD', '--', 'perf/baseline/src'))
+
     def test_medians_use_common_rounds_and_choose_controls_only(self):
         limits = dict(p99_us=('<', 1.03, 0))
         arms = ARMS[:3]
@@ -229,6 +250,19 @@ class Replacement(unittest.TestCase):
         self.assertIn('one: no artifact files', evidence.notes)
         self.assertTrue(any('not this revision' in line for line in evidence.notes))
         self.assertTrue(any('exact revision' in line for line in evidence.notes))
+
+    def test_control_only_protocol_artifact_is_not_merged_with_timing(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / 'protocol-cells.csv').write_text('protocol,cell,load,host,round,arm\nh1,64,paced,1,1,present\n')
+            meta = dict(present=SHA, candidate=SHA, mode='prototype', layout='shared',
+                        arch='x86_64', toolchain='1.101.0', server_cpus='0', client_cpu='1',
+                        workers=1, host=1, rounds=10)
+            receipt = out / 'protocol-build.json'
+            receipt.write_text(json.dumps(meta))
+            self.assertTrue(Evidence([out], SHA).samples)
+            receipt.write_text(json.dumps(meta | dict(calibration=True)))
+            self.assertFalse(Evidence([out], SHA).samples)
 
     def test_csv_to_cli_validates_cpu_on_each_host(self):
         with TemporaryDirectory() as folder:
