@@ -67,6 +67,11 @@ ritsu-http-proto/incoming.rs:new ~ ritsu-ws/shutdown.rs:new
 # Sharing the private comparison across crates would add a public function.
 ritsu-http-proto/packed.rs:matches_name ~ ritsu-http/origin_steps.rs:matches
 
+# The mutex owns a box with a reservation; the reader/writer lock owns an Arc and shares.
+# The guard transfers take those distinct payloads before disarming the borrowed shell.
+ritsu/sync/locks.rs:into_value ~ ritsu/sync/locks.rs:into_value
+ritsu/sync/locks.rs:new ~ ritsu/sync/locks.rs:new
+
 # Separate assembly loops preserve and restore the stack pointer on ARM64 and x86-64.
 scopebudget/stack.rs:scan ~ scopebudget/stack.rs:scan
 

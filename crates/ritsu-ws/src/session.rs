@@ -1036,8 +1036,10 @@ async fn wait_for_input<L: Link>(link: &mut L, inbound: &mut Inbound) -> Option<
     }
     let unfinished = inbound.unfinished();
     if !unfinished && !link.with_out(|out| out.frames.closing) {
-        let mut read = pin!(link.wait(&mut inbound.input, None));
-        let result = poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx))).await;
+        let result = {
+            let mut read = pin!(link.wait(&mut inbound.input, None));
+            poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx))).await
+        };
         if let Poll::Ready(Waited::Read(result)) = result {
             inbound.probed = false;
             inbound.received(result, false);

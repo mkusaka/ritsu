@@ -6855,3 +6855,11 @@ and whole-window zero bounds. The fresh dispatch adds a pre-window call at
 the planted allocator site and requires all ten rounds to pass on both
 architectures with at most 20 s of preparation plus evaluation per round.
 The five limits stay advisory and unchanged in value.
+
+## 2027-01-03 — Rank locks by time spent waiting
+
+`cargo +stable test --locked -p ritsu-core-proto --features runtime-debug --test debug_locks --test runtime_debug` exercised real locks on the moving core. The planted waiter exceeded 60 ms, the 1,200-take lock stayed below it, and the report showed the holder and await lines and one reversed order. The clean run had no application contention, hold across await or inversion. The tests assume successful polls and releases reach the observation hooks; the data is not a wait-for graph or a lock protocol proof.
+
+`bash scripts/same-code.sh 4a93cf34 proto` matched 268,721 normalized feature-off instructions and 6,685 symbols. The default fixture matched 157,413 instruction lines and 2,686 symbols. Feature-on Clippy, the atomic inventory, FIFO and observer source mutations, and the native channel, duty and gap-close proof controls passed. The lock instrumentation has no authority over admission; transfer and release still use the same cuts.
+
+The single status read of the prior paced screen found it queued. On macOS the local recorder-only/lock-on ratios were 1.087×/1.027× for echo and 1.006×/1.117× for HTTP, both inconclusive because the client missed slots; HTTP also missed the duplicate limit. Next: read the paired Linux arm with and without locks on three valid hosts per architecture and workload. Keep the separate lock switch in the meantime.

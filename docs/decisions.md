@@ -649,6 +649,7 @@ row itself only when new evidence confirms or refines it.
 | 0615 | 2027-01-03 | Until the response head is complete, only output restarts the HTTP client's write stall limit, and after it input gets one more look | adopted | A server that read nothing could hold the request until its head reached 64 KiB; body pieces still keep a full-duplex exchange alive. | [loops](security-protocols.md#loops-that-peer-input-keeps-busy) |
 | 0616 | 2027-01-03 | A WebSocket message may take 5 minutes of elapsed time from its first byte or fragment, by default | adopted | Counting only waiting time let a flood of empty fragments stretch 100 ms to 7.4 s in one release run; the start is the read's timestamp, so no clock read is added per frame. | [loops](security-protocols.md#loops-that-peer-input-keeps-busy) |
 | 0617 | 2027-01-03 | Deny costs by function in the operation gate | rejected | Keep five named promises advisory. The 216 historical intervention pairs do not establish an escaped regression of a function promise; operation totals remain the gate. | [Function budgets](zero-cost-checks.md#function-budgets-in-the-same-window) |
+| 0618 | 2027-01-03 | Rank application locks by wait time and gate lock recording separately | open | The planted waiter ranked above 1,200 immediate takes and identified the holder and await site. The local paired CPU observations failed validity checks; keep lock recording off until the unchanged Linux bar is met. | [Lock report and cost](runtime-debug.md#lock-recording) |
 
 ## Core experiment decisions by branch
 
