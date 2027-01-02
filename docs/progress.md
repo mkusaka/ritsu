@@ -7174,3 +7174,15 @@ without raising a fixed-window limit. Both hosted counts suites and
 fixed-window checks passed in [run 53346056699](https://github.com/mkusaka/ritsu/actions/runs/53346056699).
 The four legacy instruction ceilings remain x86-64-only; ARM64 reports those
 counts separately. Next: qualify the combined train with full Checks.
+
+## 2027-01-04 — Qualify fixed HTTP/1.1 response fields
+
+The [hosted readout](trials/h1-content-type.md#round-4-2027-01-04) uses the
+original judge: 42 passes, no misses or undecided cells. Windowed text used
+0.981× CPU/reply on both architectures. Both hosted warmed heap fixtures
+observed four allocations and 1,354 requested bytes; the matched local idle
+census was unchanged. ARM64 Callgrind shows fewer text instructions in both
+depths. These measurements qualify the screened revision, not the combined
+train. The targeted framing proof checks the packed view and the source
+projection; it does not establish an execution cost. Next: qualify the
+combined train while retaining its existing listener-byte and idle ceilings.

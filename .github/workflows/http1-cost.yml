@@ -20,6 +20,10 @@ on:
         description: Only these cells, separated by commas, to repeat undecided ones
         default: ''
         type: string
+      profile_shape:
+        description: Request shape for the server-only instruction profile
+        default: get1
+        type: string
       server:
         description: 'Timed server: ritsu drives one connection, serve runs the listener'
         default: ritsu
@@ -115,11 +119,13 @@ jobs:
           python3 -B perf/http1_screen.py measure "${args[@]}" --cases "$CASES" > results/samples.csv
       - name: Count server work outside the timing window
         if: matrix.arch == 'aarch64' && matrix.host == 1
+        env:
+          PROFILE_SHAPE: ${{ inputs.profile_shape }}
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y valgrind strace
           { valgrind --version; strace --version; } >> results/environment.txt
-          python3 -B perf/http1_profile.py control/present control/candidate results/profile \
+          python3 -B perf/http1_profile.py control/present control/candidate results/profile --shape "$PROFILE_SHAPE" \
             | tee -a "$GITHUB_STEP_SUMMARY" results/instructions.md
       - if: always()
         run: python3 perf/arm-host.py finish results

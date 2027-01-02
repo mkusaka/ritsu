@@ -135,6 +135,15 @@ windows** (H1 reuse uses a 32-minus-16 slope).
   p99 as noise. On ARM64, the [forced-worker-change replica](task-core-sticky.md#control-readout)
   (53207724339) found much smaller cycle costs on V3 than on N2. Count actual
   worker changes separately from steals and remote publications.
+- **Reuse is not free when a connection parks.** Count a ready train and a
+  forced idle poll separately. In the [HTTP/1.1 allocation trials](http1-allocations.md),
+  safe handler and request-head reuse saved allocations on a train but the
+  empty ownership state still made an idle connection larger. The fixed
+  Content-Type change removed a 49-byte allocation even for serial text replies.
+  The [hosted screen](trials/h1-content-type.md#round-4-2027-01-04) passed on both
+  architectures, including empty replies. The text window used 1.9% less CPU
+  per reply on both; paced p99 was near flat and some x86-64 duplicate ranges
+  were wide. Check an unchanged reply path alongside the one that saves work.
 - **The client can set the ceiling.** More closed-loop connections can
   saturate the busiest client before the server. If replies pace the next
   requests, use a separately paced cell for latency at a fixed rate. Check
