@@ -221,6 +221,13 @@ unmodified shared core separately from comparisons with present and Tokio.
    Preserve promotion, retry, ticket and fresh-read checks. This removes
    a repeated lookup, **not** an RMW or a second slab lock. The scalar
    adapter now returns a place reference, not a unit presence marker.
+3. **Socket loop.** Start `NothingLeft` with the exact word the operation
+   observed. The first attempt is always a full SC CAS, not an unconditional
+   clear. On failure, use its SC failure value in the same retry loop:
+   changed waiter bits are preserved and a changed generation refuses the
+   clear. Keep the existing <2²⁷ intervening edges assumption. No extra
+   read on success; a changed generation can cost one failed CAS instead
+   of a load. Retain the wrong-generation and refresh-after-empty controls.
 
 ## Before measuring
 

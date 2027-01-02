@@ -295,7 +295,11 @@ impl<W> Readiness<W> {
         },
     ))]
     fn change(&self, side: Side, step: Step) -> Result<u32, u32> {
-        let mut seen = self.read(side);
+        // The clear already has an expected word. A failed CAS supplies the new one.
+        let mut seen = match step {
+            Step::NothingLeft(seen) => seen.0,
+            _ => self.read(side),
+        };
         #[cfg_attr(verus_only, verus_spec(invariant self.is_sound(), *hand == *old(hand), hand.may(step.kind(), self.k(side))))]
         loop {
             let Some(next) = after(seen, step) else {

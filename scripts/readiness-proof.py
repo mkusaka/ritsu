@@ -52,6 +52,7 @@ WRONG = [
         None
     }
 """, "    Some(word & !READY)\n"),
+    ("count a failed CAS as a successful change", "Err(now) => seen = now,", "Err(now) => return Ok(now),"),
     ("the CAS uses the current generation instead of the attempt's", "after_nothing_left(word, seen),", "after_nothing_left(word, Seen(word)),"),
     ("nothing left clears the sign of the waiters", "        Some(word & !READY)\n", "        Some(word & !(READY | WAITING))\n"),
     ("without waiters the side is not ready either", "    word & !WAITING\n", "    word & !(WAITING | READY)\n"),
