@@ -10,9 +10,13 @@ Recheck it after the [task core replacement](task-core-stage2.md).
 Run `bash scripts/packages.sh` on Linux or macOS with stable Rust, Python 3.11+
 and a warm Cargo cache (`cargo +stable fetch --locked` on a new checkout).
 The check compares licenses and checks local README links inside each archive.
-Links to the guide, other crates, CI and fuzzing now use repository URLs rather
-than paths out of the package. They need network access and follow the main
-branch. Pin them to the release tag before publishing.
+Links to the guide, other crates, CI and fuzzing use repository URLs rather
+than paths out of the package. They follow main during development. Before
+creating the release tag, run `python3 scripts/package-links.py v1.0.0` (use
+the actual tag), review and commit the link changes, then tag that commit.
+Run `python3 scripts/package-links.py --check v1.0.0` against the tagged tree
+before packaging. The script preserves paths and fragments; it does not
+verify that the tag exists or that the linked anchors resolve on GitHub.
 
 [The reader](../scripts/consumer.py) extracts ten `cargo package` archives into
 a temporary workspace. It uses Cargo's normalized manifests and patches the
@@ -23,10 +27,17 @@ also exercise the functions that the snippets only define. The check builds and
 runs all 23 example targets, including the private ones. It checks a single local
 WebSocket case and short starts of workload tools, not conformance, endurance or speed.
 
+The stable CI suite also checks a standalone consumer of all six extracted
+user libraries with representative stable opt-ins. Its lock starts from the
+repository lock; it must resolve the archives themselves and must not need
+`ritsu-check`, `ritsu-core-proto` or `ritsu-http-replay`. No checkout paths
+or publishing credentials are involved.
+
 Ordinary offline packaging of `ritsu` stopped at `ritsu-macros`: Cargo needs it
-even though the feature is optional. The check omits archive lock generation and
-uses the consumer build in place of Cargo's package verification. It does not
-establish independent installation, every feature combination or fresh resolution.
+even though the feature is optional. Archive preparation still omits archive
+lock generation and uses the consumer checks in place of Cargo's package
+verification. This dry run is not `cargo publish --dry-run` against crates.io:
+it establishes neither unpatched installation nor fresh resolution.
 
 ## Proposed publication order
 

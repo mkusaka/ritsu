@@ -63,6 +63,40 @@ ritsu-http-replay = { path = "perf/h2-server" }
 ''' + '\n'.join(patches) + '\n')
 
 
+def dry_run(root):
+    # An ordinary consumer, with no workspace members or private dev packages.
+    # The only stand-in for publication is the registry patch to each archive.
+    project = root / 'publish-dry-run'
+    project.mkdir()
+    dependencies = []
+    patches = []
+    options = {'ritsu': '"macros"', 'ritsu-ws': '"http"', 'ritsu-tls': '"http", "webpki-roots"',
+               'ritsu-compat': '"hyper", "tokio-io", "futures-io"'}
+    published = set(PACKAGES) - {'ritsu-core-proto'}
+    for name in sorted(published):
+        patches.append(f'{name} = {{ path = "../crates/{name}" }}')
+        if name in USERS:
+            manifest = root / 'crates' / name / 'Cargo.toml'
+            version = tomllib.loads(manifest.read_text())['package']['version']
+            dependencies.append(f'{name} = {{ version = "={version}", features = [{options.get(name, "")}] }}')
+    (project / 'Cargo.toml').write_text('''[workspace]
+[package]
+name = "publish-dry-run"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+''' + '\n'.join(dependencies) + '\n[patch.crates-io]\n' + '\n'.join(patches) + '\n')
+    (project / 'src').mkdir()
+    (project / 'src/lib.rs').touch()
+    shutil.copy(root / 'Cargo.lock', project)
+    subprocess.run(CARGO + ['check', '--manifest-path', project / 'Cargo.toml'], check=True, timeout=300)
+    locked = tomllib.loads((project / 'Cargo.lock').read_text())['package']
+    assert {p['name'] for p in locked if 'source' not in p} == published | {'publish-dry-run'}
+    assert not any(p['name'] in published and 'source' in p for p in locked)
+    assert not {'ritsu-check', 'ritsu-core-proto', 'ritsu-http-replay'} & {p['name'] for p in locked}
+    print(f'{len(USERS)} extracted user crates passed the publish dry run', flush=True)
+
+
 def reader(root):
     src = root / 'src'
     src.mkdir()
@@ -190,3 +224,4 @@ with tempfile.TemporaryDirectory() as directory:
     reader(root)
     check(root)
     examples()
+    dry_run(root)

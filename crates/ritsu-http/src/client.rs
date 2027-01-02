@@ -57,8 +57,9 @@ impl Default for ConnectionConfig {
 /// A connection to one server.
 ///
 /// [send](Self::send) returns the response head. Read its body to the end
-/// before sending again. The connection becomes unusable after any error,
-/// after a cancelled send, and when the server asks to close it.
+/// before sending again. Once a request begins, an error or cancellation of
+/// its send makes the connection unusable. A validation error before upload
+/// does not itself retire a clean connection. A server can also ask to close.
 ///
 /// The response is received while the request is still being sent. If the
 /// head arrives early, the methods reading the body continue the request.

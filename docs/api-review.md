@@ -25,13 +25,13 @@ Three smaller findings below are closed. `Limited` now propagates through `?` wi
 The owner accepted [decisions 0480–0483](decisions.md#decisions): distinct
 owned and borrowed file writes, typed HTTP timeout phases, the HTTP client's
 `write_stall_timeout`, and opaque `runtime::JoinKey` on both cores. These
-changes do not wait for the core replacement.
+changes landed in `706f4478`; see [migration examples](coming-from-tokio.md#updating-an-earlier-ritsu). They do not wait for the core replacement.
 
 ## Five first programs: ranked proposals
 
-The two freeze changes below were accepted. The rest of the first-program
-proposals are in [feature candidates](feature-candidates.md). See the
-[first programs](coming-from-tokio.md#first-programs) for current recipes.
+The two freeze changes below were accepted. The other proposals and the two
+recipes that require no new API are in [feature candidates](feature-candidates.md).
+See the [first programs](coming-from-tokio.md#first-programs) for current usage.
 
 | Rank and task | Before | After or proposal | Decision or recommendation |
 | --- | --- | --- | --- |
@@ -40,7 +40,7 @@ proposals are in [feature candidates](feature-candidates.md). See the
 
 ## Owner choices
 
-Only the rows marked accepted are decided. Costs come from callers and signatures.
+Only the rows marked accepted are decided. The [release checklist](one-zero.md#decisions-only-the-owner-can-make) collects what needs an owner. Costs come from callers and signatures.
 The [Mini-Redis port](mini-redis-port.md#original-findings-ranked-by-caller-risk-and-repeated-work)
 adds a real caller for submission errors and scoped clocks. `SpawnErrorKind`
 now implements `Display` and `Error` (decision 0467); this does not change the accepted
