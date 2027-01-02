@@ -5615,3 +5615,56 @@ check verified 52 items and refused both removal of the gate and bypassing
 it at finish. The streamed and buffered call sites are source checks, not
 proofs of their I/O. Native transport effects and arbitrary cancellation
 histories remain outside this evidence.
+
+The [first full branch run](https://github.com/mkusaka/ritsu/actions/runs/53272231088)
+confirmed the hosted Creusot install-prefix failure. The merge uses the
+upstream `hosted` input and its separate Creusot cache instead of the branch's
+own runner override.
+
+## 2027-01-02 — Small public conveniences
+
+The [candidate inventory](feature-candidates.md) is separate from the 1.0
+conditions. The timed lookup and demo summary use `Response::json_bytes`;
+the relay and WebSocket client use `into_tcp_split`. The latter delegates to
+`into_split` with the TCP splitter. Strict Clippy rejected the first tuple
+signature (`type_complexity`, exit 101); private half aliases keep the same
+public types without suppressing the lint. No repository polling caller
+needs to distinguish an empty monitor from a closed one. A checked rate
+constructor is deferred: the demo needs its refill period independently for
+eviction. Its CLI test first reproduced acceptance of an unrepresentable rate
+(exit 101), then passed with early validation. The first test invocation
+omitted `service` (101); targeting the demo binary with that feature selected
+zero tests, so the regression ran in the library target.
+
+On stable 1.101.0, macOS arm64, use `cargo +stable test --locked` with
+`-p ritsu-http --test server json_bytes_keeps_status_and_encoded_body`,
+`-p ritsu-ws --test loopback tcp_split_sends_and_receives`, and
+`-p ritsu-demo --features service --lib rate_needs_a_representable_refill_period`.
+All three passed, as did the HTTP and WebSocket doctests and the demo
+`--features service --test service service_trial` loopback test. These are
+tests, not proof or performance results. They trust the existing header
+builder, stream split and local socket implementation. Revisit the deferred
+helpers if another example can use them without changing its policy.
+
+## 2027-01-02 — Separate release decisions from rehearsal work
+
+Checked the release ledger against `706f4478`, its Checks and macOS runs,
+and the January 2 scheduled deep, fuzzing and TLS duplex results. The
+[release checklist](one-zero.md) distinguishes those passes from the open
+replacement, stabilization and soak gates. The earlier WebSocket fragment
+miss is not erased by the repaired candidate's pass.
+
+The stable suite now checks the six extracted libraries from a standalone
+consumer with no private test packages. This checks normalized manifests,
+not registry permissions or installation without patches. The Rust 1.95
+Linux check uses the repository lock and has a five-minute CI budget; fresh
+resolution and a support policy are still open. The release-link test checks
+rewriting, retagging and check-only refusal on a fixture, not live tag URLs.
+The first selector test run failed on the old counts-runner assertion (1);
+the assertion now covers both audit and explicit GitHub-hosted dispatch.
+The locked affected check passed (31/31 verifier roots and commands, 30 reader
+snippets, 23 example targets and the six-crate dry run; exit 0). The first
+[hosted full run](https://github.com/mkusaka/ritsu/actions/runs/53258809827)
+restored a Creusot build from a runner with a different install prefix. Why3
+could not find its own data (exit 2). Separate hosted and self-hosted cache
+keys; keep the proof and its time limits unchanged.

@@ -13,9 +13,12 @@ suites a commit can affect and groups them by setup and duration.
 | `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
 | `Mini-Redis (native)` / `Mini-Redis (compat)` | Independent Linux checks of the [standalone port](../examples/mini-redis/README.md), outside the suite queue and pass cache |
 | `One server (curl)` | Runs the [unstable server trial](one-server.md) with an HTTP/2-capable curl, then the demo service tests on that build |
+| `Rust 1.95 (locked libraries)` | Checks the six user libraries on Linux with representative stable features, within a five-minute job budget. Not an MSRV promise or a fresh registry resolution. |
 
-A page in docs normally selects only `quick` among the suites. Mini-Redis and
-One server run independently; suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
+A page in docs normally selects only `quick` among the suites. Mini-Redis,
+One server and the Rust 1.95 job run independently. The stable suite runs the
+[archive rehearsal](package-delivery.md#what-the-archive-test-establishes).
+Suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
 calls.
 
@@ -87,10 +90,11 @@ tracing job must not delay the start of stress and duplex tests.
   decisions, quick checks, Checks `counts`, compiled-memory checks and standalone
   `uring` (Ubicloud Ubuntu 24.04 x64, 2 CPUs), `LONG_RUNNER` for other Linux suites,
   fuzzing and the demo load (Ubicloud Ubuntu 24.04 x64, 8 CPUs).
-  These machines cost money by the second. The fallback is `ubuntu-24.04`.
-  For a full run on GitHub-hosted runners without changing repository variables,
-  use `gh workflow run ci.yml --ref BRANCH -f full=true -f github_hosted=true`.
-  This changes only runner selection, not the suite list or audit mode.
+  The fallback is `ubuntu-24.04`.
+  If jobs stay queued, delete both, cancel the run and start it again.
+  These machines cost money by the second. For a manual full run without
+  using them, dispatch Checks with `full=true` and `hosted=true`. This leaves
+  repository variables alone and runs the same suites on GitHub's runners.
 - Measurements on x64, Windows and macOS stay on GitHub's runners, so that results
   remain comparable with earlier ones. Those on ARM ([dissect.yml](../.github/workflows/dissect.yml),
   [prototype.yml](../.github/workflows/prototype.yml)) use the machine named by the

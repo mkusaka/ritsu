@@ -23,8 +23,7 @@
 //!         Err(_) => (Status::GATEWAY_TIMEOUT, r#"{"timeout":true}"#.into()),
 //!         _ => (Status::INTERNAL_SERVER_ERROR, "{}".into()),
 //!     };
-//!     let reply = Response::new(status).header("content-type", "application/json")?;
-//!     ex.respond(reply.body(body)).await
+//!     ex.respond(Response::json_bytes(status, body)).await
 //! }
 //! ```
 #![forbid(unsafe_code)]
