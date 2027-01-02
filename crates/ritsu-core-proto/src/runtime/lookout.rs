@@ -585,16 +585,14 @@ mod tests {
         let owner = runtime.spawn(async move {
             let here = current().unwrap();
             assert_eq!(here.home.worker, batch.victim);
-            // Let the lookout see the common deadline only after the batch is registered.
-            {
-                let shared = &here.home.shared;
-                let _gate = shared.lookout.state.lock().unwrap();
-                let due = later(sys::time::now(), Duration::from_millis(2));
-                for _ in 0..CALLBACKS {
-                    shared
-                        .driver
-                        .alarm(Some(here.home.worker), due, Waker::from(batch.clone()));
-                }
+            // Enrollment takes the lookout gate itself. Use one future deadline for the batch.
+            let due = later(sys::time::now(), Duration::from_millis(250));
+            for _ in 0..CALLBACKS {
+                here.home.shared.driver.alarm(
+                    Some(here.home.worker),
+                    due,
+                    Waker::from(batch.clone()),
+                );
             }
             if publish_now.recv_timeout(LIMIT).is_ok() {
                 let child = Spawner::current()

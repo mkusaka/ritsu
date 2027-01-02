@@ -809,6 +809,69 @@ and at most 5% for singles. Keep the legacy `even-paced` and `busy-worker`
 workloads as diagnostics. Their client-clock quantization does not give a
 measured launch-lag verdict.
 
+## Attempt 2 execution checklist
+
+**Do not dispatch from this page until the owner selects a repaired hash.**
+Use separate immutable refs for the opt-in revision and the final public
+switch. Record the full checkout SHA, run ID, command, and elapsed wall
+time (including queue time) in the dispatch ledger. A product change
+restarts qualification at step 1; no receipts transfer between hashes.
+The planner prints complete commands, including runner labels, matrices,
+rounds, cell filters and workflow inputs. Save its output, then submit the
+printed `gh workflow run` lines for just the eligible step; do not pipe a
+plan into a shell. Use `time` for local commands and `gh run watch "$RUN"
+--exit-status` for each hosted run. Sizes and caps below are not budgets
+that can be met by reducing the screen.
+
+```sh
+# In the repaired checkout; use a new branch name for REF.
+SHA=$(git rev-parse HEAD)
+test -z "$(git status --porcelain)"
+time env RITSU_PROOF_JOBS=1 bash scripts/check.sh affected
+# After approval to publish; require the new remote ref to be absent.
+test -z "$(git ls-remote --heads origin "refs/heads/$REF")"
+git push origin "$SHA:refs/heads/$REF"
+test "$(git ls-remote --heads origin "refs/heads/$REF" | cut -f1)" = "$SHA"
+
+# Print separately as each step becomes eligible.
+for stage in correctness smoke stage1 stage2 paid endurance; do
+  python3 perf/replacement_dispatch.py "$REF" "$SHA" --stage "$stage" > "$stage.plan"
+done
+
+# After each wave; keep separate directories, including restart receipts.
+gh run view "$RUN" --json headSha,createdAt,updatedAt,conclusion
+gh run download "$RUN" --dir "artifacts/$RUN"
+# Dispatch before ARM64 candidate depth; archive separately from verdict receipts.
+gh workflow run prototype.yml --ref "$REF" -f checks=false -f runner=github-arm64 \
+  -f 'groups=["any"]' -f 'hosts=[1,2,3]' -f rounds=10 -f workers=1 -f window=10000 \
+  -f runtimes=ritsu,tokio,ritsu@again -f 'only=closed-(83|125)-64'
+gh run download "$DEPTH_CONTROL_RUN" --dir "depth-controls/$DEPTH_CONTROL_RUN"
+time python3 perf/replacement_power.py --revision "$SHA" --depth-controls "depth-controls/$DEPTH_CONTROL_RUN"
+# Control-only power before reading the ARM64 verdict; then judge the stage.
+time python3 perf/replacement_power.py --revision "$SHA" "${ARM_RUN_DIRS[@]}"
+time python3 perf/replacement_judge.py --revision "$SHA" artifacts/*
+```
+
+The times below are historical dispatch-to-completion, not promises. A
+range denotes distinct commands in that row; where there is no comparable
+complete run, use the stated lower bound or leave the time unknown.
+
+| Step / command source | Wall time and dependencies |
+| --- | --- |
+| **1. Correctness.** `affected`, publish and submit `correctness.plan` | Local proof execution was 59 s with one worker after source checks on the pre-merge lane; a cold proof cache takes longer. Attempt 1: full Checks with audit **48m43s**, macOS **22m11s**, Linux native checks **12m54s / 13m04s**, system models **2m03s**, fuzz **8m34s**, Deep parts 0–6 **77m37s / 91m31s / 106m28s / 68m55s / 85m58s / 86m23s / 101m55s** (failed, not a green time estimate). These hosted commands and manual audits can run in parallel. Review real audit/test outputs, not just workflow status. Deep may finish alongside the free Stage 1 screen, but blocks Stage 2 and all paid work. |
+| **2. Plumbing.** Submit `smoke.plan` after the non-Deep correctness runs pass | Attempt 1 swap/quota **3m25s / 3m10s**, protocol **2m19s / 2m11s**, multicore rehearsal **9m42s**, native smoke soak **4m26s**. Independent jobs; all six must pass. Never use them for a verdict. |
+| **3. Free Stage 1.** Submit `stage1.plan` | Attempt 1 combined light **91m41s / 93m32s** and depth **109m27s / 109m13s**. These are scheduling references: the new burst and single commands are separate and singles now have two duplicate arms. Schedule x86-64 and ARM64, burst, singles and one-worker depth in waves of **at most six free jobs total**, not six workflow dispatches or six per architecture. Power and judging are local after the corresponding downloads; time on the new receipts is unknown. |
+| **3a. Deficits only.** `python3 perf/replacement_dispatch.py "$REF" "$SHA" --stage stage1 --top-up "$RUNNER" "$NEXT_SLOT" "$VOTES" "$VOTES_64"`; for each excluded exact model/cell use `python3 perf/replacement_dispatch.py "$REF" "$SHA" --stage stage1 --restart-confirm "$RUNNER" "$FIRST_SLOT" "$CELL"` | Submit only printed slots, retain failed or nonmatching placements, rerun the judge with `--single-hosts "$ARCH" "$CELL" "$LAST_SLOT"` when receipts are missing. Restarts require **at least 21m20s** per matching job, ≥64 runner-minutes/model/cell before build/scouting, and can run together within the same six-job cap. Slot placement and elapsed time are not guaranteed. A named exception requires the owner; do not reinterpret it as a pass. |
+| **4. Free Stage 2.** Submit `stage2.plan` only after Stage 1 and Deep pass; download and run power then judge as above | Independent tail, quota, protocol, resource and overload jobs can fill the six slots. 15 hosts per screen and 25 for `tail-busy`; no measured complete Stage 2 qualification time. Archived rehearsal workflows took **83–116 min** each, not a time bound for the new matrix. Run the retained native protocol, duplex deadline, WS handoff and local executor regressions and the [coverage commands](#coverage-to-carry-over) against the selected revision. |
+| **5. Paid and endurance.** After the free gates pass and the owner approves cost, submit `paid.plan`; then use `endurance.plan` | Rehearsal must precede paid spread/set on its corresponding layout; the shared verdict must pass. No complete comparable paid wall time. Candidate long soak has a **150 min** workload floor. The 6 min duplex and 5 min demo durations are workload floors, not wall times. The public duplex, demo, native and recovery replays belong on the public hash; opt-in runs of those workflows are only controls. |
+| **6. Public replacement.** On a disposable checkout, port the selected core over the exact integration base and review the contiguous `BASE..SWAP` before making the public ref | Port/review wall time is unknown. Run the [rollback commands](#rollback), the [API/contract inventory](#contract-to-carry-over), and repeat both audits and the coverage commands on `SWAP`. Publish the immutable public ref only after local `affected`. Dispatch its full Checks with `gh workflow run ci.yml --ref "$PUBLIC_REF" -f full=true -f audit=true`, native macOS with `gh workflow run macos.yml --ref "$PUBLIC_REF"`, all seven `gh workflow run deep-checks.yml --ref "$PUBLIC_REF" -f part="$PART"`, and `gh workflow run fuzz.yml --ref "$PUBLIC_REF" -f seconds=60`. Submit public `duplex`, `demo`, `native-soak` and `recovery-soak` as specified below, plus the 9,000 s soak on the code that replaces. Hosted checks, public replays and review can run together; all must pass. Use the historical correctness timings above only for scheduling. Reconfirm any cell whose measured path changes in the public adapter. |
+
+The integrator checks that the remote base still equals `BASE`, tags the
+fixed core, then publishes the reviewed non-merge range by fast-forward
+only. No known count miss is waived for the public switch. Missing or
+inconclusive evidence stops the sequence, as does a changed limit, lost
+control, or unapproved change in a public contract.
+
 ## Run order and commands
 
 Integrator only, on Actions. Set `REF` to the published, unchanged candidate ref and `SHA` to its full hash, `BASE` to its reviewed fixed predecessor; verify actual checkout SHAs in every artifact. The commands below use `ARMS=ritsu,tokio,proto` for the selectable prototype screen. Re-run with the three correct public-candidate arms and port the named harnesses before claiming adoption; keep client source identical. Stop at the first blocking failure, not just at a red workflow exit. No paid runs if a cheaper prerequisite fails.
