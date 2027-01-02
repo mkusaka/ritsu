@@ -22,7 +22,7 @@ on:
         default: false
 # A push starts at once. Only its suites take turns, see below.
 concurrency:
-  group: checks-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: checks-${{ github.event_name }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.full && github.ref_type == 'branch' && github.ref != 'refs/heads/main')) && github.ref || github.run_id }}
   cancel-in-progress: true
 permissions:
   contents: read
