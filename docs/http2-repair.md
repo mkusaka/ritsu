@@ -30,6 +30,25 @@ not consume or replace that lane's `api.rs`, `mail.rs` or header policy.
   a pass. Exclude peer-bound cells rather than judging their server p99. Missing
   cells or either architecture leave adoption open.
 
+## Replay and layout results
+
+The ready-peer replay recorded **129 positive reads, 17 handler wakes, 17
+signals, 16 grant writes and 32 WINDOW_UPDATE frames per MiB**. The first
+read-ahead trial with only one byte beyond the header still needed 145 reads;
+short remainders could require a second read for the following header. The
+page-at-a-time control still needed 65 wakes and signals, but went from 34 to
+33 writes. Its peer offers no second ready page; do not use that trace as a
+live wake-rate forecast.
+
+On macOS ARM64 with Rust 1.101.0, `future-sizes` reports 272 B for the
+`RequestExchange` value, 1,280 B for a minimal future retaining that exchange
+across a one-byte read, and 5,712 B for the fixture handler. Substituting a
+zero-length record in the same fixture reduces it to 1,616 B, so 4,096 B is
+attributable to the benchmark record array. The 1,616 B is not just the exchange:
+it includes the fixture's remaining suspension state. The original 6,560 B
+was a guarded allocation on Linux; the 848 B difference from the bare macOS
+handler includes wrapper and layout differences and is not assigned to `Exchange`.
+
 ## Mechanism and evidence
 
 The driver consumes already-ready DATA before notifying each live mailbox once.
@@ -67,6 +86,7 @@ also includes its driver wrapper.
 
 Reproduce the replay with `cargo +1.101.0 test --locked -p ritsu-http --lib
 upload_counts -- --nocapture`. Dispatch the hosted pilot with
-`gh workflow run http2-repair.yml --ref perf/http2-upload`. Its artifacts record
+`gh workflow run dissect.yml --ref perf/http2-upload -f group=h2-repair`.
+Its artifacts record
 revisions, compiler, host topology, paired raw cells, live socket capture,
 heap plateaus and future sizes. Do not use instrumented runs for CPU timing.

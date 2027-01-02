@@ -5953,3 +5953,17 @@ and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
 passed again (exit 0), including the replacement test that withholds the ACK
 through a partial SETTINGS write. Full Checks on the repaired candidate decide
 whether it can land; ARM64 timing pilots are outside that qualification.
+
+## 2027-01-02 — Bound ready HTTP/2 uploads and compact quiet receivers
+
+The [repair candidate](http2-repair.md) keeps the flow-control windows and
+admission charges. `cargo +1.101.0 test --locked -p ritsu-http --lib upload_counts
+-- --nocapture` separates ready input (129 positive reads, 17 wakes, 17 signals,
+16 grant writes per MiB) from the one-page-at-a-time control (still 65 wakes and
+signals). The narrower header offer missed the read target at 145 reads before
+including both headers. The HTTP, HTTP protocol and TLS library suites passed
+117, 99 and 7 tests respectively. The quiet-window tests check that a partial
+read is preserved and that small requests do not re-grow the receive page.
+These are executable results on a synthetic socket, not live timing or RSS.
+The next question is whether the CPU and residency gains survive matched live
+pilots without a loss above 3% in another cell.

@@ -331,8 +331,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
         limit: usize,
         notify: &mut bool,
     ) -> Result<usize, Error> {
-        // Read a window remainder now, but keep the collection turn before a
-        // large payload so consumed credit can go out before the next stall.
+        // If a short remainder was prefetched, collect its suffix and the
+        // next header together. The normal direct path handles large frames.
         if self.wire.pos == 0
             && (9..=DATA_PREFIX).contains(&self.wire.end)
             && self.wire.incoming.is_none()
@@ -916,8 +916,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     if self.step(cx, now, &handler, true)? {
                         return Poll::Ready(Ok(true));
                     }
-                    // Rearm once after a drained page. Two reads fit the 256 KiB
-                    // quota (32 input + 128 decode + 96 output); never decode twice.
+                    // Rearm once after a single-page turn. A multi-page batch
+                    // reached Pending or asked for another turn itself.
                     if self.wire.end != 0 && !self.stopped {
                         self.wire.read(cx, now)?;
                         if self.wire.end != 0 {

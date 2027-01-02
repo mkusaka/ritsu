@@ -14,7 +14,7 @@ on:
         description: Scenario regex, burst100/profile for h2-native, or upload-verify for h2-attribution
         default: closed-1000-64
       group:
-        description: dissect, threads, instructions, profile, prototype-scaling, h2-native, h2-counts, h2-gate, h2-attribution or arm-host
+        description: dissect, threads, instructions, profile, prototype-scaling, h2-native, h2-counts, h2-gate, h2-attribution, h2-repair or arm-host
         default: dissect
       revision:
         description: Full main commit to measure for h2-gate or h2-attribution (fixture comes from the dispatch ref)
@@ -122,7 +122,7 @@ jobs:
           name: arm-pilot-calibration
           path: results
   dissect:
-    if: inputs.group != 'h2-counts' && inputs.group != 'arm-host' && inputs.group != 'h2-gate' && inputs.group != 'h2-attribution'
+    if: inputs.group != 'h2-counts' && inputs.group != 'arm-host' && inputs.group != 'h2-gate' && inputs.group != 'h2-attribution' && inputs.group != 'h2-repair'
     runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.group == 'instructions' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || (inputs.group == 'instructions' && vars.SHORT_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: ${{ inputs.arm_mode == 'pilot' && 60 || 120 }}
     strategy:
@@ -317,3 +317,6 @@ jobs:
         with:
           name: h2-attribution-${{ matrix.host }}
           path: h2-report
+  h2-repair:
+    if: inputs.group == 'h2-repair' && inputs.arm_mode == 'qualifying'
+    uses: ./.github/workflows/http2-repair.yml
