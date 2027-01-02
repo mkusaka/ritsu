@@ -5733,4 +5733,8 @@ reports a confirmation on then-current stable under unchanged limits.
 The receipt now traces the actual linked add, CAS and swap probes and
 checks each loaded dispatch byte against the taken branch. The new native
 controls distinguish outlined on/off and inline LSE; an unrecognized or
-mixed trace cannot qualify a comparison.
+mixed trace cannot qualify a comparison. The [first native controls](https://github.com/mkusaka/ritsu/actions/runs/53294046299)
+failed closed on the 1.101.0 default GNU build (`unknown`, expected `off`).
+The trace now binds the byte to the two actual branch destinations in the
+executed helper, even when GDB names the reached implementation by an
+alias, and reports each atomic family separately on an unknown receipt.

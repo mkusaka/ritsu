@@ -85,13 +85,12 @@ def minimal(work, target, controls=False):
                 try:
                     fields['receipt'] = RECEIPT['receipt'](binary, env=env)
                     if controls:
-                        assert fields['receipt'] == expected[key], (fields, expected[key])
+                        fields['expected'] = expected[key]
+                        emit(**fields, status='receipt-control')
                 except (ValueError, subprocess.SubprocessError) as error:
                     emit(**fields, status='unknown', error=str(error))
                     continue
                 cases.append((binary, fields, env))
-    if controls:
-        assert len(cases) == len(expected), 'missing receipt controls'
     for round_ in range(3):
         for binary, fields, env in (cases if round_ % 2 == 0 else reversed(cases)):
             try:
@@ -100,6 +99,12 @@ def minimal(work, target, controls=False):
                 emit(**fields, status='ok', round=round_, operations=1000000, ns=int(sample[0]))
             except (AssertionError, ValueError, subprocess.SubprocessError) as error:
                 emit(**fields, status='run-failed', error=str(error))
+                if controls:
+                    raise
+    if controls:
+        assert len(cases) == len(expected), 'missing receipt controls'
+        misses = [f for _, f, _ in cases if f['receipt'] != f['expected']]
+        assert not misses, misses
 
 
 def workloads(work):
