@@ -905,6 +905,57 @@ and at most 5% for singles. Keep the legacy `even-paced` and `busy-worker`
 workloads as diagnostics. Their client-clock quantization does not give a
 measured launch-lag verdict.
 
+## Candidate 3 integration plan
+
+This is an **unfrozen base**, not an acceptance hash. `4297a1fc` was the
+specified evening base because it was not yet an ancestor of `origin/main`.
+Keep the candidate-2 wake/nap path, ARM64 one-worker depth calibration,
+survivor replays, shared-core audit and task-cell regressions. The
+`881d4b47` steal-buffer change is already adapted by `46c693e2`; do not
+restore the older deferred-call code just to replay the original hunk.
+
+### Repairs not yet integrated
+
+A disposable merge of sleep floor `bf6db4a5` and burst gap `88d2ef51`
+conflicted in `task.rs`, `prototype.yml`, `replacement-pilot.yml`,
+`performance-guide.md` and `progress.md`. The scratch worktree and branch
+were removed. A clean textual merge of the other files is **not** approval:
+review only selected production commits after round 3, not the entire
+experimental history. In particular:
+
+| Boundary | Resolution if both arms earn selection | Required evidence on the joint hash |
+| --- | --- | --- |
+| `task.rs:Runnable::poll`, `Reference::waker` and wake batching | Start from burst's `poll_waker::with` and standard Arc vtable for the poll reference, if selected. Reapply only the selected sleep delivery handoff around the poll, preserving ownership and unwind/drop; do not clone once per poll or revive the losing grouped variant. | `poll_waker.rs`, rights and gap-close links, Loom clone/wake/release histories, Miri Tree/Stacked pin and last-waker tests and panic/reentrant callback tests. |
+| `runtime.rs:Shared::{work,steal,search,offer,deliver}` and `runtime/queue{,/access,/reserve}.rs` | Start with the current immediate publication and out-of-lock steal buffer; use burst's selected local/peer FIFO reservation around the actual locked move if it passes. Apply sleep's selected post-fire behavior only to timers, never to socket/remote wakes by accident. After leaving a park, one eligible observation remains mandatory even if the lookout misses every nap. | The queue and watch Verus cuts and negative controls, iRC11 `core_queue`, GenMC local/peer reservation, `runtime_loom`, `offer_shuttle`, hostile post-publication naps and `duty-proof.py`/`premise-links.py`. Prove reservation release on failed steal, panic and close. |
+| `driver.rs:{alarm,collect_timers,rescue,rescue_alarms,attend}`, `runtime/{alarm_look,lookout,self_wait}.rs`, `timers{,/queue}.rs` | Sleep owns deadline publication, live waiter cover and bounded detachment if selected. Keep burst's redundant sleep-clear optimization only where a held claim still identifies the exact seat. No waker runs under the timer/lookout/queue gate. Deadline transfer on event departure, last sleeper and shutdown must not elide the bell. | Timer/deadline and watch links, `timers_loom`, lookout park and callback fanout controls, `local_alarm_cover.py`, `self_wait.py` for any self-wait arm, socket-only blocked progress and 3 ms held p99 on one/two CPUs and half quota. |
+| Proof and harness dispatch | Retain both independent diagnostic entries; route each to its exact source and main's hosted policy. Reconcile `duty-proof.py`, `queue-proof.py`, `gapclose-control.py`, decision IDs and report prose together; keep failing variants as historical evidence. | Both sets of planted faults fail at their intended assertions. Re-run `affected`, deep/native correctness and all Stage 1 cells before an acceptance decision. No held or syscall ceiling moves. |
+
+### Paid control plan for the remaining protocol cells
+
+Plan only, not a dispatch. Use 32-vCPU hosts with verified physical
+placement. Keep the 16 lanes, payloads, protocol identities, server widths
+and existing 90% CPU / 100 µs launch checks. Rotate present, the same
+present binary and Tokio; require eight common rounds and the same +15%
+CPU/p99 or −15% rate plants before considering a candidate measurement.
+The [free-run inventory](task-core-stage2-rehearsal.md#cells-still-open-on-the-tested-free-placements)
+counts the following **39**; ARM64 alternatives that used one server
+worker still do not clear the original two-worker width.
+
+| Unsound free cells | Count | Paid calibration and reuse |
+| --- | ---: | --- |
+| x86-64 closed `download` and `fresh` (all six each), `64` (all six), `16k` (`h2`, `h2-tls`) | 20 | Fit on one approved host per replicate: retain one server worker, spread the 16 lanes over at least four physically isolated client cores, and count the busiest one. Put all 20 in the same run, not 20 reservations. If download or TLS fresh still saturates clients or loopback, use a distinct load host, matched across all arms; record network RTT and requalify before judging. |
+| ARM64 closed `fresh` (`h1`, `h1-tls`, `ws`, `ws-tls`, `h2-tls`), `download` (`h1`, `h1-tls`, `ws`, `h2`), `ws/64` | 10 | One host per replicate if the paid topology and client checks pass; reserve two server cores and at least twice the one-worker client capacity (start with eight client cores). Include all 14 narrower closed calibrations in the original-width batch if needed for a full-width receipt. The one-worker data cover a placement scout, not the two-worker verdict. |
+| Late paced `h1` upload/download and `h1-tls` 16k/upload/download (x86-64); `ws-tls/download` (ARM64) | 6 | Dedicated physical pacer and I/O cores on the same host first. Use the 175 µs lead and keep clock/dispatch split receipts. If pickup is still late, give the client a separate host or use another calibrated client; only the paced calibration is then repeated. Capacity on a large host does not guarantee a wake-lag result. |
+| x86-64 `ws-tls/16k/paced` repeat miss and `h2/{64,download}/paced` escaped plants | 3 | Cover with the x86-64 paced batch on distinct hosts; extra CPU alone does not explain the p99 noise. `rps`, bytes/s and fresh accepted/replied rates arise from the same checked counts and elapsed time: one rate plant covers that shared rate mechanism, not a different protocol, payload, load mode or tail gate. No other cell replaces these three. |
+
+Budget **8–12 jobs, about $1 total as a planning envelope**, not a quoted
+price: three single-host matrices per architecture (six), two independent
+pacer/noise confirmations, and reserve up to two paired-host retries
+(four host jobs) for client capacity or wake isolation. Pack cells at the
+same placement into a job; stop at the budget or an unsupported topology
+and report the missing cell, do not substitute a free-run pass or raise a
+limit. No paid run is authorized here.
+
 ## Attempt 2 execution checklist
 
 **Do not dispatch from this page until the owner selects a repaired hash.**
