@@ -406,6 +406,136 @@ fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
     }
 }
 
+// The fixture transport above takes every byte at once and its frames arrive at
+// one instant. These peers are real: time refills the allowances between reads,
+// and a peer that does not read fills the kernel's buffers, which is the only
+// way to the control queue.
+#[test]
+fn public_entry_ends_floods_from_real_sockets_beside_a_healthy_peer() {
+    use crate::common::{connect, until, within};
+    use ritsu_compat::HyperExecutor;
+    use ritsu_http::{requests::{serve_requests, Protocol}, Error as HttpError, Event, Stage};
+
+    for case in ["FloodPing", "FloodSettings", "FloodReset", "FloodEmpty", "FloodRefused",
+        "FloodTiny", "QueuedControls", "ControlQueue"]
+    {
+        let rt = Runtime::new(1, 256).unwrap();
+        let executor = HyperExecutor::new(rt.spawner());
+        let (listener, addr) = bind();
+        let stop = CancellationToken::new();
+        let mut config = ServeConfig::default();
+        config.connection.drain_timeout = Duration::from_millis(50);
+        let (monitor, mut events) = ritsu_http::Monitor::with_events(8);
+        config.monitor = monitor.clone();
+        let queue = matches!(case, "QueuedControls" | "ControlQueue");
+        let serve = serve_requests(listener, rt.spawner(), config, stop.clone(),
+            move |tcp| async move {
+                if queue { tcp.set_send_buffer_size(4096)?; }
+                Ok((tcp, Protocol::H2))
+            }, move |mut x| async move {
+                if x.request().path() == "/probe" {
+                    return x.respond(Response::text(Status::OK, "healthy")).await;
+                }
+                if queue {
+                    x.respond(Response::new(Status::OK).body(vec![7; MIB])).await?;
+                }
+                std::future::pending::<Result<(), HttpError>>().await
+            });
+        let (report, ()) = within(join(serve, async {
+            let mut peer = TcpStream::connect(addr).await.unwrap();
+            if queue { peer.set_recv_buffer_size(4096).unwrap(); }
+            let mut healthy = connect(addr, &executor).await;
+            let mut seen = Vec::new();
+            while seen.len() < 9 || seen.len() < 9 + usize::from(seen[2]) {
+                let mut byte = [0];
+                assert_eq!(peer.read(&mut byte).await.unwrap(), 1);
+                seen.push(byte[0]);
+            }
+            let flood = async {
+                let mut wire = input(if queue { Controls } else { Idle });
+                match case {
+                    "FloodReset" => {
+                        wire.frame(1, 4, 1, GET);
+                        wire.frame(3, 0, 1, &[0; 4]);
+                    }
+                    "FloodEmpty" => wire.frame(1, 4, 1, GET),
+                    "FloodRefused" => {
+                        for id in (1..200).step_by(2) {
+                            wire.frame(1, 4, id, GET);
+                        }
+                    }
+                    "FloodTiny" => {
+                        for _ in 0..3 * 4096 {
+                            wire.frame(99, 0, 0, &[]);
+                        }
+                    }
+                    _ => (),
+                }
+                if !queue && case != "FloodTiny" {
+                    // Several times the burst, so that the refill cannot keep up.
+                    for round in 0..4 {
+                        for (ty, id, body) in tests::acceptance::model_burst(case, 0) {
+                            if case != "FloodRefused" || round == 0 {
+                                wire.frame(ty, if ty == 1 { 4 } else { 0 }, id, body);
+                            } else {
+                                wire.frame(ty, 4, id + 130 * round, body);
+                            }
+                        }
+                    }
+                }
+                let bytes: Vec<_> = wire.input.iter().copied().collect();
+                // The server may close before the last byte is out.
+                let _ = peer.write_all(&bytes).await;
+                if queue {
+                    // The 32 probes are over by then; the reply to the peer stays.
+                    until("reply under way", || {
+                        let stats = monitor.stats();
+                        stats.total_requests > 32 && stats.requests == 1
+                    }).await;
+                    // Each round stays within every allowance, so only the
+                    // number of replies that wait can end the connection.
+                    let (rounds, resets) = if case == "QueuedControls" { (3, 48) } else { (8, 0) };
+                    let mut id = 3;
+                    for round in 0..rounds {
+                        ritsu::time::sleep(Duration::from_millis(1100)).await;
+                        // 72 replies after one mixed round, 96 after four of the
+                        // others: both below the 128 places.
+                        if round == if case == "QueuedControls" { 1 } else { 4 } {
+                            assert_eq!(monitor.stats().failed, 0, "{case}");
+                        }
+                        if monitor.stats().failed != 0 {
+                            break;
+                        }
+                        wire.input.clear();
+                        for _ in 0..16 {
+                            wire.frame(6, 0, 0, &[0; 8]);
+                        }
+                        for _ in 0..8 {
+                            wire.frame(4, 0, 0, &[]);
+                        }
+                        for _ in 0..resets {
+                            wire.frame(1, 5, id, &[]);
+                            id += 2;
+                        }
+                        let bytes: Vec<_> = wire.input.iter().copied().collect();
+                        let _ = peer.write_all(&bytes).await;
+                    }
+                }
+            };
+            let (_, p99) = join(flood, probe_neighbour(&mut healthy)).await;
+            eprintln!("{case} real socket: 32/32, p99={p99:?}");
+            assert!(matches!(events.recv().await, Some(Event::Failed {
+                stage: Stage::Protocol, error: HttpError::Http2(Error::EnhanceYourCalm), ..
+            })), "{case}");
+            drop(peer);
+            stop.cancel();
+        }));
+        let report = report.unwrap();
+        assert_eq!((report.accepted, report.failed), (2, 1), "{case}");
+        assert!(report.running_handlers.is_empty(), "{report:?}");
+    }
+}
+
 // A real socket can become writable again even if the peer never reads.
 struct Gate<S> {
     io: S,
