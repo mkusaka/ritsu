@@ -5890,3 +5890,14 @@ the payload bound. This composes the cursor, but assumes ordered transport
 completion and does not price the new branch. The next question is whether
 fixed and chunked uploads save CPU on both architectures while the small
 instruction counts and idle or slow-peer heap remain unchanged.
+
+## 2027-01-02 — Reject the HTTP/1.1 direct-read trial
+
+The [host receipts and fixed bars](h1-direct-body.md#results-drop-the-direct-read)
+reject the candidate: ARM64 fixed plaintext saved 14.33% median CPU, but
+x86-64 fixed plaintext used 6.61% more, small Callgrind increments grew
+on valid x86-64 hosts, and the repaired held-upload census found extra live
+heap. All 12 first-run failures were confined to the bad-fill census;
+Full Checks passed on the harness repair. These are measurements and test
+results, not extensions of the framing proof. Leave the buffered path in
+place; any successor must first remove the small and held-peer costs.

@@ -112,14 +112,9 @@ default; a pilot on it is not a result on released Ritsu.
 | Pad readiness records to 128 bytes | Trial rejection 0494: fewer L1D refills did not reliably save CPU ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
 | Require inline LSE in the candidate | Trial rejection 0495: real saving, not portable and still over the CPU limit ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
 | Raise the Rust floor for slice splitting or per-function size optimization | Neither source trial qualified: an isolated x86-64 scan improved, but HTTP/1 duplicate spread obscured whole-request effects and the size attribute grew `.text` on both hosts ([compiler-only control and source trials](rust-version.md#results), run 53270926783). |
+| Read HTTP/1.1 payload directly into a large caller slice | Reject: only ARM64 fixed plaintext passed both timing bars; exact controls found small-request instruction increases and higher live heap under held uploads despite passing idle heap ([0519](decisions.md#decisions), [run results](h1-direct-body.md#results-drop-the-direct-read)). |
 
 ## Open questions
-
-- Can HTTP/1.1 avoid refill copies without adding any small-request
-  instruction work? The [direct-body screen](h1-direct-body.md) separates
-  fixed and chunked payload over plaintext and TLS, and uses real idle and
-  slow peers rather than inferring retained memory from syscall counts
-  ([0519](decisions.md#decisions)).
 
 - Can the moving core avoid unnecessary peer wakes and still cover foreign
   alarms, concurrent sleepers and blocked callbacks? The [serial-sleep trial](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/serial-sleep-cost.md#coverage-and-disposition)

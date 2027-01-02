@@ -96,7 +96,80 @@ them with verified bytes, fixed and chunked. The
 `direct_body_survives_short_and_cancelled_reads_at_every_boundary` test
 covers short and cancelled reads around the direct path.
 
-Timing and instruction rows are written before the census and stay valid.
-The census alone is repeated with `direct_body_memory_only` on the repaired
-harness, with the same product sources and control commit; judge it from
-that run's artifacts, and timing and instructions from the first run's.
+All 12 host logs failed only in step 5, at `slow_upload_memory_1000`
+with `incomplete slow-upload prefix`. The artifact step succeeded on all
+12, and each artifact contains the full timing and instruction rows but
+only idle memory. Judge memory from the repaired run alone. The repair
+`22368081` changes the harness and adds a test, not the product sources
+measured at `ea6b90a3`. [Full Checks 53297978793](https://github.com/mkusaka/ritsu/actions/runs/53297978793)
+passed at `22368081`; that does not satisfy the performance bars.
+
+## Results: drop the direct read
+
+Use `python3 -B perf/h1_direct_screen.py --judge ARTIFACT_DIR` separately
+on the `h1-direct-*` artifacts of each run. For timing, compare the Ritsu
+arms in common valid rounds, then take medians within each voting host and
+across voting hosts. Negative CPU and p99 deltas are improvements. The
+rate is closed-loop checked uploads/s (also MiB/s here), not a separate
+adoption bar. Tokio does not vote.
+
+| Arch | 1 MiB cell | Votes / 6 | CPU/MiB Δ | p99 Δ | Rate main → candidate (paired Δ) | CPU misses | p99 misses | Hosts outside either bar |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | Fixed plaintext | 5 | +6.61% | +5.53% | 1,372 → 1,268 (−6.25%) | 4 | 3 | 4 |
+| x86-64 | Fixed TLS | 6 | −6.63% | −3.35% | 1,102 → 1,176 (+7.03%) | 6 | 0 | 6 |
+| x86-64 | Chunked plaintext | 6 | +11.37% | +12.06% | 1,482 → 1,289 (−10.22%) | 5 | 4 | 5 |
+| x86-64 | Chunked TLS | 6 | −6.83% | −4.22% | 1,100 → 1,181 (+7.25%) | 6 | 0 | 6 |
+| ARM64 | Fixed plaintext | 5 | −14.33% | −14.92% | 2,605 → 3,139 (+15.61%) | 0 | 0 | 0 |
+| ARM64 | Fixed TLS | 2 | +4.54% | +2.36% | 2,131 → 2,025 (−5.06%) | 2 | 1 | 2 |
+| ARM64 | Chunked plaintext | 6 | −17.09% | −16.67% | 2,587 → 3,127 (+19.50%) | 1 | 0 | 1 |
+| ARM64 | Chunked TLS | 2 | +2.38% | +3.59% | 2,108 → 2,064 (−2.08%) | 2 | 1 | 2 |
+
+Every voting host had all five common rounds. The largest voting-host
+median duplicate spread was 2.57% for CPU and 3.03% for p99. For fixed
+plaintext, one x86-64 and one ARM64 host had p99 duplicate spread above
+5% (6.02% and 5.76%); neither voted. For both ARM64 TLS cells four hosts
+had no common round at the client CPU limit. The two that did vote still
+missed. No voting host saved 30% absolute CPU on fixed plaintext; only
+ARM64 fixed plaintext passed both adoption bars. ARM64 chunked plaintext
+had a 9.36% CPU saving on one host, short of 10%.
+
+Small requests use the Callgrind increment from 256 to 512 exchanges.
+Only exact duplicate controls vote; entries below are candidate minus main
+instructions per 256 additional exchanges on those hosts.
+
+| Case | x86-64 votes / 6 | x86-64 instruction deltas | ARM64 votes / 6 |
+| --- | ---: | --- | ---: |
+| GET | 4 | −294, −294, +1,574, −294 | 0 |
+| Collected 16 KiB POST | 1 | +8,161 | 0 |
+| 16 KiB POST with a large caller slice | 1 | +16,501 | 0 |
+| 4 KiB chunk with a large caller slice | 1 | +11,261 | 0 |
+
+None meets exact equality on two hosts per architecture. ARM64 is not
+decidable on instructions by itself, but the x86-64 increases are valid
+misses, including the small chunk that rules out keeping chunk specialization.
+
+### Slow-upload memory
+
+The repaired [census 53297984055](https://github.com/mkusaka/ritsu/actions/runs/53297984055)
+had six x86-64 and four ARM64 artifacts at the one inspection; the other
+two ARM64 jobs were running and were not polled. All recorded cuts held the
+expected socket count, with no replies, errors or closed peers; the upload
+cuts require empty receive queues. Compare live Rust heap growth from 500
+to 1,000 peers, not total heap divided by 1,000. The table separates exact
+control votes from descriptive medians over all available hosts. RSS is
+process-resident memory at 1,000 peers, not the allocator gate.
+
+| Arch | State | Exact votes / available | Voting heap excess (B/added peer) | Median paired heap Δ, all hosts (B/added peer) | Median RSS main → candidate (MiB) |
+| --- | --- | ---: | --- | ---: | ---: |
+| x86-64 | Idle | 2/6 | 0, −14.34 | 0.00 | 14.51 → 14.25 |
+| x86-64 | Fixed | 1/6 | +50.18 | +63.74 | 39.79 → 90.07 |
+| x86-64 | Chunked | 3/6 | +62.98, +77.31, +49.47 | +62.72 | 40.01 → 90.33 |
+| ARM64 | Idle | 4/4 | 0, 0, 0, 0 | 0.00 | 12.83 → 12.71 |
+| ARM64 | Fixed | 1/4 | +67.31 | +65.98 | 37.87 → 88.73 |
+| ARM64 | Chunked | 1/4 | +70.24 | +64.55 | 38.12 → 88.96 |
+
+Idle passed. The slow cells with only one exact vote lack enough controls
+to establish a pass and still have a valid excess; x86-64 chunked alone
+has three valid excesses. Keep the buffered path. A new trial would need
+to eliminate the small and held-upload costs before repeating the full
+matrix; idle heap and passing framing checks cannot substitute for it.

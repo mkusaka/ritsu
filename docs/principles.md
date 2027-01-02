@@ -229,7 +229,12 @@ a peer can force a private window to grow, and a library may leave its own
 buffer large until the next receive. Separate the ability to trim storage from
 having a true idle signal: pending I/O can be part of a busy transfer, and a
 counter on received records cannot fire after the last one
-([HTTPS example](https-memory.md#post-bulk-idle-reclamation)).
+([HTTPS example](https-memory.md#post-bulk-idle-reclamation)). For a slow
+upload, count open peers and drain their receive queues before measuring.
+Report live Rust bytes and process RSS separately: in the [HTTP/1.1 trial](h1-direct-body.md#slow-upload-memory),
+idle growth passed while the candidate held more live heap and about
+50 MiB more RSS at 1,000 uploading peers. Those measurements do not
+attribute the RSS difference to a particular allocation.
 
 ## 6. Count who can run, not who exists
 
