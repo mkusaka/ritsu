@@ -558,12 +558,16 @@ def join_client(exact):
     (HERE / "proofs/strong.rs").read_text()
     (HERE / "proofs/support/strong_steps.rs").read_text()
     moving_set = (runtime / "join_set.rs").read_text()
-    exact(moving_set, "spawn<F>", "Ok(self.tasks.insert(self.spawner.spawn(future)?))")
+    exact(moving_set, "spawn<F>", "Ok(JoinKey(self.tasks.insert(self.spawner.spawn(future)?)))")
     exact(moving_set, "spawn_wait<F>", """
         let admission=self.spawner.spawn_wait(future);
-        crate::future::map(admission, |task| Ok(self.tasks.insert(task?)))
+        crate::future::map(admission, |task| Ok(JoinKey(self.tasks.insert(task?))))
     """)
-    exact(moving_set, "join_next", "self.tasks.join_next()")
+    exact(moving_set, "join_next", """
+        crate::future::map(self.tasks.join_next(), |joined| {
+            joined.map(|(key, result)| (JoinKey(key), result))
+        })
+    """)
     if moving_set.count("self.tasks.insert(") != 2 or moving_set.count("ReadySet") != 3:
         raise ValueError("review the moving JoinSet clients of ReadySet")
     # The executable receipt theorem below still uses the fixed handle.

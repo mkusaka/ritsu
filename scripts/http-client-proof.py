@@ -95,7 +95,7 @@ def cancelled_acquire():
     sources = (
         "ritsu-http/src/capacity_steps.rs", "ritsu-http/src/idle_steps.rs",
         "verus-memory/proofs/support/std_specs.rs",
-        "ritsu-core-proto/proofs/support/requests.rs", "ritsu-core-proto/src/task/requests.rs",
+        "ritsu-core-proto/proofs/support/requests.rs", "ritsu/src/core/task/requests.rs",
         *(f"ritsu/proofs/{name}.rs" for name in ("semaphore_history", "credit", "grant", "wait_queue",
                                                "specs/tickets", "specs/credits")),
         *(f"ritsu/src/{name}.rs" for name in ("permit_steps", "sync/grant_request",
