@@ -728,6 +728,8 @@ row itself only when new evidence confirms or refines it.
 | 0692 | 2027-01-03 | Inline both promoted waiter rows in every readiness object | rejected | Three macOS connection census runs dropped the median from 12.325 to 11.325 allocations, isolating the forced box for charged accepts. This enlarges every ordinary readiness object; instead evaluate keeping the seat in the small form until promotion. | [Count replay](candidate-3-public-costs.md#public-repair-count-replay) |
 | 0693 | 2027-01-03 | Treat all previously blocked uncharged accepts as private until borrowing the descriptor | rejected | A native test passed with this additional teardown change, but Linux already reported 8.24 calls against 11.3 without it. Do not change descriptor exposure or teardown to chase a cost that already passed. | [Count replay](candidate-3-public-costs.md#public-repair-count-replay) |
 
+| 0694 | 2027-01-03 | Recheck shared-driver attendance while the lookout calls wakers | open | A deadline alone stranded timers and sockets in six native cases; recheck after role or search release, not inside the wait where the holder still suppresses a call. | [Schedules, controls and local counts](audit-candidate-3.md#repair-and-checks) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

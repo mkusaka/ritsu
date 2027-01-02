@@ -7757,3 +7757,15 @@ promoted waiter storage, but that also enlarged the ordinary source table.
 Keep the experiment out of the candidate. The x86 release memory gate saw
 one separate 13-byte runtime thread-start allocation; do not add it to the
 per-spawn allowance or silently discard it.
+
+## 2027-01-03 — Hand off service before a second callback can block
+
+[Decision 0694 and reproduction](audit-candidate-3.md#repair-and-checks): six native
+failures on the old runtime, six passes on both repaired cores combined. Public library
+and alarm tests passed (200 + 4), candidate library and lookout tests passed (122 + 17).
+Shuttle caught the planted rule; Loom checks the gated race. `scripts/duty-proof.py`
+rejected 48 mutations and `scripts/premise-links.py watch help-claim` verified 66 + 8
+items. [Neither proves callback attendance](core-park-proof.md#attendance-across-callbacks).
+Assume SC ordering, service of calls and kernel delivery. Local macOS medians were
+1.132 / 1.154 calls per public / prototype sleep and 5.334 per HTTP request. Do Linux
+counts on the combined candidate stay within the same ceilings?

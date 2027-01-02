@@ -239,8 +239,9 @@ def help_claim():
         raise ValueError("review the scope of the search release")
     work = block(runtime, "fn work<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me)")
     retire = block(runtime, "fn retire<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me)")
-    normal = "}; self.driver.duty.found(place); self.offer(Pile::behind(me, left));"
-    retirement = "{ let me = own.me; let worker = &self.workers[me]; self.driver.duty.found(place);"
+    release = "self.driver.duty.found(place); self.driver.attend_if_calling();"
+    normal = "}; " + release + " self.offer(Pile::behind(me, left));"
+    retirement = "{ let me = own.me; let worker = &self.workers[me]; " + release
     if " ".join(blank(work).split()).count(normal) != 1 or not " ".join(blank(retire).split()).startswith(retirement):
         raise ValueError("review the local-work and retirement releases")
     verify("help_claim", {"CALL": call, "WAKE": wake,

@@ -135,6 +135,27 @@ fn readable(key: u64) -> Event {
     }
 }
 
+#[cfg(feature = "runtime-debug")]
+#[test]
+fn a_second_collect_preserves_only_the_readiness_prefix() {
+    let driver = Driver::new(1, Duty::new(1, false).0).unwrap();
+    let source = Arc::new(Readiness::default());
+    let key = driver.add(source.clone(), |_, _| Ok(())).unwrap();
+    let (tx, rx) = mpsc::channel();
+    assert!(source.wait(Read, &mut None, signal(&tx, 1)));
+    let mut batch = Scratch::new(1);
+    batch.events.push(readable(key));
+    driver.alarm(Some(0), Instant::now(), signal(&tx, 2));
+    // As at the end of a queue wait with a due timer.
+    driver.collect(&mut batch, true);
+    batch.returned_events = true;
+    driver.deliver(&mut batch);
+    assert!(batch.observed_readiness);
+    assert_eq!(batch.readiness_wakes, 1);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1, 2]);
+    driver.remove(key);
+}
+
 #[test]
 fn stale_native_batch_cannot_wake_reregistered_readers() {
     let driver = Driver::new(1, Duty::new(1, true).0).unwrap();

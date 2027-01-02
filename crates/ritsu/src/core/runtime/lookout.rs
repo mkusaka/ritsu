@@ -158,13 +158,12 @@ impl Shared {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
                     let next = self.driver.rescue_alarms(batch);
                     gate.alarm.follow(next);
-                    // An earlier callback can block; do not leave a later alarm to it alone.
-                    if next.is_some() {
-                        self.driver.attend(None);
-                    }
+                    self.driver
+                        .lookout_calling(!batch.pending_wakers().is_empty());
                     drop(gate);
                     task::deliver(batch.pending_wakers());
                     gate = state.lock().unwrap();
+                    self.driver.lookout_calling(false);
                     // A chain of due batches must not displace a regular patrol.
                     if watch_now() >= regular {
                         break;
@@ -247,9 +246,11 @@ impl Shared {
                 Action::Collect if !first && self.driver.duty.is_used() => {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
                     let wakers = self.driver.rescue(batch);
+                    self.driver.lookout_calling(!wakers.is_empty());
                     drop(gate);
                     task::deliver(wakers);
                     gate = state.lock().unwrap();
+                    self.driver.lookout_calling(false);
                 }
                 _ => {}
             }
