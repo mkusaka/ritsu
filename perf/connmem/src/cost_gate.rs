@@ -193,22 +193,16 @@ fn measure(f: impl FnOnce()) {
     writeln!(stdout, "costgate:start").unwrap();
     stdout.flush().unwrap();
     #[cfg(feature = "cost-counts")]
-    let (before, bytes) = (
-        super::counts::allocations(),
-        super::counts::BYTES.load(Relaxed),
-    );
+    let before = super::counts::heap();
     gate_window(f);
     #[cfg(feature = "cost-counts")]
-    let (after, used) = (
-        super::counts::allocations(),
-        super::counts::BYTES.load(Relaxed),
-    );
+    let after = super::counts::heap();
     writeln!(stdout, "costgate:end").unwrap();
     #[cfg(feature = "cost-counts")]
     for (unit, value) in [
-        ("allocations", after[0] - before[0]),
-        ("reallocations", after[1] - before[1]),
-        ("bytes", used - bytes),
+        ("allocations", after.allocations - before.allocations),
+        ("reallocations", after.reallocations - before.reallocations),
+        ("bytes", after.bytes - before.bytes),
     ] {
         writeln!(stdout, "count,{unit},{value}").unwrap();
     }

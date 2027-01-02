@@ -27,6 +27,8 @@ platform-verifier = ["dep:rustls-platform-verifier"]
 http = ["dep:ritsu-http"]
 # Only for this crate's tests with exact timing.
 test-clock = ["ritsu/test-clock"]
+# Opt in to executing the native stack and heap diagnostics, including in release tests.
+memory-check = []
 
 [dependencies]
 ritsu = { version = "0.1.0", path = "../ritsu" }
@@ -36,6 +38,7 @@ rustls-platform-verifier = { version = "0.7", optional = true }
 webpki-roots = { version = "1", optional = true }
 
 [dev-dependencies]
+libc = "0.2"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 ritsu-http = { version = "0.1.0", path = "../ritsu-http", features = ["unstable-h2"] }
 ritsu-ws = { version = "0.1.0", path = "../ritsu-ws" }
@@ -51,6 +54,10 @@ required-features = ["http"]
 [[test]]
 name = "rhythm"
 required-features = ["test-clock"]
+
+[[test]]
+name = "memory_cost"
+required-features = ["memory-check"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_tls_idle)"] }

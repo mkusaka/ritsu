@@ -555,6 +555,8 @@ row itself only when new evidence confirms or refines it.
 | 0521 | 2027-01-02 | Check HTTP wire rules without `std` or `alloc` in the existing crate | open | One Rust 1.95 bare-metal check refuses a planted `vec!` while default features preserve the existing owned API; the branch still needs full Checks and integration. | [Build boundary](no-alloc-protocol.md#build-boundary) |
 | 0522 | 2027-01-02 | Refuse heap use in selected std functions with a linker sentinel | rejected | Both optimized links failed with the same missing symbol even when the selected cut did only `black_box(42)`, and an indirect wake hid the allocator from the local body. | [Link trial](no-alloc-protocol.md#link-refusal-trial) |
 | 0523 | 2027-01-02 | Replace the WebSocket close payload's temporary vector with scratch | open | The payload is bounded at 125 bytes, but non-increasing instructions and the containing stack frame have not been checked. | [Candidates](no-alloc-protocol.md#candidates-not-changed) |
+| 0524 | 2027-01-02 | Check heap budgets with a test-only scoped allocator | open | A named window needs to distinguish an unrelated test thread from an explicitly measured worker and account for the block even if another thread frees it. | [Memory assertions trial](memory-assertions.md) |
+| 0525 | 2027-01-02 | Check recorded heap sites and sample worker poll watermarks | open | The warmed HTTP/1.1 and spawn fixtures distinguish five request sites and five macOS spawn sites, but the 37,056-byte optimized stack observation does not bound worker requirements. | [Heap sites](memory-assertions.md#heap-sites-on-hot-paths), [stack evidence](memory-assertions.md#stack-evidence-not-a-proof-of-an-upper-bound) |
 
 ## Core experiment decisions by branch
 

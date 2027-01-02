@@ -589,6 +589,8 @@ again. A local result does not replace full Checks.
 gh workflow run ci.yml --ref "$BRANCH" -f full=true
 ```
 
+The Linux memory jobs check [recorded heap sites](memory-assertions.md#heap-sites-on-hot-paths), optimized poll fixtures, and release erasure.
+
 ### Optional local landing diagnostics
 
 [landing.py](../scripts/landing.py) can diagnose what a change reaches, but

@@ -1,29 +1,11 @@
 //! The order of several waiters on one source, and what one of them costs.
 use ritsu_core_proto::readiness::{Readiness, Side, Signs, Ticket};
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-    task::Waker,
-};
+use std::task::Waker;
 
-struct Counting;
-thread_local! {
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-}
-// SAFETY: every call goes to the system allocator unchanged.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
-        // SAFETY: promised by the caller.
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        // SAFETY: promised by the caller.
-        unsafe { System.dealloc(at, layout) }
-    }
-}
+#[path = "../../ritsu-check/tests/memory_support/mod.rs"]
+mod memory;
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: memory::heap::Allocator = memory::heap::Allocator;
 
 fn wait(readiness: &Readiness<&'static str>, name: &'static str) -> Option<Ticket> {
     let mut ticket = None;
@@ -121,9 +103,9 @@ fn a_single_waiter_of_each_side_allocates_nothing() {
     };
     // Some systems allocate a mutex at its first use.
     round();
-    let before = ALLOCATIONS.get();
-    (0..100).for_each(|_| round());
-    assert_eq!(ALLOCATIONS.get(), before);
+    memory::assert_no_alloc!("100 warmed readiness rounds", {
+        (0..100).for_each(|_| round())
+    });
 }
 
 /// Keep the original Linux budget (32 + 64). The macOS standard mutex costs 8 more.

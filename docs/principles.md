@@ -310,6 +310,13 @@ executes. Conversely, an erased call can keep code small: in the
 one producer shrank text, while specializing two output callbacks duplicated
 channel and future code. Check both the call site and the whole artifact.
 
+**Name both the work and the resource.** The [memory assertion trials](memory-assertions.md)
+show why a thread's allocation delta does not own the blocks another thread
+may free. Track identity after attribution; do not subtract an unrelated free
+from a measured allocation. Check a cold branch both taken and skipped. A
+runtime stack watermark is evidence of bytes written, not a bound on paths
+that did not run or on space the compiler reserved without writing it.
+
 ## Where they fail
 
 | Principle | Counterexample |
