@@ -528,9 +528,12 @@ impl Streams {
         if end && declared.unwrap_or(0) != 0 {
             return self.reject(id, Error::Protocol);
         }
-        if self.live.is_empty() {
-            self.live.reserve_exact(MAX);
-            self.order.reserve_exact(MAX);
+        let n = self.live.len();
+        // Keep small connections small, without rounding the limit up to 128.
+        if matches!(n, 0 | 4 | 8 | 16 | 32 | 64) {
+            let more = n.max(4).min(MAX - n);
+            self.live.reserve_exact(more);
+            self.order.reserve_exact(more);
         }
         self.order.push(self.live.len() as u8);
         self.live.push(Stream {

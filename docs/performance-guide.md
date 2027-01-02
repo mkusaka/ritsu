@@ -119,6 +119,8 @@ default; a pilot on it is not a result on released Ritsu.
 | [Decision 0498](decisions.md#decisions) | Keep the 1 MiB grant. Test frame subdivision, stream-grant cadence and copying separately; hand driver delivery coalescing to the listener lane. [Handoff](http2-attribution.md#repairs-to-consider-in-order). |
 | [Decision 0499](decisions.md#decisions) | Reject the H2 packet counts that did not reconcile with verified bytes. Successful socket prefixes reconciled all three retry hosts before interpreting frame sizes or grants. |
 | [Decision 0501](decisions.md#decisions), [Decision 0502](decisions.md#decisions), [Decision 0503](decisions.md#decisions) | Don't force stream credit or halve DATA subdivisions to fix native upload CPU. Both amplified frame/receive work on complete pairs. An added whole copy cost 2.6–3.9%, not the full gap. [Counts and exclusions](http2-attribution.md#upload-retry-settings-credit-and-subdivision). |
+| [Decision 0504](decisions.md#decisions) | Try a bounded ready-only DATA batch with paired grants; count single-page and window-full replays separately before treating fewer wake calls as a CPU win. [Repair pilot](http2-repair.md). |
+| [Decision 0505](decisions.md#decisions) | Compare quiet 256 B receive buffers and the demand-grown stream table with unchanged admission charges; keep the allocation/site census independent of timed samples. [Repair pilot](http2-repair.md). |
 
 ## Open questions
 

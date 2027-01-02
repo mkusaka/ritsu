@@ -111,7 +111,7 @@ fn added_copy(bytes: &[u8]) {
     std::hint::black_box(&scratch[..bytes.len()]);
 }
 
-async fn native<S: PollRead + PollWrite>(
+async fn native<const RECORD_BYTES: usize, S: PollRead + PollWrite>(
     mut x: RequestExchange<S>,
     plant: bool,
     copy: bool,
@@ -119,7 +119,7 @@ async fn native<S: PollRead + PollWrite>(
     let invalid = Error::InvalidState;
     if x.request().path() == "/duplex" {
         x.start(Status::OK, Headers::new(), None).await?;
-        let mut record = [0; RECORD];
+        let mut record = [0; RECORD_BYTES];
         for idx in 0..RECORDS {
             let mut filled = 0;
             while filled < RECORD {
@@ -337,7 +337,7 @@ fn server(arm: &str, cert: &str, workers: usize) -> Result<()> {
                             Ok((io, protocol))
                         }
                     },
-                    move |x| native(x, plant, copy),
+                    move |x| native::<RECORD, _>(x, plant, copy),
                 ))?;
             } else {
                 rt.block_on(serve_requests(
@@ -349,7 +349,7 @@ fn server(arm: &str, cert: &str, workers: usize) -> Result<()> {
                         socket.set_nodelay(true)?;
                         Ok((socket, if h1 { Protocol::Http11 } else { Protocol::H2 }))
                     },
-                    move |x| native(x, plant, copy),
+                    move |x| native::<RECORD, _>(x, plant, copy),
                 ))?;
             }
             Err("native listener exited".into())
@@ -401,9 +401,27 @@ fn server(arm: &str, cert: &str, workers: usize) -> Result<()> {
     }
 }
 
+fn future_sizes() {
+    type Tls = ritsu_tls::TlsStream<ritsu::io::TcpStream>;
+    fn bytes<F: Future>(_: impl FnOnce(RequestExchange<Tls>, bool, bool) -> F) -> usize {
+        size_of::<F>()
+    }
+    println!("exchange_bytes={}", size_of::<RequestExchange<Tls>>());
+    println!(
+        "exchange_one_byte_read_bytes={}",
+        bytes(|mut x, _, _| async move { x.read(&mut [0]).await })
+    );
+    println!("handler_bytes={}", bytes(native::<RECORD, Tls>));
+    println!("handler_without_record_bytes={}", bytes(native::<0, Tls>));
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [mode] if mode == "future-sizes" => {
+            future_sizes();
+            Ok(())
+        }
         [mode, arm, cert, workers] if mode == "server" => server(arm, cert, workers.parse()?),
         [mode, protocol, port, cert, shape, conns, slots, repeats, gap, workers] if mode == "client" => {
             let script = peer::Script::new(shape, conns.parse()?, slots.parse()?, repeats.parse()?, gap.parse()?)?;

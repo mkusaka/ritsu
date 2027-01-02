@@ -105,7 +105,7 @@ def resident(pid):
     return tuple(map(median, zip(*stats)))
 
 
-def sample(binary, arm, scenario, tls, args):
+def sample(binary, arm, scenario, tls, args, *, server_binary=None, settle=0):
     smoke = args.smoke
     proto = 'h1' if arm in ('h1', 'h1-base') else 'h2'
     server_arm = 'h2' if arm == 'duplicate' else 'h1' if arm == 'h1-base' else arm
@@ -114,7 +114,7 @@ def sample(binary, arm, scenario, tls, args):
         gap = max(gap, 5 * args.rtt * 1000)
     if smoke:
         conns, slots, repeats = min(conns, 2), min(slots, 2), min(repeats, 2)
-    server_binary = args.h1_baseline if arm == 'h1-base' else binary
+    server_binary = server_binary or (args.h1_baseline if arm == 'h1-base' else binary)
     with tempfile.TemporaryDirectory() as folder:
         cert = str(Path(folder) / 'peer.der') if tls else '-'
         with process(server_binary, args.server_cpus, 'server', server_arm, cert, str(args.workers)) as server:
@@ -130,6 +130,8 @@ def sample(binary, arm, scenario, tls, args):
                         if client.stdout.readline().strip() != label:
                             raise RuntimeError('missing ' + label)
                         if not smoke:
+                            if settle and label in ('idle', 'drained'):
+                                time.sleep(settle)
                             data.append(resident(server.pid))
                         print('go', file=client.stdin, flush=True)
                     row = {}

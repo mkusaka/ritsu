@@ -535,6 +535,8 @@ row itself only when new evidence confirms or refines it.
 | 0501 | 2027-01-02 | Return stream credit immediately as an upload CPU repair | rejected | Under the same 1 MiB connection grant this produced hundreds of one-byte DATA fragments and 536–561 updates per MiB instead of 33, with 11–18% more CPU on the two fully paired hosts. | [Upload retry](http2-attribution.md#upload-retry-settings-credit-and-subdivision) |
 | 0502 | 2027-01-02 | Halve the peer's 16 KiB DATA subdivisions for this upload | rejected | This increased DATA from 96 to 160 and positive receives from about 160 to 256 per MiB without changing grant count, with 33–37% more CPU on the two fully paired hosts. | [Upload retry](http2-attribution.md#upload-retry-settings-credit-and-subdivision) |
 | 0503 | 2027-01-02 | Explain the native upload gap with a single payload pass | rejected | Adding one whole copy cost 2.6–3.9% server CPU, far below the 35–56% native excess over Hyper/Tokio on the same hosts. | [Upload retry](http2-attribution.md#upload-retry-settings-credit-and-subdivision) |
+| 0504 | 2027-01-02 | Batch ready HTTP/2 DATA deliveries and paired receive grants within a bounded turn | open | A 65,535 B ready peer can share one mailbox notice without waiting for a second page, while the 1 MiB connection grant and control priority stay fixed. | [Repair pilot](http2-repair.md) |
+| 0505 | 2027-01-02 | Compact quiet HTTP/2 and TLS receive storage and grow the live stream table on demand | open | A quiet connection need not retain two 16–18 KiB receive regions and 100 stream rows when 256 B in each receiver and four rows are enough for small requests. | [Repair pilot](http2-repair.md) |
 
 ## Core experiment decisions by branch
 
