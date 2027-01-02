@@ -26,18 +26,21 @@ void *__wrap_memmove(void *, const void *, size_t);
 #endif
 
 static unsigned char source[96], dest[96];
+// The control needs a relocation, even if the runner enables fortified headers.
+static void *(*volatile copy_call)(void *, const void *, size_t) = memcpy;
+static void *(*volatile move_call)(void *, const void *, size_t) = memmove;
 
 static void *worker(void *arg) {
-    memcpy(dest, arg, 24);
+    copy_call(dest, arg, 24);
     return NULL;
 }
 
 int main(void) {
     source[0] = 42;
     // This store is not a copy call; neither is the comparison after the copy.
-    memcpy(dest, source, 96);
+    copy_call(dest, source, 96);
     assert(dest[0] == 42);
-    memmove(dest + 1, dest, 31);
+    move_call(dest + 1, dest, 31);
     assert(dest[1] == 42);
     pthread_t thread;
     assert(!pthread_create(&thread, NULL, worker, source));
@@ -97,7 +100,7 @@ class CopySites(unittest.TestCase):
             subprocess.run([program], check=True, env=env | {"RITSU_COPY_SITES": str(trace)})
             with trace.open() as stream:
                 rows = PROBE["rows"](stream)
-        self.assertEqual(len(rows), 3)
+        self.assertEqual(len(rows), 3, rows)
         self.assertEqual({key[:2]: value for key, value in rows.items()}, {
             ("memcpy", "main"): (1, 96), ("memcpy", "other"): (1, 24),
             ("memmove", "main"): (1, 31),
@@ -156,7 +159,11 @@ class CopySites(unittest.TestCase):
 0000000000400020 <__wrap_memcpy>:
   400020: ret
 """
-        self.assertEqual(PROBE["callers"](asm.splitlines()), {("memcpy", 0x400004): ("read_head", 0x400000)})
+        code = PROBE["MAP"]["disassemble"](asm.splitlines())
+        direct = PROBE["callers"](code)
+        self.assertEqual(direct, {("memcpy", 0x400004): ("read_head", 0x400000)})
+        self.assertEqual(PROBE["site"](direct, {0x400004: "read_head"}, "memmove", 0x400004),
+                         ("[return frame] read_head", 0))
 
 
 if __name__ == "__main__":

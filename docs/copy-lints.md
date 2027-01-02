@@ -141,9 +141,12 @@ payload bytes per operation. The peer checks every reply. N/2N uses one
 warm-up operation in each process to subtract the setup, not to prove that
 startup was identical. `h2` exercises Hyper on both schedulers;
 `h2-native` checks a multi-frame body and response through `serve_requests`
-on the public runtime. The latter still needs a separate build of the
-moving public facade: a prototype socket alone does not move the driver
-and handler tasks off the public spawner.
+on the public runtime. Select `trial=public-pair` to build the same harness
+against fixed `9807ea79` and moving `a105ab10` public revisions on each
+runner. Locally this is `--core ritsu --public-pair FIXED MOVING`. The full
+archived revisions appear in the receipt; unrelated differences between
+those revisions prevent attributing any delta to the scheduler alone. The
+macOS payload smoke test passed on both archives (0, 0).
 
 The diagnostic executable links `--wrap=memcpy` and `--wrap=memmove`, so it
 counts calls to those symbols resolved by the executable's linker, including
@@ -151,8 +154,10 @@ compiler-generated calls. It does not see inlined byte copies, compiler
 helpers with other names or private copies within libraries. Third argument
 bytes are requested bytes, not hardware traffic. A known return address is
 credited to a function only if it follows a direct call to that wrapper in
-this image. Other rows (including tail transfers) stay unresolved. `main`
-includes the peer and coordinator; `other` includes workers and helpers.
+this image. Other rows either show the containing return frame without a
+call PC (for example after an indirect call or tail transfer), or stay
+unresolved. `main` includes the peer and coordinator; `other` includes
+workers and helpers.
 Retain signed N/2N slopes; excess noise needs a new run, not a clamp. Do not
 use this synchronized probe for timing or to count its own RMW instructions.
 Use `python3 perf/copy-sites.py --plain` on the same workloads for ordinary
@@ -202,8 +207,9 @@ sysroot, C shim and test macro are not Cargo dependencies of Ritsu.
 
 Run `python3 perf/test_copy_guard.py release-erasure` or `native` with stable
 and its `rust-src` component. The optimized control plants one exact-size copy,
-one copy-byte budget failure, one balanced clone/drop, and an unwind. macOS
-calls the copy shim explicitly; only Linux checks linker interception. `miri`
+one copy-byte budget failure, one balanced clone/drop, and an unwind. The
+macro fixture calls the copy wrapper explicitly; the separate C control
+checks Linux linker interception. `miri`
 runs the Rust budget decision without foreign hooks. The normal release
 fixture had identical `nm` and `objdump` listings with the guard feature off
 and with the feature on but the test target disabled (exit 0). No runtime
@@ -216,6 +222,47 @@ Its `bytes` unit means allocator-requested bytes, not linked copy bytes;
 `rmw` is not an Arc counter. Extend that ledger only after the new counters
 qualify on a deterministic workload. Do not set a zero limit from a missing
 probe or a limit from these planted fixtures.
+
+## First x86-64 workload readout
+
+[Run 53284937966](https://github.com/mkusaka/ritsu/actions/runs/53284937966),
+`771f2756`, self-hosted AMD Ryzen 9 7950X3D x86-64, stable 1.101.0.
+`arc-sites.tsv` and `plain-sites.tsv` in `cost-map-ubuntu-24.04` each have
+57 complete slopes: three rounds of 32/64 checked operations in 19 cells.
+The columns below give medians per operation (all threads). Candidate pairs
+are not necessarily needless clones; the prototype arm is the in-tree
+moving-core prototype, not yet the archived moving public facade.
+
+| Cell | Fixed add / drop / pair | Prototype add / drop / pair | Fixed Ir / RMW | Prototype Ir / RMW |
+| --- | ---: | ---: | ---: | ---: |
+| Spawn and join | 4.97 / 7.97 / 1.00 | 5.28 / 6.28 / −0.28 | 3,289 / 87.13 | 2,263 / 51.13 |
+| Foreign wake | 3.00 / 4.00 / 0.41 | 4.03 / 4.00 / 1.06 | 1,400 / 41.31 | 1,787 / 46.59 |
+| H1 GET | 5.50 / 6.38 / 2.66 | 8.16 / 8.16 / 4.03 | 27,290 / 20.94 | 22,671 / 79.09 |
+| H1 fixed upload | 13.31 / 16.66 / 5.69 | 8.19 / 8.19 / 4.09 | 182,714 / 56.50 | 171,717 / 94.56 |
+| H1 chunked upload | 14.13 / 17.72 / 5.84 | 8.13 / 8.13 / 4.03 | 206,631 / 70.03 | 194,951 / 105.38 |
+| Hyper H2 | 22.97 / 29.34 / 8.53 | 19.97 / 20.97 / 8.94 | 70,435 / 238.66 | 69,247 / 199.00 |
+| Native H2 upload | 74.25 / 92.84 / 30.63 | Not sampled | 285,465 / 544.13 | Not sampled |
+| TLS echo | 7.00 / 9.00 / 3.00 | 7.19 / 7.19 / 2.13 | 341,667 / 128.16 | 348,833 / 177.34 |
+| WS short echo | 4.53 / 6.38 / 2.69 | 3.91 / 3.91 / 2.94 | 49,421 / 43.44 | 23,447 / 64.56 |
+| WS large echo | 8.28 / 11.50 / 4.94 | 4.00 / 4.00 / 3.00 | 212,578 / 30.25 | 202,639 / 98.84 |
+
+On the moving prototype, Hyper H2 had 4.00 candidate pairs per stream
+between the standard `clone_waker` and `drop_waker` vtables on non-main
+threads, and 1.00 between `Spawner::spawn` and `Handle::detach`. The second
+pair is consistent with the harness detaching spawned jobs, not proof that
+one of those references can go. On fixed native H2, approximately 27.28 of
+30.63 candidate pairs per request had neither site resolved in that build.
+A fixed-core spawn did show 1.00 pair each round, also unresolved. The TSV
+preserves its two return PCs rather than assigning it to an `Arc` source line.
+
+No result qualifies for a limit: native H2 candidates ranged from 23.47 to
+36.34 per request; the moving spawn pair slope ranged from −0.69 to 0.63.
+The x86 copy control saw only one of three expected calls and refused (1),
+so **no copy-byte readout came from this run**. The optimized macro's Linux
+copy fault also passed when it should have failed (test exit 101). The C
+control now forces an external function-pointer relocation, and the macro
+control calls the wrapper directly. Those are different controls: one tests
+GNU link redirection and the other tests budget enforcement.
 
 ## Paired interventions
 

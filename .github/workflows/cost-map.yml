@@ -16,9 +16,9 @@ on:
         type: boolean
         default: false
       trial:
-        description: Optional paired intervention for the copy diagnostics
+        description: Optional paired intervention or public-facade comparison
         type: choice
-        options: [none, duplicate, h1-collect, h2-collect]
+        options: [none, duplicate, h1-collect, h2-collect, public-pair]
         default: none
 permissions:
   contents: read
@@ -71,6 +71,9 @@ jobs:
             none) exit 0 ;;
             duplicate) echo 'COPY_ARMS=--duplicate' >> "$GITHUB_ENV" ;;
             h1-collect|h2-collect) echo "COPY_ARMS=--trial $TRIAL" >> "$GITHUB_ENV" ;;
+            public-pair)
+              echo 'COPY_ARMS=--core ritsu --public-pair 9807ea7976cf0d7cbfec2440f325d9a526d5f73597681ec51cb7614c04d75407 a105ab109ea55cc842252598826484eb6aa6af568030f720def2644f372ee91a' >> "$GITHUB_ENV"
+              ;;
             *) exit 2 ;;
           esac
       - name: Count linked copy calls and bytes by caller

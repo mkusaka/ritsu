@@ -139,16 +139,15 @@ fn optimized_copy_and_arc_faults() {
         assert!(message.contains(metric), "{message}");
     }
     unsafe extern "C" {
-        #[cfg_attr(target_os = "macos", link_name = "__wrap_memcpy")]
-        fn memcpy(dst: *mut c_void, src: *const c_void, n: usize) -> *mut c_void;
+        fn __wrap_memcpy(dst: *mut c_void, src: *const c_void, n: usize) -> *mut c_void;
     }
     main();
     let source = black_box([42u8; 32]);
     let copy = || {
         let mut target = [0u8; 32];
-        let hook = black_box(memcpy);
         // SAFETY: arrays are distinct and both contain 32 bytes valid for the call.
-        unsafe { hook(target.as_mut_ptr().cast(), source.as_ptr().cast(), 32) };
+        // Use the wrapper directly; the C control separately verifies link redirection.
+        unsafe { __wrap_memcpy(target.as_mut_ptr().cast(), source.as_ptr().cast(), 32) };
         assert_eq!(black_box(&target), &source);
     };
     assert_copy_budget!("allowed copy", 32, { copy() });

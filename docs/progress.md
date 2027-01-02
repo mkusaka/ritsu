@@ -5731,3 +5731,23 @@ and Miri passed the Rust-only budget controls (exit 0 for each command).
 Foreign hook coverage still needs the Linux run. This changes no runtime
 unsafe site and sets no operation limit. Next: apply the same test to a
 stable, counted operation rather than promoting the planted controls.
+
+## 2027-01-02 — Replay native H2 on both public facades
+
+The [public-pair workload](copy-lints.md#linked-copy-pilot) archives main
+(`9807ea79`) and the moving public facade (`a105ab10`) and overlays the same
+benchmark sources and lockfile. Both archived arms passed the full reply
+smoke test (0, 0) on macOS arm64, including native H2 with the public spawner.
+This verifies that the intended paths run, not that all differences between
+the revisions come from the task core.
+
+## 2027-01-02 — First Linux Arc and ordinary-release counts
+
+[The x86-64 readout](copy-lints.md#first-x86-64-workload-readout) records
+57 complete Arc slopes and 57 plain instruction/RMW slopes. Native H2
+had 23.47–36.34 candidate pairs per request and many unresolved sites;
+these are not evidence that a corresponding number of Arc clones can go.
+The GNU copy control saw 1 of 3 expected sites (1), and the optimized
+macro copy fault was not detected (test exit 101). Keep these misses,
+force an external relocation in the linker control, and separate it from
+the macro control's explicit wrapper. No threshold qualified.

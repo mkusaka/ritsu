@@ -52,9 +52,9 @@ def rows(lines):
     return result
 
 
-def callers(disassembly):
+def callers(code):
     direct = {}
-    for name, body in MAP["disassemble"](disassembly).values():
+    for name, body in code.values():
         insns = list(body.values())
         for call, following in zip(insns, insns[1:]):
             if not call.call:
@@ -164,6 +164,8 @@ def main():
     arms = parser.add_mutually_exclusive_group()
     arms.add_argument("--trial", choices=TRIALS, help="compare one patch to its baseline in a disposable source archive")
     arms.add_argument("--duplicate", action="store_true", help="collect both labels from the same executable")
+    arms.add_argument("--public-pair", nargs=2, metavar=("FIXED", "MOVING"),
+                      help="archive two public runtime revisions and overlay the same workload")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--arcs", action="store_true", help="build a disposable sysroot and count Arc events instead")
     modes.add_argument("--plain", action="store_true", help="count instructions and RMWs with uninstrumented Rust")
@@ -181,7 +183,19 @@ def main():
         if opts.trial and run("git", "status", "--porcelain", "--untracked-files=no",
                               stdout=subprocess.PIPE).stdout:
             parser.error("a patch trial needs tracked sources matching its HEAD archive")
-        binaries = {"base": build(work / "base", mode)}
+        binaries = {}
+        if opts.public_pair:
+            if (opts.core or CORES) != ["ritsu"]:
+                parser.error("--public-pair requires --core ritsu to measure both public facades")
+            for label, ref in zip(("fixed", "moving"), opts.public_pair, strict=True):
+                source = work / (label + "-source")
+                revision = MAP["archived"](ref, source)
+                extra = Path("perf/connmem/src/body_work.rs")
+                shutil.copyfile(ROOT / extra, source / extra)
+                print(f"# arm={label} public-revision={revision}", flush=True)
+                binaries[label] = build(work / label, mode, source)
+        else:
+            binaries["base"] = build(work / "base", mode)
         if opts.trial:
             binaries[opts.trial] = build(work / "candidate", mode, trial_source(work, opts.trial))
         if opts.duplicate:
@@ -190,11 +204,13 @@ def main():
         for label, binary in binaries.items():
             asm = run("objdump", "-dw", "--no-show-raw-insn", "--demangle=rust", binary,
                       stdout=subprocess.PIPE).stdout.splitlines()
-            code = MAP["disassemble"](asm) if opts.plain else None
-            direct = None if opts.plain else callers(asm)
+            linked = MAP["disassemble"](asm)
+            code = linked if opts.plain else None
+            direct = None if opts.plain else callers(linked)
+            frames = {} if opts.plain else {addr: name for name, body in linked.values() for addr in body}
             if not (code or direct):
                 raise ValueError(f"no linked bodies for {label}")
-            images[label] = binary, code, direct
+            images[label] = binary, code, direct, frames
             with binary.open("rb") as image:
                 print(f'# mode={mode} arm={label} sha256={hashlib.file_digest(image, "sha256").hexdigest()} n={opts.n}')
         if opts.plain:
@@ -214,7 +230,7 @@ def main():
 
 
 def measure(image, path, repeat, core, op, label, sizes, n):
-    binary, code, direct = image
+    binary, code, direct, frames = image
     samples = {size: capture(binary, path, core, op, size, code) for size in sizes}
     for key, first, second in slopes(samples[n], samples[2 * n], n):
         if code is not None:
@@ -222,11 +238,19 @@ def measure(image, path, repeat, core, op, label, sizes, n):
             print(repeat, core, op, label, name, first, second, sep="\t")
             continue
         symbol, thread, addr, clone = key
-        name, call = direct.get((symbol, addr), ("unresolved", 0))
-        clone_name, _ = direct.get(("arc-clone", clone), ("unresolved" if clone else "-", 0))
+        name, call = site(direct, frames, symbol, addr)
+        clone_name = site(direct, frames, "arc-clone", clone)[0] if clone else "-"
         print(repeat, core, op, label, name, thread, symbol, hex(addr), hex(call) if call else "?",
               clone_name, hex(clone) if clone else "-", first, second, sep="\t")
     print(f"# complete: {repeat} {label} {core}/{op} {n}/{2 * n}", flush=True)
+
+
+def site(direct, frames, event, addr):
+    if where := direct.get((event, addr)):
+        return where
+    if frame := frames.get(addr):
+        return f"[return frame] {frame}", 0
+    return "unresolved", 0
 
 
 if __name__ == "__main__":
