@@ -42,7 +42,14 @@ refused. [Tests](../crates/ritsu-http-proto/src/h2/streams/tests.rs):
 `a_steadily_read_stream_is_not_cancelled_for_a_waiting_sibling`. That the refund
 reaches the peer in time depends on the peer reading and is not proved.
 
+**Instruction counts.** Set before the run: group `h2-counts` of the dissect
+workflow, merge base against this rule, late slope of every cell on ARM64. The
+rule adds a store per DATA frame and per read and one comparison per timer turn,
+so a change of up to 0.5% in a cell counts as unchanged, and more is reported.
+
 ## Proposal
+
+The proposal as it stood before the [decision](#the-larger-grant-is-dropped).
 
 A receiver cannot reserve connection credit for a stream: the peer decides where
 to spend it. A share per stream therefore holds only if the credit of all streams
@@ -62,6 +69,8 @@ examples, not measured values. The larger grant was tried first, with the gate
 below.
 
 ## Criteria set before the run
+
+The criteria of the dropped grant.
 
 Compare the current 1 MiB with one 65,535-byte allowance per admitted
 stream. Hold the stream window, update threshold and read schedule fixed.
@@ -181,6 +190,6 @@ serial upload, not this paired experiment.
 The test increases pending credit before the first grant. It exercises real
 stream transitions, not sockets, the allocator or a proof. The [Verus
 invariant](../crates/ritsu-http-proto/proofs/h2_streams.rs#L124-L126) fixes
-receive credit at 1 MiB. Adoption needs a separate receive total in that
+receive credit at 1 MiB. Adoption of the grant needed a separate receive total in that
 invariant and the history test, without raising the output cap or batching
 threshold. This experiment does not guarantee fair peer scheduling.

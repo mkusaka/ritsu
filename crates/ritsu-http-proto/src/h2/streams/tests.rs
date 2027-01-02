@@ -431,14 +431,17 @@ fn unread_whole_uploads_give_way_to_the_waiting_sibling() {
             Ok(Action::Data(reader, b"x", false))
         );
     }
-    // The sibling opens first, and waits from the moment the credit is gone.
+    // All open at one instant, the sibling first, and the bodies come later. It waits
+    // from the moment the credit is gone, not from its opening.
     let mut s = upload_connection(MIB);
     let reader = s.open(1, false);
+    for i in 1..=17 {
+        s.open(2 * i + 1, false);
+    }
     s.tick(10_000).unwrap();
     let body = vec![0; INITIAL as usize];
     for i in 1..=17 {
         let n = INITIAL.min(s.receive.free);
-        s.open(2 * i + 1, false);
         let mut chunks = body[..n as usize].chunks(16_384).peekable();
         while let Some(data) = chunks.next() {
             let end = u8::from(chunks.peek().is_none());
