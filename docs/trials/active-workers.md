@@ -43,6 +43,16 @@ Refuted by CPU above 1.03 of present or Tokio, echo p99 above 1.05 of moving,
 held p99 above 3 ms, over 2.7 calls per 1 ms sleep, or throughput below 0.98 of
 moving.
 
+**Added before the screen, before any run: the stall cell.** The held probe
+never suppresses a call, so a separate probe does. A light server on two
+workers (one task sleeping 1 ms in a loop) runs a turn that spawns a child and
+then blocks 50 ms. *Isolated*: 100 stalls, each after 1.1 s without one, which
+is more than 100 quiet looks. *Series*: 25 runs of one seed stall and eight
+measured stalls 0–6 ms apart. Report p50, p99 and maximum for present, Tokio,
+moving and the trial. Isolated stalls decide nothing: about 10 ms plus a look
+is approved for the first stall after quiet. A trial series stall over 3 ms
+refutes.
+
 **Lost-wake invariant.** A queued task is published with its offer bit. Its
 owner is awake and reaches it unless the current turn does not end. A suppressed
 call is safe because the lookout then observes the turn:
@@ -68,7 +78,7 @@ fault skips the recheck after the flag read.
 **Is the observer free?** The thread and its partial-sleep look exist in
 `853ea328` and are part of the moving control's cost. Its cadence is not 3 ms
 by itself: after 100 looks without a find it looks every 10 ms, and a stall is
-then helped after up to about 10.15 ms. That is the
+then helped after up to about 11 ms (one slow interval and one fast confirmation). That is the
 [approved first stall after quiet](../adaptive-lookout.md#service-contract),
 but today a push usually calls a sleeper at once, so isolated stalls in a
 running but light server would now wait for the clock.
