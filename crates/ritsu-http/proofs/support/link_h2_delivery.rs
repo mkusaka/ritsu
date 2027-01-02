@@ -72,6 +72,8 @@ fn take(flag: &mut bool) -> (r: bool)
 }
 impl Streams {
     #[verifier::external_body]
+    fn receive_stalled(&self, key: Key) -> bool { unimplemented!() }
+    #[verifier::external_body]
     fn grant_due(&self, key: Option<Key>) -> bool { unimplemented!() }
     #[verifier::external_body]
     fn discard_data(&mut self, key: Key) -> (r: Result<Action, ()>)
@@ -128,7 +130,7 @@ impl Driver {
     // Only the row of the frame's stream receives its bytes. A frame that the
     // wire collected across reads may move with its buffer; no other may.
     fn deliver(&mut self, key: Key, data: Option<(&[u8], bool)>, trailers: Option<Trailers>, direct: bool,
-        notify: &mut bool) -> (r: Result<(), ()>)
+        padded: bool, notify: &mut bool) -> (r: Result<(), ()>)
         requires distinct(old(self).live@),
             exists|j: int| 0 <= j < old(self).live@.len() && old(self).live@[j].key == key,
             direct && data is Some ==> (data->0).0@.len() <= old(self).wire.buf@.len()
@@ -158,9 +160,13 @@ impl Driver {
     }
 
     // The connection's credit is handed on once, and is not lost before that.
-    fn hand_over(&mut self) -> (r: Result<bool, ()>)
+    fn hand_over(&mut self, output_or_low_room: bool) -> (r: Result<bool, ()>)
         ensures !final(self).return_credit,
-            final(self).streams.grants@ == old(self).streams.grants@.push(old(self).return_credit),
+            final(self).streams.grants@ == if old(self).return_credit || output_or_low_room {
+                old(self).streams.grants@.push(old(self).return_credit)
+            } else {
+                old(self).streams.grants@
+            },
             final(self).live == old(self).live,
     {
         /* HAND_OVER */

@@ -757,8 +757,9 @@ def h2_delivery():
 
     # The connection's returned credit and the reaping of a handler's seat.
     select = body(source, "fn select(&mut self, remaining: &mut usize, ready: &mut Ready) -> Result<bool, Error>")
-    grant = select.index("&& credit::grant(") + len("&& ")
-    hand_over = "let connection_grant = " + select[grant:select.index("if connection_grant &&")]
+    hand_over = select[select.index("let connection_grant ="):select.index("if connection_grant &&")]
+    hand_over = replace(hand_over, "ready.next(None).is_some() || self.streams.connection_receive_room() < PAGE as u32",
+                        "output_or_low_room")
     hand_over = replace(hand_over, "std::mem::take(&mut self.return_credit)", "take(&mut self.return_credit)")
     joined = body(source, "fn joined(&mut self, key: Key)")
     joined = replace(joined, "s.mail.revisit();", "s.mail.revisit(Ghost(()));")
@@ -790,6 +791,7 @@ def h2_delivery():
         cut(whole, expected, wrong, label)
 
     verify("h2_delivery", {"DELIVER": arm, "ONE": one, "MERGE": merge, "HAND_OVER": hand_over, "JOINED": joined}, [
+        ("defer credit forced by a stall or discard", "self.return_credit || output_or_low_room", "output_or_low_room"),
         ("drop the returned credit", "take(&mut self.return_credit),", "false,"),
         ("return the same credit twice", "take(&mut self.return_credit),", "self.return_credit,"),
         ("keep the seat of a joined task", "routes::joined(s);", ""),
