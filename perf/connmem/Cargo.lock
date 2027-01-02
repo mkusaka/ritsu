@@ -799,6 +799,7 @@ dependencies = [
 name = "ritsu-tls"
 version = "0.1.0"
 dependencies = [
+ "futures-task",
  "ritsu",
  "rustls",
 ]

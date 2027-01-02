@@ -1,8 +1,6 @@
 use super::{AtomicBool, Mutex, Ordering};
-use std::{
-    sync::Arc,
-    task::{Wake, Waker},
-};
+use futures_task::ArcWake;
+use std::{sync::Arc, task::Waker};
 
 #[path = "fanout.rs"]
 mod fanout;
@@ -47,9 +45,9 @@ impl Wakers {
     }
 }
 
-impl Wake for Wakers {
-    fn wake(self: Arc<Self>) {
-        self.woken.store(true, Ordering::Release);
-        self.wake_all();
+impl ArcWake for Wakers {
+    fn wake_by_ref(wakers: &Arc<Self>) {
+        wakers.woken.store(true, Ordering::Release);
+        wakers.wake_all();
     }
 }

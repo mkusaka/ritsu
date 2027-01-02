@@ -18,6 +18,11 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 
 ## Production adapter links
 
+[The sender waker experiment](tls-waker.md) borrows the existing fanout
+only for one transport poll. Its wake routing stays in this proof's source
+links; the owning clone behavior of `futures_task::waker_ref` is trusted and
+the executable handoff model checks delivery across a task change.
+
 `python3 scripts/tls-links.py` checks the three TLS observation groups in
 risk order. Verus executes source-sliced decisions; separate source checks
 pin the actual guard, side and call order. The adapter models receive the

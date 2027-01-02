@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    task::{ready, Context, Poll, Waker},
+    task::{ready, Context, Poll},
 };
 
 /// Unprocessed input and its source.
@@ -171,7 +171,8 @@ impl<W: AsyncWrite + 'static> Sender<W> {
     pub(crate) fn poll_idle(&mut self, cx: &mut Context<'_>, side: Side) -> Poll<()> {
         if matches!(self.slot, Slot::Busy(_)) {
             self.wakers.register(side, cx.waker());
-            let waker = Waker::from(self.wakers.clone());
+            // Borrow the fanout only for this poll; registrations still follow the calling task.
+            let waker = futures_task::waker_ref(&self.wakers);
             // A future that unwound cannot be resumed by the other half.
             let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 transfer_slot::advance(&mut self.slot, &mut Context::from_waker(&waker))
@@ -257,5 +258,97 @@ impl<W: AsyncWrite + 'static> Sender<W> {
         }
         ready!(self.poll_idle(cx, side));
         Poll::Ready(self.check())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        future::poll_fn,
+        sync::atomic::AtomicUsize,
+        task::{Wake, Waker},
+    };
+
+    #[derive(Default)]
+    struct TaskWake(AtomicUsize);
+    impl Wake for TaskWake {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    struct Transport(Arc<Mutex<Option<Waker>>>);
+    impl AsyncWrite for Transport {
+        async fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            assert!(!data.is_empty());
+            Ok(data.len())
+        }
+
+        async fn flush(&mut self) -> io::Result<()> {
+            let mut first = true;
+            poll_fn(|cx| {
+                let mut callback = self.0.lock().unwrap();
+                if std::mem::take(&mut first) {
+                    *callback = Some(cx.waker().clone());
+                    Poll::Pending
+                } else if callback.is_none() {
+                    Poll::Ready(Ok(()))
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await
+        }
+    }
+
+    #[test]
+    fn sender_handoff_model_rejects_a_stale_registration() {
+        fn run(wake_before_move: bool, plant_stale: bool) -> (usize, usize) {
+            let callback = Arc::new(Mutex::new(None::<Waker>));
+            let mut sender = Sender::new(Transport(callback.clone()));
+            let old = Arc::new(TaskWake::default());
+            let current = Arc::new(TaskWake::default());
+            let old_waker = Waker::from(old.clone());
+            let current_waker = Waker::from(current.clone());
+            sender.start(Task::Flush);
+            let mut poll = |waker| sender.poll_idle(&mut Context::from_waker(waker), Side::Write);
+            assert!(poll(&old_waker).is_pending());
+            let fire = || {
+                // Deliver the transport's first waker after changing the outer task.
+                let notify = callback.lock().unwrap().take().unwrap();
+                notify.wake();
+            };
+            if wake_before_move {
+                fire();
+            } else {
+                let replacement = if plant_stale {
+                    &old_waker
+                } else {
+                    &current_waker
+                };
+                assert!(poll(replacement).is_pending());
+                fire();
+            }
+            assert!(poll(&current_waker).is_ready());
+            drop(old_waker);
+            drop(current_waker);
+            assert!(sender.is_idle());
+            assert_eq!(Arc::strong_count(&sender.wakers), 1);
+            assert_eq!(Arc::strong_count(&old), 1);
+            assert_eq!(Arc::strong_count(&current), 1);
+            (
+                old.0.load(Ordering::Relaxed),
+                current.0.load(Ordering::Relaxed),
+            )
+        }
+
+        assert_eq!(run(true, false), (1, 0));
+        assert_eq!(run(false, false), (0, 1));
+        assert_eq!(
+            run(false, true),
+            (1, 0),
+            "stale plant must lose the new wake"
+        );
     }
 }

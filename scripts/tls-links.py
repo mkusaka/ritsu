@@ -248,11 +248,13 @@ def turn():
     bound(body(wakers, "fn wake_all(&self)"),
           "{ let sides = fanout::detach(&mut self.sides.lock().unwrap()); fanout::deliver(sides, None, &mut Callback); }")
     bound(body(wakers, "fn send(&mut self, w: Waker)"), "{ w.wake(); }")
+    bound(body(wakers, "fn wake_by_ref(wakers: &Arc<Self>)"),
+          "{ wakers.woken.store(true, Ordering::Release); wakers.wake_all(); }")
     wire = "wire.rs"
     glue(body(wire, "fn progress(&mut self, context: &mut Context<'_>) -> Poll<Done<W, io::Error>>"),
          "{ self.as_mut().poll(context) }", ("self.as_mut()", "next.as_mut()"), "poll a different retained operation")
     idle = body(wire, "fn poll_idle(&mut self, cx: &mut Context<'_>, side: Side) -> Poll<()>")
-    bound(idle, "self.wakers.register(side, cx.waker()); let waker = Waker::from(self.wakers.clone()); "
+    bound(idle, "self.wakers.register(side, cx.waker()); let waker = futures_task::waker_ref(&self.wakers); "
           "let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { "
           "transfer_slot::advance(&mut self.slot, &mut Context::from_waker(&waker)) })); "
           "let (mut buffer, result) = match poll { Ok(result) => ready!(result),")
