@@ -157,6 +157,26 @@ Unproved:
 Not checked: Linux, Miri, the Verus roots for this commit, `premise-links.py`, and weak
 memory on the ungated recheck beyond the written argument.
 
+### Guard follow-up
+
+The late-lookout fixture now runs on both shared adapters. It retries the
+wrong callback order but never retries missing delivery after it has
+observed the intended order. The owned-queue control is not a test of
+this shared protocol. A prototype native run still passed with the late
+lookout call removed, so the isolated control is in the model rather than
+a claim that the timed fixture distinguishes that mutant. [The source link and model cuts](core-park-proof.md#attendance-across-callbacks)
+now cover both public and prototype rechecks, the ungated fence, and calls
+refused by an incumbent or by an empty sleeper set. Removing the poll
+or retirement recheck, or either side of the delivery handoff in its
+required order, strands a sleeper in the bounded model.
+
+The retired-scope test keeps a forgotten borrowed observer, so the
+worker's registry drop runs its destructor while the lookout is blocked.
+The timer still fires. It does not force the intervening nonblocking-look
+race. Another native test holds both callbacks through shutdown entry
+and observes completion after releasing them. Neither test proves all
+shutdown schedules or arbitrary destructor termination.
+
 ## Low findings
 
 | Finding | Evidence | Cause |

@@ -453,9 +453,58 @@ def check_delivery():
                 raise SystemExit(f"review the delivery path in {file}: {path}")
 
 
+def check_public_attendance():
+    core = ROOT / "crates/ritsu/src/core"
+    if not (core.parent / "runtime/public.rs").exists():  # Standalone branch.
+        return
+    release = "self.driver.duty.found(place); self.driver.attend_if_calling();"
+    cuts = {
+        "driver.rs": [
+            "self.collect(scratch, false); self.attend_if_calling(); let _delivery =",
+            "self.lookout_calling .store(calling, sys::sync::atomic::Ordering::Release); "
+            "if calling { sys::sync::atomic::fence(SeqCst); self.attend(None); }",
+            "if self.lookout_calling.load(SeqCst) { self.attend(None); }",
+        ],
+        "runtime.rs": [
+            release + " self.offer(Pile::behind(me, left)); budget::reset();",
+            release + " let (toll, mut portion) =",
+            "fn kept(&mut self) -> Option<bool> { self.shared.lookout.leave(); self.own.kept.take() }",
+        ],
+        "duty.rs": [
+            "if in_queue { self.marks.end_role(me); if woken || sleeper.has_events() {",
+            "if let Some(waited) = sleeper.kept() { self.found(me); sleeper.deliver(me, waited); }"
+        ],
+        "runtime/lookout.rs": [
+            "self.driver .lookout_calling(!batch.pending_wakers().is_empty()); drop(gate); "
+            "task::deliver(batch.pending_wakers()); gate = state.lock().unwrap(); self.driver.lookout_calling(false);",
+            "self.driver.lookout_calling(!wakers.is_empty()); drop(gate); task::deliver(wakers); "
+            "gate = state.lock().unwrap(); self.driver.lookout_calling(false);",
+        ],
+    }
+
+    def check(file, source):
+        for cut in cuts[file]:
+            if source.count(cut) != 1:
+                raise ValueError(f"review public attendance in {file}: {cut}")
+
+    for file in cuts:
+        source = " ".join(" ".join(line.partition("//")[0] for line in (core / file).read_text().splitlines()).split())
+        check(file, source)
+        if file == "runtime.rs":
+            for boundary, cut in zip(("poll", "retirement"), cuts[file][:2], strict=True):
+                removed = cut.replace(" self.driver.attend_if_calling();", "")
+                try:
+                    check(file, source.replace(cut, removed, 1))
+                except ValueError:
+                    print(f"Rejected: remove public attendance before {boundary}")
+                else:
+                    raise SystemExit("public attendance removal survived")
+
+
 def main():
     check_pushes()
     check_delivery()
+    check_public_attendance()
     refuse("crates/ritsu-core-proto", "src/runtime/patrol.rs", "proofs/nap_patrol.rs", [
         ("end a nap without looking", "    now >= deadline", "    false"),
         ("skip a nap that ends exactly at its deadline", "    now >= deadline", "    now > deadline"),

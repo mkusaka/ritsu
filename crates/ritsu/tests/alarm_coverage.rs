@@ -111,22 +111,27 @@ fn a_blocked_alarm_callback_still_lets_later_timers_call_a_sleeper() {
 
 #[test]
 fn a_blocked_event_waiter_and_lookout_leave_no_timer_unattended() {
-    blocked_pair(false, false);
+    blocked_pair(false, false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn a_blocked_event_waiter_and_lookout_leave_no_socket_unattended() {
-    blocked_pair(true, false);
+    blocked_pair(true, false, false);
 }
 
 #[test]
 fn a_blocked_event_waiter_after_a_remote_wake_hands_off_the_timer() {
-    blocked_pair(false, true);
+    blocked_pair(false, true, false);
+}
+
+#[test]
+fn shutdown_finishes_after_two_blocked_callbacks_return() {
+    blocked_pair(false, false, true);
 }
 
 // A0 blocks the lookout. A1 blocks the event waiter, on expiry or a remote wake.
-fn blocked_pair(socket: bool, remote: bool) {
+fn blocked_pair(socket: bool, remote: bool, shutdown: bool) {
     if thread::available_parallelism().map_or(1, usize::from) < 2 {
         return;
     }
@@ -229,6 +234,19 @@ fn blocked_pair(socket: bool, remote: bool) {
     }
     let second = on_a1.recv_timeout(LIMIT).unwrap();
     assert!(!second.ends_with("-lookout"));
+    if shutdown {
+        let (done, exited) = mpsc::channel();
+        let stop = thread::spawn(move || done.send(runtime.shutdown_timeout(LIMIT)).unwrap());
+        let before_release = exited.recv_timeout(Duration::from_millis(30));
+        drop((release_a1, release_a0));
+        assert!(matches!(
+            before_release,
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(exited.recv_timeout(LIMIT).unwrap().is_ok());
+        stop.join().unwrap();
+        return;
+    }
     let _peer = timers
         .3
         .as_ref()
@@ -246,10 +264,10 @@ fn blocked_pair(socket: bool, remote: bool) {
 // 1. One task arms A1, A0 3 ms later and T 200 ms later. Both workers go idle.
 // 2. The queue waiter takes A1, leaves A0 to the lookout, releases the role and blocks.
 // 3. The lookout takes A0 and blocks. The other worker sleeps on its bell.
-// Only the call from `lookout_calling` is left to wake that sleeper for T. The order is a
-// matter of timing (about one try in four on arm64 macOS), so misses are retried.
+// Only the call from `lookout_calling` is left to wake that sleeper for T. Retry
+// the wrong entry order, but never retry a missed timer once the order was observed.
 #[test]
-#[ignore = "audit: timing decides the order, run by hand"]
+#[cfg(not(miri))]
 fn a_lookout_that_blocks_second_hands_off_the_timer() {
     if thread::available_parallelism().map_or(1, usize::from) < 2 {
         return;

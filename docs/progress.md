@@ -7780,3 +7780,13 @@ Clippy, and the sequential Kani task-pin controls passed locally. Kani's
 no-worker guard is only in the checker; it does not establish the runtime
 post-poll attendance property. The hosted fixed-clock gate for `8eeaa30b`
 lost a job to an apt 404. Linux counts and costs on the new tip remain due.
+
+## 2027-01-03 — Strengthen the attendance guards
+
+Merge `67d47075` and replay the late-lookout order on both shared adapters.
+The [audit follow-up](audit-candidate-3.md#guard-follow-up) records the
+planted public source deletions, ungated Loom fence control and Shuttle
+controls at delivery, poll, retirement, and lookout callback entry. The
+native retired-scope and shutdown tests cover blocking destructors and
+shutdown after callbacks return, not every overlap with a nonblocking
+look or all exit schedules. No runtime rule changed.
