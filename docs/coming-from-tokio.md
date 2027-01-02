@@ -3,7 +3,8 @@
 Start with one request handler. **Keep its task handle**: dropping it requests
 cancellation instead of leaving the task running. If the handler needs only
 Tokio or hyper I/O traits, [adapt the stream](#keep-a-library) before replacing
-the protocol stack. See the [first hour](guide.md#first-hour) for setup.
+the protocol stack. See the [first hour](guide.md#first-hour) for setup and
+[feature candidates](feature-candidates.md) for API gaps not on the release path.
 
 ## What replaces what?
 
@@ -28,6 +29,22 @@ Paths without a crate name start at `ritsu`.
 
 ## Updating an earlier Ritsu
 
+These four changes are already on main. They do not require the moving core.
+
+| Before | Now |
+| --- | --- |
+| `file.write_all(bytes).await?` with an owned `Vec<u8>` | `file.write_all_owned(bytes).await?` moves the same buffer without a copy. For a slice use `file.write_all(&buf[..n]).await?`, which copies for the cursor job. Positional writes and socket writes are unchanged. |
+| `ritsu_http::Error::Timeout("metadata")` | `ritsu_http::Error::Timeout(ritsu_http::Phase::Application("metadata"))`. Use `Application` for your own labels even if they match a protocol phase. |
+| `matches!(err, Error::Timeout("connect"))` | `matches!(err, Error::Timeout(Phase::Connect))`. `Timeout(_)` still works. When matching the non-exhaustive `Phase`, include a wildcard. |
+| `cfg.write_timeout = limit` on `ritsu_http::ConnectionConfig` | `cfg.write_stall_timeout = limit`. Progress in either direction resets the stall timer; its default and behavior did not change. Keep the server's `write_timeout` and WebSocket's `send_timeout`. |
+| `let key: verus_memory::Key = jobs.spawn(work())?;` | `let key: ritsu::runtime::JoinKey = jobs.spawn(work())?;`. Update annotations on spawn, join, and abort paths or let Rust infer the key. Do not substitute `future::Key`; the runtime key is opaque. |
+
+The phase labels `connection limit`, `connect`, `connection setup`, `request head`,
+`response head`, `body`, `write` and `stream cleanup` map respectively to
+`ConnectionLimit`, `Connect`, `ConnectionSetup`, `RequestHead`, `ResponseHead`,
+`Body`, `Write` and `StreamCleanup`. Their display strings are unchanged. A
+handler timeout does not send a 504 by itself.
+
 An accepted socket now counts toward `ServeConfig::max_connections` (default
 1,024) until it is closed, also after a handler handed it on as a WebSocket or
 another upgraded stream. A server that keeps more sockets than that open has to
@@ -43,7 +60,7 @@ is an unstable native alternative, not a requirement for migration.
 - **TCP chat:** call `subscribe()` for each peer; decide whether to disconnect a lagging reader. Race whole read and write loops, not a fresh `read_until` against each outgoing message.
 - **HTTP JSON:** set `max_connections` on a mutable `ServeConfig` before `serve`. Its `setup_timeout` does not bound handlers. Label a handler deadline with `Error::Timeout(Phase::Application("lookup"))`. See the `ritsu_http` crate docs for a timed blocking lookup that sends a 504 response.
 - **HTTPS:** enable `http` on **ritsu-tls**, not ritsu-http. See `ritsu_tls::http` for a bounded batch. Pool slots count connections, not unfinished application work.
-- **WebSocket relay:** use `WebSocket::into_split` to drive sending and receiving concurrently. Keep both peers' receivers running; see the `ritsu_ws` crate docs.
+- **WebSocket relay:** use `WebSocket::into_tcp_split` for TCP or `WebSocket::into_split` with an explicit splitter for other streams. Keep both peers' receivers running; see the `ritsu_ws` crate docs.
 
 Tokio varies which `select!` branch it polls first unless you write `biased;`.
 Ritsu always polls top to bottom. An always-ready or budget-hungry first branch
