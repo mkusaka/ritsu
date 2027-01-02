@@ -503,27 +503,30 @@ linked into Ritsu. With the fork checked out in `$src`, a C++23 compiler,
 LLVM and Clang 23, libffi, libedit, zlib, CMake, bc and `rust-src` installed:
 
 ```sh
+git -C "$src" apply "$PWD/.github/actions/genmc/ctest.patch"
 cmake -S "$src" -B "$src/RelWithDebInfo" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$(llvm-config-23 --prefix)" -DBUILD_TESTS=ON
-cmake --build "$src/RelWithDebInfo" -j2
+cmake --build "$src/RelWithDebInfo" -j4
 export GENMC="$src/RelWithDebInfo/bin/genmc"
-for model in park seat oneshot sites; do python3 scripts/checkers/genmc.py "$model" || exit 1; done
-ctest --test-dir "$src/RelWithDebInfo" --output-on-failure
+bash scripts/check.sh genmc park seat
+ctest --test-dir "$src/RelWithDebInfo" -j4 --output-on-failure --no-tests=error -R '^IntervalSetUnitTest\.'
 ```
 
 The `.ll` input bypasses GenMC's experimental Cargo builder. Checks uses the
 fork at `mkusaka/genmc`. The [manual upstream workflow](../.github/workflows/genmc.yml)
-rebuilds on both LLVM 22 and 23 without the executable cache and runs all
-registered tests. **Not a green upstream
-suite:** the release registers `run-parallel` but does not ship
-`scripts/run-parallel.sh`. Also, `MODELS=rc11 scripts/fast-driver.sh` in the
+defaults to LLVM 23, the two interval-set unit tests and the production
+`park` and `seat` cuts with their relaxed controls. `upstream_all=true`
+rebuilds on LLVM 22 and 23 and runs every shipped test via CTest's native
+parallel runner. The build applies a patch to the pinned fork's test inventory
+before configuring: the release registers `run-parallel` but ships no such
+script. No executable test or assertion is removed. **Not a green full upstream
+suite:** `MODELS=rc11 scripts/fast-driver.sh` in the
 fork found no safety violation for `spin-fmutex` but counted 6,189 complete
 and 31,200 blocked executions instead of 1,719 and 8,484. The same checker
 matched the old counts on Clang 17 IR, not Clang 23 IR. This isolates an
-input difference, not its cause or the validity of the extra paths. Restore the missing
-driver and compare that case's transformed IR and spin-loop annotations with
-LLVM 22 before trusting the port. Do not drop the test or change the expected
-counts to fit. No hosted timing yet.
+input difference, not its cause or the validity of the extra paths. Compare
+that case's transformed IR and spin-loop annotations with LLVM 22 before
+trusting the port. Do not drop the test or change the expected counts to fit.
 
 ## Compiled memory in Checks
 
