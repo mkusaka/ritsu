@@ -100,9 +100,41 @@ The [delivery root](../crates/ritsu-http/proofs/pool_delivery.rs) imports the [s
 
 Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/pool_delivery.rs`, `python3 scripts/http-client-proof.py` and `bash scripts/sync-control.sh`. Controls break clean return, disabled limits, insertion, release, FIFO selection, handoff, cancellation transfer, budget, repoll and the wake request. The `pool_capacity` Loom test uses [the actual acquisition future and lease](../crates/ritsu-http/src/pool_open.rs), semaphore implementation and both counters. It races registration against the last release, origin cancellation against idle return and total cancellation against failure. With three origins, dropping a partial acquisition wakes its origin successor and lets a different origin take the total grant. The first successor may have to register again, this time for the total. These are bounded tests, not a proof of the two futures' cleanup paths.
 
+## Cancellation cuts
+
+See the [public operation inventory](protocol-cancellation.md#http11). In the
+[framing root](../crates/ritsu-http-proto/proofs/framing.rs), `drop_at_refill`
+starts at any valid body cursor and calls the production `take`, `clean` and
+`take_reusable`. `NeedInput` consumes exactly the reported framing prefix,
+no payload, and leaves the decoder not done. Even with a flushed request and
+empty buffer that decoder cannot pass the return gate. Reporting `NeedInput`
+as zero delivered bytes fails the proof. The source link checks the retained
+cursor and both refill calls; it does not infer the effect of a pending read
+on the transport buffer. The pool's actual destructor is projected in
+`checkout`. The body result does not prohibit reuse after the decoder has
+actually reached the wire boundary, even if a collector discarded payload.
+
+`cancel_total` in the [permit proof](../crates/ritsu-http/proofs/pool_delivery.rs)
+returns the origin permit and independently checks the total line. No ticket
+leaves the total line untouched; a queued ticket is just removed; a selected
+ticket passes the grant forward or makes it free. Both ledgers stay balanced
+and every selected successor is the exact one in its wake-request log. The
+controls leave the total ticket live or skip the origin return. Source cuts
+check the production `Lease` field expressions and the stream/charge move and
+drop order. They do not prove generated partial initialization or cleanup.
+
+[`client_cuts`](../crates/ritsu-http/tests/client_cuts.rs) drops at every
+pending poll of fresh and reused GETs under a scripted connector and stream,
+and reacquires with both limits at one. Its body fixtures retry a dropped
+piece, resume a dropped `finish_request` during an early response's remaining
+upload, and separately drop the response after every cut in collection. Until
+the final trailer blank line the stream is destroyed, not cached. Once the
+body ends, the same stream answers the next request. Existing Loom and
+selected-waiter tests still check the two admission lines under contention.
+
 ## Open composition obligations
 
-- **Response binding and cancellation.** A return contract on an async function does not cover a poll followed by drop. A cancellation proof attempt stopped at unsupported `pin!` and `Pin::as_mut` in the poll harness. Connect each suspension and drop to a checked exchange step, with a byte consumption contract for the [framing decoder](http-framing.md), including trailer termination, and a completion contract for `Upload` and `Transport`. Track accepted upgrades as ownership transfers, not HTTP returns. Cancellation before writing need not retire a clean idle connection; a cancelled body read can resume, not skip the body.
+- **Response binding and cancellation.** The refill cut is conditional on a conforming read and the preserved borrow; it is not the generated future. Cancellation before writing need not retire a clean unused direct connection; a cancelled body read can resume. Remaining paths include upload source/flush suspension when a response is already complete, and accepted upgrades as ownership transfers rather than HTTP returns.
 - **Stale input and protocol exits.** The minimal probe `let mut p = pin!(f); let _ = p.as_mut().poll(cx);` with `F: Future` and `cx: &mut Context<'_>` fails at `PinMacroHelper`, `pin_new_unchecked_in_helper` and `Pin::as_mut`. Even with the budget wrapper removed, `async fn probe<F: Future>(fill: F) -> Option<F::Output> { let mut f = pin!(fill); poll_fn(|cx| once(f.as_mut().poll(cx))).await }` also fails at `PollFn` and `poll_fn` (`once` as in the callback above). The generated future is outside the result proof. Prove that `unconstrained` installs and restores the budget around exactly one poll and that `fill` reports a pending read faithfully. Relate the stream returned on upgrade or tunnel acceptance to consumption of the HTTP owner.
 - **Redirect delivery.** Connect the [tested boundaries](tcb.md#http-redirects) around the permits: response delivery, target merging, method and body observations and serialization. Connect the [request byte proofs](#request-bytes) through the public field adapter, validation and the polled transport. For the optional pool link, even `a == b` on `&Origin` did not establish `out == (a.scheme == b.scheme && a.port == b.port && a.host@ == b.host@)` in Verus. Derived equality, hashing and map lookup remain outside `canonical`.
 - **No unsafe repeat.** A replayable body is not evidence of an idempotent method. `io::Error`, `ErrorKind` and `kind()` are unsupported in the close classifier. Give that boundary a tested error mapping and relate the received-byte flag and close classification to a single fresh retry on the same origin. `redirects_are_opt_in_and_shed_credentials_across_origins` explicitly expects a same-origin POST with bytes to follow 307. The unconditional no-repeat claim therefore needs an owner decision on opt-in redirects, not a stronger solver.
@@ -111,7 +143,7 @@ Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/pool_deliver
 
   **Wake counterexample.** `a_close_is_not_a_permit_release` queues two borrowers at limit one. Dropping `Opened` takes the count to zero without waking either while the lease is held. Dropping the lease selects the first; cancelling it before repoll selects the second. Thus a wake per open-count decrement is false. Conversely, returning a reusable stream can free a permit without decrementing either count. A borrower delayed by detached destruction already holds both permits and yields rather than registering a count waiter.
 
-  **Cancellation cuts.** `exchange` has both permits but no new guard at the retry yield, both permits and an `Opened` during connect, and both permits and a `Pooled` during the idle check, reused attempt or fresh send. Failure or cancellation must destroy those owners, except that retry keeps the lease. Success moves them into the response. Dropping a body-read future alone leaves that response alive. `ClientResponse::drop` must return or destroy the stream before releasing the lease. These are obligations on generated cleanup, not consequences of the ledger proof.
+  **Pending owners.** `exchange` has both permits but no new guard at the retry yield, both permits and an `Opened` during connect, and both permits and a `Pooled` during the idle check, reused attempt or fresh send. Failure or cancellation must destroy those owners, except that retry keeps the lease. Success moves them into the response. Dropping a body-read future alone leaves that response alive. `ClientResponse::drop` must return or destroy the stream before releasing the lease. These are obligations on generated cleanup, not consequences of the ledger proof.
 
   Minimal failed checks in `verus!`: for `struct Place<'a>(&'a AtomicUsize);` the `Drop` implementation `fn drop(&mut self) opens_invariants none no_unwind { self.0.fetch_sub(1, Ordering::Relaxed); }` fails with “callee may open invariants that caller cannot”. For `async fn acquire<P>(a: impl Future<Output=P>, b: impl Future<Output=P>) -> (P,P) { (a.await,b.await) }`, `let mut p = std::pin::pin!(acquire(a,b)); let _ = p.as_mut().poll(cx);` fails on the three pin operations above. Polling an already pinned borrow alone checks but does not destroy the owned future or show that a pending second await releases the first grant on cancellation. `fn deliver(w: std::task::Waker) { w.wake(); }` lacks a wake contract. The semaphore result stops at the request for the selected waker.
 - **URL normal form.** The verifier rejects `str::Split`, `Peekable` and `eq_ignore_ascii_case` in the iterator stack and encoded-dot classifier. Connect the segment invariant to a byte-span contract for splitting and joining, prove the encoded-dot classification and query preservation, then compose graphic-byte validation with every parse and join exit.

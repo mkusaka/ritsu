@@ -103,6 +103,8 @@ then destroys precisely these locals.
 | Drain including refill | `Drain` and remaining debit, no `Head`. `drained` preserves errors and maps expiry to false. Only End without shutdown can resume. | One drain timeout |
 | `close_idle` or final `close`, half-close and `discard_input` refills | Terminal, no admission. `discard_after_close` uses half-close, unread input and close delimitation. | Write timeout, then drain timeout; `linger` subtracts idle time, zero without a prior answer |
 
+The [public operation inventory](protocol-cancellation.md#http11) separates
+dropping an operation on a borrowed exchange from dropping the connection.
 The [poll driver](../crates/ritsu-http/tests/server_cuts.rs) replays fresh
 connections through each poll count from zero to Ready. It checks status
 prefixes, the request counter, stream release and unchanged output on drop,
@@ -168,7 +170,11 @@ A stopped send denies another send and return to parsing. On completion
 the head has been cleared and the transport still needs the successful
 flush path to release admission. The stream must report the actual prefix
 and the async caller must pass the actual `resume` result to `end_send`.
-That step releases poison only on success. `connection` carries it through
+That step releases poison only on success. The projected production `finish`
+returns an error without modifying a poisoned core, even when the fixed
+length is already zero. Removing that check fails verification. The cut
+regression sends two of four bytes, drops the write, then asks to finish.
+`connection` carries the poison gate through
 all sends: at every admission the concatenation of their receipts equals
 the concatenation offered, including any previously sent interim prefix
 once per send. This assumes the adapter supplies one send record for each

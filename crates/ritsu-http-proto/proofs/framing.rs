@@ -47,12 +47,38 @@ mod server_steps;
 mod server_input;
 #[path = "../../ritsu-http/src/transport_steps.rs"]
 mod transport_steps;
+use transport_steps::Look;
+#[path = "../../ritsu-http/src/client_steps.rs"]
+mod client_steps;
+#[path = "../../ritsu-http/src/idle_steps.rs"]
+mod idle_steps;
 use checked as framing;
 use headers::{Headers, InvalidHeader};
 use message::{Method, RequestHead, ResponseHead, Status, Version};
 
 use packed::{fields, name, tail, value, valid, word};
 verus! {
+// The stream may suspend on refilling after NeedInput. That decoder,
+// even with an empty input buffer and a flushed upload, cannot be pooled.
+fn drop_at_refill(mut body: body::BodyDecoder, input: &[u8], mut start: usize,
+    dst: &mut [u8], sent: bool, unflushed: bool, phase: client_steps::Phase)
+    requires body.wf(), start <= input.len(), old(dst).len() > 0,
+{
+    let ghost before = body;
+    let ghost at = start;
+    if let Ok(None) = server_input::take(&mut body, input, &mut start, dst) {
+        assert(before.consumed(body, input@.subrange(at as int, start as int), 0));
+        let empty = transport_steps::buffered(input, start).is_empty();
+        let mut slot = Some(body);
+        let returned = idle_steps::take_reusable(&mut slot,
+            |b: &body::BodyDecoder| -> (r: bool)
+                ensures r == (matches!(phase, client_steps::Phase::Fresh | client_steps::Phase::Answered)
+                    && sent && !unflushed && b.done() && empty),
+            { client_steps::clean(phase, sent, unflushed, b.is_done(), empty) });
+        assert(returned.is_none());
+    }
+}
+
 // Refill only after the whole previous buffer was consumed. The first
 // slice can be the suffix of a head or a partial handler read.
 spec fn wire(buffers: Seq<&[u8]>, i: int) -> Seq<u8>

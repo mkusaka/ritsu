@@ -8,7 +8,7 @@ use ritsu::{
     future::{join, try_join},
     io::{PollRead, PollState, Transfer},
 };
-use ritsu_tls::{rustls, Acceptor, Connector, TlsStream, Transport};
+use ritsu_tls::{rustls, Accepting, Acceptor, Connector, TlsStream, Transport};
 use std::{
     cell::Cell,
     future::{poll_fn, Future},
@@ -157,6 +157,59 @@ fn a_dropped_write_accepts_nothing_at_any_cut() {
             }
         }
         assert!(completed, "the cuts must cover the whole write");
+    });
+}
+
+#[test]
+fn every_flush_and_close_write_cut_resumes_the_same_transfer() {
+    run(async {
+        let setup = Setup::new();
+        let script = Script {
+            chunk: 16,
+            ..HOSTILE
+        };
+        for close in [false, true] {
+            let mut finished = false;
+            let mut expected_wire = None;
+            for polls in 1..80 {
+                let (mut client, mut server) = setup.pair(script, SMOOTH).await;
+                let wire = client.get_ref().outgoing();
+                let flushes = wire.flushes();
+                let data = pattern(83);
+                assert_eq!(client.write(&data).await.unwrap(), data.len());
+                let result = if close {
+                    let result = cut(polls, client.close_write()).await.transpose().unwrap();
+                    let error = client.write(b"too late").await.unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+                    client.close_write().await.unwrap();
+                    assert!(wire.is_closed());
+                    result
+                } else {
+                    let result = cut(polls, client.flush()).await.transpose().unwrap();
+                    client.flush().await.unwrap();
+                    assert!(!wire.is_closed());
+                    result
+                };
+                assert_eq!(wire.flushes(), flushes + 1, "close={close}, cut={polls}");
+                let bytes = wire.buffered();
+                assert_eq!(*expected_wire.get_or_insert(bytes), bytes);
+                let mut received = vec![0; data.len()];
+                server.read_exact(&mut received).await.unwrap();
+                assert_eq!(received, data);
+                if !close {
+                    assert_eq!(wire.buffered(), 0);
+                    client.shutdown().await.unwrap();
+                }
+                assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+                assert_eq!(wire.buffered(), 0);
+                if result.is_some() {
+                    assert!(polls > 4);
+                    finished = true;
+                    break;
+                }
+            }
+            assert!(finished, "the cuts must reach completion, close={close}");
+        }
     });
 }
 
@@ -349,6 +402,68 @@ fn a_dropped_handshake_closes_the_stream() {
             }
         }
         assert!(completed);
+    });
+}
+
+#[test]
+fn dropping_each_handshake_poll_releases_both_directions() {
+    run(async {
+        let ca = Authority::new();
+        let connector = Connector::new(Arc::new(ca.client()));
+        let config = Arc::new(ca.server("localhost"));
+        let script = Script {
+            chunk: 256,
+            ..HOSTILE
+        };
+        for server_cut in [false, true] {
+            let mut finished = false;
+            for polls in 1..128 {
+                let (a, b) = pipe(4096, script, script);
+                let cut_wire = if server_cut {
+                    b.outgoing()
+                } else {
+                    a.outgoing()
+                };
+                let connect = connector.connect(name("localhost"), a);
+                let accept = async { Accepting::read(b).await?.accept(config.clone()).await };
+                // Observe disposal as soon as the selected future is dropped.
+                // Keep any completed peer alive until both sides are accounted for.
+                let completed = if server_cut {
+                    let cancelled = async {
+                        let out = cut(polls, accept).await;
+                        assert_eq!(cut_wire.is_closed(), out.is_none());
+                        out
+                    };
+                    let (server, client) = join(cancelled, connect).await;
+                    server.is_some_and(|result| {
+                        result.unwrap();
+                        client.unwrap();
+                        true
+                    })
+                } else {
+                    let cancelled = async {
+                        let out = cut(polls, connect).await;
+                        assert_eq!(cut_wire.is_closed(), out.is_none());
+                        out
+                    };
+                    let (client, server) = join(cancelled, accept).await;
+                    client.is_some_and(|result| {
+                        result.unwrap();
+                        server.unwrap();
+                        true
+                    })
+                };
+                if completed {
+                    assert!(polls > 2);
+                    finished = true;
+                    break;
+                }
+            }
+            assert!(
+                finished,
+                "the cuts must reach both outcomes, server={server_cut}"
+            );
+        }
     });
 }
 
