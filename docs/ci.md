@@ -538,7 +538,8 @@ of the last scheduled run. A cache cannot do that, because LONG_RUNNER keeps its
 and interpret none; their tests cover short, late and vectored calls. HPACK is also
 compared with the h2 crate in [a test](../crates/ritsu-compat/tests/hpack.rs). The
 HTTP/3 targets cover the protocol code only, because no QUIC driver exists yet. There
-is no HTTP/2 client. The accept loops in `serve.rs` and `h2/api.rs` choose a handler
+is no native HTTP/2 client; [hyper through Compat](http2-gate.md#client-for-10) is the
+application path. The accept loops in `serve.rs` and `h2/api.rs` choose a handler
 before any byte is read. `HttpsStream` in `ritsu-tls/src/http.rs` only forwards calls.
 
 **What the stored inputs reach.** On 2026-12-31 the 22 targets before `compat_budget` ran only their inputs

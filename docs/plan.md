@@ -92,7 +92,7 @@ Directions that the owner settled on 2026-12-29. They change nothing in the orde
 | p50 under a busy load | About 505 µs with 8 busy workers is accepted as the price of even queues. It stays something to improve, by less CPU for each reply |
 | Unsafe code | As little as possible and still the fastest, ideally none. A trial of a completely safe task compares again, with reuse of its bookkeeping and fewer locks. It is a candidate within 3% on servers and 10% for spawn and join |
 | Zero-cost abstractions | Keep the [instruction and allocation limits](zero-cost-checks.md). The [external artifact trial](static-cost-checks.md) supplies on-demand witnesses, not a second CI gate |
-| HTTP/2 | Stable support after step 5, the server side first. Until then deploy hyper through ritsu-compat. A change of `Exchange` before that must leave room for several requests at once on one connection, as HTTP/2 and HTTP/3 have |
+| HTTP/2 | Stable native server support after step 5 and its adoption gate. Use Hyper through `ritsu-compat` for serving in the meantime and as the [supported 1.0 client](http2-gate.md#client-for-10); a native client is a feature candidate. A change of `Exchange` before that must leave room for several requests at once on one connection, as HTTP/2 and HTTP/3 have |
 | ritsu-compat | Keeps its form. Tuning if possible: reads without the copy ([0125](decisions.md)), and the futex calls of a large HTTP/2 download, counted again on the new core |
 | HTTP/3 | After HTTP/2. First examine quinn and h3 through ritsu-compat |
 | A pinned future in a shared cell | After the work on performance, a small component with a proof that the future does not move from its first poll to its drop, and a list of what is still assumed |

@@ -6179,3 +6179,60 @@ The receipt now traces the actual linked add, CAS and swap probes and
 checks each loaded dispatch byte against the taken branch. The new native
 controls distinguish outlined on/off and inline LSE; an unrecognized or
 mixed trace cannot qualify a comparison.
+
+## 2027-01-02 — Freeze the public-listener HTTP/2 rehearsal
+
+The [adoption gate](http2-gate.md) inventories the existing conditions and
+separates a free-runner rehearsal from dedicated qualification. Its fixture
+uses the public Cargo package, not the scripted-peer manifest. The first
+fixture sent an explicit `Trailer` response field through the H1 exchange and
+received 500; it now uses the public `finish_with_trailers` contract and still
+checks the final trailer. The older request-cost harness stays on its separate
+manifest so pre-listener commits remain buildable. The first workflow edit
+failed the runner-selection check; a separate six-job matrix now pins the two
+free hosted Linux labels without changing the existing paid-runner rules.
+
+`cargo +stable test --locked --manifest-path perf/h2-gate/Cargo.toml --test smoke`
+passed the plain and TLS workloads on macOS ARM64. The Python judge unit tests
+check whole pairing, invalid and missing rows, same-binary ordering and a
+synthetic loss. These are test results, not timings or proofs. The Linux
+measurement trusts the OS counters and the peer's timing and ALPN checks; the
+next question is which paired cells qualify and whether the live 1 ms plant
+is detected on both architectures.
+
+## 2027-01-02 — Pin the 1.0 HTTP/2 client and the upload attribution
+
+The owner chose Hyper through `ritsu-compat` for the supported 1.0 client;
+a native client remains a feature candidate. No server feature is promoted.
+The [attribution plan](http2-attribution.md) records the three x86-64
+rehearsals, paced exclusions, separate counting windows, and diagnostic
+interventions with the existing 1 MiB grant. The repaired fixture reuses the
+core's isolated pacer; the first compile needed an explicit `Instant` channel
+item type. The public-listener smoke passed on macOS ARM64 and the diagnostic
+parser, profile and judge checks passed. These are fixture tests, not Linux
+performance or proof evidence. Next: inspect the Linux artifacts for credit,
+copy and frame-size sensitivity and send any delivery change to the listener
+lane.
+
+The [first Linux readout](http2-attribution.md#first-linux-readout) retained
+all three artifacts. DHAT located TLS live allocations; the isolated pacer
+cleared most mixed samples but not the burst. Packet capture did not reconcile
+with the verified upload and the one-worker peer invalidated the untraced
+upload pairs. The retry reconstructs successful syscall prefixes instead and
+uses the original two-worker upload peer. A native upload unit replay on the
+merged tree also passed, with 131 read polls, 33 grants and 65 handler wakes;
+it is not a live kernel count.
+
+## 2027-01-02 — Reconcile the HTTP/2 upload wire counts
+
+The [three-host upload retry](http2-attribution.md#upload-retry-settings-credit-and-subdivision)
+passed on free x86-64. Counting only successful socket prefixes reconciled
+all upload bytes. Native took 96 DATA and 33 WINDOW_UPDATE frames per MiB
+versus 81 and about 19 for Hyper. Smaller peer pieces raised read pressure;
+forcing stream grants amplified one-byte frames. Both intervention pairs
+were incomplete on one host under the original 80% peer cut. Adding a whole
+copy cost 2.6–3.9%, which did not account for the native–Hyper CPU gap.
+These are diagnostic counts and paired observations on stable 1.101.0, not
+an adoption result. Socket tracing perturbs batching; the untraced CPU data
+are separate. Next: measure whether coalescing already-ready deliveries can
+reduce wakes and total CPU without putting the live credit paths at risk.

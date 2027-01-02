@@ -218,24 +218,17 @@ On a live stream the same length error requires FRAME_SIZE_ERROR (§6.3).
 
 The [6.1/2 case](https://github.com/summerwind/h2spec/blob/v2.6.0/http2/6_1_data.go)
 has the same shape with DATA after END_STREAM: where the reply won, the late
-DATA only returns its connection credit, as in 5.1/11. It failed so once in CI,
-against `serve_requests`. 5.1/5 is the same case as 6.1/2 under another number
-and failed so in the next run; 5.1/6 sends HEADERS in that place.
+DATA only returns its connection credit, as in 5.1/11. 5.1/5 is the same
+case under another number; 5.1/6 sends HEADERS in that place. The public
+listener's CI observed the race for 6.1/2 and 5.1/6.
 
-Only final five-byte DATA on stream 1, and for the DATA cases also the connection
-WINDOW_UPDATE, can take the race path. Every run also repeats each request with
-initial stream window zero, waits for response HEADERS, then sends the same bad
-frame. The gate requires RST_STREAM on stream 1 with code 6 for PRIORITY and 5
-for DATA and HEADERS. A timeout, disconnect, DATA or another error fails this replay. It
-tests the live branch, not the timing of the original CI run, for which there is
-no frame trace.
-
-**Why 5.1/6 needs the same hold.** In [full Checks](https://github.com/mkusaka/ritsu/actions/runs/53279197853),
-the second HEADERS could arrive after the five-byte reply retired the stream.
-For that case only the exact final DATA observation takes the race path. Every
-run still requires `RST_STREAM(1, STREAM_CLOSED)` with the first request's data
-credit held at zero and after its response HEADERS, through both server entries.
-A timeout, another reset code, or DATA fails this live-stream check.
+Only final five-byte DATA on stream 1, and for the DATA cases also the
+connection WINDOW_UPDATE, can take the race path. Every run also repeats each
+request with initial stream window zero, waits for response HEADERS, then
+sends the same bad frame. The gate requires RST_STREAM on stream 1 with code 6
+for PRIORITY and 5 for DATA and HEADERS. A timeout, disconnect, DATA or another
+error fails this replay. It tests the live branch, not the timing of the
+original CI runs, for which there is no frame trace.
 
 Keep these seven exceptions in [the gate](../scripts/h2spec.py). The numbers
 are [v2.6.0 HTTP/2 cases](https://github.com/summerwind/h2spec/tree/v2.6.0/http2),
@@ -541,6 +534,9 @@ No claim about the HTTP/2 server follows from these checks.
   regressions. Test our stricter limits separately, not by weakening either arm.
 
 ## Is it worth maintaining?
+
+The [promotion gate](http2-gate.md) inventories the release conditions and
+runs the public-listener comparison. The dedicated requirements follow.
 
 Extend [receive](receive.md) with a server comparison: native/Ritsu, hyper on
 Ritsu via Compat, hyper on Tokio. Same locked hyper, release compiler, CPU sets,

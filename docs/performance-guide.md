@@ -152,3 +152,13 @@ as trials and link to a fixed GitHub commit. Correct or delete stale lines.
 Keep raw evidence in its report rather than pasting it here. The existing
 `python3 scripts/decisions.py` checks tracked local links and headings; review
 still checks whether a trial is represented and supports the claim.
+
+## HTTP/2 diagnostic decisions
+
+| Row | What it means for the next comparison |
+| --- | --- |
+| [Decision 0552](decisions.md#decisions) | Hyper through `ritsu-compat` is the supported 1.0 H2 client, not a native client requirement. |
+| [Decision 0553](decisions.md#decisions) | Reuse the isolated protocol pacer without relaxing lag or CPU cuts. Mixed recovered 248/252 samples; burst remains inconclusive. [Readout](http2-attribution.md#first-linux-readout). |
+| [Decision 0554](decisions.md#decisions) | Keep the 1 MiB grant. Test frame subdivision, stream-grant cadence and copying separately; hand driver delivery coalescing to the listener lane. [Handoff](http2-attribution.md#repairs-to-consider-in-order). |
+| [Decision 0555](decisions.md#decisions) | Reject the H2 packet counts that did not reconcile with verified bytes. Successful socket prefixes reconciled all three retry hosts before interpreting frame sizes or grants. |
+| [Decision 0556](decisions.md#decisions), [Decision 0557](decisions.md#decisions), [Decision 0558](decisions.md#decisions) | Don't force stream credit or halve DATA subdivisions to fix native upload CPU. Both amplified frame/receive work on complete pairs. An added whole copy cost 2.6–3.9%, not the full gap. [Counts and exclusions](http2-attribution.md#upload-retry-settings-credit-and-subdivision). |
