@@ -43,11 +43,17 @@ impl Default for Notify {
 
 impl Notify {
     fn with_signal(raised: bool) -> Self {
-        Self(Arc::new(crate::sys::sync::Mutex::new(Pool {
+        let pool = crate::sys::sync::Mutex::new(Pool {
             coalesce: true,
             free: usize::from(raised),
             queue: RegisteredTickets::default(),
-        })))
+        });
+        #[cfg(feature = "runtime-debug")]
+        let pool = super::PoolCell {
+            inner: pool,
+            debug: None,
+        };
+        Self(Arc::new(pool))
     }
 
     /// Create an instance without a stored signal.
@@ -70,6 +76,8 @@ impl Notify {
         Notified(Acquire {
             pool: Some(self.0.clone()),
             ticket: None,
+            #[cfg(feature = "runtime-debug")]
+            attempt: None,
         })
     }
 }

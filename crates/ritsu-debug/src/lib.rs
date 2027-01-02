@@ -23,6 +23,8 @@ const BLOCKED: Duration = Duration::from_millis(20);
 const WAITS: usize = 4;
 type Location = &'static panic::Location<'static>;
 
+#[doc(hidden)]
+pub mod locks;
 mod timeline;
 use timeline::Record;
 pub use timeline::{
@@ -40,6 +42,7 @@ struct Recorder {
     free: Mutex<Free>,
     lanes: Box<[OnceLock<Lane>]>,
     overflow_workers: AtomicUsize,
+    locks: Option<Mutex<locks::Application>>,
 }
 
 struct Free {
@@ -52,6 +55,7 @@ struct Free {
 
 struct Lane {
     ring: Mutex<Ring>,
+    locks: Option<locks::Local>,
     #[cfg(target_os = "linux")]
     tid: Option<u32>,
 }
@@ -195,10 +199,11 @@ pub fn start() {
             .ok()
             .and_then(|n| n.parse().ok())
             .unwrap_or(1),
+        std::env::var("RITSU_DEBUG_LOCKS").as_deref() == Ok("1"),
     );
 }
 
-fn start_on(now: fn() -> Instant, every: u64) {
+fn start_on(now: fn() -> Instant, every: u64, lock_recording: bool) {
     RECORDER.get_or_init(|| Recorder {
         start: now(),
         now,
@@ -213,6 +218,7 @@ fn start_on(now: fn() -> Instant, every: u64) {
         }),
         lanes: (0..LANES).map(|_| OnceLock::new()).collect(),
         overflow_workers: AtomicUsize::new(0),
+        locks: lock_recording.then(Mutex::default),
     });
 }
 
@@ -236,6 +242,10 @@ impl Lane {
     fn new() -> Self {
         Self {
             ring: Mutex::default(),
+            locks: RECORDER
+                .get()
+                .is_some_and(|rec| rec.locks.is_some())
+                .then(locks::Local::default),
             #[cfg(target_os = "linux")]
             tid: std::fs::read_link("/proc/thread-self")
                 .ok()
@@ -641,6 +651,9 @@ impl Turn {
             return pause();
         };
         let hints = CURRENT.replace(previous).hints;
+        if outcome == "pending" && key.rec.locks.is_some() {
+            locks::suspended(key.rec, key.id, hints);
+        }
         SOURCE.set(source);
         SITE.set(site);
         REGION.set(region);
@@ -1093,7 +1106,7 @@ mod tests {
                 .unwrap()
         }
         let advance = |us| *CLOCK.get().unwrap().lock().unwrap() += Duration::from_micros(us);
-        start_on(clock, 1);
+        start_on(clock, 1, false);
         let tasks: Vec<_> = (0..TASKS).map(|_| Task::spawn()).collect();
         assert_eq!(dump().live.len(), TASKS);
         assert_eq!(Task::spawn().id(), 0);

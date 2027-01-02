@@ -18,6 +18,12 @@ mod share_steps;
 use share_steps::{admit, cancel_share, fits, poll_share, return_share, try_share};
 
 use crate::primitives::{wait_steps, RegisteredTickets, Ticket};
+#[cfg(feature = "runtime-debug")]
+use crate::runtime_debug::locks::{Attempt, Hold, Kind, Resource};
+#[cfg(feature = "runtime-debug")]
+type DebugHold = Hold;
+#[cfg(not(feature = "runtime-debug"))]
+type DebugHold = ();
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -64,9 +70,11 @@ struct State<T> {
 pub struct Mutex<T>(
     Cell<State<T>>,
     #[cfg(feature = "runtime-debug")] std::sync::atomic::AtomicU64,
+    #[cfg(feature = "runtime-debug")] Resource,
 );
 impl<T> Mutex<T> {
     /// Create an unlocked mutex.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn new(value: T) -> Self {
         Self(
             Cell::new(State {
@@ -76,6 +84,8 @@ impl<T> Mutex<T> {
             }),
             #[cfg(feature = "runtime-debug")]
             std::sync::atomic::AtomicU64::new(0),
+            #[cfg(feature = "runtime-debug")]
+            Resource::new(Kind::Mutex),
         )
     }
     /// Wait for the lock. The future joins the queue on its first pending poll.
@@ -87,17 +97,37 @@ impl<T> Mutex<T> {
     #[inline(always)]
     #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn lock(&self) -> Lock<'_, T> {
+        self.lock_at(
+            #[cfg(feature = "runtime-debug")]
+            std::panic::Location::caller(),
+        )
+    }
+
+    #[inline(always)]
+    fn lock_at(
+        &self,
+        #[cfg(feature = "runtime-debug")] site: &'static std::panic::Location<'static>,
+    ) -> Lock<'_, T> {
         Lock {
             lock: self,
             ticket: None,
             done: false,
             #[cfg(feature = "runtime-debug")]
-            site: std::panic::Location::caller(),
+            attempt: Attempt::new(site),
         }
     }
     /// Take the lock if it is free and not reserved for a waiter.
     #[inline(always)]
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
+        let guard = self.try_lock_raw()?;
+        #[cfg(feature = "runtime-debug")]
+        let guard = guard.observed(self.2.acquired());
+        Some(guard)
+    }
+
+    #[inline(always)]
+    fn try_lock_raw(&self) -> Option<MutexGuard<'_, T>> {
         let mut state = self.0.lock().unwrap();
         let reserved = state.reserved;
         let value = crate::primitives::try_lock_slot(&mut state.data, reserved)?;
@@ -106,6 +136,8 @@ impl<T> Mutex<T> {
         Some(MutexGuard {
             lock: self,
             value: Some(value),
+            #[cfg(feature = "runtime-debug")]
+            debug: Hold::default(),
         })
     }
     /// Like [`Mutex::lock`], but the guard keeps the mutex alive through the
@@ -123,19 +155,39 @@ impl<T> Mutex<T> {
     /// std::thread::spawn(move || guard.push("done")).join().unwrap();
     /// assert_eq!(*log.try_lock().unwrap(), ["done"]);
     /// ```
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn lock_owned(self: Arc<Self>) -> impl Future<Output = OwnedMutexGuard<T>> {
         let lock = GuardOwner(Some(self));
+        #[cfg(feature = "runtime-debug")]
+        let site = std::panic::Location::caller();
         async move {
-            let value = lock.lock().await.into_value();
-            OwnedMutexGuard { lock, value }
+            let (value, _debug) = lock
+                .lock_at(
+                    #[cfg(feature = "runtime-debug")]
+                    site,
+                )
+                .await
+                .into_value();
+            OwnedMutexGuard {
+                lock,
+                value,
+                #[cfg(feature = "runtime-debug")]
+                debug: _debug,
+            }
         }
     }
     /// Take the lock as [`Mutex::lock_owned`] does if it is free and not reserved
     /// for a waiter. Otherwise the `Arc` is dropped.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn try_lock_owned(self: Arc<Self>) -> Option<OwnedMutexGuard<T>> {
         let lock = GuardOwner(Some(self));
-        let value = lock.try_lock()?.into_value();
-        Some(OwnedMutexGuard { lock, value })
+        let (value, _debug) = lock.try_lock()?.into_value();
+        Some(OwnedMutexGuard {
+            lock,
+            value,
+            #[cfg(feature = "runtime-debug")]
+            debug: _debug,
+        })
     }
     #[cfg(feature = "runtime-debug")]
     fn debug_owner(&self, id: u64) {
@@ -184,6 +236,7 @@ impl<T> Mutex<T> {
     }
 }
 impl<T: Default> Default for Mutex<T> {
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     fn default() -> Self {
         Self::new(T::default())
     }
@@ -199,7 +252,7 @@ pub struct Lock<'a, T> {
     ticket: Option<Ticket>,
     done: bool,
     #[cfg(feature = "runtime-debug")]
-    site: &'static std::panic::Location<'static>,
+    attempt: Attempt,
 }
 impl<'a, T> Future for Lock<'a, T> {
     type Output = MutexGuard<'a, T>;
@@ -208,9 +261,11 @@ impl<'a, T> Future for Lock<'a, T> {
         let this = self.get_mut();
         assert!(!this.done, "lock future polled after completion");
         if this.ticket.is_none() && !crate::coop::exhausted() {
-            if let Some(guard) = this.lock.try_lock() {
+            if let Some(guard) = this.lock.try_lock_raw() {
                 this.done = true;
                 crate::coop::spend();
+                #[cfg(feature = "runtime-debug")]
+                let guard = guard.observed(this.attempt.acquired(&this.lock.2));
                 return Poll::Ready(guard);
             }
         }
@@ -219,12 +274,17 @@ impl<'a, T> Future for Lock<'a, T> {
             this.done = true;
         }
         #[cfg(feature = "runtime-debug")]
+        let result = result.map(|guard| guard.observed(this.attempt.acquired(&this.lock.2)));
+        #[cfg(feature = "runtime-debug")]
         if result.is_pending() {
+            if this.ticket.is_some() {
+                this.attempt.pending(&this.lock.2);
+            }
             crate::runtime_debug::waiting_at(
                 crate::runtime_debug::Wait::Lock {
                     acquired_by: this.lock.1.load(std::sync::atomic::Ordering::Relaxed),
                 },
-                Some(this.site),
+                Some(this.attempt.site()),
             );
         }
         result
@@ -255,6 +315,8 @@ impl<'a, T> Lock<'a, T> {
                 return Poll::Ready(MutexGuard {
                     lock: this.lock,
                     value: Some(value),
+                    #[cfg(feature = "runtime-debug")]
+                    debug: Hold::default(),
                 });
             }
         }
@@ -284,6 +346,8 @@ impl<'a, T> Lock<'a, T> {
             Some(value) => Poll::Ready(MutexGuard {
                 lock: this.lock,
                 value: Some(value),
+                #[cfg(feature = "runtime-debug")]
+                debug: Hold::default(),
             }),
         };
         if result.is_ready() {
@@ -317,16 +381,29 @@ impl<T> Drop for Lock<'_, T> {
 pub struct MutexGuard<'a, T> {
     lock: &'a Mutex<T>,
     value: Option<Box<T>>,
+    #[cfg(feature = "runtime-debug")]
+    debug: Hold,
 }
 impl<'a, T> MutexGuard<'a, T> {
     pub(super) fn source(&self) -> &'a Mutex<T> {
         self.lock
     }
     // The caller now owns the lock. Only a borrow and None are forgotten.
-    fn into_value(mut self) -> Option<Box<T>> {
+    fn into_value(mut self) -> (Option<Box<T>>, DebugHold) {
         let value = lock_steps::withdraw(&mut self.value);
+        #[cfg(feature = "runtime-debug")]
+        let debug = std::mem::take(&mut self.debug);
         std::mem::forget(self);
-        value
+        #[cfg(feature = "runtime-debug")]
+        return (value, debug);
+        #[cfg(not(feature = "runtime-debug"))]
+        (value, ())
+    }
+
+    #[cfg(feature = "runtime-debug")]
+    fn observed(mut self, debug: Hold) -> Self {
+        self.debug = debug;
+        self
     }
 }
 impl<T> Deref for MutexGuard<'_, T> {
@@ -343,6 +420,8 @@ impl<T> DerefMut for MutexGuard<'_, T> {
 impl<T> Drop for MutexGuard<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(feature = "runtime-debug")]
+        self.debug.release();
         self.lock.release(&mut self.value);
     }
 }
@@ -375,6 +454,8 @@ impl<L> Drop for GuardOwner<L> {
 pub struct OwnedMutexGuard<T> {
     lock: GuardOwner<Mutex<T>>,
     value: Option<Box<T>>,
+    #[cfg(feature = "runtime-debug")]
+    debug: Hold,
 }
 impl<T> Deref for OwnedMutexGuard<T> {
     type Target = T;
@@ -390,6 +471,8 @@ impl<T> DerefMut for OwnedMutexGuard<T> {
 impl<T> Drop for OwnedMutexGuard<T> {
     #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(feature = "runtime-debug")]
+        self.debug.release();
         self.lock.release(&mut self.value);
     }
 }
@@ -510,17 +593,21 @@ impl Drop for Admitted {
 ///     assert_eq!(*config.read().await, ["a", "b"]);
 /// });
 /// ```
-pub struct RwLock<T>(Cell<Shared<T>>);
+pub struct RwLock<T>(Cell<Shared<T>>, #[cfg(feature = "runtime-debug")] Resource);
 
 // A share and the handle that goes with it, until it is dropped.
 struct Share<'a, T> {
     lock: &'a RwLock<T>,
     write: bool,
     value: Option<Arc<T>>,
+    #[cfg(feature = "runtime-debug")]
+    debug: Hold,
 }
 impl<T> Drop for Share<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(feature = "runtime-debug")]
+        self.debug.release();
         self.lock.leave(self.write, &mut self.value);
     }
 }
@@ -530,6 +617,8 @@ struct Access<'a, T> {
     lock: &'a RwLock<T>,
     write: bool,
     ticket: Option<Ticket>,
+    #[cfg(feature = "runtime-debug")]
+    attempt: Attempt,
 }
 impl<'a, T> Future for Access<'a, T> {
     type Output = Share<'a, T>;
@@ -537,7 +626,15 @@ impl<'a, T> Future for Access<'a, T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         let (lock, write) = (this.lock, this.write);
-        let share = |value| Share { lock, write, value };
+        #[cfg(feature = "runtime-debug")]
+        let attempt = &mut this.attempt;
+        let share = |value| Share {
+            lock,
+            write,
+            value,
+            #[cfg(feature = "runtime-debug")]
+            debug: Hold::default(),
+        };
         if this.ticket.is_none() {
             let mut data = lock.0.lock().unwrap();
             if data.is_open(write) {
@@ -548,7 +645,10 @@ impl<'a, T> Future for Access<'a, T> {
                 let value = data.try_enter(write);
                 drop(data);
                 crate::coop::spend();
-                return Poll::Ready(share(value));
+                let share = share(value);
+                #[cfg(feature = "runtime-debug")]
+                let share = share.observed(attempt.acquired(&lock.1));
+                return Poll::Ready(share);
             }
         }
         let next = cx.waker().clone();
@@ -576,6 +676,12 @@ impl<'a, T> Future for Access<'a, T> {
             crate::coop::spend();
         }
         crate::primitives::retire_observer(old);
+        #[cfg(feature = "runtime-debug")]
+        let entered = entered.map(|share| share.observed(attempt.acquired(&lock.1)));
+        #[cfg(feature = "runtime-debug")]
+        if this.ticket.is_some() {
+            attempt.pending(&lock.1);
+        }
         entered.map_or(Poll::Pending, Poll::Ready)
     }
 }
@@ -611,49 +717,83 @@ impl<T> Drop for Access<'_, T> {
 
 impl<T> RwLock<T> {
     /// Create an unlocked lock.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn new(value: T) -> Self {
-        Self(Cell::new(Shared {
-            value: Some(Arc::new(value)),
-            readers: 0,
-            writer: false,
-            queue: BTreeMap::new(),
-            next: 0,
-        }))
+        Self(
+            Cell::new(Shared {
+                value: Some(Arc::new(value)),
+                readers: 0,
+                writer: false,
+                queue: BTreeMap::new(),
+                next: 0,
+            }),
+            #[cfg(feature = "runtime-debug")]
+            Resource::new(Kind::RwLock),
+        )
     }
     /// Wait for shared access. Dropping a pending call leaves the queue. See
     /// [the deadlock on recursive reads](RwLock#deadlock-on-recursive-reads).
+    #[cfg(not(feature = "runtime-debug"))]
     pub async fn read(&self) -> RwLockReadGuard<'_, T> {
         RwLockReadGuard(self.access(false).await)
     }
-    fn access(&self, write: bool) -> Access<'_, T> {
+    /// Wait for shared access. Dropping a pending call leaves the queue.
+    #[cfg(feature = "runtime-debug")]
+    #[track_caller]
+    pub fn read(&self) -> impl Future<Output = RwLockReadGuard<'_, T>> {
+        let access = self.access(false, std::panic::Location::caller());
+        async move { RwLockReadGuard(access.await) }
+    }
+    fn access(
+        &self,
+        write: bool,
+        #[cfg(feature = "runtime-debug")] site: &'static std::panic::Location<'static>,
+    ) -> Access<'_, T> {
         Access {
             lock: self,
             write,
             ticket: None,
+            #[cfg(feature = "runtime-debug")]
+            attempt: Attempt::new(site),
         }
     }
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     fn try_access(&self, write: bool) -> Option<Share<'_, T>> {
+        #[cfg(feature = "runtime-debug")]
+        let site = std::panic::Location::caller();
         let value = self.0.lock().unwrap().try_enter(write);
         value.map(|value| Share {
             lock: self,
             write,
             value: Some(value),
+            #[cfg(feature = "runtime-debug")]
+            debug: Attempt::new(site).acquired(&self.1),
         })
     }
     /// Take shared access without waiting. Returns None while a writer holds the
     /// lock or waits for it.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
         self.try_access(false).map(RwLockReadGuard)
     }
     /// Take exclusive access without waiting. Returns None while any guard exists
     /// or anyone is queued.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, T>> {
         self.try_access(true).map(RwLockWriteGuard)
     }
     /// Wait for exclusive access. While waiting for existing readers to finish it
     /// already holds back new ones. Dropping a pending call lets them continue.
+    #[cfg(not(feature = "runtime-debug"))]
     pub async fn write(&self) -> RwLockWriteGuard<'_, T> {
         RwLockWriteGuard(self.access(true).await)
+    }
+    /// Wait for exclusive access, holding back new readers while queued.
+    #[cfg(feature = "runtime-debug")]
+    #[track_caller]
+    pub fn write(&self) -> impl Future<Output = RwLockWriteGuard<'_, T>> {
+        let access = self.access(true, std::panic::Location::caller());
+        async move { RwLockWriteGuard(access.await) }
     }
     /// Like [`RwLock::read`], but the guard keeps the lock alive through the
     /// `Arc` instead of borrowing it, so it can move into a spawned task.
@@ -671,38 +811,80 @@ impl<T> RwLock<T> {
     /// let other = std::thread::spawn(move || guard.len());
     /// assert_eq!(names.try_read().unwrap().len(), other.join().unwrap());
     /// ```
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn read_owned(self: Arc<Self>) -> impl Future<Output = OwnedRwLockReadGuard<T>> {
         let lock = GuardOwner(Some(self));
+        #[cfg(feature = "runtime-debug")]
+        let site = std::panic::Location::caller();
         async move {
-            let value = lock.read().await.into_shared();
-            OwnedRwLockReadGuard { lock, value }
+            let (value, _debug) = lock
+                .access(
+                    false,
+                    #[cfg(feature = "runtime-debug")]
+                    site,
+                )
+                .await
+                .into_value();
+            OwnedRwLockReadGuard {
+                lock,
+                value,
+                #[cfg(feature = "runtime-debug")]
+                debug: _debug,
+            }
         }
     }
     /// Take shared access as [`RwLock::read_owned`] does if [`RwLock::try_read`]
     /// would succeed. Otherwise the `Arc` is dropped.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn try_read_owned(self: Arc<Self>) -> Option<OwnedRwLockReadGuard<T>> {
         let lock = GuardOwner(Some(self));
-        let value = lock.try_read()?.into_shared();
-        Some(OwnedRwLockReadGuard { lock, value })
+        let (value, _debug) = lock.try_access(false)?.into_value();
+        Some(OwnedRwLockReadGuard {
+            lock,
+            value,
+            #[cfg(feature = "runtime-debug")]
+            debug: _debug,
+        })
     }
     /// Like [`RwLock::write`], but the guard keeps the lock alive through the
     /// `Arc` instead of borrowing it, so it can move into a spawned task.
     ///
     /// It waits in the same queue, and holds back new readers while it waits
     /// for existing ones. Dropping a pending call lets them continue.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn write_owned(self: Arc<Self>) -> impl Future<Output = OwnedRwLockWriteGuard<T>> {
         let lock = GuardOwner(Some(self));
+        #[cfg(feature = "runtime-debug")]
+        let site = std::panic::Location::caller();
         async move {
-            let value = lock.write().await.into_unique();
-            OwnedRwLockWriteGuard { lock, value }
+            let (value, _debug) = lock
+                .access(
+                    true,
+                    #[cfg(feature = "runtime-debug")]
+                    site,
+                )
+                .await
+                .into_value();
+            OwnedRwLockWriteGuard {
+                lock,
+                value,
+                #[cfg(feature = "runtime-debug")]
+                debug: _debug,
+            }
         }
     }
     /// Take exclusive access as [`RwLock::write_owned`] does if
     /// [`RwLock::try_write`] would succeed. Otherwise the `Arc` is dropped.
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn try_write_owned(self: Arc<Self>) -> Option<OwnedRwLockWriteGuard<T>> {
         let lock = GuardOwner(Some(self));
-        let value = lock.try_write()?.into_unique();
-        Some(OwnedRwLockWriteGuard { lock, value })
+        let (value, _debug) = lock.try_access(true)?.into_value();
+        Some(OwnedRwLockWriteGuard {
+            lock,
+            value,
+            #[cfg(feature = "runtime-debug")]
+            debug: _debug,
+        })
     }
     // The end of a guard. A reader gives up its handle first, so that whoever
     // writes next finds the value unshared.
@@ -743,6 +925,7 @@ impl<T> RwLock<T> {
     }
 }
 impl<T: Default> Default for RwLock<T> {
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     fn default() -> Self {
         Self::new(T::default())
     }
@@ -751,12 +934,23 @@ impl<T: Default> Default for RwLock<T> {
 /// proceed.
 #[must_use]
 pub struct RwLockReadGuard<'a, T>(Share<'a, T>);
-impl<T> RwLockReadGuard<'_, T> {
+impl<T> Share<'_, T> {
     // The caller now owns the access. Only a borrow and None are forgotten.
-    fn into_shared(mut self) -> Option<Arc<T>> {
-        let value = lock_steps::withdraw(&mut self.0.value);
+    fn into_value(mut self) -> (Option<Arc<T>>, DebugHold) {
+        let value = lock_steps::withdraw(&mut self.value);
+        #[cfg(feature = "runtime-debug")]
+        let debug = std::mem::take(&mut self.debug);
         std::mem::forget(self);
-        value
+        #[cfg(feature = "runtime-debug")]
+        return (value, debug);
+        #[cfg(not(feature = "runtime-debug"))]
+        (value, ())
+    }
+
+    #[cfg(feature = "runtime-debug")]
+    fn observed(mut self, debug: Hold) -> Self {
+        self.debug = debug;
+        self
     }
 }
 impl<T> Deref for RwLockReadGuard<'_, T> {
@@ -769,14 +963,6 @@ impl<T> Deref for RwLockReadGuard<'_, T> {
 /// task in the queue.
 #[must_use]
 pub struct RwLockWriteGuard<'a, T>(Share<'a, T>);
-impl<T> RwLockWriteGuard<'_, T> {
-    // The caller now owns the access. Only a borrow and None are forgotten.
-    fn into_unique(mut self) -> Option<Arc<T>> {
-        let value = lock_steps::withdraw(&mut self.0.value);
-        std::mem::forget(self);
-        value
-    }
-}
 impl<T> Deref for RwLockWriteGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
@@ -795,6 +981,8 @@ impl<T> DerefMut for RwLockWriteGuard<'_, T> {
 pub struct OwnedRwLockReadGuard<T> {
     lock: GuardOwner<RwLock<T>>,
     value: Option<Arc<T>>,
+    #[cfg(feature = "runtime-debug")]
+    debug: Hold,
 }
 impl<T> Deref for OwnedRwLockReadGuard<T> {
     type Target = T;
@@ -805,6 +993,8 @@ impl<T> Deref for OwnedRwLockReadGuard<T> {
 impl<T> Drop for OwnedRwLockReadGuard<T> {
     #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(feature = "runtime-debug")]
+        self.debug.release();
         self.lock.leave(false, &mut self.value);
     }
 }
@@ -816,6 +1006,8 @@ impl<T> Drop for OwnedRwLockReadGuard<T> {
 pub struct OwnedRwLockWriteGuard<T> {
     lock: GuardOwner<RwLock<T>>,
     value: Option<Arc<T>>,
+    #[cfg(feature = "runtime-debug")]
+    debug: Hold,
 }
 impl<T> Deref for OwnedRwLockWriteGuard<T> {
     type Target = T;
@@ -831,6 +1023,8 @@ impl<T> DerefMut for OwnedRwLockWriteGuard<T> {
 impl<T> Drop for OwnedRwLockWriteGuard<T> {
     #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(feature = "runtime-debug")]
+        self.debug.release();
         self.lock.leave(true, &mut self.value);
     }
 }

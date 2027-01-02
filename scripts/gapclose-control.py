@@ -77,7 +77,11 @@ def adapters(core, tls):
           "let (running, _) = self.cells.begin(); self.finish(running, Err(self.header.aborted()));",
           "let store = |retired| later = self.header.finished(retired); let (waker, stage) = running.end(Stage::Output(result), store);",
           "self.with(|stage| *stage = Stage::Empty);", "catch_unwind(AssertUnwindSafe(|| running.clear_future()));",
-          "let result = self.0.lock().unwrap().take(); Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))")
+          '''#[cfg(feature = "runtime-debug")] let result = runtime_lock!(&self.0, TaskCell).take();
+             #[cfg(not(feature = "runtime-debug"))] let result = self.0.lock().unwrap().take();
+             Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))''')
+    check(core + "src/lib.rs", 'let guard = crate::debug::locks::lock($mutex, crate::debug::locks::Class::$class, false, || {});',
+          'let guard = $mutex.lock().unwrap(); guard')
     check(core + "src/term.rs",
           "let mut state = self.state.lock().unwrap(); self.over.store(true, SeqCst); state.detach()",
           "let state = self.state.lock().unwrap(); let behind = last.map_or(Unbounded, Excluded); let members = state.members.range((behind, Unbounded)).take(most);")
