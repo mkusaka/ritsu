@@ -522,6 +522,7 @@ row itself only when new evidence confirms or refines it.
 | 0488 | 2027-01-02 | Lengthen the lookout period to meet CPU and 3 ms held help together | rejected | At fixed 3 ms held p99 was already about 6 ms; with regular looks off ARM64 burst still cost 1.116× present and 1.049× Tokio. The no-look floor does not price a new placement design. | [Cost curve](help-cost.md#results) |
 | 0489 | 2027-01-02 | Refuse HTTP/1.1 response finish after cancelled output | adopted | A fixed write owed four bytes, sent two and was dropped after debiting all four, so a zero balance cannot certify completion. | [Cancellation cut](http-server-proof.md#dropping-a-suspended-connection) |
 | 0490 | 2027-01-02 | Share one HTTP/1.1 gate for body output and finish | adopted | A cancelled HEAD response sent two head bytes but its discarded body write reported success, so buffered and streamed output and finish all check the transport before using the framing state. | [Output prefixes](http-server-proof.md#transport-prefixes) |
+| 0491 | 2027-01-02 | Allow manual Checks on standard GitHub-hosted runners | adopted | A full branch qualification needs to bypass the two paid runner variables without changing other runs or enabling the extra audit. | [Runner selection](ci.md#the-scarce-resource) |
 
 ## Core experiment decisions by branch
 

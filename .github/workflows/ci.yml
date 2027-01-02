@@ -16,6 +16,10 @@ on:
         description: Trace suites and compare the files that they open with their inputs
         type: boolean
         default: false
+      github_hosted:
+        description: Use standard GitHub-hosted runners instead of configured Linux runners
+        type: boolean
+        default: false
 # A push starts at once. Only its suites take turns, see below.
 concurrency:
   group: checks-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -72,7 +76,7 @@ jobs:
 
   # Both the quick checks and the suite queue can start as soon as we know what to run.
   first:
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.github_hosted && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       wanted: ${{ steps.decide.outputs.wanted }}
@@ -96,7 +100,7 @@ jobs:
   deductive:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full)
     # The source build of Creusot was timed on the long runner only.
-    runs-on: ${{ matrix.prover == 'creusot' && vars.LONG_RUNNER || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.github_hosted && 'ubuntu-24.04' || matrix.prover == 'creusot' && vars.LONG_RUNNER || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -140,7 +144,7 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.github_hosted && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     env:
       RUSTUP_TOOLCHAIN: 1.101.0
@@ -168,7 +172,7 @@ jobs:
   quick:
     needs: first
     name: ${{ needs.first.outputs.label }}
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.github_hosted && 'ubuntu-24.04' || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     env:
       SIMILARITY: 8fa7879ac88e80f2c98c00e331f8ad19aa1a33bc
@@ -232,3 +236,4 @@ jobs:
     with:
       full: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.full }}
       audit: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.audit }}
+      github_hosted: ${{ github.event_name == 'workflow_dispatch' && inputs.github_hosted }}

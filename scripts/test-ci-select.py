@@ -526,10 +526,16 @@ class Coverage(unittest.TestCase):
         self.assertIn('if: always()', job)
         self.assertIn('path: results', job)
 
-    def test_checks_counts_uses_short_runner_except_in_audit(self):
+    def test_checks_runner_overrides(self):
         workflows = select["ROOT"] / ".github/workflows"
+        checks = (workflows / "ci.yml").read_text()
         suites = (workflows / "suites.yml").read_text()
-        self.assertIn("runs-on: ${{ inputs.audit && 'ubuntu-24.04' || matrix.suites == 'counts' "
+        self.assertIn("github_hosted: ${{ github.event_name == 'workflow_dispatch' && inputs.github_hosted }}", checks)
+        for line in (checks + suites).splitlines():
+            if "runs-on:" in line and ("vars.SHORT_RUNNER" in line or "vars.LONG_RUNNER" in line):
+                self.assertRegex(line, r"runs-on: \$\{\{ (inputs.github_hosted|\(inputs.github_hosted \|\| inputs.audit\))"
+                                 r" && 'ubuntu-24.04' \|\|")
+        self.assertIn("runs-on: ${{ (inputs.github_hosted || inputs.audit) && 'ubuntu-24.04' || matrix.suites == 'counts' "
                       "&& (vars.SHORT_RUNNER || 'ubuntu-24.04') ||", suites)
         prototype = (workflows / "prototype.yml").read_text()
         self.assertRegex(prototype, r"(?m)^  counts:\n    if: inputs.checks\n    runs-on: ubuntu-24.04$")

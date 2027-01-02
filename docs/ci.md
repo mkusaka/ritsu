@@ -87,9 +87,10 @@ tracing job must not delay the start of stress and duplex tests.
   decisions, quick checks, Checks `counts`, compiled-memory checks and standalone
   `uring` (Ubicloud Ubuntu 24.04 x64, 2 CPUs), `LONG_RUNNER` for other Linux suites,
   fuzzing and the demo load (Ubicloud Ubuntu 24.04 x64, 8 CPUs).
-  The fallback is `ubuntu-24.04`.
-  If jobs stay queued, delete both, cancel the run and start it again.
-  These machines cost money by the second.
+  These machines cost money by the second. The fallback is `ubuntu-24.04`.
+  For a full run on GitHub-hosted runners without changing repository variables,
+  use `gh workflow run ci.yml --ref BRANCH -f full=true -f github_hosted=true`.
+  This changes only runner selection, not the suite list or audit mode.
 - Measurements on x64, Windows and macOS stay on GitHub's runners, so that results
   remain comparable with earlier ones. Those on ARM ([dissect.yml](../.github/workflows/dissect.yml),
   [prototype.yml](../.github/workflows/prototype.yml)) use the machine named by the
