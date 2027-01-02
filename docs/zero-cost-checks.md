@@ -95,8 +95,36 @@ trailer in the commit that changes the ledger. `check --base` verifies the
 trailer; review still judges whether the reason is sound. The informational
 public API job lists unmeasured operations from the existing stable rustdoc
 inventory; it cannot discover every feature-dependent re-export or trait impl.
-The fixed-window ledger is report-only until hosted qualification produces
-receipts.
+
+### Hosted qualification
+
+[Run 53278925095](https://github.com/mkusaka/ritsu/actions/runs/53278925095)
+produced 576 rows from four boots per architecture (two AMD EPYC 9V74 and
+two Intel Xeon 6975P-C; one Neoverse-V3 and three Neoverse-N2). Each
+architecture used a byte-identical binary across its four hosts. On x86-64,
+all 141 deny counters had zero calibration spread and all 12 held-out runs
+were silent. The file's native syscall total varied by 31 per 16 operations
+and is not gated. Controls failed at the following counts per 16 operations:
+
+| Planted work | Counter | Original | Control |
+| --- | --- | ---: | ---: |
+| One `Arc` clone and drop per channel turn | Linked RMW | 72 | 104 |
+| One `Box` per join | Allocations | 0 | 16 |
+| One stat per scripted echo | Syscalls | 0 | 16 |
+| One atomic addition per notify | Linked RMW | 264 | 280 |
+
+ARM64 **did not qualify**: two unchanged held-out runs exceeded the HTTP/2
+stream's zero-spread calibration by 4 and 9 instructions, and by 1 and 2
+linked RMW. The additional work was in outlined atomic helpers. This does not
+show a regression or establish the cause of the retries. The recorder keeps
+all ARM64 counts for comparison without enabling any ARM64 limit; it does
+not widen the failed limits or treat these results as a pass.
+
+The initial [full Checks](https://github.com/mkusaka/ritsu/actions/runs/53278921483)
+took 122 seconds for the dedicated job, including setup and checkout (71
+seconds for cold build and capture). The four x86-64 qualification jobs took
+73–76 seconds each for cold build and one round; the longer qualification
+workflow repeats the round six times and is not the normal CI budget.
 
 ## The trial
 

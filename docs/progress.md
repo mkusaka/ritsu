@@ -5608,3 +5608,12 @@ The trial trusts the compiler, Callgrind's executed instructions, objdump's
 linked RMW classification, strace and the Rust allocator shim. Next: qualify
 four free runner boots per architecture, run all four planted costs and
 hold out at least ten unchanged launches before recording limits.
+
+[Qualification 53278925095](zero-cost-checks.md#hosted-qualification) caught
+all four controls and kept all 12 x86-64 held-out runs silent. Two ARM64
+held-out runs missed the HTTP/2 limits in outlined atomics; record ARM64
+as report-only, not as a pass. `python3 perf/costgate.py record RECEIPTS
+--update` generated 576 rows, with 141 x86-64 deny rules. These are counts
+for named fixtures, not proofs or timings of runtime operations. The new
+hosted job took 122 seconds in its first full Checks. Next: diagnose ARM64
+atomic variability before trying another held-out screen.

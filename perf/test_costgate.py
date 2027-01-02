@@ -2,6 +2,7 @@
 import contextlib
 import io
 import unittest
+from unittest.mock import patch
 
 import costgate as gate
 
@@ -35,6 +36,17 @@ class CostGate(unittest.TestCase):
         self.assertEqual(table[(*k[:3], "proto-lazy", k[4])]["level"], "allow")
         with self.assertRaisesRegex(ValueError, "distinct runner"):
             gate.calibrate([hosts[0]] * gate.HOSTS)
+
+    def test_failed_arm_holdout_keeps_counts_but_does_not_qualify(self):
+        k = "aarch64", gate.RUST, "h2-stream", "ritsu", "instructions"
+        row = dict(zip(gate.FIELDS, (*k, 100, 0, "deny"), strict=True))
+        with patch.object(gate, "verify", return_value=["over [deny] h2-stream"]):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                gate.qualify_arches([{"architecture": "aarch64"}], {k: row}, {})
+            self.assertIn("report only; no limits qualified", output.getvalue())
+            self.assertEqual((row["value"], row["tolerance"], row["level"]), (100, 0, "allow"))
+            with self.assertRaisesRegex(ValueError, "x86_64: 1 unchanged"):
+                gate.qualify_arches([{"architecture": "x86_64"}], {}, {})
 
     def test_verdicts_limits_and_exact_update_command(self):
         arch, compiler = "x86_64", gate.RUST

@@ -292,7 +292,10 @@ def write_table(table, profiles):
         writer = csv.DictWriter(file, FIELDS, lineterminator="\n")
         writer.writeheader()
         writer.writerows(row for _, row in sorted(table.items()))
-    dump(ROOT / FUNCTIONS, profiles)
+    # A change to one bucket need not rewrite all of the other profiles in a diff.
+    lines = [f"{json.dumps(k)}:{json.dumps(v, sort_keys=True, separators=(',', ':'))}"
+             for k, v in sorted(profiles.items())]
+    (ROOT / FUNCTIONS).write_text("{\n" + ",\n".join(lines) + "\n}\n")
 
 
 def check_round(arch, compiler, measured, table, profiles, *, quiet=False, lowered=None, overrides=None):
@@ -337,42 +340,63 @@ def print_growth(unit, before, after):
     print(f"  most {unit} growth: " + (", ".join(f"{fn} +{delta}" for delta, fn in growth[:5] if delta > 0) or "none attributed"))
 
 
-def verify(receipts, table, profiles):
-    for arch in sorted({item["architecture"] for item in receipts}):
+def verify(arch, hosts, table, profiles):
+    if arch == "x86_64":
+        controls = {op: values for item in hosts for op, values in item["controls"].items()}
+        for op, unit in CONTROLS.items():
+            k = key(arch, RUST, op, CORES[0], unit)
+            row = table[k]
+            value = controls[op][0][unit]
+            if not check_round(arch, RUST, {f"{op}/ritsu": controls[op]}, {k: row}, profiles, quiet=True):
+                raise ValueError(f"control not caught: {op}/{unit} = {value}; {row}")
+            print(f"control caught: {op}/{unit} = {value}")
+    trials = [round_ for item in hosts for round_ in item["rounds"][item["calibration_rounds"]:]]
+    if len(trials) < 10:
+        raise ValueError(f"{arch}: need ten independent held-out runs")
+    misses = []
+    for trial in trials:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            failed = check_round(arch, RUST, trial, table, profiles, quiet=True)
+        if failed or output.getvalue():
+            misses.append(output.getvalue().strip())
+    if misses:
+        return misses
+    print(f"{arch}: {len(trials)} unchanged held-out runs checked")
+    return []
+
+
+def qualify_arches(receipts, table, profiles):
+    for arch in ("x86_64", "aarch64"):
         hosts = [item for item in receipts if item["architecture"] == arch]
+        if not hosts:
+            continue
+        misses = verify(arch, hosts, table, profiles)
+        if not misses:
+            continue
+        detail = f"{arch}: {len(misses)} unchanged held-out runs were not silent:\n" + "\n".join(misses)
         if arch == "x86_64":
-            controls = {op: values for item in hosts for op, values in item["controls"].items()}
-            for op, unit in CONTROLS.items():
-                k = key(arch, RUST, op, CORES[0], unit)
-                row = table[k]
-                value = controls[op][0][unit]
-                if not check_round(arch, RUST, {f"{op}/ritsu": controls[op]}, {k: row}, profiles, quiet=True):
-                    raise ValueError(f"control not caught: {op}/{unit} = {value}; {row}")
-                print(f"control caught: {op}/{unit} = {value}")
-        trials = [round_ for item in hosts for round_ in item["rounds"][item["calibration_rounds"]:]]
-        if len(trials) < 10:
-            raise ValueError(f"{arch}: need ten independent held-out runs")
-        for trial in trials:
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                failed = check_round(arch, RUST, trial, table, profiles, quiet=True)
-            if failed or output.getvalue():
-                raise ValueError(f"{arch}: unchanged held-out run was not silent: {output.getvalue()}")
-        print(f"{arch}: {len(trials)} unchanged held-out runs checked")
+            raise ValueError(detail)
+        print(f"inconclusive [warn] {detail}\n{arch}: report only; no limits qualified")
+        for k, row in table.items():
+            if k[0] == arch:
+                row["level"] = "allow"
 
 
 def record(options):
     receipts = [load(path) for path in sorted(options.receipts.rglob("sample.json"))]
     table, profiles = calibrate(receipts)
+    qualify_arches(receipts, table, profiles)
     previous = current_table()
     # Requalifying one architecture does not delete the other.
     arches = {item["architecture"] for item in receipts}
     table |= {k: row for k, row in previous.items() if k[0] not in arches}
     profiles |= {k: v for k, v in load(ROOT / FUNCTIONS).items() if k.split("/", 1)[0] not in arches}
+    gated = {profile_key(k[:-1]) for k, row in table.items() if row["level"] != "allow"}
+    profiles = {k: v for k, v in profiles.items() if k.rsplit("/", 1)[0] in gated}
     raised = list(limits_reason(previous, table))
     if raised and not options.reason.strip():
         raise ValueError(f"need --reason and a Cost-Reason: commit trailer for {', '.join(raised)}")
-    verify(receipts, table, profiles)
     if options.update:
         write_table(table, profiles)
     print(f"{'wrote' if options.update else 'qualified'} {len(table)} rows, {sum(r['level'] == 'deny' for r in table.values())} deny")
