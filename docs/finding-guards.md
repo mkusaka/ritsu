@@ -252,8 +252,10 @@ scopes, not elsewhere. Existing stock-race Loom evidence remains separate.
 
 ### Observer wake budget
 
-`assert_wakes!` under Ritsu's off-by-default `internals` feature measures the
-change in one fixture observer's counter across a synchronous block. A
+`assert_wakes!` under Ritsu's off-by-default `wake-assert` feature measures
+the change in one fixture observer's counter across a synchronous block.
+Only test dependencies select it; selecting `internals` alone, as in the
+prototype's release measurements, does not compile the macro. A
 budget assertion is a `deny` policy: returning within the budget is a
 `pass`; a failing message names the scope and `over`. It does not measure
 wakes to uninstrumented observers, asynchronous deliveries, or thread

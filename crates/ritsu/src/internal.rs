@@ -17,27 +17,6 @@ pub use crate::{
 
 pub use crate::executor::LocalPoller;
 
-/// Bound synchronous deliveries to a test observer over one block.
-/// The counter expression is read before and after the block.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! assert_wakes {
-    ($scope:literal, $count:expr, $limit:expr, $body:block) => {{
-        let before = $count;
-        let result = $body;
-        let wakes = $count - before;
-        let limit = $limit;
-        assert!(
-            wakes <= limit,
-            "{}: over: {wakes} observer wakes (limit {limit})",
-            $scope
-        );
-        result
-    }};
-}
-
-pub use crate::assert_wakes;
-
 /// Reuse the local task queue with another event loop and its sticky interrupt.
 pub fn local_executor(
     poller: impl LocalPoller + 'static,
@@ -145,3 +124,26 @@ pub mod mailbox {
         channel, Receiver, RecvError, SendError, Sender, TryRecvError, TrySendError, CAPACITY,
     };
 }
+
+/// Bound synchronous deliveries to a test observer over one block.
+/// The counter expression is read before and after the block.
+#[cfg(feature = "wake-assert")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! assert_wakes {
+    ($scope:literal, $count:expr, $limit:expr, $body:block) => {{
+        let before = $count;
+        let result = $body;
+        let wakes = $count - before;
+        let limit = $limit;
+        assert!(
+            wakes <= limit,
+            "{}: over: {wakes} observer wakes (limit {limit})",
+            $scope
+        );
+        result
+    }};
+}
+
+#[cfg(feature = "wake-assert")]
+pub use crate::assert_wakes;
