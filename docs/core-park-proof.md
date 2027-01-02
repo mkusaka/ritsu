@@ -444,6 +444,15 @@ control; `runtime_loom` races a real three-item queue against a half steal.
 Neither establishes fairness. A descheduled holder can delay everyone;
 no user code may run while a queue is reserved.
 
+**Broken handoff at `88d2ef51`.** A by-value `drop(locked)` still had a
+protected `&mut Queue` argument after the release store. A peer entered
+before the call returned. Both [Miri borrow models](https://github.com/mkusaka/ritsu/actions/runs/53287644326/job/165024994992)
+rejected that overlap. `release_allows_reentry_before_the_call_returns`
+forces it in one thread. Store the cell pointer, not a Rust reference, in
+`Visit`. Only `Deref` and `DerefMut` borrow the payload and their return
+lifetimes end before the guard can be consumed. Keep the Loom tracker
+until those accesses have ended but drop it before clearing the flag.
+
 [The checked operations](../crates/ritsu-core-proto/src/runtime/queue.rs)
 count occurrences of the runnable itself, not a task ID or a length hint.
 The invariant is the sum of movable, pinned and latest-slot multisets plus

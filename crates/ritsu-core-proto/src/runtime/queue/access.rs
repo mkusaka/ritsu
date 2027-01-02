@@ -35,7 +35,8 @@ pub(super) struct Owner {
 }
 
 pub(super) struct Visit<'a, T> {
-    data: &'a mut T,
+    // A reference here would be protected for the whole drop call, past release.
+    data: *mut T,
     // End the checked access before publishing the release, also on unwind.
     #[cfg(ritsu_model = "loom")]
     _tracked: MutPtr<T>,
@@ -59,14 +60,29 @@ impl Drop for ReleaseVisit<'_> {
 impl<T> Deref for Visit<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.data
+        // SAFETY: the reservation keeps the cell live and excludes other visits.
+        unsafe { &*self.data }
     }
 }
 
 impl<T> DerefMut for Visit<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        self.data
+        // SAFETY: exclusive reborrow of the visit ends before release.
+        unsafe { &mut *self.data }
     }
+}
+
+#[cfg(all(test, not(ritsu_model)))]
+#[test]
+fn release_allows_reentry_before_the_call_returns() {
+    fn handoff(q: &Access<u32>, first: Visit<'_, u32>) {
+        drop(first);
+        *q.peer(|| panic!()) += 1;
+    }
+    let q = Access::new(0);
+    let owner = q.bind();
+    handoff(&q, q.local(&owner, || panic!()));
+    assert_eq!(*q.local(&owner, || panic!()), 1);
 }
 
 #[cfg(all(test, not(ritsu_model)))]
@@ -157,9 +173,7 @@ impl<T> Access<T> {
         #[cfg(not(ritsu_model = "loom"))]
         let ptr = self.data.get();
         Visit {
-            // SAFETY: private callers hold the unique announcement or reservation
-            // through ReleaseVisit. Reborrows cannot escape the visit.
-            data: unsafe { &mut *ptr },
+            data: ptr,
             #[cfg(ritsu_model = "loom")]
             _tracked: tracked,
             _release: release,

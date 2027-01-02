@@ -14,6 +14,7 @@
 //! checked by Miri and by review.
 #[path = "task/cell.rs"]
 mod cell;
+#[path = "task/poll_waker.rs"]
 mod poll_waker;
 #[path = "task/rights.rs"]
 mod rights;

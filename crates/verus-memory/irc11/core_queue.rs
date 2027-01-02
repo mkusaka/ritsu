@@ -37,11 +37,12 @@ proof fn peer_handoff(c:Clear, claim:Rmw<bool>)
     ThreadView::contains_trans(claim.end,claim.op.store_message_view,c.exit);
 }
 proof fn carry(xs:Seq<Clear>, i:int, j:int)
-    requires 0 <= i <= j < xs.len(),
-        forall|k:int| i <= k < j ==> #[trigger] xs[k+1].exit.contains(xs[k].exit),
-    ensures i == j || xs[j].exit.contains(xs[i].exit),
+    requires 0 <= i < j < xs.len(),
+        forall|k:int| i < k <= j ==> #[trigger] xs[k].exit.contains(xs[k-1].exit),
+    ensures xs[j].exit.contains(xs[i].exit),
     decreases j-i,
 {
+    assert(xs[j].exit.contains(xs[j-1].exit));
     if i+1 < j {
         carry(xs,i,j-1);
         ThreadView::contains_trans(xs[j].exit,xs[j-1].exit,xs[i].exit);
@@ -54,7 +55,7 @@ proof fn crossing(xs:Seq<Clear>, i:int, j:int, flag:AtomicPointsTo<bool>,
     requires 0 <= i < xs.len(), 0 <= j < xs.len(),
         forall|k:int| 0 <= k < i ==> #[trigger] xs[k].ts < set,
         xs[j].ts > set, released(xs[j]),
-        forall|k:int| i <= k < j ==> #[trigger] xs[k+1].exit.contains(xs[k].exit),
+        forall|k:int| i < k <= j ==> #[trigger] xs[k].exit.contains(xs[k-1].exit),
         flag.hist().get(xs[j].ts) == xs[j].after.hist().get(xs[j].ts),
         load_acquire(flag,start,end,false,xs[j].ts,message),
     ensures end.contains(xs[i].exit),

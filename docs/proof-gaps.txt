@@ -23,6 +23,9 @@ direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs nearest_for
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs registration
+direct  crates/ritsu-core-proto/src/runtime/queue/reserve.rs announce
+direct  crates/ritsu-core-proto/src/runtime/queue/reserve.rs finish
+direct  crates/ritsu-core-proto/src/runtime/queue/reserve.rs reserve
 direct  crates/ritsu-core-proto/src/source.rs expose
 direct  crates/ritsu-core-proto/src/sys/kqueue.rs delete
 direct  crates/ritsu-core-proto/src/task.rs join
@@ -82,6 +85,7 @@ direct  crates/ritsu/src/timed/condvar.rs wait_timeout
 direct  crates/ritsu/src/uring/wake.rs arm
 direct  crates/ritsu/src/uring/wake.rs take
 model-only  crates/verus-async/temporal/connect.rs
+model-only  crates/verus-memory/irc11/core_queue.rs
 model-only  crates/verus-memory/irc11/queue.rs
 model-only  crates/verus-memory/proofs/box_queue.rs
 model-only  crates/verus-memory/proofs/partition.rs
@@ -120,6 +124,7 @@ no-proof  crates/ritsu/src/runtime/vacancy.rs
 no-proof  crates/ritsu/src/timed/condvar.rs
 no-proof  crates/ritsu/src/uring/wake.rs
 no-proof  crates/verus-memory/src/tickets.rs
+no-source  crates/ritsu-core-proto/proofs/poll_waker.rs
 no-source  crates/ritsu-core-proto/proofs/split_wait.rs
 no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/shutdown.rs

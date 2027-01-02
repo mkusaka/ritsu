@@ -18,7 +18,8 @@ crates/ritsu-core-proto/src/sys/kqueue.rs  #[allow(unsafe_code)]
 crates/ritsu-core-proto/src/sys/kqueue.rs  unsafe { kqueue::kevent(queue, changes, events, limit) }
 crates/ritsu-core-proto/src/runtime/queue/access.rs  #![allow(unsafe_code)]
 crates/ritsu-core-proto/src/runtime/queue/access.rs  unsafe impl<T: Send> Sync for Access<T> {}
-crates/ritsu-core-proto/src/runtime/queue/access.rs  data: unsafe { &mut *ptr },
+crates/ritsu-core-proto/src/runtime/queue/access.rs  unsafe { &*self.data }
+crates/ritsu-core-proto/src/runtime/queue/access.rs  unsafe { &mut *self.data }
 crates/ritsu-core-proto/src/task/cell.rs  #![allow(unsafe_code)]
 crates/ritsu-core-proto/src/task/cell.rs  unsafe impl<T: Send> Sync for Cell<T> {}
 crates/ritsu-core-proto/src/task/cell.rs  (self.0).0.with_mut(|value| access(unsafe { &mut *value }))

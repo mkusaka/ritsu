@@ -18,6 +18,11 @@ The [coverage ledger](proof-gaps.txt) records links, not the strength of a theor
 | `direct  crates/ritsu-core-proto/src/runtime.rs drop` | `Locked::drop` publishes two relaxed queue hints. Retirement and polling may use stale hints; neither is authority to claim or destroy a task. |
 | `direct  crates/ritsu-core-proto/src/runtime.rs nearest_for` | Choosing a driver across owner context and fallback needs a driver lifetime and identity argument. |
 | `direct  crates/ritsu-core-proto/src/runtime.rs registration` | The owned layout chooses a socket shard by a separate cursor and returns an owner slot only if it refers to that shard. Native migration and the one-CPU foreign-shard reader exercise delivery, not a lifetime or refinement proof for every move. |
+| `direct  crates/ritsu-core-proto/src/runtime/queue/reserve.rs announce` | Native announcement, withdrawal and SC fence are not a Verus atomic wrapper. |
+| `direct  crates/ritsu-core-proto/src/runtime/queue/reserve.rs reserve` | Peer CAS must exclude competitors and pair with the owner fence before access. |
+| `direct  crates/ritsu-core-proto/src/runtime/queue/reserve.rs finish` | The release must follow the last use, including on unwind; a forgotten visit may block progress. |
+| `model-only  crates/verus-memory/irc11/core_queue.rs` | The [view proof](core-park-proof.md#queue-ownership) assumes matching histories and the SC fence projection, not a derivation from generated code. |
+| `no-source  crates/ritsu-core-proto/proofs/poll_waker.rs` | The [count invariant](tokio-burst-gap.md#poll-reference) does not prove the standard vtable implementation, the pointer copy or Rust aliasing. |
 | `no-source  crates/ritsu-core-proto/proofs/split_wait.rs` | The two abstract lemmas assume a private outer bell and observable inner readiness with events left. `split_wait` interleavings and the Linux bell/reader tests exercise the boundary; they do not prove the kernel or its scheduling. |
 | `direct  crates/ritsu-core-proto/src/runtime.rs next_home` | Index arithmetic alone would not prove that concurrent selections yield valid live homes. |
 | `direct  crates/ritsu-core-proto/src/source.rs expose` | The socket reference needs an operation/owner lifetime proof across driver migration. |
@@ -75,6 +80,11 @@ callback moved across a lock requires review rather than silent loss of coverage
 
 | Ledger key | Named running check and control |
 | --- | --- |
+| `direct  crates/ritsu-core-proto/src/runtime/queue/reserve.rs announce` | **genmc** `reserve`: dropping the owner fence admits overlapping front access. |
+| `direct  crates/ritsu-core-proto/src/runtime/queue/reserve.rs reserve` | **stable** `a_half_steal_and_owner_pop_serialize` checks FIFO and the only two serial results with Loom cell tracking. |
+| `direct  crates/ritsu-core-proto/src/runtime/queue/reserve.rs finish` | **stable**, **miri-proto** `local_visits_exclude_foreign_keys_reentry_and_peers` checks the visitor handoff. **library-proofs** pins all four atomic bodies. |
+| `model-only  crates/verus-memory/irc11/core_queue.rs` | **weak-even** rejects deleting one fence-order implication. |
+| `no-source  crates/ritsu-core-proto/proofs/poll_waker.rs` | **library-proofs** rejects two count mutations. **miri-proto** `only_clones_charge_the_task_even_across_unwind` and **stable** `an_escaping_poll_clone_survives_abort_and_the_last_handle` exercise the adapter. |
 | `direct  crates/ritsu-core-proto/src/closing.rs destroy` | **stable** `closing_links::unwinding_a_nested_destructor_restores_the_outer_registration`: nested panicking destructor, then check both the outer registration and its final removal. Also **miri-proto** on the same test source. |
 | `direct  crates/ritsu-core-proto/src/closing.rs leave` | **stable / Loom** `closing_links::exactly_the_last_worker_runs_the_callback_before_being_counted`: either worker can leave first; an early/duplicate callback, callback under the lock, or early reporting fails. Two valid unique exits only. |
 | `direct  crates/ritsu-core-proto/src/closing.rs raise` | **stable / Loom** `closing_links::concurrent_raises_keep_the_highest_phase`: racing terminal publication and a lower raise, checking the intermediate read and the joined result. A plain store fails; no liveness claim about relaxed `seems_open`. |

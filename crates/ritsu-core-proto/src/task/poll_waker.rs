@@ -36,7 +36,9 @@ fn only_clones_charge_the_task_even_across_unwind() {
         assert_eq!(Arc::strong_count(&task), 1);
         w.wake_by_ref();
         let owned = w.clone();
-        assert!(w.will_wake(&owned));
+        // will_wake can report false for identical wakes in different codegen units.
+        assert_eq!(w.data(), Arc::as_ptr(&task).cast());
+        assert_eq!(owned.data(), w.data());
         assert_eq!(Arc::strong_count(&task), 2);
         owned
     });
@@ -47,6 +49,11 @@ fn only_clones_charge_the_task_even_across_unwind() {
     .is_err());
     assert_eq!(Arc::strong_count(&task), 2);
     drop(task);
-    std::thread::spawn(move || clone.wake()).join().unwrap();
+    std::thread::spawn(move || {
+        clone.wake_by_ref();
+        clone.wake();
+    })
+    .join()
+    .unwrap();
     assert!(weak.upgrade().is_none());
 }

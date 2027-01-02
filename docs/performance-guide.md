@@ -124,6 +124,8 @@ clones: removing the latter would change ownership, not just cost.
 For an LSE-only application fleet see [the two-build deployment](tokio-burst-gap.md#direct-lse);
 keep generic controls and prebuilt std distinct. Count [paced completions](tokio-burst-gap.md#launch-cohort)
 by send cohort through drain, not by finish time.
+Discard timing from [a guard rejected by Miri](core-park-proof.md#queue-ownership)
+even if the memory-order checks passed.
 
 ## Open questions
 

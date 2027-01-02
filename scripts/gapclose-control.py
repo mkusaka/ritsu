@@ -76,6 +76,11 @@ def adapters(core, tls):
           "let destroyed = catch_unwind(AssertUnwindSafe(|| running.clear_future()));",
           "let polled = catch_unwind(AssertUnwindSafe(|| { poll_waker::with(&self, |waker| { running.poll_future(&mut Context::from_waker(waker)) }) }));",
           "let result = self.0.lock().unwrap().take(); Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))")
+    check(core + "src/runtime/queue/reserve.rs",
+          "self.local.store(true, Relaxed); fence(SeqCst); if self.peer.load(Acquire) { self.local.store(false, Release); return false; } true",
+          "if self.peer.compare_exchange(false, true, Acquire, Relaxed).is_err() { return false; } fence(SeqCst); true",
+          "fn ready(&self) -> bool { !self.local.load(Acquire) }",
+          "let flag = if local { &self.local } else { &self.peer }; flag.store(false, Release);")
     check(core + "src/task/poll_waker.rs",
           "let borrowed = ManuallyDrop::new(Waker::from(unsafe { std::ptr::read(task) })); poll(&borrowed)")
     check(core + "src/term.rs",
