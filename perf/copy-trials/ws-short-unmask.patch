@@ -1,0 +1,13 @@
+diff --git a/crates/ritsu-ws/src/frame.rs b/crates/ritsu-ws/src/frame.rs
+--- a/crates/ritsu-ws/src/frame.rs
++++ b/crates/ritsu-ws/src/frame.rs
+@@ -451,6 +451,7 @@
+         let n = 6 + length;
+-        let mut payload = Vec::new();
+-        extend_masked(&mut payload, key, &input[6..n]);
++        let payload: Vec<_> = input[6..n].iter().copied().enumerate()
++            .map(|(index, byte)| byte ^ key[index % 4])
++            .collect();
+         self.size = length;
+         #[cfg(verus_only)]
+         proof! {

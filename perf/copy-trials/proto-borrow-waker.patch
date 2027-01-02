@@ -1,0 +1,58 @@
+diff --git a/crates/ritsu-core-proto/Cargo.toml b/crates/ritsu-core-proto/Cargo.toml
+--- a/crates/ritsu-core-proto/Cargo.toml
++++ b/crates/ritsu-core-proto/Cargo.toml
+@@ -42,4 +42,5 @@
+ [dependencies]
++futures-task = "0.3"
+ pin-project-lite = "0.2"
+ # Named in src/base.rs only.
+ ritsu = { version = "0.1.0", path = "../ritsu", features = ["internals"] }
+diff --git a/perf/connmem/Cargo.lock b/perf/connmem/Cargo.lock
+--- a/perf/connmem/Cargo.lock
++++ b/perf/connmem/Cargo.lock
+@@ -776,4 +776,5 @@
+ name = "ritsu-core-proto"
+ version = "0.1.0"
+ dependencies = [
++ "futures-task",
+  "pin-project-lite",
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1106,5 +1106,6 @@
+ name = "ritsu-core-proto"
+ version = "0.1.0"
+ dependencies = [
++ "futures-task",
+  "loom",
+  "pin-project-lite",
+diff --git a/crates/ritsu-core-proto/src/task.rs b/crates/ritsu-core-proto/src/task.rs
+--- a/crates/ritsu-core-proto/src/task.rs
++++ b/crates/ritsu-core-proto/src/task.rs
+@@ -406 +406,16 @@
++#[cfg(not(any(ritsu_model, verus_only)))]
++impl<F, K, H> futures_task::ArcWake for Task<F, K, H>
++where
++    F: Future + Send + 'static,
++    K: Keep<F::Output>,
++    H: Schedule,
++{
++    fn wake(self: Arc<Self>) {
++        Wake::wake(self);
++    }
++    fn wake_by_ref(this: &Arc<Self>) {
++        Wake::wake_by_ref(this);
++    }
++}
++
+ trait Run<H: Schedule>: Send + Sync {
+@@ -448,6 +463,9 @@
+         // static, so the compiler can discard this for other schedulers.
+         #[cfg(feature = "counters")]
+         let _measurement = crate::metrics::poll(&self.header);
++        #[cfg(not(any(ritsu_model, verus_only)))]
++        let waker = futures_task::waker_ref(&self);
++        #[cfg(any(ritsu_model, verus_only))]
+         let waker = Waker::from(self.clone());
+         let mut context = Context::from_waker(&waker);
+         let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));

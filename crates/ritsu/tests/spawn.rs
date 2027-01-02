@@ -1069,9 +1069,8 @@ fn a_release_callback_can_refill_the_lane_after_the_old_join_settled() {
 
             let spawner = rt.spawner();
             let (done, delivered) = mpsc::channel();
-            let observer = parent.clone();
             let action = move || {
-                let old = observer.poll(Pin::new(&mut old));
+                let old = parent.poll(Pin::new(&mut old));
                 let job = spawner.spawn(async { 41 }).map_err(|error| error.kind());
                 done.send((old, job)).unwrap();
             };

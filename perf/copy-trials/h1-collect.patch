@@ -1,0 +1,20 @@
+diff --git a/crates/ritsu-http/src/server.rs b/crates/ritsu-http/src/server.rs
+--- a/crates/ritsu-http/src/server.rs
++++ b/crates/ritsu-http/src/server.rs
+@@ -870,12 +870,13 @@
+         core.check_body()?;
+         let mut body = Vec::new();
+         let known = core.body.remaining().unwrap_or(0);
+         let mut fits = known <= limit as u64;
+-        let mut piece = [0; 4096];
+         while fits {
+-            let count = core.read(&mut piece).await?;
++            let start = body.len();
++            body.resize(start + 4096, 0);
++            let count = core.read(&mut body[start..]).await?;
++            body.truncate(start + count);
+             if count == 0 {
+                 return Ok(body);
+             }
+-            body.extend_from_slice(&piece[..count]);
+             fits = body.len() <= limit;

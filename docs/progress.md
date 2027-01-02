@@ -6284,3 +6284,42 @@ with `--all-features --test duplex --test age --test recovery --test client`,
 These are executable
 client/transport replays, not proof of scheduling or timer delivery; the
 hosted Checks and macOS workflow check the branch separately.
+
+## 2027-01-02 — Copy and clone source screen
+
+The [screen](copy-lints.md) found 14 removable clones in 15 nursery lint
+sites and one extra owned-buffer copy on stable 1.101.0, macOS arm64. It
+turned on package-local warnings for the cleaned scopes. Strict local
+Clippy on those packages, `ritsu` Clippy for `x86_64-unknown-linux-gnu`,
+and eleven selected tests passed (exit 0). The HTTP echo selector first
+failed without `hyper` (101), then exercised connection reuse and all
+four body sizes with it. The nightly move fixture warned twice during
+object generation but not metadata generation; Dylint refused to scan
+without a library (1). These are source/fixture observations and tests,
+not proofs or release measurements.
+No runtime code or unsafe sites changed. Next: calibrate copy length and
+strong-reference meters on Linux before ranking the hot-path candidates.
+
+## 2027-01-02 — Price eleven isolated copy changes
+
+The [fixed-window results](copy-lints.md#fixed-window-trials) include 108
+pairs per architecture for ten HTTP, WebSocket and TLS patches, plus three
+x86 pairs for the moving task waker without queue or parking work. Borrowing
+H1's shutdown token and monitor both saved RMWs with no instruction rise.
+Inlining the handler saved instructions but could raise RMWs on ARM64. The
+moving patch saved 35 instructions and four RMWs per checked spawn and join.
+The cached TLS writer waker saved 6.44–8.67% RMWs per established record, but
+its setup and extra retained waker are not priced. Smoke tests and these
+instruction/RMW observations are not latency measurements or proofs.
+
+The instrumented [costgate pilot](copy-lints.md#diagnostic-costgate-ledger)
+passed both planted controls and matched exactly in 16/16 cells on hosted
+and configured x86. ARM64 first failed to link: the C hook's `atexit`
+dependency needed a later libc search. After that repair the hosted job
+passed both controls and repeated exactly in 16/16 ARM64 cells, with
+architecture-specific linked copy totals. The data exclude inline copies
+and other threads. Keep both new units report-only and set no moving-core
+pair limit. Main's CI
+policy and proof guide supersede the branch copies.
+[Full Checks 53290347490](https://github.com/mkusaka/ritsu/actions/runs/53290347490)
+was dispatched at `f2fc193c`, before the diagnostic link repair.

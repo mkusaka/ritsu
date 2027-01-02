@@ -57,6 +57,9 @@ async-io = "2"
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(kani)", "cfg(ritsu_model, values(none(), \"loom\", \"shuttle\"))"] }
 
+[lints.clippy]
+redundant_clone = "warn"
+
 [dev-dependencies]
 scopebudget = { path = "../scopebudget" }
 # Tests and examples reach the internal parts without a flag.

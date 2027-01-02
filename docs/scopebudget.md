@@ -39,7 +39,7 @@ link the instruments; the release fixture compares emitted instructions and
 symbols and then proves its optimized test still measures an allocation.
 
 Linux x86-64 Memory assertions CI runs `scripts/scopebudget-copy.py` once
-with the [pinned diagnostic fixture](https://github.com/mkusaka/ritsu/tree/e4fe52bb020e25bd4de89bdea8a548198ed9a719093ae0c364a0b1fcf042d45b/perf).
+with the checked-in [diagnostic fixture](../perf/copy_sites.c).
 It builds an isolated Rust 1.101.0 sysroot and links the C fixture only into
 the `copy_hook` test. The runner demands one passing native control; a test
 binary that compiled without the hook could otherwise report zero tests.

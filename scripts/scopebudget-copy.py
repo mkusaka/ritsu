@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Run the Linux copy-hook test using the pinned diagnostic checkout passed by CI."""
+"""Run the Linux copy-hook test using this checkout's diagnostic fixture."""
 import os
 from pathlib import Path
 import runpy
 import shutil
 import subprocess
-import sys
 import tempfile
 
 
-probe = Path(sys.argv[1]).resolve() / "perf"
+probe = Path(__file__).resolve().parents[1] / "perf"
 toolchain = "+1.101.0"
 run = subprocess.run
 root = Path(run(("rustc", toolchain, "--print", "sysroot"), check=True, text=True,

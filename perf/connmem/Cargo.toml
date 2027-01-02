@@ -31,6 +31,7 @@ default = ["census"]
 census = ["rcgen/aws_lc_rs", "ritsu-tls/default", "dep:tokio-rustls"]
 cost-map = ["dep:ritsu-compat", "dep:ritsu-http-proto", "ritsu-core-proto/lazy-role", "tokio/sync"]
 cost-counts = ["cost-map", "ritsu-core-proto/counters"]
+cost-sites = ["cost-map", "rcgen/ring", "rcgen/pem", "ritsu-tls/ring"]
 cost-gate = ["cost-map", "dep:libc", "rcgen/ring", "rcgen/pem", "ritsu-tls/ring", "ritsu-core-proto/test-clock"]
 
 [lints.rust]

@@ -138,8 +138,7 @@ fn subjects() -> Vec<Subject> {
             },
         ));
     }
-    let (tx, rx) = broadcast::channel::<u8>(2);
-    let keep = rx.clone();
+    let (tx, keep) = broadcast::channel::<u8>(2);
     list.push(subject(
         "broadcast recv",
         true,
