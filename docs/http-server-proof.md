@@ -78,7 +78,9 @@ settlement happened. The connection trace requires a successful handler
 outcome before drain, and runs `finish` on clean return. Dropping an
 exchange is not itself a failure: a short fixed response cannot finish,
 but a streamed chunk can be followed by an automatic terminal chunk and
-then another request. `exchange_drop_requires_a_clean_finish_before_another_handler`
+then another request. A cancelled output *operation* is different: the
+transport is broken, so explicit or automatic finish fails even if the
+full fixed length was debited before the short write suspended. `exchange_drop_requires_a_clean_finish_before_another_handler`
 checks both and a panic after settlement. The stronger rule that every
 such drop retires the connection would change this behavior.
 
