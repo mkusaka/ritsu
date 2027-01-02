@@ -27,7 +27,8 @@ Ritsu runs standard Rust futures on a local executor or a bounded worker pool. F
 
 ## Try it
 
-With stable Rust from rustup, run the examples. The first prints `42`.
+Ritsu supports [Rust 1.95 or newer](docs/rust-version.md). Use current stable
+from rustup to run the examples. The first prints `42`.
 
 ```sh
 cargo +stable run --locked -p ritsu --example hello

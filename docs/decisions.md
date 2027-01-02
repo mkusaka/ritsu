@@ -533,6 +533,9 @@ row itself only when new evidence confirms or refines it.
 | 0499 | 2027-01-02 | Check Mini-Redis expiration at lookup, not just at reclamation | adopted | At its exact one-second deadline a key could still be served until the next purge poll, so the lookup now rejects expired entries even if the purger is delayed. | [Mini-Redis checks](mini-redis-port.md#reproduction-and-limits) |
 | 0500 | 2027-01-02 | Drop the wide local check from working-branch pushes | adopted | The shared Mac became the bottleneck, so working branches get quick local checks and each candidate revision needs green full Checks on CI before landing. | [Push and landing rule](ci.md#before-pushing-and-landing) |
 | 0501 | 2027-01-02 | Keep listener budget replays on their stopped clock | adopted | The seven fixed-time fixtures need the same replay clock after disjoint connection spawning, without changing limits, the healthy peer's 32-reply check, or its 500 ms bound. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
+| 0502 | 2027-01-02 | Use slice splitting for authority validation | rejected | The isolated scan used 2.43% fewer instructions on x86-64 but 0.31% more on ARM64, with no demonstrated whole-request or allocation saving. | [Source trials](rust-version.md#source-trials-on-rust-11010) |
+| 0503 | 2027-01-02 | Optimize the HTTP/1 connection poll for size | rejected | Linked text grew by 880 bytes on x86-64 and 8,348 on ARM64, with no allocation saving and inconclusive reply counts. | [Source trials](rust-version.md#source-trials-on-rust-11010) |
+| 0504 | 2027-01-02 | Require Rust 1.95 and raise it only in a minor release with a migration note | adopted | The operation ID allocator uses a 1.95 API, and neither 1.101 source trial qualified for a higher floor. | [Policy and results](rust-version.md) |
 
 ## Core experiment decisions by branch
 

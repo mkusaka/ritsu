@@ -316,6 +316,19 @@ impl PollWrite for ReplayIo {
 }
 
 #[test]
+fn ready_replay_waits_for_the_initial_settings_write() {
+    let mut replay = ReplayIo::Fixture(input(Idle), Some(Box::pin(std::future::ready(()))));
+    let mut state = PollState::new();
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let mut bytes = [0; 64];
+    let settings = [0, 0, 0, 4, 0, 0, 0, 0, 0];
+    assert!(replay.poll_read(&mut state, &mut cx, &mut bytes).is_pending());
+    assert!(matches!(replay.poll_write(&mut state, &mut cx, &settings), Poll::Ready(Ok(9))));
+    assert!(matches!(replay.poll_read(&mut state, &mut cx, &mut bytes), Poll::Ready(Ok(42))));
+    assert_eq!(&bytes[33..42], &[0, 0, 0, 4, 1, 0, 0, 0, 0]);
+}
+
+#[test]
 fn public_entry_refuses_existing_budget_fixtures_beside_a_healthy_peer() {
     use crate::common::{connect, until, within};
     use ritsu_compat::HyperExecutor;

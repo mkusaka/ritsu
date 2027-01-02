@@ -13,8 +13,7 @@ suites a commit can affect and groups them by setup and duration.
 | `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
 | `Mini-Redis (native)` / `Mini-Redis (compat)` | Independent Linux checks of the [standalone port](../examples/mini-redis/README.md), outside the suite queue and pass cache |
 | `One server (curl)` | Runs the [unstable server trial](one-server.md) with an HTTP/2-capable curl, then the demo service tests on that build |
-
-| `Rust 1.95 (locked libraries)` | Checks the six user libraries on Linux with representative stable features, within a five-minute job budget. Not a fresh registry resolution. |
+| `Rust 1.95 (locked libraries)` | Checks the six user libraries on Linux with representative stable features at [the 1.95 floor](rust-version.md), within a five-minute job budget. It does not check fresh registry resolution. |
 
 A page in docs normally selects only `quick` among the suites. Mini-Redis,
 One server and Rust 1.95 run independently. The stable suite runs the

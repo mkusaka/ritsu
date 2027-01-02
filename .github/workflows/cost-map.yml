@@ -7,6 +7,13 @@ on:
       n:
         description: N for the N/2N map samples
         default: '200'
+      msrv_trials:
+        description: Space-separated independent trial commits; with base, run only the Rust version screen
+        type: string
+      msrv_spawn:
+        description: Attribute spawn/join across Rust 1.95 to 1.101 on both cores
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -26,12 +33,36 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: |
+      - if: inputs.msrv_trials == '' && !inputs.msrv_spawn
+        run: |
           sudo apt-get update -q
           sudo apt-get install -qy valgrind strace binutils
           rustup toolchain install "$COST_TOOLCHAIN" --profile minimal
           python3 perf/test_cost_map.py -v
+      - name: Compare compiler versions and source trials
+        if: inputs.msrv_trials != '' || inputs.msrv_spawn
+        env:
+          BASE: ${{ inputs.base }}
+          TRIALS: ${{ inputs.msrv_trials }}
+          MSRV_SPAWN: ${{ inputs.msrv_spawn && '1' || '0' }}
+        run: |
+          set -o pipefail
+          sudo apt-get update -q
+          sudo apt-get install -qy valgrind binutils
+          versions=(1.95.0 "$COST_TOOLCHAIN")
+          if [[ $MSRV_SPAWN == 1 ]]; then versions+=(1.96.0 1.97.0 1.98.0 1.99.0 1.100.0); fi
+          rustup toolchain install "${versions[@]}" --profile minimal
+          { git rev-parse HEAD; valgrind --version; lscpu; } > host.txt
+          read -ra trials <<< "$TRIALS"
+          for trial in "$BASE" "${trials[@]}"; do
+            if [[ ! $trial =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+              echo 'Use commit IDs with 40 or 64 hexadecimal digits.' >&2
+              exit 2
+            fi
+          done
+          bash perf/msrv-counts.sh "$BASE" "${trials[@]}" | tee msrv.tsv
       - name: Map all eight operations per core
+        if: inputs.msrv_trials == '' && !inputs.msrv_spawn
         env:
           BASE: ${{ inputs.base }}
           N: ${{ inputs.n }}
@@ -43,6 +74,7 @@ jobs:
             python3 perf/cost-map.py --n "$N" --compare "$BASE" HEAD | tee comparison.tsv
           fi
       - name: Count activations, lookout trips and worker parks
+        if: inputs.msrv_trials == '' && !inputs.msrv_spawn
         run: |
           set -o pipefail
           python3 perf/cost-map.py --wake-counts --n 100 | tee wake-counts.txt
@@ -53,6 +85,9 @@ jobs:
           name: cost-map-${{ matrix.os }}
           path: |
             host.txt
+            msrv.tsv
+            msrv-functions.tsv
+            msrv-asm/
             cost-map.tsv
             comparison.tsv
             wake-counts.txt

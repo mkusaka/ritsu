@@ -5740,3 +5740,26 @@ exit 100; Ohm passed). Use the [existing stopped-clock repair](https://github.co
 propagate the test clock to the spawned connection and assert its identity
 before releasing the fixture. This preserves the fixture counts, the expected
 protocol error and the separate real-time neighbour and watchdog checks.
+
+## 2027-01-02 — Rust 1.95 floor
+
+Run [53270926783](https://github.com/mkusaka/ritsu/actions/runs/53270926783)
+kept the source and lockfile fixed for the 1.95.0–1.101.0 comparison, then
+compared two independent source changes on 1.101.0. Both Linux jobs completed.
+The [report](rust-version.md#results) gives paired instructions, separate
+allocations, stripped sizes and the identical-binary control. These counts
+are not latency or proofs. Neither source change qualified. On macOS ARM64,
+Rust 1.95.0 checked `ritsu` and `ritsu-compat` with all features and passed
+one HTTP authority/target test; that was not a fresh dependency resolution.
+The 1.95 policy is accepted. Keep the locked Linux library job and the
+standalone package checks from the release rehearsal.
+
+The [first full check of the merged branch](https://github.com/mkusaka/ritsu/actions/runs/53279041777)
+failed the public HTTP/2 `FloodSettings` replay (nextest exit 100) after
+32/32 healthy replies. The fixture could release its prebuilt SETTINGS ACK
+before the server committed its own initial write. Gate reads on that write
+as well as the healthy peer, and print any unexpected terminal event. The
+first gate implementation repolled a completed future; a direct fixture test
+caught that (exit 101). After ordering the two gates, both the direct test and
+public replay passed on macOS (exit 0). This is transport-test sequencing,
+not a change to flood limits, timing limits or the protocol implementation.
