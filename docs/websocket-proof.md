@@ -27,7 +27,7 @@
 and `Inbound::{checkpoint,step,received}`, and the poll of
 `ritsu::coop::yield_now`, with foreign calls replaced by models, into
 [a template](../crates/ritsu-ws/proofs/support/link_outbound.rs) over the real
-frame queue, chunk, shutdown, waits and decoder, and requires 25 wrong edits
+frame queue, chunk, shutdown, waits and decoder, and requires 28 wrong edits
 to fail. It shows that a message is queued behind everything accepted before it
 or not at all, that nothing is loaded over an unsent suffix or an unfinished
 flush, that a completion moves the cursor by what the stream took, that a stop
@@ -60,6 +60,19 @@ the async loops.
 
 The following extends the cut proofs; it does not identify a generated
 future's suspension points with the cuts. No new future or buffer is needed.
+See the [operation inventory](protocol-cancellation.md#websocket).
+
+`poll_cut` projects the actual `Chunk::step` choice and `Whole::step` commit
+callback. The modeled transport gets exactly the remaining bytes, or a flush
+when none remain. Pending advances neither the chunk nor delivery; a positive
+short write commits its exact prefix and a successful flush records delivery.
+Controls flush instead of writing, replay the original prefix, or discard the
+completion before committing it. Adjacent source cuts pin the two pumps'
+commit-before-checkpoint order. The [poll replay](../crates/ritsu-ws/tests/write_order.rs)
+starts with a full queue, drops each pending poll of a two-frame send in whole
+and split form, then resumes using `accepted()`. It checks the complete wire
+and the two flush boundaries. Repeated timer/interrupt races and arbitrary
+split waiter schedules are not proved by this replay.
 
 | Operation | Checked production step | What still prevents the end-to-end claim |
 | --- | --- | --- |

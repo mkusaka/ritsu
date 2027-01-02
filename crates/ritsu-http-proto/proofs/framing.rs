@@ -30,7 +30,7 @@ mod scan;
 #[path = "../src/extensions.rs"]
 mod extensions;
 #[path = "../src/body.rs"]
-mod body;
+pub(crate) mod body;
 #[path = "../src/outgoing.rs"]
 mod outgoing;
 #[path = "support/http_roundtrip.rs"]
@@ -44,9 +44,9 @@ mod proto {
 #[path = "../../ritsu-http/src/server_steps.rs"]
 mod server_steps;
 #[path = "../../ritsu-http/src/server_input.rs"]
-mod server_input;
+pub(crate) mod server_input;
 #[path = "../../ritsu-http/src/transport_steps.rs"]
-mod transport_steps;
+pub(crate) mod transport_steps;
 use checked as framing;
 use headers::{Headers, InvalidHeader};
 use message::{Method, RequestHead, ResponseHead, Status, Version};

@@ -82,6 +82,28 @@ def pool_boundaries():
                [(reason, old, new)], "--verify-only-module", "steps", "--verify-function", routine)
 
 
+def cancelled_acquire():
+    root = "ritsu-http/proofs/pool_delivery.rs"
+    sources = (
+        "ritsu-http/src/capacity_steps.rs", "ritsu-http/src/idle_steps.rs",
+        "verus-memory/proofs/support/std_specs.rs",
+        "ritsu-core-proto/proofs/support/requests.rs", "ritsu-core-proto/src/task/requests.rs",
+        *(f"ritsu/proofs/{name}.rs" for name in ("semaphore_history", "credit", "grant", "wait_queue",
+                                               "specs/tickets", "specs/credits")),
+        *(f"ritsu/src/{name}.rs" for name in ("permit_steps", "sync/grant_request",
+                                            "primitives/credit_steps", "primitives/grant_steps",
+                                            "primitives/wait_steps", "primitives/reset_steps")),
+    )
+    # Change the two calls in the cut client, not the compiler's drop glue.
+    refuse("crates", root, root, [
+        ("leave the total ticket live", "if ticket.is_some() {\n        let (_, wake)",
+         "if false {\n        let (_, wake)"),
+        ("strand the origin permit", "let first = handoff(origin,&mut owned,origin_free,origin_next,origin_cap,\n"
+         "        Ghost(origin_live),Ghost(origin_held),Ghost(origin_history),origin_log);",
+         "let _: &mut Option<u128> = &mut owned; let first: Ghost<Option<(u128,Waker)>> = Ghost(None);"),
+    ], "--verify-root", "--verify-function", "cancel_total", also=sources)
+
+
 def redirects():
     root = "ritsu-http/proofs/redirects.rs"
     policy = "ritsu-http/src/origin_steps.rs"
@@ -157,6 +179,7 @@ if __name__ == "__main__":
                "--verify-only-module", "steps", "--verify-function", routine,
                expected=("postcondition not satisfied",))
     pool_boundaries()
+    cancelled_acquire()
     redirects()
     client(OBSERVATION, [
         ("report ready input as pending", "Some(output)", "None"),
