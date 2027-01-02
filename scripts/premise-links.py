@@ -105,8 +105,12 @@ def watch():
     search_head = "if !self.search(place, &mut own.stolen) {"
     before_park = group_after(no_task, search_head)
     park_call = "self.driver.duty.sleep(place, &mut sleeper);"
-    if before_park.count(park_call) != 1 or work.count(park_call) != 1:
+    if before_park.count(park_call) != 1:
         raise ValueError("review the ordinary shared park after search")
+    # duty-proof checks this distinct post-poll wait against the live timer claim.
+    own_wait = group_after(work, "if current.turn.owes_wait() {")
+    if own_wait.count(park_call) != 1 or work.count(park_call) != 2:
+        raise ValueError("review the claimed post-poll wait separately from search")
     parts["BEFORE_PARK"] = search_head.replace("self.search(place, &mut own.stolen)", "search(&mut checked, found)") + " park = true; }"
     if owned.count("let asleep = parked_owners.load(Relaxed);") != 1:
         raise ValueError("review the owner mask observation")
@@ -321,8 +325,22 @@ def timers():
     driver = replace(driver, "self.queue.set_alarm(|| self.timers.first())", "self.queue.set_alarm(&self.timers, now)")
     # This cut ends after the queue rearm. Lookout enrollment is a separate
     # obligation exercised by local_alarm_cover.py and the alarm park tests.
+    driver = replace(driver, """#[cfg(feature = "replacement-candidate")]
+        let deferred = current.is_some() && crate::runtime::defer_alarm(self, &waker);""", "")
     driver = replace(driver, """#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
         if let Some(lookout) = &self.alarm_lookout {
+            #[cfg(feature = "replacement-candidate")]
+            if deferred {
+                return alarm;
+            } else if first && current.is_none() {
+                // An outside registrar cannot take the event role on its next turn.
+                self.attend(by);
+                lookout.enroll_alarm(due, || {});
+                return alarm;
+            } else if !first && crate::runtime::deferred_here() {
+                // Only this turn can have deferred an earlier minimum of this store.
+                self.cover_first();
+            }
             if first {
                 lookout.enroll_alarm(due, || self.attend(by));
             }
@@ -344,16 +362,27 @@ def timers():
                       "arm::update(current, due, now, |_: Instant, _: Duration| ());")
     set_alarm = block("sys/epoll.rs", "fn set_alarm(&self, first: impl FnOnce() -> Option<Instant>) -> bool")
     set_alarm = replace(set_alarm, ".update(first, |_, left| go_off_after(timer, left));", ".update(first, now);")
-    scan = block("timers.rs", "fn take_due(&self, wakers: &mut Vec<Waker>, mut end: impl FnMut(U))")
+    due_entry = block("timers.rs", "fn take_due(&self, wakers: &mut Vec<Waker>, end: impl FnMut(U))")
+    if " ".join(due_entry.split()) != "{ self.take(wakers, end, false); }":
+        raise ValueError("review the unbounded timer scan entry")
+    scan = block("timers.rs", "fn take(&self, wakers: &mut Vec<Waker>, mut end: impl FnMut(U), gated: bool)")
     due = group_after(scan, "for store in &self.stores {")
     if due.count("continue;") != 2:
         raise ValueError("review the per-store continuation boundaries")
     due = replace(due.replace("continue;", "return false;"),
                   "let now = *now.get_or_insert_with(sys::time::now);", "let now = clock;")
-    due = replace(due, "let waiting = store.waiting.lock().unwrap();", "let waiting = &store.waiting;")
-    due = replace(due, "let one = detach::detach(waiting, now, wakers, &mut self.publication(store));\n"
-                       "            one.map(&mut end);",
-                  "detach::detach(waiting, now, wakers, &mut self.publication(store));")
+    due = replace(due, "let mut waiting = store.waiting.lock().unwrap();", "let waiting = &store.waiting;")
+    # The existing visit proof is for the unbounded entry. The gated prefix
+    # has a distinct store contract and the 33-key timers_loom control.
+    due = replace(due, """let one = if gated {
+                let one =
+                    waiting.fire_prefix(now, wakers, &mut self.publication(store), GATE_BATCH);
+                drop(waiting);
+                one
+            } else {
+                detach::detach(waiting, now, wakers, &mut self.publication(store))
+            };
+            one.map(&mut end);""", "detach::detach(waiting, now, wakers, &mut self.publication(store));")
     parts = {
         "DEADLINE": deadline,
         "READ_FIRST": block("timers.rs", "fn read_first(&self) -> u64"),
