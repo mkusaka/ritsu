@@ -42,14 +42,38 @@ impl<T> Held<T> {
 
     /// Wait for a guard and take it. Drop it afterwards to release.
     pub async fn take(&self) -> T {
-        poll_fn(|cx| {
-            let mut shelf = self.0.lock().unwrap();
-            if let Some(item) = shelf.items.pop_front() {
-                return Poll::Ready(item);
-            }
-            shelf.waiting.push(cx.waker().clone());
-            Poll::Pending
-        })
-        .await
+        poll_fn(|cx| self.poll_take(|| cx.waker().clone())).await
+    }
+
+    fn poll_take(&self, prepare: impl FnOnce() -> Waker) -> Poll<T> {
+        // Cloning can call user code; also drop an unused clone after unlocking.
+        let waiter = prepare();
+        let mut shelf = self.0.lock().unwrap();
+        if let Some(item) = shelf.items.pop_front() {
+            return Poll::Ready(item);
+        }
+        shelf.waiting.push(waiter);
+        Poll::Pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepares_the_observer_without_the_shelf_lock() {
+        let held = Held::<u8>::default();
+        assert!(held
+            .poll_take(|| {
+                assert!(
+                    held.0.try_lock().is_ok(),
+                    "observer prepared under the shelf lock"
+                );
+                Waker::noop().clone()
+            })
+            .is_pending());
+        held.put(42);
+        assert_eq!(held.poll_take(|| Waker::noop().clone()), Poll::Ready(42));
     }
 }
