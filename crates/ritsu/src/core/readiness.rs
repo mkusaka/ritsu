@@ -253,6 +253,7 @@ impl<W> Default for Readiness<W> {
 /// A callback shared among registrations, invoked once per admitted socket.
 #[doc(hidden)]
 #[derive(Clone)]
+#[cfg_attr(verus_only, verus_verify, verifier::external_body)]
 pub struct Release(std::sync::Arc<Box<dyn Fn() + Send + Sync>>);
 
 #[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
@@ -267,6 +268,7 @@ impl Release {
 }
 
 #[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
+#[cfg_attr(verus_only, verus_verify)]
 pub(crate) struct Held(pub(crate) Release);
 
 #[cfg(all(unix, not(any(ritsu_model, ritsu_core_model))))]
