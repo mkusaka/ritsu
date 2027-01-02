@@ -104,7 +104,9 @@ was higher and is not used to price native CPU.
 
 ## Branch overlap
 
-Only the opt-in external home choice touches product code in this trial.
+The only product change in this trial was the opt-in external home choice.
+It was removed after rejection. Reproduce it on `8a5aee97`, not on the
+[later TCP registration experiment](fresh-lifecycle.md).
 Both lanes touch `crates/ritsu-core-proto/src/runtime.rs`: [burstgap](https://github.com/mkusaka/ritsu/blob/a74f9ceb/docs/tokio-burst-gap.md#portable-changes-under-test)
 changes local wake home borrowing and speculative pop; [sleepfloor](https://github.com/mkusaka/ritsu/blob/a7f9cd76/docs/sleep-parts.md#who-owes-help)
 changes pre-callback offers and help cadence. Sleepfloor also changes

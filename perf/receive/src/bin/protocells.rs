@@ -481,7 +481,6 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
             meter.inventory().tasks
         });
         let exec = CellExecutor::Candidate(sp.clone());
-        let awake = std::env::var_os("RITSU_FRESH_AWAKE_TRIAL").is_some();
         line(port);
         loop {
             let (s, cfg, counts, id) = accept()?;
@@ -512,12 +511,7 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
                     finished(&counts, result);
                 };
                 fresh_mark('S', id);
-                if awake {
-                    sp.spawn_awake_trial(connection)
-                } else {
-                    sp.spawn(connection)
-                }
-                .detach();
+                sp.spawn(connection).detach();
             }
         }
     }

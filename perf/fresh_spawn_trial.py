@@ -169,20 +169,17 @@ def fresh(args):
     b.build_prototypes((b.CANDIDATE,))
     target = p.ROOT / 'perf/receive/target'
     target.mkdir(exist_ok=True)
-    arms = ('present', 'candidate', 'tokio', 'awake', 'present-pin', 'candidate-pin', 'tokio-pin')
+    arms = ('present', 'candidate', 'tokio', 'present-pin', 'candidate-pin', 'tokio-pin')
     with tempfile.TemporaryDirectory(dir=target) as tmp, (args.out / 'fresh.jsonl').open('w') as out:
         built = p.build(p.revision(SUBJECT), SUBJECT, target, Path(tmp), False, prototype=True)
         for arm, binary in built.items():
             with binary.open('rb') as f:
                 print(json.dumps(dict(binary=arm, sha256=hashlib.file_digest(f, 'sha256').hexdigest())), file=out, flush=True)
-        for variant in ('candidate', 'awake'):
-            env = {'RITSU_FRESH_AWAKE_TRIAL': '1'} if variant == 'awake' else {}
-            with settings(**env):
-                held = help_sample(b.program('probe', b.CANDIDATE), None, server_ids, 2, 200,
-                                   args.out / f'held-{variant}.log')
-            print(json.dumps(dict(variant=variant, held=held)), file=out, flush=True)
-            if held['lost'] or held['held_p99_us'] > 3000:
-                raise Failure(f'{variant} failed the 3 ms blocked-turn probe')
+        held = help_sample(b.program('probe', b.CANDIDATE), None, server_ids, 2, 200,
+                           args.out / 'held-candidate.log')
+        print(json.dumps(dict(variant='candidate', held=held)), file=out, flush=True)
+        if held['lost'] or held['held_p99_us'] > 3000:
+            raise Failure('candidate failed the 3 ms blocked-turn probe')
         for protocol in FRESH:
             guarded = os.environ.get('RITSU_FRESH_PACER_GUARD') == '1'
             if guarded:
@@ -199,7 +196,7 @@ def fresh(args):
                     continue
                 variants = tuple(a for a in arms if mode != 'trace' or not a.endswith('-pin'))
                 for variant, copy in order(variants, args.host):
-                    arm = 'candidate' if variant == 'awake' else variant.removesuffix('-pin')
+                    arm = variant.removesuffix('-pin')
                     name = f'{mode}-{protocol}-{variant}-{copy}'
                     pin = Pin(server_ids) if variant.endswith('-pin') else None
                     pmu = CounterWindow('pmu', args.out / name, spare) if mode == 'pmu' else None
@@ -207,8 +204,6 @@ def fresh(args):
                     env = {}
                     if trace:
                         env['RITSU_FRESH_MARKS'] = str(trace.path / 'marks.tsv')
-                    if variant == 'awake':
-                        env['RITSU_FRESH_AWAKE_TRIAL'] = '1'
 
                     threads = []
 

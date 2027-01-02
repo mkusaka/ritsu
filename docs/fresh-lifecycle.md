@@ -1,5 +1,41 @@
 # What wakes the second worker on a fresh connection?
 
+## Which thread accepts
+
+[`serve`](../crates/ritsu-http/src/serve.rs) is a future, not a thread.
+`serve_with` drives `accept_loop` on its poller. It reaps completed children,
+acquires a seat, races cancellation with `listener.accept()`, and waits
+for JoinSet admission of a supervised connection. Preparation, the request
+handler and writes run in that child. The documented `Runtime::block_on`
+drives the listener on the caller (a local executor on present); spawning
+that same future puts its accept, reap and shutdown work on a worker. An
+uncooperative handler on that worker can delay shutdown. Do not silently
+move the supervisor or batch past cancellation or seat checks.
+
+The [replay](../perf/fresh_lifecycle.py) uses the actual public H1 function
+on present. In a disposable copy it also compiles the same source with
+moving listener, stream and spawner types, obtains the peer address from
+the stream and adapts the moving JoinSet's key-only return. This measures
+successful service, not error, shutdown or admission equivalence. Both
+use the same H1 handler. Tokio accepts via its runtime listener and uses
+Hyper without Ritsu's supervision. The external control instead blocks in
+`std::net::TcpListener::accept` and passes a std stream to a child. Only
+that last path needs the new `from_std` behavior in the moving core.
+
+## Which process occupied the busy-tail CPUs
+
+In [run 53281533137](https://github.com/mkusaka/ritsu/actions/runs/53281533137),
+`provjobd1209540` (TGID 2038) dominated non-server guest work on the two
+server CPUs in all eight present/Tokio controls. In the one trace within
+15% of native p99.9 (Tokio A, unpinned observer, 1.076×), the slowest 40
+replies averaged 2,170 µs with their waker runnable off CPU before wake.
+The named group occupied 2,162 µs/reply, 99.65% of non-server, non-idle
+occupancy in those intervals. The controller, trace launcher and client
+accounted for none of that recorded time. Pinning the controller did not
+remove the competitor; all four pinned traces missed the perturbation
+limit. A kernel thread name and TGID are not a diagnosis of the host,
+or an identification of the old guest's TID 1735. Leave placement alone.
+
 ## Hypothesis and limits before the screen
 
 The earlier [ARM64 totals](stage2-attribution.md#fresh-connections-on-arm64)

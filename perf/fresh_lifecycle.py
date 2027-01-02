@@ -37,6 +37,7 @@ def prepare(tree):
     cut(home / 'Cargo.lock', 'name = "ritsu-http-replay"\nversion = "0.1.0"\ndependencies = [\n "ritsu",',
         'name = "ritsu-http-replay"\nversion = "0.1.0"\ndependencies = [\n "ritsu",\n "ritsu-core-proto",')
     fixture = home / 'src/bin/protocells.rs'
+    shutil.copyfile(tree / 'perf/fresh_serve.rs', fixture.with_suffix('') / 'lifecycle.rs')
     cut(fixture, 'mod census;', 'mod census;\n#[path = "protocells/lifecycle.rs"]\nmod lifecycle;')
     cut(fixture, '    let port = listener.local_addr()?.port();', '''    if let Ok(case) = std::env::var("FRESH_LISTENER") {
         assert!(matches!(case.as_str(), "serve" | "spawned"));

@@ -315,14 +315,7 @@ mod on_proto {
             .watch(watch())
             .build()
             .unwrap(),
-        |rt, job| {
-            #[cfg(feature = "proto-candidate")]
-            if std::env::var_os("RITSU_FRESH_AWAKE_TRIAL").is_some() {
-                rt.spawner().spawn_awake_trial(job).detach();
-                return;
-            }
-            rt.spawn(job).detach()
-        },
+        |rt, job| rt.spawn(job).detach(),
         |rt: Runtime| rt.shutdown(swap::LIMIT).unwrap(),
         |job| Spawner::current().unwrap().spawn(job).detach(),
         ritsu::coop::yield_now()
