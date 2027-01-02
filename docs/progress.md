@@ -5738,3 +5738,7 @@ failed closed on the 1.101.0 default GNU build (`unknown`, expected `off`).
 The trace now binds the byte to the two actual branch destinations in the
 executed helper, even when GDB names the reached implementation by an
 alias, and reports each atomic family separately on an unknown receipt.
+The [second attempt](https://github.com/mkusaka/ritsu/actions/runs/53297089922)
+matched four controls and saw the default 1.101.0 add helper take `off`,
+but GDB lost the CAS probe name from inside that Rust helper. Resolve all
+three executable probe addresses at main, before entering any helper.

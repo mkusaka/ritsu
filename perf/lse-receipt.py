@@ -59,10 +59,14 @@ def observe(gdb):
     exits = []
     gdb.events.exited.connect(lambda event: exits.append(getattr(event, 'exit_code', None)))
     try:
-        for marker, helper, lse in PROBES:
-            gdb.Breakpoint('*' + marker, temporary=True, internal=True)
+        # Resolve the executable's unique probes at main. Looking up the next
+        # name inside Rust's helper would use that frame's language and scope.
+        gdb.execute('set language c', to_string=True)
+        addresses = [int(gdb.parse_and_eval('(void *)&' + marker)) for marker, _, _ in PROBES]
+        for (marker, helper, lse), address in zip(PROBES, addresses, strict=True):
+            gdb.Breakpoint(f'*{address:#x}', temporary=True, internal=True)
             gdb.execute('continue', to_string=True)
-            if gdb.selected_frame().name() != marker:
+            if gdb.selected_frame().pc() != address:
                 break
             state = executed_mode(read, step, lambda n: int(gdb.parse_and_eval('$x' + n)), marker, lse)
             print(f'LSE trace {helper}: {state}', file=sys.stderr)
