@@ -208,6 +208,9 @@ impl ChunkedDecoder {
     pub closed spec fn limits(&self) -> Limits { self.limits }
     pub closed spec fn failed(&self) -> Option<ParseError> { self.failure }
     pub closed spec fn done(&self) -> bool { self.state == Chunk::Done }
+    pub closed spec fn payload_left(&self) -> u64 {
+        if self.failure.is_some() { 0 } else { match self.state { Chunk::Data(n) => n, _ => 0 } }
+    }
     pub closed spec fn wf(&self) -> bool {
         &&& self.line.bytes.len() <= self.limits.chunk_line
         &&& self.extensions <= self.limits.chunk_extension_bytes
@@ -254,6 +257,11 @@ impl ChunkedDecoder {
           out.is_ok() ==> final(self).failed().is_none(),
           final(self).limits() == old(self).limits(),
           old(self).failed().is_none() ==> final(self).wf() && old(self).refines(*final(self),input@,out),
+          0 < input.len() <= old(self).payload_left() && input.len() <= max
+              ==> out.is_ok() && out.unwrap().0 == input.len() && match out.unwrap().1 {
+                  BodyEvent::Data(d) => d@ == input@,
+                  _ => false,
+              },
           match out {
             Err(e) => final(self).failed() == Some(e),
             Ok((n,event)) => n <= input.len() && final(self).wf() && match event {
@@ -280,7 +288,9 @@ impl ChunkedDecoder {
             init == Ok((old(self).cursor(),Seq::<u8>::empty(),0int)),
             chunks(init,input@.take(used as int),self.limits) == Ok((self.cursor(),Seq::<u8>::empty(),used as int)), self.failure.is_none(), used <= input.len(), self.limits == old(self).limits,
             self.trailer_bytes <= old(self).trailer_bytes + used, max > 0, old(self).failure.is_none(),
-            old(self).done() ==> used == 0 && self.done(), decreases input.len() - used))]
+            old(self).done() ==> used == 0 && self.done(),
+            old(self).payload_left() > 0 ==> used == 0 && self.state == old(self).state,
+            decreases input.len() - used))]
         loop {
             if matches!(self.state, Chunk::Done) {
                 #[cfg(verus_only)]
@@ -507,6 +517,9 @@ impl BodyDecoder {
     pub closed spec fn left(&self) -> Option<u64> {
         match self.0 { Kind::Length(n) => Some(n), _ => None }
     }
+    pub closed spec fn payload_left(&self) -> u64 {
+        match self.0 { Kind::Length(n) => n, Kind::Chunked(d) => d.payload_left(), _ => 0 }
+    }
     pub open spec fn available(&self) -> nat {
         if self.done() { 0 } else { match self.left() { Some(n) => n as nat, None => u64::MAX as nat } }
     }
@@ -551,6 +564,11 @@ impl BodyDecoder {
        requires max > 0, old(self).wf(),
        ensures final(self).wf(), !old(self).chunked() ==> old(self).plain(*final(self), input@, max, out),
          old(self).left() == Some(0) ==> *final(self) == *old(self) && out == Ok((0, BodyEvent::End)),
+         0 < input.len() <= old(self).payload_left() && input.len() <= max
+             ==> out.is_ok() && out.unwrap().0 == input.len() && match out.unwrap().1 {
+                 BodyEvent::Data(d) => d@ == input@,
+                 _ => false,
+             },
          match out {
          Err(_) => old(self).chunked(),
          Ok((n, event)) => n <= input.len() && old(self).consumed(*final(self),input@.take(n as int),
@@ -605,6 +623,19 @@ impl BodyDecoder {
         match &self.0 {
             Kind::Length(left) => Some(*left),
             _ => None,
+        }
+    }
+
+    /// Consecutive payload bytes before any framing, or zero if unknown.
+    #[cfg_attr(verus_only, verus_spec(n => ensures n == self.payload_left()))]
+    pub fn contiguous_payload(&self) -> u64 {
+        match &self.0 {
+            Kind::Length(n) => *n,
+            Kind::Chunked(d) if d.failure.is_none() => match d.state {
+                Chunk::Data(n) => n,
+                _ => 0,
+            },
+            _ => 0,
         }
     }
 

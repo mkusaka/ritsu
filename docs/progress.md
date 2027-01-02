@@ -5879,3 +5879,14 @@ and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
 passed again (exit 0), including the replacement test that withholds the ACK
 through a partial SETTINGS write. Full Checks on the repaired candidate decide
 whether it can land; ARM64 timing pilots are outside that qualification.
+
+## 2027-01-02 — Isolate HTTP/1.1 caller-buffer reads
+
+The [screen](h1-direct-body.md) fixes the comparison before dispatch and
+keeps WebSocket out. Stable Mac cut tests exercise a cancelled wide read,
+the deadline, the chunk trailer and the following head. The framing
+root verifies 294 items, and the one-byte transport offer mutation fails
+the payload bound. This composes the cursor, but assumes ordered transport
+completion and does not price the new branch. The next question is whether
+fixed and chunked uploads save CPU on both architectures while the small
+instruction counts and idle or slow-peer heap remain unchanged.

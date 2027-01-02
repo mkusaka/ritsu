@@ -366,7 +366,7 @@ def server():
     ]:
         finish = replace(finish, old, new)
 
-    piece = body(source, "fn read_piece(&mut self, dst: &mut [u8]) -> Result<usize, Error>")
+    piece = body(source, "fn read_piece<const DIRECT: bool>(&mut self, dst: &mut [u8]) -> Result<usize, Error>")
     spent = piece[piece.index("let spent ="):piece.index("let result = if spent {")]
     spent = replace(spent, "self.waited >= self.config.body_total_timeout.min(rate)",
                     "self.waited >= (if self.config.body_total_timeout < rate { self.config.body_total_timeout } else { rate })")
@@ -376,7 +376,7 @@ def server():
         ('self.io .take_body(&mut self.body, dst) .and_then(|piece| piece.ok_or(Error::Timeout(Phase::Body)))',
          "match self.take_buffered() { Ok(Some(n)) => Ok(n), _ => Err(Error::Other) }"),
         ("let _clock = Stopwatch::start(&mut self.waited);", ""),
-        ("self.io.read_body(&mut self.body, dst, limit).await", "self.read_body(limit)"),
+        ("self.io .read_body::<DIRECT>(&mut self.body, dst, limit, (self.limit, self.received)) .await", "self.read_body(limit)"),
     ]:
         result = replace(result, old, new)
     failed = piece[piece.index("if let Err(error) = &result {"):piece.rindex("result")]
@@ -396,6 +396,17 @@ def server():
                      "-> Result<Option<bool>, Error>")
     cut(transport, "server_input::drain_buffer( body, &self.input, &mut self.start, left, )?",
         ("&mut self.start", "&mut 0"), "the drain consumes the connection's input")
+    refill = body("transport.rs", "fn read_body<const DIRECT: bool>( &mut self, body: &mut BodyDecoder, "
+                  "dst: &mut [u8], limit: Duration, budget: (Option<u64>, u64), ) -> Result<usize, Error>")
+    cut(refill, "if let Some(count) = self.take_body(body, dst)? { return Ok(count); } "
+        "if DIRECT && dst.len() > 16 * 1024 && !self.broken { "
+        "let left = budget.0.unwrap_or(u64::MAX).saturating_sub(budget.1); "
+        "let n = server_input::direct_window(body, dst.len(), left); "
+        "if n != 0 { let count = read_some(&mut self.stream, &mut dst[..n]).await?; "
+        "if count == 0 { return Err(Error::UnexpectedEof); } "
+        "return Ok(server_input::commit_direct(body, &dst[..count])?);",
+        ("&mut dst[..n]", "&mut dst[..n + 1]"),
+        "only an exhausted buffer on a usable transport may lend the verified payload slice")
 
     # Places and byte charges are returned by ownership. Pin who owns them.
     serve = body("serve.rs", "fn accept_loop<A: Accept, C, F>( listener: A, spawner: Spawner, config: ServeConfig, "

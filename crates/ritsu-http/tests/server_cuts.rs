@@ -181,6 +181,80 @@ fn drop_after_each_poll() {
 }
 
 #[test]
+fn direct_body_resumes_after_a_pending_poll_and_leaves_the_pipeline() {
+    const SIZE: usize = 32768;
+    for chunked in [false, true] {
+        let (head, suffix) = if chunked {
+            (
+                "POST /wide HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n8000\r\n"
+                    .to_owned(),
+                format!("\r\n0\r\nX-End: yes\r\n\r\n{LAST}"),
+            )
+        } else {
+            (
+                format!("POST /wide HTTP/1.1\r\nHost: h\r\nContent-Length: {SIZE}\r\n\r\n"),
+                LAST.to_owned(),
+            )
+        };
+        let payload_and_next = [vec![b'x'; SIZE], suffix.into_bytes()].concat();
+        let (script, output) = Script::new([Step::Data(head.into()), Step::Data(payload_and_next)]);
+        let connection = ServerConnection::new(Paused(script), ServerConfig::default());
+        within(connection.run(&|mut exchange| async move {
+            if exchange.request().target == "/wide" {
+                let mut body = vec![b'!'; SIZE + 1];
+                let mut read = Box::pin(exchange.read(&mut body));
+                poll_fn(|cx| {
+                    assert!(read.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                drop(read);
+                assert!(body.iter().all(|&b| b == b'!'));
+                assert_eq!(exchange.read(&mut body).await?, SIZE);
+                assert!(body[..SIZE].iter().all(|&b| b == b'x'));
+                assert_eq!(body[SIZE], b'!', "framing byte exposed");
+                assert_eq!(exchange.read(&mut body).await?, 0);
+                if chunked {
+                    assert_eq!(exchange.trailers().unwrap().get_str("x-end"), Some("yes"));
+                }
+            } else {
+                assert_eq!(exchange.request().target, "/last");
+            }
+            exchange.respond(Response::new(Status::OK).body("ok")).await
+        }))
+        .unwrap();
+        assert_eq!(output.text().matches("HTTP/1.1 200 OK").count(), 2);
+    }
+}
+
+#[test]
+fn a_pending_direct_read_cannot_bypass_the_body_deadline() {
+    let (script, _) = Script::new([
+        Step::Data("POST /wide HTTP/1.1\r\nHost: h\r\nContent-Length: 32768\r\n\r\n".into()),
+        Step::Stall,
+    ]);
+    let mut limits = ServerConfig::default();
+    limits.body_timeout = std::time::Duration::ZERO;
+    let result = within(ServerConnection::new(Paused(script), limits).run(
+        &|mut exchange| async move {
+            let mut bytes = vec![b'!'; 32768];
+            let error = exchange.read(&mut bytes).await.unwrap_err();
+            assert!(matches!(error, Error::Timeout(ritsu_http::Phase::Body)));
+            assert!(bytes.iter().all(|&b| b == b'!'));
+            assert!(matches!(
+                exchange.read(&mut bytes).await,
+                Err(Error::InvalidState(_))
+            ));
+            Err(error)
+        },
+    ));
+    assert!(matches!(
+        result,
+        Err(Error::Timeout(ritsu_http::Phase::Body))
+    ));
+}
+
+#[test]
 fn finish_rejects_a_cancelled_fixed_write_even_if_its_length_was_debited() {
     for explicit in [false, true] {
         let (mut script, output) = Script::text(LAST);

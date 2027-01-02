@@ -115,6 +115,12 @@ default; a pilot on it is not a result on released Ritsu.
 
 ## Open questions
 
+- Can HTTP/1.1 avoid refill copies without adding any small-request
+  instruction work? The [direct-body screen](h1-direct-body.md) separates
+  fixed and chunked payload over plaintext and TLS, and uses real idle and
+  slow peers rather than inferring retained memory from syscall counts
+  ([0519](decisions.md#decisions)).
+
 - Can the moving core avoid unnecessary peer wakes and still cover foreign
   alarms, concurrent sleepers and blocked callbacks? The [serial-sleep trial](https://github.com/mkusaka/ritsu/blob/b49c2505e3b73a00d25816e8ffacad0a710bc2443da721872b8570204b2458bf/docs/serial-sleep-cost.md#coverage-and-disposition)
   did not close the CPU budget; the [self-wait trial follow-up](https://github.com/mkusaka/ritsu/blob/353112903f773b96d241fd5ce613a0067c5d4b3cf5facabb99836a046378645b/docs/sleep-parts.md)

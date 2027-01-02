@@ -1,7 +1,7 @@
 //! Network protocol replacement cells. The client is always Tokio and Hyper/tungstenite.
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Either, Full, StreamBody};
 use hyper::{body::Incoming, service::service_fn, Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use receive::{Error, Result};
@@ -32,6 +32,8 @@ use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
 
 #[path = "protocells/census.rs"]
 mod census;
+#[path = "protocells/h1_replay.rs"]
+mod h1_replay;
 
 const MIB: usize = 1 << 20;
 const MAX_CONNECTIONS: u64 = 128;
@@ -46,6 +48,8 @@ struct Cell {
     h2: bool,
     native: bool,
     tls: bool,
+    direct: bool,
+    chunked: bool,
     up: usize,
     down: usize,
 }
@@ -54,14 +58,17 @@ impl Cell {
         let (name, tls) = name
             .strip_suffix("-tls")
             .map_or((name, false), |s| (s, true));
-        assert!(["h1", "ws", "h2", "h2-native"].contains(&name));
+        assert!(["h1", "h1-direct", "h1-chunk", "ws", "h2", "h2-native"].contains(&name));
         let (up, down) = (up.parse()?, down.parse()?);
-        assert!((8..=MIB).contains(&up) && (8..=MIB).contains(&down));
+        assert!((up == 0 && name == "h1") || (8..=MIB).contains(&up));
+        assert!((8..=MIB).contains(&down));
         Ok(Self {
             ws: name == "ws",
             h2: name.starts_with("h2"),
             native: name == "h2-native",
             tls,
+            direct: matches!(name, "h1-direct" | "h1-chunk"),
+            chunked: name == "h1-chunk",
             up,
             down,
         })
@@ -77,7 +84,9 @@ impl Cell {
 
 fn payload(id: u64, n: usize) -> Vec<u8> {
     let mut data = vec![id as u8 ^ 0x5a; n];
-    data[..8].copy_from_slice(&id.to_be_bytes());
+    if n != 0 {
+        data[..8].copy_from_slice(&id.to_be_bytes());
+    }
     data
 }
 fn piece(id: u64, offset: usize, data: &[u8]) -> bool {
@@ -265,19 +274,7 @@ async fn ritsu_peer(
             .run(&|mut x| {
                 let counts = counts.clone();
                 async move {
-                    let bad = ritsu_http::Error::InvalidState("incorrect request body or identity");
-                    let id = x
-                        .request()
-                        .target
-                        .trim_start_matches('/')
-                        .parse()
-                        .map_err(|_| bad)?;
-                    let data = x.read_to_end(cell.up).await?;
-                    if data.len() != cell.up || !piece(id, 0, &data) {
-                        return Err(ritsu_http::Error::InvalidState("incorrect request body"));
-                    }
-                    x.respond(ritsu_http::Response::new(Status::OK).body(payload(id, cell.down)))
-                        .await?;
+                    h1_reply(&mut x, cell).await?;
                     counts.replies.fetch_add(1, Relaxed);
                     Ok(())
                 }
@@ -286,6 +283,44 @@ async fn ritsu_peer(
     }
     Ok(())
 }
+async fn h1_reply<S: AsyncRead + AsyncWrite>(
+    x: &mut ritsu_http::Exchange<S>,
+    cell: Cell,
+) -> std::result::Result<(), ritsu_http::Error> {
+    const BAD: ritsu_http::Error =
+        ritsu_http::Error::InvalidState("incorrect request body or identity");
+    let id = x
+        .request()
+        .target
+        .trim_start_matches('/')
+        .parse()
+        .map_err(|_| BAD)?;
+    if cell.direct {
+        let mut bytes = vec![0; 64 * 1024];
+        let mut offset = 0;
+        loop {
+            let n = x.read(&mut bytes).await?;
+            if n == 0 {
+                break;
+            }
+            if n > cell.up - offset || !piece(id, offset, &bytes[..n]) {
+                return Err(BAD);
+            }
+            offset += n;
+        }
+        if offset != cell.up {
+            return Err(BAD);
+        }
+    } else {
+        let data = x.read_to_end(cell.up).await?;
+        if data.len() != cell.up || !piece(id, 0, &data) {
+            return Err(BAD);
+        }
+    }
+    x.respond(ritsu_http::Response::new(Status::OK).body(payload(id, cell.down)))
+        .await
+}
+
 async fn native_reply<S: ritsu::io::PollRead + ritsu::io::PollWrite>(
     mut x: RequestExchange<S>,
     cell: Cell,
@@ -541,7 +576,9 @@ impl TokioWrite for DrainH2 {
     }
 }
 
-type Body = Full<Bytes>;
+type Piece = std::result::Result<hyper::body::Frame<Bytes>, std::convert::Infallible>;
+type Body =
+    Either<Full<Bytes>, StreamBody<futures_util::stream::Iter<std::array::IntoIter<Piece, 1>>>>;
 enum Peer {
     Http1(
         hyper::client::conn::http1::SendRequest<Body>,
@@ -626,11 +663,23 @@ impl Peer {
         } else {
             format!("/{id}")
         };
-        let mut req = Request::post(uri).header("host", "localhost");
+        let method = if cell.up == 0 { "GET" } else { "POST" };
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "localhost");
         if fresh && !cell.h2 {
             req = req.header("connection", "close");
         }
-        let req = req.body(Full::new(payload(id, cell.up).into()))?;
+        let bytes = Bytes::from(payload(id, cell.up));
+        let body = if cell.chunked {
+            Either::Right(StreamBody::new(futures_util::stream::iter([Ok(
+                hyper::body::Frame::data(bytes),
+            )])))
+        } else {
+            Either::Left(Full::new(bytes))
+        };
+        let req = req.body(body)?;
         let reply = match self {
             Self::Http1(tx, _) => {
                 tx.ready().await?;
@@ -809,6 +858,14 @@ fn main() -> Result<()> {
             MAX_CONNECTIONS,
             false,
         ),
+        [mode, name, up, down, cert, workers, limit] if mode == "server" => server(
+            Cell::parse(name, up, down)?,
+            cert,
+            workers.parse()?,
+            limit.parse()?,
+            false,
+        ),
+        [mode, kind, count] if mode == "replay-h1" => h1_replay::run(kind, count.parse()?),
         [mode, name, up, down, cert, port, lanes, requests, rate, fresh, smoke]
             if mode == "client" =>
         {

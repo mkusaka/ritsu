@@ -135,6 +135,12 @@ including each debit and the distinction between exhausted input and End.
 `drain_history` composes arbitrary buffers starting at any well-formed body
 cursor. Success gives the exact cut in the last buffer, End and total
 payload discarded equal to the initial budget minus the final balance.
+The [direct-body trial](h1-direct-body.md) verifies the offer against the
+contiguous payload of a fixed-length body or one admitted chunk. The linked
+transport must finish its buffered cut before lending that slice, and it
+commits each returned prefix through the existing decoder before awaiting
+again. A one-byte overread mutation fails the offer's upper-bound proof.
+
 This assumes refill supplies the next bytes in order, without loss on
 cancellation. A decoder or drain error does not certify a boundary.
 

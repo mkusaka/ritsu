@@ -53,6 +53,37 @@ pub(crate) fn take(
     Ok(result)
 }
 
+/// Limit the offer to payload before the next wire boundary.
+#[cfg_attr(verus_only, verus_spec(n => ensures
+    n <= room, n <= budget, n <= 65536, n <= body.payload_left(),
+    n > 0 ==> n > 16384,
+))]
+pub(super) fn direct_window(body: &BodyDecoder, room: usize, budget: u64) -> usize {
+    let left = body.contiguous_payload();
+    let n = room.min(left.min(budget).min(64 * 1024) as usize);
+    if n > 16 * 1024 {
+        n
+    } else {
+        0
+    }
+}
+
+/// Record the payload slice through the same decoder as buffered input.
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires old(body).wf(), 0 < bytes.len() <= old(body).payload_left(),
+    ensures r == Ok(bytes.len()), final(body).wf(),
+        old(body).consumed(*final(body), bytes@, bytes.len() as int),
+))]
+pub(super) fn commit_direct(body: &mut BodyDecoder, bytes: &[u8]) -> Result<usize, ParseError> {
+    let (n, _event) = body.decode(bytes, bytes.len())?;
+    #[cfg(verus_only)]
+    proof! {
+        assert(bytes@.take(n as int) =~= bytes@);
+        assert(match _event { BodyEvent::Data(data) => data.len() == bytes.len(), _ => false });
+    }
+    Ok(n)
+}
+
 /// None requests a refill; Some says whether another head may follow.
 #[cfg_attr(verus_only, verus_spec(out =>
     requires old(body).wf(), *old(start) <= input.len(),

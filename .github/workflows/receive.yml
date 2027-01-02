@@ -8,9 +8,12 @@ on:
       rounds:
         description: Rounds of all variants for each scenario
         default: '5'
+      direct_body_base:
+        description: Full main commit for the hosted HTTP/1.1 direct-body screen
+        default: ''
 # Measurements take turns, so that they do not hold all slots of the account.
 concurrency:
-  group: measurements
+  group: ${{ inputs.direct_body_base != '' && 'h1-direct-body' || 'measurements' }}
   queue: max
 permissions:
   contents: read
@@ -20,6 +23,7 @@ env:
 jobs:
   # Checks runs these too, but a newer commit can cancel it. nginx and curl have to be there.
   peers:
+    if: inputs.direct_body_base == ''
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     env:
@@ -39,6 +43,7 @@ jobs:
           nginx -V 2>&1 | grep -o -- --with-http_v2_module
       - run: cargo "+$BASELINE_RUST" test --locked -p ritsu-compat --all-features -- --nocapture
   counts:
+    if: inputs.direct_body_base == ''
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
@@ -56,6 +61,7 @@ jobs:
           set -o pipefail
           python3 perf/receive.py counts ${VARIANTS:+--variants "$VARIANTS"} | tee -a "$GITHUB_STEP_SUMMARY"
   build:
+    if: inputs.direct_body_base == ''
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
@@ -81,7 +87,7 @@ jobs:
   measure:
     needs: [counts, build]
     # A failed count is reported and does not stop the measurement.
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    if: ${{ inputs.direct_body_base == '' && !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -125,7 +131,7 @@ jobs:
           if-no-files-found: ignore
   report:
     needs: measure
-    if: always()
+    if: ${{ inputs.direct_body_base == '' && always() }}
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
@@ -145,3 +151,53 @@ jobs:
           name: summary
           path: receive.csv
           if-no-files-found: ignore
+  h1-direct-body:
+    if: inputs.direct_body_base != ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        host: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy valgrind
+      - env:
+          BASE: ${{ inputs.direct_body_base }}
+          HOST: ${{ matrix.host }}
+        run: |
+          mkdir -p results
+          { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } > results/environment.txt
+          python3 -B perf/h1_direct_screen.py "$BASE" "$HOST" results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: h1-direct-${{ matrix.runner }}-${{ matrix.host }}
+          path: results
+          if-no-files-found: error
+  h1-direct-report:
+    if: ${{ inputs.direct_body_base != '' && always() }}
+    needs: h1-direct-body
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          pattern: h1-direct-*
+      - run: |
+          set -o pipefail
+          python3 -B perf/h1_direct_screen.py --judge artifacts | tee -a "$GITHUB_STEP_SUMMARY"

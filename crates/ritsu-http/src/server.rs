@@ -388,20 +388,20 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         Ok(())
     }
 
-    async fn read(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
+    async fn read<const DIRECT: bool>(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
         self.check_body()?;
         if dst.is_empty() {
             return Ok(0);
         }
         self.check_limit(0)?;
-        let result = self.read_piece(dst).await;
+        let result = self.read_piece::<DIRECT>(dst).await;
         self.body_failed |= result.is_err();
         let count = result?;
         self.check_limit(count as u64)?;
         Ok(count)
     }
 
-    async fn read_piece(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
+    async fn read_piece<const DIRECT: bool>(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
         if self
             .sending
             .permission(&mut self.expect, self.io.buffered().is_empty())
@@ -427,7 +427,9 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         } else {
             let limit = wait::body(&self.config, rate, self.waited);
             let _clock = Stopwatch::start(&mut self.waited);
-            self.io.read_body(&mut self.body, dst, limit).await
+            self.io
+                .read_body::<DIRECT>(&mut self.body, dst, limit, (self.limit, self.received))
+                .await
         };
         if let Err(error) = &result {
             match error {
@@ -721,7 +723,7 @@ fn a_chunk_across_the_counter_limit_cannot_reopen_the_body_budget() {
     core.limit = Some(u64::MAX);
     core.received = u64::MAX - 1;
     core.keep_alive = true;
-    let result = ritsu::LocalExecutor::new().run_until(core.read(&mut [0; 2]));
+    let result = ritsu::LocalExecutor::new().run_until(core.read::<false>(&mut [0; 2]));
     assert!(matches!(result, Err(Error::BodyTooLarge)));
     assert!(!core.keep_alive);
 }
@@ -859,7 +861,7 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
     /// `100 Continue` to send its body. A failed body cannot be read again,
     /// except when a known length was rejected without consuming any bytes.
     pub async fn read(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
-        self.core().read(dst).await
+        self.core().read::<true>(dst).await
     }
 
     /// Read the rest of the request body into memory. A longer body fails
@@ -875,7 +877,7 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
         let mut fits = known <= limit as u64;
         let mut piece = [0; 4096];
         while fits {
-            let count = core.read(&mut piece).await?;
+            let count = core.read::<false>(&mut piece).await?;
             if count == 0 {
                 return Ok(body);
             }

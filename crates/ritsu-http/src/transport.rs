@@ -3,7 +3,7 @@ use crate::Phase;
 use crate::{proto::BodyDecoder, server::wait, server_input, BodyRate, Error};
 use ritsu::{
     coop::{self, checkpoint, unconstrained, yield_now},
-    io::{append_some, AsyncRead, AsyncWrite},
+    io::{append_some, read_some, AsyncRead, AsyncWrite},
     time::{timeout, timeout_at},
 };
 use std::{
@@ -356,16 +356,28 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
 
     /// Read a piece of the body. The limit applies to the whole call, so
     /// input that completes no piece cannot extend it.
-    pub async fn read_body(
+    pub async fn read_body<const DIRECT: bool>(
         &mut self,
         body: &mut BodyDecoder,
         dst: &mut [u8],
         limit: Duration,
+        budget: (Option<u64>, u64),
     ) -> Result<usize, Error> {
         let read = async {
             loop {
                 if let Some(count) = self.take_body(body, dst)? {
                     return Ok(count);
+                }
+                if DIRECT && dst.len() > 16 * 1024 && !self.broken {
+                    let left = budget.0.unwrap_or(u64::MAX).saturating_sub(budget.1);
+                    let n = server_input::direct_window(body, dst.len(), left);
+                    if n != 0 {
+                        let count = read_some(&mut self.stream, &mut dst[..n]).await?;
+                        if count == 0 {
+                            return Err(Error::UnexpectedEof);
+                        }
+                        return Ok(server_input::commit_direct(body, &dst[..count])?);
+                    }
                 }
                 if self.fill().await? == 0 && !body.end_input() {
                     return Err(Error::UnexpectedEof);

@@ -106,6 +106,17 @@ fi
 cp crates/ritsu-http/src/server_input.rs "$tmp/ritsu-http/src/"
 echo 'Rejected taking the refill cut for a completed body.'
 
+python3 scripts/mutate.py crates/ritsu-http/src/server_input.rs "$tmp/ritsu-http/src/server_input.rs" \
+    'left.min(budget)' 'left.saturating_add(1).min(budget)'
+if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module server_input --verify-function direct_window >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'n <= body.payload_left()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+cp crates/ritsu-http/src/server_input.rs "$tmp/ritsu-http/src/"
+echo 'Rejected a direct read reaching one byte past the payload boundary.'
+
 # The bulk copy must stop at both ends of a line and at the limit.
 plain_control() {
     local change=$1 expected=$2
