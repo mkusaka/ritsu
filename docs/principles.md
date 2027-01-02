@@ -366,10 +366,7 @@ Not everything here should be built. An idea fits if the answer to each question
 - The instructions for tasks were counted on a Mac with arm64 and one worker, as the difference between runs of 100,000 and 2,100,000 tasks.
 - Files of other systems were read at the revisions in the links, most of them only in the files that are linked. Claims about their speed are theirs.
 
-**Count the cost of keeping work local.** [Returning a wake to the previous worker](task-core-sticky.md#fewer-moves-almost-the-same-cpu) replaced steals with remote publications. On ARM64, worker changes fell from 0.569 to 0.116 per reply but CPU fell by less than 1%. Check both sides of the split: a successful remote wake does not advertise a singleton left behind a blocking callback.
-
-**Time the wake itself.** On [Xeon guests](single-tail.md#where-the-time-went), the shared arm's slow replies spent about 159 µs between `sched_waking` and `sched_wakeup`, before the worker was reported runnable. A trace starting at `sched_wakeup` misses it. Repeat the same binary and count consecutive uses of the same waiter.
+For measurement lessons about locality, wake latency and worker help, see the
+[performance guide](performance-guide.md#patterns-worth-checking-first).
 
 A scheduled look before a deadline can save a signal, not the obligation. [A 1 ms look](task-core-idle.md#one-active-clock-trial) just before expiry must retain the request or commit another wait: the next ordinary look can already be 999 µs late.
-
-**Price regular help separately from the rest of the runtime.** The [fixed-build sweep](help-cost.md#results) left the ARM64 burst CPU floor and the serial sleep excess even with regular looks disabled. A longer period is not a repair for either.

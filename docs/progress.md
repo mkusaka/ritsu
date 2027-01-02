@@ -5585,3 +5585,12 @@ Neither proves native timer removal, destructor execution in arbitrary
 histories, foreign stream effects or unbounded wake delivery. Next: link
 actual wake registrations across cancellation and unlock, and extend replays
 from successful scripted fixtures to the remaining handoff and failure waits.
+
+## 2027-01-02 — Consolidate performance diagnostics
+
+The [performance guide](performance-guide.md) links the diagnostic order,
+tool limits, rejected trials and open questions to their reports. Reproduce
+its local link validation with `python3 scripts/decisions.py`; external
+trial links pin GitHub commits and the measurements still depend on their
+original hosts, harnesses and validity checks. No new timing or proof claim.
+The residual ARM64 burst cost and the Xeon wake mechanism remain open.

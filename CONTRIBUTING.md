@@ -27,6 +27,7 @@ signatures, so an incompatible rustls upgrade is a breaking change for
 Use this process for architecture changes and performance work. For a small
 fix, reproduce the problem, add a regression test, make the change and run
 the relevant checks. Keep the evidence proportional to the decision.
+Update the [performance guide](docs/performance-guide.md) with each performance trial result in the same commit as its decision row.
 
 A commit that removes tests or assertions, weakens what one expects, or touches
 a model shared with a fuzz target says why in a `Tests:` line of its message.
@@ -35,8 +36,9 @@ so it does not see a weaker expected value.
 
 1. **Define the goal.** Name the workload or user-visible problem, the
    current baseline and the guarantees that must survive the change.
-2. **Identify the principle.** Explain why the problem might occur. Check
-   [prior observations](docs/principles.md) for cases where the idea fails.
+2. **Identify the principle.** Explain why the problem might occur. Use the
+   [performance guide](docs/performance-guide.md#order-of-work) to diagnose slow
+   cells and [principles](docs/principles.md) for cases where a design idea fails.
 3. **Study prior art.** Look at comparable runtimes and at other systems
    facing the same constraint, such as databases, browsers or operating
    systems. Cite the source and revision. Explain which assumptions carry over.
