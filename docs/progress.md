@@ -6986,3 +6986,36 @@ only the morning train.
 The [paired CPU verdict](runtime-debug.md#paced-linux-verdict-at-105) retains all 24 valid task-only cells from `53306137001` and all 46 valid lock-era cells from `53316250077`. Full recording missed all four workload/architecture groups in both screens. One-in-ten passed the first screen; in the repeat, ARM64 HTTP recorded a valid 1.0525× miss and one sampled ARM64 echo host had 9.48% duplicate drift. Full recording plus locks cost 1.1651–1.1777× on ARM64 HTTP. Use the sampled recorder with locks off for targeted diagnosis and keep recording off when the 1.05× ceiling is required.
 
 Release IR located the separate event clocks and serialized ring writes. A local macOS `prof-assert` HTTP capture showed mutex-wait samples under the shared application suspension check, but is neither a paired attribution nor a Linux CPU percentage. The one repair skips that lookup when a task's upper bound on observed holds is zero. The stopped-clock test carries a hold across workers, clears a stale hint after a foreign release and proves an empty poll completes while the tracker is locked. The planted and clean runtime controls and Clippy passed. `bash scripts/same-code.sh 6a8bfff7 proto` matched 268,731 normalized instruction lines and 6,685 symbols. These tests cover the observer path and feature-off build, not Linux timing. Next: read the single paired rerun without changing its workload or acceptance rule.
+
+## 2027-01-04 — A delayed demo log write is not a dropped line
+
+[The failed demo-4 job](https://github.com/mkusaka/ritsu/actions/runs/53330561596/job/165160219757)
+finished the 300-second phase and failed the idle check at 304.85 s:
+`demo_log_dropped_total` was one, not a request failure or a 5xx count.
+The [kept server log](https://github.com/mkusaka/ritsu/actions/runs/53330561596/artifacts/18479840307)
+has 2,132,944 intact lines. All 1,421,835 request IDs are present,
+and all 709,997 successful PUTs reconcile one-for-one with their hook
+records. There is no missing request to identify. Four successful PUTs
+(run `6b39314c`, requests `907076` and `907078`–`907080`) took about 5.42 s.
+This shows slow progress, not which logger wait expired. The aggregate counter does not identify an
+individual write or distinguish a queue rejection from a writer failure.
+The same mixed-load test ran and passed at main `60c7d039` in `53315372479`,
+and in `53326668768` (`d2bf440e`) and `53322120906`.
+
+The logger has had a five-second batch timeout since `ad1076bf`, with no
+change to the logger or stdio write path in this train. Its timeout drops
+the async waiter, not an already submitted blocking write, but counts it
+as lost even if stderr already has the bytes. The stopped-clock model
+commits a line, withholds acknowledgment past five seconds, and gets the
+same one-versus-zero assertion with the old code (exit 101). That is an
+older application defect consistent with the complete request and hook log;
+the artifact cannot independently prove which branch incremented the
+counter, and does not implicate the HTTP or WebSocket timeout changes.
+
+Wait for the actual write result while serving. Queue capacity and
+rejection accounting are unchanged. `server::run` still closes the log
+queue and bounds runtime drain by the original service deadline plus
+`STRAGGLERS`; a pending writer is cancelled at shutdown, and the runtime
+never joins shared blocking stdio jobs. The stopped-clock test and all 15
+service tests pass. Keep the mixed-load assertions and repeat the 300-second
+screen in the dedicated demo workflow, not as an explanation of the failure.
