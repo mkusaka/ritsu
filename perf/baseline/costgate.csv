@@ -54,7 +54,7 @@ aarch64,1.101.0,h1-first-1,proto-lazy,reallocations,48,0,allow,off
 aarch64,1.101.0,h1-first-1,proto-lazy,rmw,1061,3,allow,off
 aarch64,1.101.0,h1-first-1,proto-lazy,syscalls,0,0,allow,off
 aarch64,1.101.0,h1-first-1,ritsu,allocations,208,0,deny,off
-aarch64,1.101.0,h1-first-1,ritsu,bytes,298576,0,deny,off
+aarch64,1.101.0,h1-first-1,ritsu,bytes,298832,0,deny,off
 aarch64,1.101.0,h1-first-1,ritsu,instructions,160178,26,allow,off
 aarch64,1.101.0,h1-first-1,ritsu,reallocations,48,0,deny,off
 aarch64,1.101.0,h1-first-1,ritsu,rmw,1053,7,allow,off
@@ -66,7 +66,7 @@ aarch64,1.101.0,h1-first-10,proto-lazy,reallocations,48,0,allow,off
 aarch64,1.101.0,h1-first-10,proto-lazy,rmw,1061,8,allow,off
 aarch64,1.101.0,h1-first-10,proto-lazy,syscalls,0,0,allow,off
 aarch64,1.101.0,h1-first-10,ritsu,allocations,208,0,deny,off
-aarch64,1.101.0,h1-first-10,ritsu,bytes,301312,0,deny,off
+aarch64,1.101.0,h1-first-10,ritsu,bytes,301568,0,deny,off
 aarch64,1.101.0,h1-first-10,ritsu,instructions,237282,16,allow,off
 aarch64,1.101.0,h1-first-10,ritsu,reallocations,48,0,deny,off
 aarch64,1.101.0,h1-first-10,ritsu,rmw,1053,4,allow,off
@@ -78,7 +78,7 @@ aarch64,1.101.0,h1-first-body,proto-lazy,reallocations,48,0,allow,off
 aarch64,1.101.0,h1-first-body,proto-lazy,rmw,1253,8,allow,off
 aarch64,1.101.0,h1-first-body,proto-lazy,syscalls,0,0,allow,off
 aarch64,1.101.0,h1-first-body,ritsu,allocations,208,0,deny,off
-aarch64,1.101.0,h1-first-body,ritsu,bytes,299056,0,deny,off
+aarch64,1.101.0,h1-first-body,ritsu,bytes,299312,0,deny,off
 aarch64,1.101.0,h1-first-body,ritsu,instructions,200562,24,allow,off
 aarch64,1.101.0,h1-first-body,ritsu,reallocations,48,0,deny,off
 aarch64,1.101.0,h1-first-body,ritsu,rmw,1245,6,allow,off
@@ -342,7 +342,7 @@ x86_64,1.101.0,h1-first-1,proto-lazy,reallocations,48,0,allow,n/a
 x86_64,1.101.0,h1-first-1,proto-lazy,rmw,1050,0,allow,n/a
 x86_64,1.101.0,h1-first-1,proto-lazy,syscalls,0,0,allow,n/a
 x86_64,1.101.0,h1-first-1,ritsu,allocations,208,0,deny,n/a
-x86_64,1.101.0,h1-first-1,ritsu,bytes,298576,0,deny,n/a
+x86_64,1.101.0,h1-first-1,ritsu,bytes,298832,0,deny,n/a
 x86_64,1.101.0,h1-first-1,ritsu,instructions,168866,0,deny,n/a
 x86_64,1.101.0,h1-first-1,ritsu,reallocations,48,0,deny,n/a
 x86_64,1.101.0,h1-first-1,ritsu,rmw,1048,0,deny,n/a
@@ -354,7 +354,7 @@ x86_64,1.101.0,h1-first-10,proto-lazy,reallocations,48,0,allow,n/a
 x86_64,1.101.0,h1-first-10,proto-lazy,rmw,1050,0,allow,n/a
 x86_64,1.101.0,h1-first-10,proto-lazy,syscalls,0,0,allow,n/a
 x86_64,1.101.0,h1-first-10,ritsu,allocations,208,0,deny,n/a
-x86_64,1.101.0,h1-first-10,ritsu,bytes,301312,0,deny,n/a
+x86_64,1.101.0,h1-first-10,ritsu,bytes,301568,0,deny,n/a
 x86_64,1.101.0,h1-first-10,ritsu,instructions,252418,0,deny,n/a
 x86_64,1.101.0,h1-first-10,ritsu,reallocations,48,0,deny,n/a
 x86_64,1.101.0,h1-first-10,ritsu,rmw,1048,0,deny,n/a
@@ -366,7 +366,7 @@ x86_64,1.101.0,h1-first-body,proto-lazy,reallocations,48,0,allow,n/a
 x86_64,1.101.0,h1-first-body,proto-lazy,rmw,1242,0,allow,n/a
 x86_64,1.101.0,h1-first-body,proto-lazy,syscalls,0,0,allow,n/a
 x86_64,1.101.0,h1-first-body,ritsu,allocations,208,0,deny,n/a
-x86_64,1.101.0,h1-first-body,ritsu,bytes,299056,0,deny,n/a
+x86_64,1.101.0,h1-first-body,ritsu,bytes,299312,0,deny,n/a
 x86_64,1.101.0,h1-first-body,ritsu,instructions,208738,0,deny,n/a
 x86_64,1.101.0,h1-first-body,ritsu,reallocations,48,0,deny,n/a
 x86_64,1.101.0,h1-first-body,ritsu,rmw,1240,0,deny,n/a
