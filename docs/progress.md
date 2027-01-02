@@ -6496,3 +6496,50 @@ both of its tests, and the body-only lint remains recorded as rejected. The
 was the selector pulling the stable build into two unrelated measurement
 edits, already addressed by running the IR corpus in quick. Noon may submit
 its hosted runs only after the morning candidate's full Checks are green.
+
+## 2027-01-02 — Debug a task without waiting for its worker
+
+The [runtime debug pilot](runtime-debug.md) identified the suspended channel,
+lock acquirer and blocked poll in three executable fixtures. It checked
+ring overwrite/stale slots and compared 268,160 normalized echo-server
+instructions with the feature off (identical). The local stable arm64 CPU
+pilot measured 0.964× median CPU per validated reply with recording active;
+this is evidence on one host, not a throughput or fairness proof. The seeded
+TLS/WebSocket control passed 20 times off and 20 times on, so it supplies a
+trace of a passing path, not an explanation of the reported hang. Linux
+kernel stack access is opportunistic and user stacks are not captured.
+Next: see a failing TLS schedule under observation and repeat the cost/stack
+screen on the supported Linux runner shapes before considering adoption.
+
+## 2027-01-02 — Where a task's time went
+
+The [debug crate and tracing bridge](runtime-debug.md) split a stopped-clock
+190 µs lifetime into 90 running, 60 ready and 40 suspended (test), and found
+three planted delays in a real loopback HTTP/1.1 server but none in its
+clean control. The published Perfetto processor, with networking denied,
+imported the faulty capture as 134 slices and six flow arrows. The normalized
+feature-off echo executable matched 268,161 instruction lines on stable.
+The tracing tests exercised both cores, actual migration, cancellation and a
+planted entered guard across await. The 1.95 library check passed; the active
+application bridge costs six allocations per span in the local microprobe,
+so it is not default telemetry. These are tests and local observations, not
+scheduler proofs or Linux throughput evidence. Next: read the six paired
+Linux hosts, including the sampled fallback if necessary; do not infer that
+an active bridge meets the runtime-only CPU target.
+
+## 2027-01-02 — Recheck the debugger's proof cuts
+
+The [first Checks failure and six repairs](runtime-debug.md#first-checks-repair)
+separate gate/inventory drift from actual model execution. The channel, duty
+and gap-close proof/control drivers passed locally, and the FIFO and
+observer source controls still reject their negative cases. The relaxed mutex
+owner annotation is a recorded proof gap, with an explicit atomic review and
+a feature-on Miri test; no runtime proof row was removed. Native herd7 and
+GenMC results are left to CI; local checks compiled the herd inputs and
+generated the GenMC cuts.
+
+The local IR probe located a 128-byte Arc at each application boundary.
+Using inline storage in the subscriber-only feature removed all warmed
+allocations in nine release starts. CPU was 0.81 µs median (0.35–1.35 µs),
+above the 0.5 µs threshold. This is a span microprobe; the runtime-only
+Linux screen still uses the prior compact record and remains applicable.

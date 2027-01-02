@@ -71,6 +71,8 @@ impl Direction {
     }
 
     pub(super) fn notify_guarded(&self) {
+        #[cfg(feature = "runtime-debug")]
+        let _source = crate::runtime_debug::from(crate::runtime_debug::Event::Readiness, 0);
         #[cfg(feature = "retained-readiness")]
         self.reports
             .update(Ordering::AcqRel, Ordering::Acquire, advance_report);
@@ -178,6 +180,11 @@ impl<T> Attempt<'_, T> {
                     // Even a reused miss must check failure after enrollment.
                     if let Some(wait) = retry_interest(&mut listener, self.failure.get().copied())?
                     {
+                        #[cfg(feature = "runtime-debug")]
+                        let wait = crate::runtime_debug::observe_wait(
+                            crate::runtime_debug::Wait::Io,
+                            wait,
+                        );
                         wait.await;
                         // A racing edge can settle every listener before
                         // its first poll, even if a peer drains the socket.
@@ -229,6 +236,8 @@ impl<T> Attempt<'_, T> {
                     // A listener found here was registered before this attempt.
                     if let Some(mut wait) = retry_interest(slot, self.failure.get().copied())? {
                         if Pin::new(&mut wait).poll(cx).is_pending() {
+                            #[cfg(feature = "runtime-debug")]
+                            crate::runtime_debug::waiting(crate::runtime_debug::Wait::Io);
                             *slot = Some(wait);
                             return Poll::Pending;
                         }

@@ -61,15 +61,22 @@ struct State<T> {
 /// LocalExecutor::new().run_until(future::join(add(1), add(2)));
 /// assert_eq!(counter.into_inner(), 3);
 /// ```
-pub struct Mutex<T>(Cell<State<T>>);
+pub struct Mutex<T>(
+    Cell<State<T>>,
+    #[cfg(feature = "runtime-debug")] std::sync::atomic::AtomicU64,
+);
 impl<T> Mutex<T> {
     /// Create an unlocked mutex.
     pub fn new(value: T) -> Self {
-        Self(Cell::new(State {
-            data: Some(Box::new(value)),
-            queue: RegisteredTickets::default(),
-            reserved: false,
-        }))
+        Self(
+            Cell::new(State {
+                data: Some(Box::new(value)),
+                queue: RegisteredTickets::default(),
+                reserved: false,
+            }),
+            #[cfg(feature = "runtime-debug")]
+            std::sync::atomic::AtomicU64::new(0),
+        )
     }
     /// Wait for the lock. The future joins the queue on its first pending poll.
     /// Locking again while holding the guard deadlocks.
@@ -78,11 +85,14 @@ impl<T> Mutex<T> {
     /// nor dropped, nobody else gets the lock. Drop a pending lock call, instead of keeping
     /// it across other work.
     #[inline(always)]
+    #[cfg_attr(feature = "runtime-debug", track_caller)]
     pub fn lock(&self) -> Lock<'_, T> {
         Lock {
             lock: self,
             ticket: None,
             done: false,
+            #[cfg(feature = "runtime-debug")]
+            site: std::panic::Location::caller(),
         }
     }
     /// Take the lock if it is free and not reserved for a waiter.
@@ -90,9 +100,12 @@ impl<T> Mutex<T> {
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
         let mut state = self.0.lock().unwrap();
         let reserved = state.reserved;
+        let value = crate::primitives::try_lock_slot(&mut state.data, reserved)?;
+        #[cfg(feature = "runtime-debug")]
+        self.debug_owner(crate::runtime_debug::current_task());
         Some(MutexGuard {
             lock: self,
-            value: Some(crate::primitives::try_lock_slot(&mut state.data, reserved)?),
+            value: Some(value),
         })
     }
     /// Like [`Mutex::lock`], but the guard keeps the mutex alive through the
@@ -124,11 +137,18 @@ impl<T> Mutex<T> {
         let value = lock.try_lock()?.into_value();
         Some(OwnedMutexGuard { lock, value })
     }
+    #[cfg(feature = "runtime-debug")]
+    fn debug_owner(&self, id: u64) {
+        self.1.store(id, std::sync::atomic::Ordering::Relaxed);
+    }
+
     // Return the value of a guard and select the oldest waiter. The waker runs
     // after the state is unlocked.
     #[inline(always)]
     fn release(&self, value: &mut Option<Box<T>>) {
         let mut state = self.0.lock().unwrap();
+        #[cfg(feature = "runtime-debug")]
+        self.debug_owner(0);
         restore_guard(&mut state.data, value);
         if state.queue.is_empty() {
             return;
@@ -139,6 +159,8 @@ impl<T> Mutex<T> {
         let wake = queue.select_lock(reserved);
         drop(state);
         if let Some(waker) = wake {
+            #[cfg(feature = "runtime-debug")]
+            let _source = crate::runtime_debug::from(crate::runtime_debug::Event::Lock, 0);
             crate::primitives::wake_selected(waker);
         }
     }
@@ -176,6 +198,8 @@ pub struct Lock<'a, T> {
     lock: &'a Mutex<T>,
     ticket: Option<Ticket>,
     done: bool,
+    #[cfg(feature = "runtime-debug")]
+    site: &'static std::panic::Location<'static>,
 }
 impl<'a, T> Future for Lock<'a, T> {
     type Output = MutexGuard<'a, T>;
@@ -193,6 +217,15 @@ impl<'a, T> Future for Lock<'a, T> {
         let result = this.contended(cx);
         if result.is_ready() {
             this.done = true;
+        }
+        #[cfg(feature = "runtime-debug")]
+        if result.is_pending() {
+            crate::runtime_debug::waiting_at(
+                crate::runtime_debug::Wait::Lock {
+                    acquired_by: this.lock.1.load(std::sync::atomic::Ordering::Relaxed),
+                },
+                Some(this.site),
+            );
         }
         result
     }
@@ -216,6 +249,8 @@ impl<'a, T> Lock<'a, T> {
                 return Poll::Pending;
             }
             if let Some(value) = value {
+                #[cfg(feature = "runtime-debug")]
+                this.lock.debug_owner(crate::runtime_debug::current_task());
                 crate::coop::spend();
                 return Poll::Ready(MutexGuard {
                     lock: this.lock,
@@ -239,6 +274,10 @@ impl<'a, T> Lock<'a, T> {
             return crate::coop::defer(cx);
         }
         let (value, old) = queue.poll_lock(data, reserved, &mut this.ticket, next);
+        #[cfg(feature = "runtime-debug")]
+        if value.is_some() {
+            this.lock.debug_owner(crate::runtime_debug::current_task());
+        }
         drop(state);
         let result = match value {
             None => Poll::Pending,

@@ -253,6 +253,8 @@ decision = """
         return crate::coop::defer(cx);
     }
     let (value,old)=queue.poll_lock(data,reserved,&mut this.ticket,next);
+    #[cfg(feature="runtime-debug")]
+    if value.is_some(){this.lock.debug_owner(crate::runtime_debug::current_task());}
     drop(state);
 """
 contended = body(locks, "fn contended(")
