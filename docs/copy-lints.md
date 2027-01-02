@@ -233,24 +233,26 @@ cells and hosted qualification; do not set a zero limit from missing coverage.
 ### Diagnostic costgate ledger
 
 The configured and hosted x86 jobs both passed the two planted controls.
-All 16 owner/operation cells matched exactly across both hosts and all six
-rounds. These are observations per 16-turn window (H1 reuse uses 32 minus
-16), not product limits. Setup inside the measured window can contribute
-even when individual turns perform no linked copy. ARM64 job `165030154911`
-failed before sampling: GNU ld searched glibc's nonshared archive before
-the hook object, leaving `atexit` unresolved. The diagnostic now adds a
-libc search after the hook; there is no ARM64 verdict from that job.
+All 16 owner/operation cells matched exactly across both x86 hosts and all
+six rounds. ARM64 job `165030154911` failed before sampling: GNU ld searched
+glibc's nonshared archive before the hook object, leaving `atexit` unresolved.
+With libc after the hook, [hosted ARM64 job 165040326654](https://github.com/mkusaka/ritsu/actions/runs/53292634412/job/165040326654)
+passed both controls and repeated exactly in all 16 cells over three rounds.
+Arc increments matched x86; several linked copy sizes differed as expected
+from code generation. These are observations per 16-turn window (H1 reuse
+uses 32 minus 16), not product limits. Setup inside the measured window can
+contribute even when individual turns perform no linked copy.
 
-| Operation | Linked copy bytes (fixed / moving) | Arc increments (fixed / moving) |
+| Operation | Linked copy bytes, x86; ARM64 (fixed / moving) | Arc increments, both architectures (fixed / moving) |
 | --- | ---: | ---: |
-| Spawn (local executor) | 368 / 736 | 50 / 51 |
-| Wake | 368 / 736 | 2 / 3 |
-| Channel | 368 / 736 | 2 / 3 |
-| H1 reuse, one header | 30,960 / 30,960 | 178 / 178 |
-| H1 reuse, small body | 31,696 / 31,696 | 226 / 226 |
-| H2 codec stream | 3,648 / 3,648 | 1 / 2 |
-| WebSocket message | 3,720 / 5,392 | 50 / 51 |
-| TLS record | 26,096 / 26,944 | 113 / 114 |
+| Spawn (local executor) | 368 / 736; 368 / 736 | 50 / 51 |
+| Wake | 368 / 736; 368 / 736 | 2 / 3 |
+| Channel | 368 / 736; 368 / 736 | 2 / 3 |
+| H1 reuse, one header | 30,960 / 30,960; 20,336 / 20,336 | 178 / 178 |
+| H1 reuse, small body | 31,696 / 31,696; 21,072 / 21,072 | 226 / 226 |
+| H2 codec stream | 3,648 / 3,648; 1,344 / 1,344 | 1 / 2 |
+| WebSocket message | 3,720 / 5,392; 3,576 / 5,248 | 50 / 51 |
+| TLS record | 26,096 / 26,944; 2,928 / 3,776 | 113 / 114 |
 
 ## First x86-64 workload readout
 
@@ -293,7 +295,9 @@ control now forces an external function-pointer relocation, and the macro
 control calls the wrapper directly. Those are different controls: one tests
 GNU link redirection and the other tests budget enforcement. The repaired
 [public-pair x86 job](https://github.com/mkusaka/ritsu/actions/runs/53286089049/job/165019772344)
-passed both, plus normal-release erasure. ARM64 remains unconfirmed.
+passed both, plus normal-release erasure. The counterpart ARM64 job
+`165019772517` hit the `atexit` link error in the copy probe, Arc probe,
+and optimized macro test; none of those steps produced an ARM64 verdict.
 
 ## Public facade copy coverage
 
@@ -367,6 +371,8 @@ adding unwinding and the more expensive recorder changed the poll schedule.
 Use this run to locate work, not subtract its totals from the first run.
 Both endpoints and the immediate extra caller resolved on every candidate
 pair in all three rounds. `arc-stacks.tsv` retains both extra frames on each side.
+ARM64 job `165024518733` failed to link the probe (`atexit`), so this handoff
+is x86-only.
 
 | Source/physical caller | Increments/op | Representative matching pairs/op | Disposition |
 | --- | ---: | ---: | --- |
@@ -472,6 +478,9 @@ all three pairs went from 10,855 to 10,295 instructions (−5.16%) and 224 to
 160 RMWs (−28.57%) per 16 tasks, with no change in allocations, bytes, or
 syscalls. This saves 35 instructions and 4 RMWs per task, consistent with
 one less increment and decrement in each of the two successful polls.
+[Hosted ARM64 job 165031729019](https://github.com/mkusaka/ritsu/actions/runs/53289896397/job/165031729019)
+repeated the direction in three pairs: −1,156 to −1,138 instructions and
+−65 to −61 RMWs per window (at least 8.05% and 25.73%, respectively).
 Worker queues, parking and foreign wakes are not measured. Keep the patch
 for the moving-core owners to test there; no moving pair limit.
 

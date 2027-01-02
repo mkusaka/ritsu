@@ -6047,9 +6047,12 @@ instruction/RMW observations are not latency measurements or proofs.
 
 The instrumented [costgate pilot](copy-lints.md#diagnostic-costgate-ledger)
 passed both planted controls and matched exactly in 16/16 cells on hosted
-and configured x86. ARM64 did not link: the C hook's `atexit` dependency
-needed a later libc search. The data exclude inline copies and other threads.
-Keep both new units report-only and set no moving-core pair limit. Main's CI
+and configured x86. ARM64 first failed to link: the C hook's `atexit`
+dependency needed a later libc search. After that repair the hosted job
+passed both controls and repeated exactly in 16/16 ARM64 cells, with
+architecture-specific linked copy totals. The data exclude inline copies
+and other threads. Keep both new units report-only and set no moving-core
+pair limit. Main's CI
 policy and proof guide supersede the branch copies.
 [Full Checks 53290347490](https://github.com/mkusaka/ritsu/actions/runs/53290347490)
 was dispatched at `f2fc193c`, before the diagnostic link repair.
