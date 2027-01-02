@@ -1,0 +1,80 @@
+diff --git a/perf/baseline/src/bin/probe.rs b/perf/baseline/src/bin/probe.rs
+index 39d7bce..8d7a06f 100644
+--- a/perf/baseline/src/bin/probe.rs
++++ b/perf/baseline/src/bin/probe.rs
+@@ -175,6 +175,20 @@ macro_rules! swap_arm {
+                     swap::help(count, work, start, $inside, pause, || Box::pin($turn));
+                     ($shutdown)(runtime);
+                 }
++                "stall" => {
++                    let runtime = $build;
++                    let start = |$job: swap::Job| {
++                        let $runtime = &runtime;
++                        $spawn
++                    };
++                    let pause = |time| -> swap::Job {
++                        Box::pin(async move {
++                            sleep(time).await;
++                        })
++                    };
++                    swap::stall(count, start, $inside, pause);
++                    ($shutdown)(runtime);
++                }
+                 "idle-sockets" => {
+                     let runtime = $build;
+                     let peers = swap::idle(count, |socket, ready| {
+diff --git a/perf/baseline/src/bin/probe/swap.rs b/perf/baseline/src/bin/probe/swap.rs
+index 87ab43d..eb0fc93 100644
+--- a/perf/baseline/src/bin/probe/swap.rs
++++ b/perf/baseline/src/bin/probe/swap.rs
+@@ -165,6 +165,50 @@ fn held_event(socket: bool, marks: Arc<Marks>) -> (Duration, u64, u64) {
+     )
+ }
+ 
++/// A light server: one task sleeps 1 ms in a loop. Another spawns a child and then blocks its
++/// turn, first `count` times after 1.1 s each, then in 25 series of one seed and eight stalls.
++/// Prints the child's wait in ns for each.
++pub fn stall(
++    count: usize,
++    start: impl Fn(Job),
++    spawn: fn(Job),
++    pause: fn(Duration) -> Job,
++) {
++    start(Box::pin(async move {
++        loop {
++            pause(Duration::from_millis(1)).await;
++        }
++    }));
++    let (ran, waits) = channel();
++    start(Box::pin(async move {
++        let block = |kind: &'static str| {
++            let ran = ran.clone();
++            let ready = Instant::now();
++            spawn(Box::pin(async move {
++                let _ = ran.send((kind, ready.elapsed()));
++            }));
++            std::thread::sleep(BLOCK);
++        };
++        let quiet = Duration::from_millis(1100);
++        for _ in 0..count {
++            pause(quiet).await;
++            block("isolated");
++        }
++        for _ in 0..25 {
++            pause(quiet).await;
++            block("seed");
++            for round in 0..8 {
++                pause(Duration::from_millis(round % 7)).await;
++                block("series");
++            }
++        }
++    }));
++    for _ in 0..count + 25 * 9 {
++        let (kind, wait) = waits.recv_timeout(LIMIT).expect("a stalled child never ran");
++        println!("{kind} {}", wait.as_nanos());
++    }
++}
++
+ /// How long a short task waits that a turn spawns before it blocks its thread, while another task
+ /// computes. Prints a line for each: the wait in ns, the throttled µs and the computing turns in
+ /// it. The last line has the short tasks that never ran, all turns, and the ns and the throttled µs

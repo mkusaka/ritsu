@@ -1,0 +1,246 @@
+diff --git a/crates/ritsu-core-proto/src/runtime.rs b/crates/ritsu-core-proto/src/runtime.rs
+index a866db9..6b30dab 100644
+--- a/crates/ritsu-core-proto/src/runtime.rs
++++ b/crates/ritsu-core-proto/src/runtime.rs
+@@ -28,7 +28,7 @@ use crate::{
+     sys::{
+         self,
+         sync::{
+-            atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed},
++            atomic::{fence, AtomicU32, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst},
+             Arc, Mutex, MutexGuard,
+         },
+     },
+@@ -88,6 +88,11 @@ const MOST_WORKERS: usize = 64;
+ pub(crate) const LOOK_AFTER: Duration = Duration::from_micros(50);
+ /// Every worker looks at the others once in this time, also from its sleep.
+ const WATCH: Duration = Duration::from_millis(1);
++/// A worker whose queue has not been empty for this long, or that holds more than `JOIN_DEPTH`,
++/// calls on push until `JOIN_DWELL` after that was last so.
++const JOIN_AFTER: Duration = Duration::from_micros(500);
++const JOIN_DEPTH: usize = 32;
++const JOIN_DWELL: Duration = Duration::from_millis(100);
+ 
+ fn lookout_watches(watch: Option<Duration>) -> bool {
+     cfg!(feature = "adaptive-lookout") && watch == Some(WATCH)
+@@ -279,6 +284,10 @@ struct Own {
+     stolen: Vec<Runnable<Header>>,
+     /// The last sleep has left wakers to call. True if it was one with a wait.
+     kept: Option<bool>,
++    /// The first clock read after the own queue was last empty, and until when pushes call.
++    since: Instant,
++    until: Instant,
++    emptied: bool,
+     /// For `place`, empty between two calls: the tasks for each worker, the lengths of the queues, and the turns of the
+     /// others at some delivery before.
+     groups: Vec<Vec<Runnable<Header>>>,
+@@ -303,6 +312,8 @@ struct Current {
+     told: Cell<bool>,
+     /// While events are delivered: how many movable tasks they have put into the own queue.
+     woken: Cell<Option<usize>>,
++    /// The worker does not keep up, so its pushes call a sleeper at once.
++    joined: Cell<bool>,
+     #[cfg(feature = "replacement-candidate")]
+     turn: self_wait::Turn,
+     home: Arc<Home>,
+@@ -838,10 +849,40 @@ impl Shared {
+             current
+                 .woken
+                 .set(current.woken.get().map(|count| count + 1));
++            return self.offer_own(&current, pile);
+         }
+         self.offer(pile);
+     }
+ 
++    /// Show spare work in the caller's own queue. A worker that keeps up calls nobody while the
++    /// lookout is in a timed wait: it reaches the work itself, or the lookout sees that its turn
++    /// does not end.
++    fn offer_own(&self, current: &Current, pile: Pile) {
++        if current.joined.get() {
++            return self.offer(pile);
++        }
++        let need = self.driver.duty.offer(pile);
++        // A model without the lookout's code has nobody to leave it to.
++        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
++        if need.is_some() {
++            // Pairs with the fence in `Lookout::discharge`: one of the two calls.
++            fence(SeqCst);
++            if self.lookout.waiting.load(Relaxed) {
++                return;
++            }
++        }
++        self.call(need);
++    }
++
++    fn call(&self, mut need: Option<Attend>) {
++        if need.is_some() {
++            if let Some(call) = self.driver.duty.call(&mut need) {
++                count(Count::Calls, 1);
++                self.wake(call);
++            }
++        }
++    }
++
+     /// Give a task from outside to the workers in turn. Not inline, so that a wake on a worker stays as
+     /// short as it is.
+     #[inline(never)]
+@@ -1066,13 +1107,8 @@ impl Shared {
+     /// Show spare work to others. Then wake one sleeper to look for it, unless one is looking
+     /// already.
+     fn offer(&self, pile: Pile) {
+-        let mut need: Option<Attend> = self.driver.duty.offer(pile);
+-        if need.is_some() {
+-            if let Some(call) = self.driver.duty.call(&mut need) {
+-                count(Count::Calls, 1);
+-                self.wake(call);
+-            }
+-        }
++        let need = self.driver.duty.offer(pile);
++        self.call(need);
+     }
+ 
+     /// Take half of the movable tasks of another worker, or its only one.
+@@ -1207,6 +1243,15 @@ impl Shared {
+             let used = (SWEEP && owned) || driver.duty.is_used();
+             if used || (!owned && turn.is_multiple_of(READ_CLOCK)) {
+                 let now = sys::time::now();
++                if std::mem::take(&mut own.emptied) {
++                    own.since = now;
++                }
++                if now.duration_since(own.since) > JOIN_AFTER
++                    || worker.movable.load(Relaxed) > JOIN_DEPTH
++                {
++                    own.until = later(now, JOIN_DWELL);
++                }
++                current.joined.set(now < own.until);
+                 #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+                 let mut yield_for_events = false;
+                 if used && (turns >= LOOK_AT_EVENTS || now.duration_since(looked) >= LOOK_AFTER) {
+@@ -1315,6 +1360,7 @@ impl Shared {
+                 break;
+             }
+             let Some(task) = next else {
++                own.emptied = true;
+                 if !self.search(place, &mut own.stolen) {
+                     let mut sleeper: Asleep<SWEEP> = Asleep::new(self, current, own);
+                     if owned {
+@@ -1337,7 +1383,7 @@ impl Shared {
+             };
+             self.driver.duty.found(place);
+             // What is left waits behind this turn.
+-            self.offer(Pile::behind(me, left));
++            self.offer_own(current, Pile::behind(me, left));
+             // Nothing polls around a turn, and the next one sets this again.
+             budget::reset();
+             // The closure alone would cost instructions in every turn.
+@@ -2235,6 +2281,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
+         pinned_count: Cell::new(0),
+         told: Cell::new(false),
+         woken: Cell::new(None),
++        joined: Cell::new(false),
+         #[cfg(feature = "replacement-candidate")]
+         turn: self_wait::Turn::default(),
+         home,
+@@ -2254,6 +2301,9 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
+         me: me.worker(),
+         seen: vec![None; peers],
+         patrol: sys::time::now(),
++        since: sys::time::now(),
++        until: sys::time::now(),
++        emptied: true,
+         scratch: Scratch::new(shared.batch),
+         stolen: Vec::new(),
+         kept: None,
+diff --git a/crates/ritsu-core-proto/src/runtime/lookout.rs b/crates/ritsu-core-proto/src/runtime/lookout.rs
+index 8509db9..b2fcce0 100644
+--- a/crates/ritsu-core-proto/src/runtime/lookout.rs
++++ b/crates/ritsu-core-proto/src/runtime/lookout.rs
+@@ -6,7 +6,10 @@ use super::{
+     *,
+ };
+ use crate::sys::{
+-    sync::{atomic::AtomicU64, Condvar},
++    sync::{
++        atomic::{AtomicBool, AtomicU64},
++        Condvar,
++    },
+     time::now as watch_now,
+ };
+ 
+@@ -72,6 +75,9 @@ pub(crate) struct Lookout {
+     bell: Condvar,
+     // Mutated and sampled only with the state lock held.
+     parked_owners: AtomicU64,
++    /// Set only while the lookout sleeps with a limit. A worker that keeps up then leaves its
++    /// pushes to the next look.
++    pub(super) waiting: AtomicBool,
+ }
+ 
+ impl Lookout {
+@@ -83,6 +89,7 @@ impl Lookout {
+             }),
+             bell: Condvar::new(),
+             parked_owners: AtomicU64::new(0),
++            waiting: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -175,6 +182,18 @@ impl Lookout {
+ }
+ 
+ impl Shared {
++    /// Call for the pushes that were left to the lookout. Before any waker, which may block. The
++    /// lookout is not in a timed wait here, so later pushes call by themselves.
++    fn discharge(&self) {
++        fence(SeqCst);
++        for worker in &self.workers {
++            let movable = worker.movable.load(Relaxed);
++            if movable != 0 {
++                self.offer(Pile::behind(worker.number, movable));
++            }
++        }
++    }
++
+     /// Only on split queues: a busy look cannot consume a park or alarm edge.
+     #[cfg(all(feature = "few-cpus", target_os = "linux"))]
+     pub(super) fn sweep(
+@@ -233,6 +252,7 @@ impl Shared {
+             state,
+             bell,
+             parked_owners,
++            waiting,
+         } = &*self.lookout;
+         let mut scratch = None;
+         let mut before = vec![0; self.workers.len()];
+@@ -263,6 +283,7 @@ impl Shared {
+                         self.driver.attend(None);
+                     }
+                     drop(gate);
++                    self.discharge();
+                     task::deliver(batch.pending_wakers());
+                     gate = state.lock().unwrap();
+                     // A chain of due batches must not displace a regular patrol.
+@@ -275,6 +296,7 @@ impl Shared {
+                     break;
+                 }
+                 let due = gate.alarm.wait_until(regular);
++                waiting.store(true, SeqCst);
+                 #[cfg(not(ritsu_model))]
+                 let next = bell
+                     .wait_timeout(gate, due.saturating_duration_since(at))
+@@ -282,6 +304,7 @@ impl Shared {
+                     .0;
+                 #[cfg(ritsu_model = "shuttle")]
+                 let next = wait_timeout(state, gate, due);
++                waiting.store(false, SeqCst);
+                 gate = next;
+                 #[cfg(feature = "counters")]
+                 crate::metrics::Lookout::Wake.record();
+@@ -389,6 +412,7 @@ impl Shared {
+                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
+                     let _wakers = self.driver.rescue(batch);
+                     drop(gate);
++                    self.discharge();
+                     #[cfg(feature = "runtime-debug")]
+                     batch.deliver_traced();
+                     #[cfg(not(feature = "runtime-debug"))]

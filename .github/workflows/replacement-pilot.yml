@@ -10,12 +10,12 @@ permissions:
   contents: read
 jobs:
   compare:
-    timeout-minutes: ${{ inputs.group == 'tokio-visits' && 60 || 45 }}
+    timeout-minutes: ${{ inputs.group == 'tokio-active' && 90 || inputs.group == 'tokio-visits' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
         runner: ${{ fromJSON((startsWith(inputs.group, 'tokio-') && inputs.group != 'tokio-sum') && '["ubuntu-24.04-arm"]' || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
-        host: ${{ fromJSON((inputs.group == 'tokio-visits' || inputs.group == 'sleep-trace') && '[1]' || startsWith(inputs.group, 'tokio-') && '[1, 2, 3, 4, 5]' || '[1, 2, 3]') }}
+        host: ${{ fromJSON((inputs.group == 'tokio-visits' || inputs.group == 'tokio-active' || inputs.group == 'sleep-trace') && '[1]' || startsWith(inputs.group, 'tokio-') && '[1, 2, 3, 4, 5]' || '[1, 2, 3]') }}
         exclude:
           - {runner: ubuntu-24.04, host: 4}
           - {runner: ubuntu-24.04, host: 5}
@@ -57,6 +57,12 @@ jobs:
             trap 'sudo rmdir "$group"' EXIT
             sudo chmod 0755 "$group"
             python3 perf/tokio_visits.py --out results --group "$group"
+          elif [[ "$GROUP" == tokio-active ]]; then
+            group=$(sudo mktemp -d /sys/fs/cgroup/ritsu-active.XXXXXX)
+            trap 'sudo rmdir "$group"' EXIT
+            sudo chmod 0755 "$group"
+            uname -sr >> results/environment.txt
+            python3 perf/active_workers.py --out results --group "$group"
           elif [[ "$GROUP" == tokio-attribution ]]; then
             sudo apt-get install -qy bpftrace
             sudo sysctl -qw kernel.kptr_restrict=0
