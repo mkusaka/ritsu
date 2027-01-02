@@ -7328,3 +7328,25 @@ both of its tests, and the body-only lint remains recorded as rejected. The
 was the selector pulling the stable build into two unrelated measurement
 edits, already addressed by running the IR corpus in quick. Noon may submit
 its hosted runs only after the morning candidate's full Checks are green.
+
+## 2027-01-03 — Select the sleep floor for candidate 3
+
+Candidate 3 takes the fixed-clock cost gate and related source and memory
+checks from `30b2aa37`, and only `39c8cbef` from the sleep-floor lane. In
+that lane's recorded comparison, sleep calls fell to 2.108 / 2.104 per
+sleep, below 2.7, and serial CPU fell to a third of base. The 100-sleeper
+x86-64 CPU at 1.152× base and a 105.088 µs serial p99 window remain open.
+On the merged candidate the blocked-callback regression passed; with the
+old coverage predicate it failed (exit 101, deadline still pending). The
+lookout and timer Loom fixtures passed within their stated test bounds.
+These tests do not measure latency or prove that a callback returns.
+
+[Accepted TCP seats](core-park-proof.md#accepted-connection-seats) now
+follow a readiness registration in the prototype. The socket tests check
+denial and both drop orders; the registration-error test checks a single
+release. The source link connects those owners to the readiness boundary
+without extending the modeled lock theorem to Rust's `Arc` or teardown.
+The [burst-gap overlap plan](sleep-gate.md#candidate-3-decision-and-burst-merge-plan)
+is for later review, not a merged result. Re-run the public gate with the
+fixed clock and carry the alarm semantics to the public adapter before
+any replacement claim.
