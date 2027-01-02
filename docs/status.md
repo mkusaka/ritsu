@@ -1,7 +1,7 @@
 # Where the work stands
 
-Updated 2027-01-03. The main baseline is `4297a1fc`; the combined night and
-morning train below is a candidate, not yet on `main`.
+Updated 2027-01-03. The main baseline is `4297a1fc`; the integration
+trains below are candidates, not yet on `main`.
 See the [roadmap](plan.md) for order and the [1.0 checklist](one-zero.md) for release gates.
 
 ## Landed on 2027-01-02
@@ -60,11 +60,14 @@ before selecting anything for the joint hash. Neither branch is a pass.
   uses `TCP_NODELAY` without changing its deadlines. The runtime-debug build
   repairs preserve unambiguous HTTP/2 assertions and the ordinary timer size
   bound. The TLS borrowed-waker patch remains documentation-only.
-
+  [Afternoon Checks](https://github.com/mkusaka/ritsu/actions/runs/53305729686)
+  was dispatched at `e262820b`.
 - Evening starts at `e262820b`, adds the listener's 1 MiB open-head limit,
   ALPN ordering and handler-book repair alongside socket-owned seats. It
   includes the paced recorder screen and only the direct-body trial's
-  [rejection record](h1-direct-body.md). No evening full Checks dispatched.
+  [rejection record](h1-direct-body.md). Listener memory tests passed without
+  raising limits; the exact train's Linux allocation gate is still pending.
+  No evening full Checks dispatched.
 
 ## Known problems
 

@@ -6730,3 +6730,24 @@ follow-up keeps the recorder unchanged, paces eight validated replies per
 pacing test checks lost slots and no catch-up; local socket smokes exercise
 both transports, not a performance result. Next: read the one paced Linux
 screen before changing recorder timing or reporting a qualified price.
+
+## 2027-01-03 — Evening: socket seats and the accept-loop handler book
+
+Merged `d8bf9125` (upstream [full Checks](https://github.com/mkusaka/ritsu/actions/runs/53303972239)),
+retaining socket-owned seats and restricting the handler book to accepted
+connections. `python3 scripts/http-links.py` passed both sets of proof links
+and their negative controls. The links trust Rust's drop order and the
+standard synchronization primitives; they do not prove the runtime socket
+model. The HTTP and Compat tests exercised the 1 MiB head cap and its refunds,
+real-socket floods beside a healthy peer, and the ALPN matrix. The release
+listener census read 33,234 B for idle H1 and 58,987 B for idle H2 per
+connection on macOS (charges 226,544 B and 458,752 B); the mixed H2 census
+returned the same live bytes and objects after 55 and 550 connections. These
+are local checks, not the Linux baseline counts gate for this combined train.
+
+Decision 0216 and best-effort connection-error GOAWAY stay; refusals keep
+`HeaderRejected`. The handler book still misses the 1% CPU bar: the book lane
+will redesign registration. Added the three pacing controls from `5430788d`;
+the paced Linux recorder cost is not qualified. The direct-body trial is
+[recorded](h1-direct-body.md), not merged. Next: qualify the exact train's
+Linux counts and run full Checks when requested.
