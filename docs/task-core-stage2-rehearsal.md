@@ -187,6 +187,78 @@ At 500/s, 175 µs of spin per arrival costs at most 8.75% of one CPU before
 channel and sleep overhead. The prediction is lower clock-release lag, not
 that more clock CPU can fix a slow I/O pickup.
 
+### Headroom results
+
+The six full-matrix jobs and twelve focused jobs below recorded **16,920
+samples and 20,880,000 checked replies**, with no reply/accounting errors.
+None built or ran the candidate. The two [native correctness receipts](#replayed-correctness-receipts)
+are unchanged; this trial is not new evidence for candidate correctness.
+
+| Setup | x86-64 run | ARM64 run | Result |
+| --- | --- | --- | --- |
+| 16 lanes; two client processes for closed and pinned 25 µs pacer for paced | [53266749648](https://github.com/mkusaka/ritsu/actions/runs/53266749648) | [53266753299](https://github.com/mkusaka/ritsu/actions/runs/53266753299) | 23/60 and 29/60 pass equal arms and all plants; one p99 plant escapes on x86-64. |
+| Split client, one server worker | [8 lanes, 53274792932](https://github.com/mkusaka/ritsu/actions/runs/53274792932) | [16 lanes, 53273972343](https://github.com/mkusaka/ritsu/actions/runs/53273972343) | None of the 20 x86-64 closed misses qualify at eight lanes. ARM64 at one worker adds 14 closed and four paced calibrations. Do not count them at two-worker width. |
+| Isolated pacer, 175 µs lead, original width and lanes | [53277963635](https://github.com/mkusaka/ritsu/actions/runs/53277963635) | [53278442529](https://github.com/mkusaka/ritsu/actions/runs/53278442529) | Nine of 16 and two of three remaining paced cells pass both checks. |
+
+The first two rows use `c9bc2c76`; the last uses `cb987c5d`, both pinned to
+Rust 1.101.0. To reproduce, download each run to a separate directory and
+run `python3 perf/protocol_controls.py --revision "$SHA" --arch "$ARCH"
+--workers "$WORKERS" --lanes "$LANES" "$ARTIFACTS"`. Use the full SHA from
+the run and the actual server width (one for x86-64 throughout and for
+the ARM64 alternative, two otherwise). The script rejects mixed revisions,
+widths and lanes. Do not pool rounds or reuse the alternate width as
+original-width evidence.
+
+Across the distinct profiles, **81/120** cells passed equal arms and every
++15% CPU/p99 or −15% rate plant (32 x86-64, 49 ARM64). At the original server
+widths, the result is **63/120** (32/60 and 31/60). There were 36 cells
+without enough common rounds, one equal-arm miss, and two valid cells
+where the p99 plant escaped. All three of these calibrated-but-unreliable
+cells were on x86-64: `ws-tls/16k/paced` missed on the present repeat itself
+at 1.187× p99, and `h2/64/paced` and `h2/download/paced` had same-binary p99
+ratios of 0.955 and 0.952, enough to hide a 15% plant under 1.10. They are not
+candidate losses and do not get retimed until they happen to pass.
+
+The repeated paced keys dropped from 830 to 46 late samples out of 1,440
+on x86-64, and from 27 to six out of 270 on ARM64, with no 90%-CPU violation
+in these slices. These are separate host runs, not matched causal effects.
+Of the 46 x86-64 late samples in the retry, seven had clock-release p99
+above 100 µs and 19 had I/O pickup p99 above 100 µs. Neither phase's p99
+can be subtracted from the end-to-end p99. Increasing the lead did not
+eliminate the I/O pickup tail. On the failed x86-64 eight-lane path the
+median busiest client CPU remained 99.4% for download and fresh; server
+CPU fell short of one full core (0.636 and 0.824 CPU respectively). On
+ARM64 at one worker, the median client CPU for closed 16 KiB was 60.4%
+with the server at 0.997 CPU, versus 98.5% client CPU for closed fresh at
+0.983 server CPU. The one-worker option is workload-dependent.
+
+### Cells still open on the tested free placements
+
+`all` means all six shipped protocol variants. The ARM64 closed list is
+what still fails even after the one-worker retry; all 24 non-upload
+closed cells remain open at the original two-worker width. This is a list
+of tested placements, not a proof that no free placement could work.
+
+| Architecture and reason | Open cells |
+| --- | --- |
+| x86-64 closed, client CPU (20) | `download` and `fresh`: all; `64`: all; `16k`: `h2`, `h2-tls`. |
+| x86-64 paced, >100 µs launch lag (5) | `h1` upload/download; `h1-tls` 16k/upload/download. |
+| x86-64 paced, equal-arm miss or escaped p99 plant (3) | `ws-tls/16k`, `h2/64`, `h2/download`. |
+| ARM64 closed, client CPU (10) | `fresh`: `h1`, `h1-tls`, `ws`, `ws-tls`, `h2-tls`; `download`: `h1`, `h1-tls`, `ws`, `h2`; `64`: `ws`. |
+| ARM64 paced, >100 µs launch lag (1) | `ws-tls/download`. |
+
+The approved Ubicloud 30-vCPU machines have room to try preserving 16
+lanes while spreading the closed clients over more physical cores and
+keeping them off server siblings. For example, using two saturated
+clients and 0.64 server CPU gives a rough upper estimate of 3.1 client CPU
+per busy server CPU if the costs scale linearly; four dedicated client
+cores at 90% can accommodate that estimate. Check actual topology and
+recalibrate with controls first. This predicts a way to remove the
+**capacity** limit, not a pass, and says nothing reliable about VM wake
+latency or same-binary p99 spread. For the paced and plant failures the
+paid machine's benefit is unverified. No paid job was run. Keep the
+Stage 2 measures, workload bounds and acceptance thresholds unchanged.
+
 ## Sustained tail: `tail-busy`
 
 [Hosts 1–2][tx12], [hosts 3–4][tx34] and [host 5][tx5] each contributed ten

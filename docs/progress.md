@@ -6245,3 +6245,15 @@ it used Rust 1.100.1, unlike the 1.101.0 paired screens. No paid run or public
 replacement verdict follows. Next: improve client headroom and trace
 readiness-to-wake versus wake-to-poll on the exact tail workload, then repeat
 stage 1 before spending the estimated 81 runner-hours on the final stage 2.
+
+## 2027-01-02 — Calibrate client headroom without the candidate
+
+[Protocol headroom](task-core-stage2-rehearsal.md#headroom-results) split
+closed clients, isolated the paced clock, and tested a longer lead using
+only present, its same-binary repeat and Tokio. Of 120 workload/architecture
+cells, 81 passed equal arms and every 15% plant using the tested profiles
+(63 at original server widths). Client CPU or launch lateness left 36
+without a verdict; one repeat missed and two p99 plants escaped. These are
+controls and offline plants, not adoption or new runtime behaviour evidence.
+Confirm capacity on the approved placement before spending paid time;
+extra CPUs have no established effect on the remaining launch or p99 noise.

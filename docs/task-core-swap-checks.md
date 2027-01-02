@@ -535,7 +535,7 @@ client CPU. By contrast, 350 of 360 closed fresh-connection control samples
 exceeded 90% client CPU; their deadline-free launch p99 was about 0.1 µs.
 Do not treat either failed validity check as evidence of a scheduler loss.
 
-Trial: remove Linux timer coalescing for the paced client by setting its
+The first trial removed Linux timer coalescing for the paced client by setting its
 inherited timer slack to 1 ns instead of the usual 50 µs. Do not spin, move
 CPUs, change the lanes or offered rate, change closed clients, or waive a
 validity check. Keep the trial only if present, an independent run of the
@@ -547,6 +547,12 @@ late bulk cells before rerunning the candidate with the revised pacer. Use
 `only` matches `protocol/cell/load`. Control-only outputs are not candidate
 artifacts. A closed client with no spare physical CPU still gets no verdict;
 do not turn a sixteen-lane closed cell into a paced or lower-concurrency cell.
+
+The [headroom follow-up](task-core-stage2-rehearsal.md#headroom-results)
+calibrates isolated pacing and split closed-loop clients using controls
+only. Consult its [open-cell list](task-core-stage2-rehearsal.md#cells-still-open-on-the-tested-free-placements)
+before booking a new protocol screen. Neither narrower diagnostics nor
+control-only plants supply a replacement verdict.
 
 ### Rule of the free runners
 
