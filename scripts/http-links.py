@@ -454,7 +454,7 @@ def server():
     refuse("crates", capacity, seats, [
         ("admit one over the limit", "counter.read() < limit", "counter.read() <= limit"),
     ], also=[seat_steps])
-    cut(serve, "let peer = seat.entry.peer; seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); };",
+    cut(serve, "let peer = seat.handlers.peer(); seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); };",
         ("drop(seat)", "std::mem::forget(seat)"), "the connection task destroys its seat")
     cut(serve, "match either(stop.requested(), tasks.spawn_wait(connection)).await {",
         ("tasks.spawn_wait(connection)", "tasks.spawn_wait(other)"), "the accept loop submits that connection")

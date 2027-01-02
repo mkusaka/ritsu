@@ -301,7 +301,7 @@ impl Accept for TcpListener {
 
 struct Seat<K> {
     monitor: Monitor,
-    entry: Arc<ConnectionEntry>,
+    handlers: ConnectionHandlers,
     ended: bool,
     _keep: K,
 }
@@ -310,7 +310,7 @@ impl<K> Drop for Seat<K> {
         self.monitor.disconnected();
         if !self.ended {
             self.monitor.report(Event::Aborted {
-                peer: self.entry.peer,
+                peer: self.handlers.peer(),
             });
         }
     }
@@ -495,21 +495,20 @@ where
         };
         report.accepted = id;
         let entry = Arc::new(ConnectionEntry::new(id, peer));
-        let connection_handlers = handlers.connection(entry.clone());
         config.monitor.connected();
         let mut seat = Seat {
             monitor: config.monitor.clone(),
-            entry: entry.clone(),
+            handlers: handlers.connection(entry.clone()),
             ended: false,
             _keep: keep,
         };
         let (connect, closing) = (connect.clone(), closing.clone());
         let connection = async move {
-            let result = connect(stream, connection_handlers.clone(), closing).await;
+            let result = connect(stream, seat.handlers.clone(), closing).await;
             seat.ended = true;
             if let Err((stage, error)) = result {
-                connection_handlers.failed();
-                let peer = seat.entry.peer;
+                seat.handlers.failed();
+                let peer = seat.handlers.peer();
                 seat.monitor.report(Event::Failed { peer, stage, error });
             }
             drop(seat);

@@ -307,6 +307,8 @@ def check(rows):
     print("| --- |" + " ---: |" * (len(RUNTIMES) + 1))
     for metric, values in table.items():
         limit, value = limits.pop(metric, None), values.get("ritsu")
+        if ARM and metric.startswith("instructions/"):
+            limit = None  # The legacy Callgrind limits were qualified on x86-64 only.
         over = limit is not None and value > limit
         if over:
             broken.append(f"{metric} is {value:.3f}, over its limit of {limit}")
