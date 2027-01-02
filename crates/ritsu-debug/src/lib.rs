@@ -175,17 +175,20 @@ struct Live {
     wakes: u64,
     by: Option<Source>,
     hints: Hints,
+    holds: usize,
 }
 
 #[derive(Clone, Copy)]
 struct Current {
     task: u64,
     hints: Hints,
+    // An upper bound until the next pending return reconciles releases on other threads.
+    holds: usize,
 }
 
 thread_local! {
     static LANE: Cell<usize> = const { Cell::new(0) };
-    static CURRENT: Cell<Current> = const { Cell::new(Current { task: 0, hints: Hints::NONE }) };
+    static CURRENT: Cell<Current> = const { Cell::new(Current { task: 0, hints: Hints::NONE, holds: 0 }) };
     static SOURCE: Cell<Origin> = const { Cell::new((Event::Wake, 0, None)) };
     static SITE: Cell<Option<Location>> = const { Cell::new(None) };
     static REGION: Cell<Option<&'static str>> = const { Cell::new(None) };
@@ -478,6 +481,7 @@ impl Task {
             wakes: 0,
             by: None,
             hints: Hints::NONE,
+            holds: 0,
         });
         rec.event((rec.now)(), lane, id, 0, Record::Spawn(at));
         Self(Some(Key { slot, id, rec }))
@@ -533,9 +537,11 @@ impl Task {
             };
         };
         let lane = lane();
+        let mut holds = 0;
         {
             let mut slot = key.rec.tasks[key.slot].lock().unwrap();
             if let Some(task) = key.live(&mut slot) {
+                holds = task.holds;
                 let now = (key.rec.now)();
                 task.last = Some(now);
                 task.state = State::Polling;
@@ -549,6 +555,7 @@ impl Task {
         let previous = CURRENT.replace(Current {
             task: key.id,
             hints: Hints::NONE,
+            holds,
         });
         let source = SOURCE.replace((Event::Wake, 0, None));
         let site = SITE.replace(None);
@@ -650,10 +657,12 @@ impl Turn {
         else {
             return pause();
         };
-        let hints = CURRENT.replace(previous).hints;
-        if outcome == "pending" && key.rec.locks.is_some() {
-            locks::suspended(key.rec, key.id, hints);
-        }
+        let Current { hints, holds, .. } = CURRENT.replace(previous);
+        let holds = if holds != 0 && outcome == "pending" {
+            locks::suspended(key.rec, key.id, &hints)
+        } else {
+            0
+        };
         SOURCE.set(source);
         SITE.set(site);
         REGION.set(region);
@@ -685,6 +694,7 @@ impl Turn {
                 State::Waiting
             };
             task.hints = hints;
+            task.holds = holds;
         }
         queue
     }
@@ -1106,7 +1116,7 @@ mod tests {
                 .unwrap()
         }
         let advance = |us| *CLOCK.get().unwrap().lock().unwrap() += Duration::from_micros(us);
-        start_on(clock, 1, false);
+        start_on(clock, 1, true);
         let tasks: Vec<_> = (0..TASKS).map(|_| Task::spawn()).collect();
         assert_eq!(dump().live.len(), TASKS);
         assert_eq!(Task::spawn().id(), 0);
@@ -1194,5 +1204,47 @@ mod tests {
         assert_eq!(row.segments[2].site.unwrap().line, site.line());
         assert!(row.segments.last().unwrap().moved_from.is_some());
         assert!(row.segments.last().unwrap().wake.is_some());
+        check_hold_hint(rec);
+    }
+
+    fn check_hold_hint(rec: &Recorder) {
+        let resource = locks::Resource::new(locks::Kind::Mutex);
+        let task = Task::spawn();
+        let turn = task.poll();
+        let mut hold = resource.acquired();
+        assert_eq!(CURRENT.get().holds, 1);
+        turn.pending(|| true);
+        thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    worker();
+                    let turn = task.poll();
+                    assert_eq!(CURRENT.get().holds, 1);
+                    turn.pending(|| true);
+                })
+                .join()
+                .unwrap();
+        });
+        let turn = task.poll();
+        thread::spawn(move || hold.release()).join().unwrap();
+        assert_eq!(CURRENT.get().holds, 1); // Foreign release leaves a conservative hint.
+        turn.pending(|| true);
+        let turn = task.poll();
+        assert_eq!(CURRENT.get().holds, 0);
+        resource.acquired().release();
+        assert_eq!(CURRENT.get().holds, 0);
+        turn.pending(|| true);
+
+        let (done, completed) = std::sync::mpsc::channel();
+        let tracker = rec.locks.as_ref().unwrap().lock().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                task.poll().pending(|| true);
+                done.send(()).unwrap();
+            });
+            let result = completed.recv_timeout(Duration::from_secs(3));
+            drop(tracker);
+            result.expect("an empty pending poll must not touch the shared application tracker");
+        });
     }
 }
