@@ -7254,3 +7254,16 @@ history. Native, Loom and Shuttle checks exercise corresponding code, not a
 refinement proof. Progress assumes delivery and worker/OS steps finish; there
 is no elapsed-time or whole-runtime proof. Next: recheck the Linux queue and
 attendance mappings on `exp/replacement-candidate-3` before transferring evidence.
+
+## 2027-01-05 — Close free protocol calibration and separate new paid scope
+
+All eight [repair jobs](trials/protocol-control-headroom.md#round-3-2027-01-04)
+completed. Replaying `perf/protocol_controls.py --repair` on the three
+artifact groups at `71aac7f0` qualified six cells; 84 eligible plants were
+rejected. Including Round 2 gives seven free votes, not candidate results.
+The calibration trusts the guest topology and executable receipts. No
+further free retries or timing waivers. [Decision 0685](task-core-swap-checks.md#split-protocol-decision)
+assigns six rates to the bounded paid collector. `python3 perf/replacement_judge.py paid-plan`
+prices three new fixed loads separately; their 90 extra minutes assume
+shared builds. No dispatch. Next: obtain approval for the increment and
+wire fixed-load judging before the combined reservation.

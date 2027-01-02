@@ -16,7 +16,7 @@ import measure  # Sets the perf import path.
 import spread
 import protocells as protocol
 from protocol_controls import screen
-from qualification import BUDGET, source
+from qualification import BUDGET, CAPACITY, source
 from replacement_atomic import ARM_RUST, NAME as ATOMIC_RECEIPT, X64_RUST, record, require
 from replacement_judge import MISS, PASS, paid_capacity_metrics, paid_capacity_vote
 
@@ -24,7 +24,7 @@ ROUNDS, SECONDS = 10, 4
 CAPACITY_ARMS = (*protocol.CONTROL_ARMS, 'candidate')
 
 
-def capacity(built, out, slot, approval):
+def capacity(built, out, slot, approval, arch):
     machine = measure.cores()
     groups = next(([list(map(str, entry['cpus'])) for entry in machine if entry['node'] == node]
                    for node in sorted({core['node'] for core in machine})
@@ -68,7 +68,7 @@ def capacity(built, out, slot, approval):
                     block[arm] = {k: str(v) for k, v in sample.items()}
             return blocks
 
-        for stack, cell in protocol.REPRESENTATIVES:
+        for stack, cell in CAPACITY[arch]:
             label = f'{stack}/{cell}'
             rows = collect(stack, cell, protocol.CONTROL_ARMS, 'controls')
             equal, plants, common, _ = screen({slot: rows}, cell, 1, 'capacity')
@@ -119,7 +119,7 @@ def run(out):
             record(args.out, rust, {f'{kind}/{arm}': measure.workload_program(args, kind, arm)[-2]
                                    for kind in ('server', 'bench') for arm in measure.PUBLIC})
             successful &= measure.run(args) == 0
-        successful &= capacity(built, out, slot, approval)
+        successful &= capacity(built, out, slot, approval, arch)
     return 0 if successful else 2
 
 
@@ -145,7 +145,7 @@ def report(root):
             raise ValueError('wrong paid capacity build receipt')
         rows = json.loads((folder / 'capacity-verdict.json').read_text())
         print(arch, host, 'capacity', rows)
-        passed &= rows.keys() == {f'{p}/{c}' for p, c in protocol.REPRESENTATIVES} and all(v[0] == PASS for v in rows.values())
+        passed &= rows.keys() == {f'{p}/{c}' for p, c in CAPACITY[arch]} and all(v[0] == PASS for v in rows.values())
         if arch == 'arm64':
             for phase, keys in (('', CAPACITY_ARMS), ('spread', [f'server/{a}' for a in (*measure.PUBLIC, measure.ONE)]),
                                 ('set', [f'{k}/{a}' for k in ('server', 'bench') for a in measure.PUBLIC])):

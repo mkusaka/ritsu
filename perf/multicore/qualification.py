@@ -8,7 +8,14 @@ import re
 import subprocess
 
 REVIEW = Path('.github/qualification-free.json')
-BUDGET = {'arm64': (60, 30, Decimal('.01875')), 'x64': (25, 7, Decimal('.03000'))}
+STANDARD_RATE = Decimal('.01875')
+BUDGET = {'arm64': (60, 59, STANDARD_RATE), 'x64': (25, 24, Decimal('.03000'))}
+CAPACITY = {
+    'arm64': (('h1', 'upload'), ('h1-tls', 'fresh')),
+    'x64': (('h2', '64'), ('h1', 'upload'), ('ws-tls', 'download'), ('h1-tls', 'fresh')),
+}
+# Price only: fixed-load measurements are outside the approval and the paid matrix.
+FIXED_PROPOSAL = {'arm64': ('h2/64',), 'x64': ('h2/64', 'h1/upload')}
 MAX_JOBS, MAX_MINUTES = 6, 255
 FREE = {
     'correctness': {'ci.yml', 'macos.yml', 'prototype.yml', 'system-models.yml', 'fuzz.yml', 'deep-checks.yml'},
@@ -24,8 +31,11 @@ def plan(jobs, minutes):
     cap = sum(job['minutes'] * BUDGET[job['arch']][2] for job in matrix)
     if len(matrix) != jobs or sum(job['minutes'] for job in matrix) != minutes or cap > Decimal('5.70'):
         raise ValueError('matrix exceeds the approved job, minute or price envelope')
-    estimate = sum(3 * nominal * Decimal('.01875') for _, nominal, _ in BUDGET.values())
-    return matrix, estimate, cap
+    return matrix, planned_minutes() * STANDARD_RATE, cap
+
+
+def planned_minutes():
+    return sum(3 * nominal for _, nominal, _ in BUDGET.values())
 
 
 def run_ids(groups):
@@ -109,8 +119,17 @@ def main(argv=None):
         print('--- | --- | ---: | ---: | ---')
         for arch, (limit, nominal, _) in BUDGET.items():
             work = '8/12-worker spread and set, then capacity' if arch == 'arm64' else 'capacity'
-            print(f'{arch} | 1, 2, 3 | {nominal} | {limit} | {work}')
-        print(f'{a.jobs} paid jobs, ≤{a.minutes} machine-minutes; about ${estimate:.2f}, capped plan ${cap.quantize(Decimal('.01'), rounding=ROUND_UP)} at reference rates.', flush=True)
+            labels = ', '.join(f'{p}/{c}' for p, c in CAPACITY[arch])
+            print(f'{arch} | 1, 2, 3 | {nominal} | {limit} | {work}: {labels}')
+        print(f'{a.jobs} paid jobs, {planned_minutes()} planned, ≤{a.minutes} machine-minutes; '
+              f'about ${estimate:.2f}, capped plan ${cap.quantize(Decimal(".01"), rounding=ROUND_UP)} at reference rates.', flush=True)
+        if a.command == 'plan':
+            extra = 0
+            for arch, cells in FIXED_PROPOSAL.items():
+                minutes = 3 * 10 * len(cells)
+                extra += minutes
+                print(f'Not approved: {arch} fixed load {", ".join(cells)} on slots 1–3: +{minutes} machine-minutes')
+            print(f'Fixed-load proposal only: +{extra} minutes, +${extra * STANDARD_RATE:.2f} at standard rates.')
         if a.command == 'approve':
             run_ids(a.free_runs)
             if os.environ['GITHUB_RUN_ATTEMPT'] != '1':

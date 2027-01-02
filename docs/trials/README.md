@@ -17,7 +17,6 @@ pure documentation and proof work are in the [engineering log](../progress.md),
 
 | ID | Idea | Evidence (measured or inferred) | Cheapest refuting experiment and threshold | Stage and rounds | Latest result | Page | What follows |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `protocol-control-headroom` | Separate fixed-load cost and tail from saturated rate | Measured: 8 green jobs, 1/12 calibrated cells | Four hosts, ≥8 common rounds, same launch, CPU, IQR, duplicate and plant limits | Running · 0677; 3 rounds | ARM64 WSS download capacity only; no candidate verdict | [Protocol control headroom](protocol-control-headroom.md) | One longer-window repair for 11 cells, then move unresolved cells to larger hosts. |
 
 ## Ideas
 
@@ -76,6 +75,7 @@ pure documentation and proof work are in the [engineering log](../progress.md),
 
 | ID | Idea | Evidence (measured or inferred) | Cheapest refuting experiment and threshold | Stage and rounds | Latest result | Page | What follows |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| `protocol-control-headroom` | Separate fixed-load cost and tail from saturated rate | Measured: 6/11 repairs cleared all four hosts | ≥8 common rounds, unchanged launch, CPU, IQR, duplicate and plant cuts | Adopted placement · 0685; 3 rounds | Seven free, nine larger, no candidate verdict | [Protocol control headroom](protocol-control-headroom.md) | Obtain separate approval for three larger fixed loads. No free retry. |
 | `h1-content-type` | Share fixed HTTP/1.1 Content-Type records | Measured: one less allocation with the same local idle census | Paired text reply; require one allocation saved, no instruction or idle growth, then the existing CPU/p99 screen | Adopted · decision 0676; 4 rounds | −49 requested B/text reply on both architectures; 42/42 timing cells passed | [Rounds](h1-content-type.md) | Qualify the combined revision in the next train. |
 | `handler-peer-row` | Track H1 handler lifetime in the listener peer row | Measured: two book mutexes removed per H1 request. | Compare both architectures to `bbcf284b`: CPU ≤1.01×, p99 ≤1.05×, CPU duplicate within 1% | Adopted · decisions 0644, 0671 and 0672; 8 rounds | 10.325 allocations per open versus the 10.5 ceiling; 8 fewer idle bytes on both architectures | [Rounds](handler-peer-row.md) | Keep the open and idle limits unchanged; retime listener changes against the paired limits. |
 | `sleep-wake-attribution` | Count who rang for 100 sleepers | Measured: futex names alone group lock releases and condition notifications | Join issuer, object, syscall result and returning waiter; reject any unmapped entry | Adopted as a diagnostic; 1 round | 945/3,018 wakes targeted worker conditions | [Attribution](https://github.com/mkusaka/ritsu/blob/a7f2c7c15a461f474fcb9af0f0894a2d14d8b0598aa6f7033f17a514ab8ee7fb/docs/sleep-wakes.md#first-attribution-and-breaking-schedules) | Keep the shared comparison base, not a replacement; `timer-service`. |

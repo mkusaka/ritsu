@@ -189,11 +189,20 @@ gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=[]' \
 | Decision | Status | Conditions |
 | --- | --- | --- |
 | [0677](decisions.md#decisions), 2027-01-04 | Accepted by the integrator, conditional | Only a calibrated placement votes. All 16 timings (four workloads × two loads × two architectures) remain required. The other combinations have assigned follow-up below. No 10% limit changes. |
+| [0685](decisions.md#decisions), 2027-01-05 | Final routing after the [single repair](trials/protocol-control-headroom.md#round-3-2027-01-04) | Seven free, six larger capacity, three larger fixed loads pending separate approval. No further free calibration. |
+
+| Representative | x64 fixed | x64 capacity | ARM64 fixed | ARM64 capacity |
+| --- | --- | --- | --- | --- |
+| `h2/64` | Larger, new | Larger | Larger, new | Free |
+| `h1/upload` | Larger, new | Larger | Free | Larger |
+| `ws-tls/download` | Free | Larger | Free | Free (Round 2) |
+| `h1-tls/fresh` | Free | Larger | Free | Larger |
 
 - [ ] Match the passing controls profile, compiler, topology and window for
-  **each** required timing. [Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04)
-  cleared only ARM64 WSS download capacity. Four x64 rates need larger
-  machines; move every unresolved repair cell there too and calibrate first.
+  **each** free vote: eight seconds fixed, 256,000 closed H2 requests or
+  4,096 closed WSS requests (the original [Round 2](trials/protocol-control-headroom.md#round-2-2027-01-04)
+  profile). The other nine cells require new on-host calibration. Never
+  replace these timings with the median of the usable hosts in a failed cell.
 - [ ] After Stage 1 and Deep, qualify the exact public replacement against
   its predecessor and Tokio. Port the split profiles to the candidate judge
   before dispatch. Neither a control-only run nor an old verdict counts.
@@ -237,10 +246,15 @@ after the free screens; it does not pass an unresolved calibration or change a l
    `work=qualify`, `machines=both`, the exact reviewed SHA/present and the
    matching `free_runs` JSON can allocate them. The workflow ref must carry
    the exact predecessor product sources and the approved harness. The
-   fixed caps are six jobs and 255 machine-minutes, about $2.10–$5.63 at
-   the reference rates; both caps include setup. No automatic or workflow rerun.
-4. Each ARM64 reservation runs the 8/12-worker spread and set and the four
-   capacity cells. Each x64 reservation runs only the four capacity cells.
+   fixed caps are six jobs and 255 machine-minutes including setup. The
+   [updated plan](multicore.md#paid-replacement-qualification) estimates
+   249 minutes ($4.67 standard, $5.63 ceiling). No automatic or workflow rerun.
+   **Hold dispatch:** fixed H2 on both architectures and fixed x64 H1 upload
+   add 90 minutes ($1.69 standard, $2.36 with premium x64) outside this
+   authorization. Obtain explicit approval and add the fixed-load collector
+   and judge before scheduling the combined run. Keep all fixed-load cuts.
+4. Each ARM64 reservation runs the 8/12-worker spread and set, then H1 upload
+   and fresh HTTPS capacity. Each x64 reservation runs all four capacity cells.
    Calibrate each capacity cell on that host before reading candidate rates;
    use one server and four disjoint client cores, checked replies, the
    unchanged CPU and rate limits, and a fourth arm that reruns the present
@@ -259,6 +273,14 @@ cover 26 combinations × two loads × two architectures = 104 displaced
 timing cells. Run both closed and paced, retaining all original metrics.
 `64` and `16k` are symmetric; upload and download use 1 MiB. The last row
 keeps the formerly blocking secondary metrics on the four representatives.
+No representative is known to be unmeasurable on larger machines. None
+has moved to **measured after the swap, no timing veto**. If a larger
+calibration also fails, keep the gate open for explicit review. Preserve
+[`costgate`](../perf/costgate.py) instruction/RMW windows for H1, H2, WS,
+TLS and wake/spawn, plus [counts](../perf/baseline/limits.csv) for HTTP,
+accept and wake syscalls and request, connection and WS allocations/bytes.
+These check work, not latency, capacity or the complete Hyper path; they
+cannot silently replace a veto.
 
 | Stack | Payload or lifetime | Owner | Timing |
 | --- | --- | --- | --- |
