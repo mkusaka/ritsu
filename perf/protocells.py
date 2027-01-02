@@ -1,5 +1,6 @@
 """Paired protocol replacement cells. Only --smoke is intended for local use."""
 import argparse
+from contextlib import ExitStack
 import csv
 import itertools
 import json
@@ -100,7 +101,7 @@ def build(candidate, base, target, binaries, smoke, census=False, prototype=Fals
     return built
 
 
-def placement(smoke):
+def placement(smoke, one_worker=False):
     """CPUs of the server, the CPU of the client, the workers, and a second CPU for a client."""
     if smoke:
         return None, None, 1, None
@@ -112,9 +113,9 @@ def placement(smoke):
     cores = list(physical.values())
     if len(cores) < 2:
         raise ValueError('need separate physical cores for the server and client')
-    server = cores[1:3]
-    # A free core, or the other thread of the client's core.
-    spare = (cores[3:] + next(iter(siblings_of.values()))[1:])[:1]
+    server = cores[1:2 if one_worker else 3]
+    # A free core, or the other thread of the client's core (never a server sibling).
+    spare = (cores[1 + len(server):] + next(iter(siblings_of.values()))[1:])[:1]
     return ','.join(map(str, server)), str(cores[0]), len(server), str(spare[0]) if spare else None
 
 
@@ -136,17 +137,26 @@ def settled(server, expected, closed):
         time.sleep(.01)
 
 
-def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=False):
+def quantile(sorted_samples, percentile):
+    return sorted_samples[(len(sorted_samples) * percentile + 999) // 1000 - 1]
+
+
+def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=False, headroom=False, width=16):
     up, down, offered = CELLS[cell]
     fresh = cell == 'fresh'
-    lanes = 1 if serial else 2 if smoke else 16
+    lanes = 1 if serial else 2 if smoke else width
     requests = 4 if smoke else offered * seconds
     rate = (100 if smoke else offered) if load == 'paced' else 0
     server_cpu, client_cpu, workers, second = cpus
     # Without pauses one CPU of the client is the limit, except where it mostly sends.
-    threads = 2 if load == 'closed' and cell != 'upload' and not serial else 1
+    split = headroom and not rate and not smoke
+    isolated = headroom and rate and not smoke
+    threads = 2 if load == 'closed' and cell != 'upload' and not serial and not split else 1
     if threads == 2 and not smoke:
         client_cpu += ',' + second
+    shards = [(client_cpu, lanes, requests)]
+    if split:
+        shards = [(client_cpu, (lanes + 1) // 2, (requests + 1) // 2), (second, lanes // 2, requests // 2)]
     server_binary = built[arm]
     client_binary = server_binary if smoke else built['tokio']
     # Compare native H2 against the exact same Hyper/Tokio workload, not a fourth core.
@@ -155,27 +165,50 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=Fal
         cert = Path(folder) / 'cert.der'
         with process(server_binary, server_cpu, 'server', server_protocol, str(up), str(down), cert, str(workers)) as server:
             port = str(int(server.stdout.readline()))
-            args = ('client', server_protocol, str(up), str(down), cert, port, str(lanes), str(requests),
-                    str(rate), str(fresh).lower(), str(smoke).lower(), str(threads))
-            command = (client_binary, *args)
-            if rate and not smoke:
-                # Linux's default timer slack consumes half the 100 µs launch budget.
-                command = ('bash', '-ec', 'printf "1\\n" > /proc/self/timerslack_ns; exec "$@"', 'paced-client', *command)
-            with process(command[0], client_cpu, *command[1:]) as client:
+            with ExitStack() as processes:
+                clients = []
+                for cores, concurrency, total in shards:
+                    flags = [str(bool(value)).lower() for value in (split, isolated)]
+                    command = (client_binary, 'client', server_protocol, str(up), str(down), cert, port,
+                               str(concurrency), str(total), str(rate), str(fresh).lower(), str(smoke).lower(), str(threads), *flags)
+                    if rate and not smoke:
+                        command = ('bash', '-ec', 'printf "1\\n" > /proc/self/timerslack_ns; exec "$@"', 'paced-client', *command)
+                    clients.append(processes.enter_context(process(command[0], cores, *command[1:])))
+
+                pacer = None
+                starts = []
+
                 def barrier(label):
-                    if client.stdout.readline().strip() != label:
-                        raise ValueError(f'missing client {label} barrier')
+                    nonlocal pacer
+                    for client in clients:
+                        if client.stdout.readline().strip() != label:
+                            raise ValueError(f'missing client {label} barrier')
                     if label == 'ready':
                         settled(server, (lanes, lanes), lanes if fresh else 0)
-                    counts = None if smoke else (snapshot(server), snapshot(client))
-                    print('go', file=client.stdin, flush=True)
+                        if isolated:
+                            tasks = Path(f'/proc/{clients[0].pid}/task')
+                            pacer, = [task.name for task in tasks.iterdir() if (task / 'comm').read_text().strip() == 'protocol-pacer']
+                            os.sched_setaffinity(int(pacer), {int(second)})
+                            if os.sched_getaffinity(int(pacer)) != {int(second)}:
+                                raise ValueError('pacer affinity did not stick')
+                    counts = None if smoke else (snapshot(server), [snapshot(client) for client in clients])
+                    for client in clients:
+                        if label == 'ready':
+                            starts.append(time.monotonic_ns())
+                        print('go', file=client.stdin, flush=True)
                     return counts
 
                 before = barrier('ready')
                 after = barrier('done')
-                count, *timing = map(int, client.stdout.readline().split(','))
-                if client.wait() or count != requests:
-                    raise ValueError(f'checked {count} of {requests} replies')
+                count, timing, latency = 0, [], []
+                for client, (_, _, total) in zip(clients, shards, strict=True):
+                    replies, *stats = map(int, client.stdout.readline().split(','))
+                    if split:
+                        latency.extend(int(client.stdout.readline()) for _ in range(replies))
+                    if client.wait() or replies != total:
+                        raise ValueError(f'checked {replies} of {total} replies')
+                    count += replies
+                    timing.append(stats)
                 connections = requests if fresh else 0
                 accepted, _, replied, errors = settled(server, (lanes + connections, lanes + requests), lanes + connections)
                 assert replied - lanes == count
@@ -183,13 +216,23 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds, *, serial=Fal
                            replied_connections=connections, errors=errors)
                 if smoke:
                     return row
-                ns, p99, tail, lag = timing
-                if not 0 < p99 <= tail <= ns:
+                if any(not 0 < p99 <= tail <= ns for ns, p99, tail, _ in timing):
                     raise ValueError('invalid latency summary')
+                ns, p99, tail, lag = timing[0]
+                if split:
+                    latency.sort()
+                    p99, tail = (quantile(latency, k) for k in (990, 999))
+                    ns = max(start - starts[0] + t[0] for start, t in zip(starts, timing, strict=True))
                 seconds = ns / 1e9
                 cpu, _, _, _ = delta(after[0], before[0])
-                used, _, _, busiest = delta(after[1], before[1])
-                client_usage = max(used / threads, busiest) / seconds
+                usage = []
+                for end, begin, t in zip(after[1], before[1], timing, strict=True):
+                    used, _, _, busiest = delta(end, begin)
+                    if isolated:
+                        paced_cpu = (end[0][pacer] - begin[0][pacer]) / 1e9
+                        busiest = max(paced_cpu, used - paced_cpu)
+                    usage.append(max(used / (2 if isolated else threads), busiest) / (t[0] / 1e9))
+                client_usage = max(usage)
                 row.update(elapsed_ns=ns, cpu_ns_per_request=cpu * 1e9 / count, p99_ns=p99, p999_ns=tail,
                            lag99_ns=lag, client_cpu=client_usage, rps=count / seconds,
                            upload_Bps=count * up / seconds, download_Bps=count * down / seconds,
@@ -212,7 +255,7 @@ def measure(args):
              if args.only.fullmatch('/'.join(key))]
     if not cells:
         raise ValueError('no protocol cells selected')
-    cpus = placement(args.smoke)
+    cpus = placement(args.smoke, args.one_worker)
     if not args.smoke and not cpus[3]:
         raise ValueError('the closed cells need a second CPU for the client')
     target = args.target_dir.resolve()
@@ -221,7 +264,7 @@ def measure(args):
                     server_cpus=cpus[0], client_cpu=cpus[1], second_client_cpu=cpus[3], workers=cpus[2], host=args.host, seconds=args.seconds,
                     rounds=1 if args.smoke else args.rounds, smoke=args.smoke, arch=platform.machine(),
                     layout=candidate_layout(args.prototype), mode='prototype' if args.prototype else 'public',
-                    calibration=args.controls)
+                    calibration=args.controls, headroom=args.headroom, lanes=args.lanes)
     print(json.dumps(metadata), flush=True)
     with tempfile.TemporaryDirectory(dir=target) as folder:
         built = build(candidate, base, target, Path(folder), args.smoke, prototype=args.prototype, arms=arms)
@@ -238,7 +281,8 @@ def measure(args):
                         info = dict(host=args.host, protocol=protocol, cell=cell, load=load, round=r, arm=arm, offered=offered)
                         signal.alarm(60)
                         try:
-                            row = sample(built, arm, protocol, cell, load, cpus, args.smoke, args.seconds)
+                            row = sample(built, arm, protocol, cell, load, cpus, args.smoke, args.seconds,
+                                         headroom=args.headroom, width=args.lanes)
                         except (ValueError, RuntimeError, OSError) as error:
                             writer.writerow({**info, 'failure': str(error), 'valid': 0})
                             raise RuntimeError(f'{protocol}/{cell}/{load} round {r} {arm}: {error}') from error
@@ -329,6 +373,9 @@ def main():
     parser.add_argument('--prototype', action='store_true', help='screen the opt-in candidate on this exact checkout')
     parser.add_argument('--smoke', action='store_true', help='debug build and all cells, without timing output')
     parser.add_argument('--controls', action='store_true', help='compare present, a repeat of present and Tokio only')
+    parser.add_argument('--headroom', action='store_true', help='pin paced clients or split closed clients onto two CPUs')
+    parser.add_argument('--one-worker', action='store_true', help='trade a server core for an isolated client CPU')
+    parser.add_argument('--lanes', type=int, choices=(8, 16), default=16)
     parser.add_argument('--only', type=re.compile, default=re.compile('.*'), help='match protocol/cell/load')
     parser.add_argument('--target-dir', type=Path, default=ROOT / 'target/protocols')
     parser.add_argument('--out', type=Path, default=ROOT / 'target/protocol-results')
@@ -344,6 +391,8 @@ def main():
         parser.error('provide --candidate and 1–10 rounds; timing requires Linux')
     if args.controls and not args.prototype:
         parser.error('control calibration uses --prototype with the harness checkout revision')
+    if (args.headroom or args.one_worker or args.lanes != 16) and not args.controls:
+        parser.error('experimental client placement is controls-only')
     signal.signal(signal.SIGALRM, timeout)
     measure(args)
 

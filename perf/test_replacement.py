@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 import baseline
 from defaults import Failure
+from protocells import CONTROL_ARMS, quantile
+from protocol_controls import screen as protocol_control_screen
 from replacement_dispatch import ARMS as DISPATCH_ARMS, SINGLE_ARMS, STAGES, plan
 from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, confirmation_help, judge as judge_artifacts, main, paired, screened, single_votes, small_load_ok
 from replacement_power import DepthControls, Recorded, resample
@@ -23,6 +25,20 @@ SHA = 'a' * 64
 
 
 class Replacement(unittest.TestCase):
+    def test_protocol_controls_keep_both_validity_limits_and_detect_plants(self):
+        metric = dict(valid='1', errors='0', requests='100', client_cpu='.9', lag99_ns='100000',
+                      cpu_ns_per_request='1', p99_ns='1', rps='1', upload_Bps='1', download_Bps='1')
+        hosts = {h: {r: {a: metric.copy() for a in CONTROL_ARMS} for r in range(10)} for h in range(3)}
+        equal, plants, rounds, _ = protocol_control_screen(hosts, 'upload', 3)
+        self.assertEqual((equal, set(plants.values()), rounds), (PASS, {MISS}, [10, 10, 10]))
+        for r in range(3):
+            hosts[0][r]['tokio']['client_cpu'] = '.90001'
+        self.assertEqual(protocol_control_screen(hosts, 'upload', 3)[0], OPEN)
+        for r in range(3):
+            hosts[0][r]['tokio'].update(client_cpu='.9', lag99_ns='100001')
+        self.assertEqual(protocol_control_screen(hosts, 'upload', 3)[0], OPEN)
+        self.assertEqual(quantile(list(range(1, 201)), 990), 198)
+
     def test_dispatch_preserves_order_and_keeps_own_queues_to_the_paid_cells(self):
         output = io.StringIO()
         with redirect_stdout(output):

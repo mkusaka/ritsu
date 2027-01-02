@@ -38,7 +38,7 @@ on:
       protocol_work:
         description: Protocol load, controls-only calibration, memory, overload, or untimed smoke
         type: choice
-        options: [protocol, protocol-controls, memory, overload, smoke]
+        options: [protocol, protocol-controls, protocol-headroom, protocol-headroom-one, protocol-headroom-eight, memory, overload, smoke]
         default: protocol
       protocol_prototype:
         description: Use the opt-in candidate on this exact checkout instead of a public replacement archive
@@ -423,9 +423,16 @@ jobs:
             mode+=(--prototype)
           fi
           case "$PROTOCOL_WORK" in
-            protocol|protocol-controls)
+            protocol|protocol-controls|protocol-headroom|protocol-headroom-one|protocol-headroom-eight)
               calibration=()
-              if [[ $PROTOCOL_WORK == protocol-controls ]]; then calibration+=(--controls); fi
+              case "$PROTOCOL_WORK" in
+                protocol-controls) calibration+=(--controls) ;;
+                protocol-headroom*) calibration+=(--controls --headroom) ;;
+              esac
+              case "$PROTOCOL_WORK" in
+                protocol-headroom-one) calibration+=(--one-worker) ;;
+                protocol-headroom-eight) calibration+=(--one-worker --lanes 8) ;;
+              esac
               python3 perf/protocells.py "${mode[@]}" "${calibration[@]}" --candidate "$CANDIDATE" \
                 --only "$PROTOCOL_ONLY" --host "$HOST" --rounds "$ROUNDS" --out results
               ;;

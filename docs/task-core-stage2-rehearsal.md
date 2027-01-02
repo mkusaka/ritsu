@@ -146,6 +146,36 @@ median in 13/104 present and 24/99 Tokio comparisons on x86-64, and 15/121
 present and 21/100 Tokio comparisons on ARM64. These are per-control counts,
 not the number of matched cells qualifying against the candidate.
 
+## Protocol client headroom trial
+
+Preregistered follow-up: compare **present, present-again (same binary,
+new process), and Tokio only** on three free hosts per architecture, ten
+rounds per cell, Rust 1.101.0. Keep offered rate, reply/connection counts,
+payloads, 16 lanes, and the original server width first. Respect the
+90% client CPU and 100 µs p99 launch limits; both CPUs are charged.
+
+- Paced: give the pacer the spare client CPU, keep I/O off it, and sleep
+  until at most 25 µs before the due time before spinning. Preserve the
+  latency from scheduled arrival; do not subtract pacer lateness.
+- Closed: split the 16 lanes and the same total requests between two
+  independently pinned single-worker clients. Check every reply and merge
+  individual latency samples (not shard quantiles). Judge busiest client
+  CPU, not average CPU across an idle and a saturated worker.
+- If needed, repeat only deficient cells with one server worker and two
+  physical client cores where available. Keep the original-width result
+  separate. Eight lanes is a last diagnostic, not evidence for 16-lane
+  concurrency unless it preserves the workload's meaning and bottleneck.
+
+The prediction is that isolated pacing removes the x86-64 launch failures
+and spreading client I/O removes closed-loop invalidity, without changing
+which work the server does. An eligible control result needs eight common
+valid rounds on each of three hosts. Run `perf/protocol_controls.py` with
+the exact revision, architecture and placement, compare the measured
+present repeat against present, then perturb it by +15% CPU or p99 or
+−15% rate, one judged metric at a time. Require a miss for every plant.
+Three hosts and deterministic offline plants check the fixture, not the
+power of a fresh candidate measurement or the full 15-host verdict.
+
 ## Sustained tail: `tail-busy`
 
 [Hosts 1–2][tx12], [hosts 3–4][tx34] and [host 5][tx5] each contributed ten

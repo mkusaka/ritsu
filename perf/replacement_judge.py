@@ -499,6 +499,19 @@ class Evidence:
         return MISS if failed else PASS if len(hosts) >= 3 and complete == len(hosts) else OPEN
 
 
+def checked_protocol(row):
+    return (row.get('valid') == '1' and row.get('errors') == '0' and not row.get('failure') and
+            has(row, 'requests', 'client_cpu', 'lag99_ns') and num(row['requests']) > 0 and
+            num(row['client_cpu']) <= .9 and num(row['lag99_ns']) <= 100000)
+
+
+def protocol_metrics(cell):
+    metrics = dict(cpu_ns_per_request=SLOWER, p99_ns=SLOWER, rps=FEWER, upload_Bps=FEWER, download_Bps=FEWER)
+    if cell == 'fresh':
+        metrics |= dict(accepted_per_s=FEWER, replied_connections_per_s=FEWER)
+    return metrics
+
+
 def load_ok(row, *, spinning=False, tail=False, quota=False, paced=True):
     if not row.get('isolated') or not has(row, 'replies', 'max_us') or not num(row['replies']):
         return False
@@ -631,16 +644,9 @@ def judge(e):
                    ('5 shutdown proof and long soak', combine((soak, e.get_review('shutdown-proof', 'public-endurance')))),
                    ('6 security, limits, tests and Miri', e.get_review('runtime-audit', 'protocol-audit', 'security-replay', 'miri'))]
 
-    def checked_protocol(row):
-        return (row.get('valid') == '1' and row.get('errors') == '0' and not row.get('failure') and
-                has(row, 'requests', 'client_cpu', 'lag99_ns') and num(row['requests']) > 0 and
-                num(row['client_cpu']) <= .9 and num(row['lag99_ns']) <= 100000)
-
     def protocol(arch, kind, cell, load):
         # Hosts may have one or two physical server cores. Do not combine different widths.
-        metrics = dict(cpu_ns_per_request=slower, p99_ns=slower, rps=fewer, upload_Bps=fewer, download_Bps=fewer)
-        if cell == 'fresh':
-            metrics |= dict(accepted_per_s=fewer, replied_connections_per_s=fewer)
+        metrics = protocol_metrics(cell)
         keys = [('protocol', arch, w, (kind, cell, load)) for w in (1, 2)]
         statuses = []
         for k in keys:

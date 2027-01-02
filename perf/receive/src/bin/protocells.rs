@@ -793,6 +793,8 @@ struct Load {
     rate: u64,
     fresh: bool,
     smoke: bool,
+    raw: bool,
+    isolated_pacer: bool,
 }
 fn connector(cell: Cell, certificate: &str) -> Result<Option<TlsConnector>> {
     Ok(if cell.tls {
@@ -822,21 +824,34 @@ async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<
     }
     // Keep the sleeping pacer alive across both CPU snapshots so its CPU is counted.
     let (control, pace) = std::sync::mpsc::channel();
-    let pacer = (load.rate > 0).then(|| {
-        std::thread::spawn(move || -> Result<()> {
-            let (start, queues): (Instant, Vec<tokio::sync::mpsc::Sender<Instant>>) =
-                pace.recv()?;
-            for i in 0..load.requests {
-                let due = start + Duration::from_nanos(i as u64 * 1_000_000_000 / load.rate);
-                std::thread::sleep(due.saturating_duration_since(Instant::now()));
-                queues[i % load.lanes].try_send(due)?;
-            }
-            let _ = pace.recv();
-            Ok(())
+    let pacer = (load.rate > 0)
+        .then(|| {
+            std::thread::Builder::new()
+                .name("protocol-pacer".into())
+                .spawn(move || -> Result<()> {
+                    let (start, queues): (Instant, Vec<tokio::sync::mpsc::Sender<Instant>>) =
+                        pace.recv()?;
+                    for i in 0..load.requests {
+                        let due =
+                            start + Duration::from_nanos(i as u64 * 1_000_000_000 / load.rate);
+                        let spin = Duration::from_micros(if load.isolated_pacer { 25 } else { 0 });
+                        std::thread::sleep(
+                            due.saturating_duration_since(Instant::now())
+                                .saturating_sub(spin),
+                        );
+                        while load.isolated_pacer && Instant::now() < due {
+                            std::hint::spin_loop();
+                        }
+                        queues[i % load.lanes].try_send(due)?;
+                    }
+                    let _ = pace.recv();
+                    Ok(())
+                })
         })
-    });
+        .transpose()?;
     barrier("ready")?;
-    let start = Instant::now();
+    // Do not charge scheduler setup to the first arrivals.
+    let start = Instant::now() + Duration::from_millis(if load.isolated_pacer { 2 } else { 0 });
     let mut jobs = tokio::task::JoinSet::new();
     let mut queues = Vec::new();
     for (lane, mut peer) in peers.into_iter().enumerate() {
@@ -902,6 +917,14 @@ async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<
         let p999 = *latency.select_nth_unstable((n * 999).div_ceil(1000) - 1).1;
         let lag99 = lag.select_nth_unstable((n * 99).div_ceil(100) - 1).1;
         line(format_args!("{n},{elapsed},{p99},{p999},{lag99}"));
+        if load.raw {
+            use std::io::Write;
+            let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+            for (latency, _) in samples {
+                writeln!(out, "{latency}")?;
+            }
+            out.flush()?;
+        }
     } else {
         line(samples.len());
     }
@@ -918,7 +941,7 @@ fn main() -> Result<()> {
             MAX_CONNECTIONS,
             false,
         ),
-        [mode, name, up, down, cert, port, lanes, requests, rate, fresh, smoke, threads]
+        [mode, name, up, down, cert, port, lanes, requests, rate, fresh, smoke, threads, raw, isolated_pacer]
             if mode == "client" =>
         {
             let load = Load {
@@ -927,6 +950,8 @@ fn main() -> Result<()> {
                 rate: rate.parse()?,
                 fresh: fresh.parse()?,
                 smoke: smoke.parse()?,
+                raw: raw.parse()?,
+                isolated_pacer: isolated_pacer.parse()?,
             };
             assert!(load.lanes > 0 && load.requests >= load.lanes);
             tokio_runtime(threads.parse()?)?.block_on(client(
