@@ -90,3 +90,20 @@ upload_counts -- --nocapture`. Dispatch the hosted pilot with
 Its artifacts record
 revisions, compiler, host topology, paired raw cells, live socket capture,
 heap plateaus and future sizes. Do not use instrumented runs for CPU timing.
+
+## Arc pilot on the repaired driver
+
+Use `36b4b857` as the control, not the pre-repair driver used for the
+[original site attribution](https://github.com/mkusaka/ritsu/blob/ee9d3e743b2b98a60439cc1170c47c7de943bba0a4f7adb4981f7d3fd017a7bf/docs/copy-lints.md#handoff-to-the-http2-upload-lane).
+The goal is about 38 strong increments and 16 candidate pairs per 16 KiB
+upload, with no dropped completion, credit loss, or new memory reservation.
+Do not compare totals across different probe builds as if they were paired.
+
+A join probe from a branch that must continue to the driver loop can use a
+no-op waker. Its registration is local to that poll and is dropped on exit;
+a completion always queues its key, independently of the observer. A real
+park continues to register the live task waker. A probe that checkpoints
+because the budget is exhausted also returns to the driver loop. This keeps
+the [join ownership](http2-design.md) and the [output proof](http2-output-proof.md)
+unchanged. The 98 H2 tests passed, including parked deadline, cancellation,
+child join, stream handoff and large upload replays.

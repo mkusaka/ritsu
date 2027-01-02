@@ -116,6 +116,10 @@ default; a pilot on it is not a result on released Ritsu.
 
 ## HTTP/2 diagnostic decisions
 
+- [Arc pilot](http2-repair.md#arc-pilot-on-the-repaired-driver): a join probe
+  that cannot sleep does not need the driver's waker. Keep the parking
+  path and checked completion queue as the control.
+
 | Row | What it means for the next comparison |
 | --- | --- |
 | [Decision 0520](decisions.md#decisions) | Hyper through `ritsu-compat` is the supported 1.0 H2 client, not a native client requirement. |
