@@ -6563,6 +6563,13 @@ checked with recording enabled. The diagnostic re-exports remain gated by
 the feature, not by a verifier-only condition. This is evidence for the
 selected builds and probes, not Linux recording-cost qualification.
 
+The package reader initially could not resolve the unpublished, optional
+`ritsu-debug` dependency from its extracted workspace. It now supplies that
+private archive only for the reader. The independent feature-off publish dry
+run still rejects the debug crate in its lockfile and passed with all six
+user crates; 23 packaged examples passed. All six quick suites and the
+observer, FIFO, duty, wake and channel controls passed locally.
+
 The TLS waker experiment remains [rejected](performance-guide.md#tls-borrowed-waker-rejection);
 its patch is linked but not part of the train. No full Checks are dispatched
 for this candidate yet.
