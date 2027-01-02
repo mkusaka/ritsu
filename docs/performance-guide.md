@@ -168,8 +168,8 @@ windows** (H1 reuse uses a 32-minus-16 slope).
 | Require inline LSE in the candidate | Trial rejection 0495: real saving, not portable and still over the CPU limit ([fixed trial decision](https://github.com/mkusaka/ritsu/blob/dee4cf9df21dd29eab035c7cf76b7f2aedd1d559e7694948206f33cb68fe4db1/docs/decisions.md#decisions)). |
 | Raise the Rust floor for slice splitting or per-function size optimization | Neither source trial qualified: an isolated x86-64 scan improved, but HTTP/1 duplicate spread obscured whole-request effects and the size attribute grew `.text` on both hosts ([compiler-only control and source trials](rust-version.md#results), run 53270926783). |
 | Attribute the Rust 1.101 ARM64 spawn jump to async inlining | Removing the hint recovered only 74 present-core instructions and 14 moving-core instructions; outlined helpers explain the large change despite similar atomic counts ([released-compiler attribution](rust-version.md#spawnjoin-attribution), run 53279049296). Check which helper path actually executed before changing scheduler code. |
-
 | Read HTTP/1.1 payload directly into a large caller slice | Reject: only ARM64 fixed plaintext passed both timing bars; exact controls found small-request instruction increases and higher live heap under held uploads despite passing idle heap ([0519](decisions.md#decisions), [run results](h1-direct-body.md#results-drop-the-direct-read)). |
+| Combine the visible owner queue, idle cuts, and a borrowed waker | Rejected: 26.97 RMWs per reply did not buy CPU parity (1.050× Tokio, 1.115× present on ARM64); one Xeon single-tail vote was 5.54× present and another could not vote. [Paired pilot](tokio-burst-gap.md#serialized-retry-pilot). |
 
 ## Open questions
 
