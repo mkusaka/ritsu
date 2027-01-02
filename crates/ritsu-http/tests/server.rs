@@ -659,7 +659,7 @@ fn cancelled_reads_resume_and_cancelled_writes_close() {
         assert!(exchange.write(b"x").await.is_err());
         Ok(())
     });
-    result.unwrap();
+    assert!(matches!(result, Err(Error::InvalidState(_))));
     assert_eq!(text, "");
 }
 

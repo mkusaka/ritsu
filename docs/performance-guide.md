@@ -114,9 +114,9 @@ default; a pilot on it is not a result on released Ritsu.
 
 | Row | What it means for the next comparison |
 | --- | --- |
-| [0490](decisions.md#decisions) | Hyper through `ritsu-compat` is the supported 1.0 H2 client, not a native client requirement. |
-| [0491](decisions.md#decisions) | Reuse the isolated protocol pacer without relaxing lag or CPU cuts; do not infer server p99 from late client releases. [Rehearsal readout](http2-attribution.md#what-sent-us-here). |
-| [0492](decisions.md#decisions) | Keep the 1 MiB grant. Test frame subdivision, stream-grant cadence and copying separately; hand driver delivery coalescing to the listener lane. [Handoff](http2-attribution.md#repairs-to-consider-in-order). |
+| [Decision 0491](decisions.md#decisions) | Hyper through `ritsu-compat` is the supported 1.0 H2 client, not a native client requirement. |
+| [Decision 0492](decisions.md#decisions) | Reuse the isolated protocol pacer without relaxing lag or CPU cuts; do not infer server p99 from late client releases. [Rehearsal readout](http2-attribution.md#what-sent-us-here). |
+| [Decision 0493](decisions.md#decisions) | Keep the 1 MiB grant. Test frame subdivision, stream-grant cadence and copying separately; hand driver delivery coalescing to the listener lane. [Handoff](http2-attribution.md#repairs-to-consider-in-order). |
 
 ## Open questions
 
