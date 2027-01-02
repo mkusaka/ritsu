@@ -4,7 +4,7 @@
 use super::Shared;
 use super::Spawner;
 #[cfg(not(ritsu_model))]
-use crate::sys::sync::{atomic::Ordering::SeqCst, TryLockError};
+use crate::sys::sync::atomic::Ordering::SeqCst;
 #[cfg(not(ritsu_model))]
 use std::{
     collections::BTreeMap,
@@ -44,8 +44,7 @@ impl Spawner {
                 let holders = shared.workers.iter().map(|worker| {
                     worker
                         .queue
-                        .lock()
-                        .unwrap()
+                        .peer(|| {})
                         .roll
                         .iter()
                         .filter(|task| {
@@ -126,9 +125,8 @@ impl Spawner {
             let queue = loop {
                 match worker.queue.try_lock() {
                     Ok(queue) => break Some(queue),
-                    Err(TryLockError::Poisoned(_)) => break None,
-                    Err(TryLockError::WouldBlock) if Instant::now() > end => break None,
-                    Err(TryLockError::WouldBlock) => std::thread::yield_now(),
+                    Err(()) if Instant::now() > end => break None,
+                    Err(()) => std::thread::yield_now(),
                 }
             };
             let Some(queue) = queue else {

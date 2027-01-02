@@ -538,6 +538,7 @@ row itself only when new evidence confirms or refines it.
 | 0504 | 2027-01-02 | Promote the five portable removals together as the burst repair | rejected | Despite saving 4.706 RMWs per reply and holding p99 below 2.01 ms, the pilot still cost 1.044× Tokio on ARM64 against 1.03 and the Xeon single tail rose on both starts. | [Eight-host pilot](tokio-burst-gap.md#portable-pilot-results) |
 | 0505 | 2027-01-02 | Keep the first stolen task private until the next poll | rejected | Avoiding one destination lock can hide movable work across event delivery and a blocking user waker. | [Visible transfer](tokio-burst-gap.md#portable-changes-under-test) |
 | 0506 | 2027-01-02 | Borrow the task waker for the duration of a poll | open | Saving the other 2 reference operations needs an owner decision on a borrowed raw-waker implementation whose escaping clones outlive the poll. | [Waker lifetime](tokio-burst-gap.md#portable-changes-under-test) |
+| 0507 | 2027-01-02 | Try a local announcement and peer reservation on the same FIFO | open | Preserve visible half-steals and the slot rules with 0 owner RMWs and 1 uncontended victim CAS; the SC fence and stalls behind a visitor need measurement. | [Queue comparison](tokio-burst-gap.md#which-end-is-contested) |
 
 ## Core experiment decisions by branch
 

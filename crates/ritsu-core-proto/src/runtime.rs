@@ -56,12 +56,38 @@ mod inspect;
 mod lookout;
 #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
 pub(crate) use lookout::Lookout;
+#[path = "runtime/queue/access.rs"]
+mod access;
 mod patrol;
 mod queue;
 #[cfg(all(test, not(ritsu_model)))]
 mod retirement;
 pub use crate::group::JoinKey;
 pub use inspect::Inventory;
+
+#[cfg(ritsu_model = "loom")]
+pub fn race_half_with_pop() {
+    let q = Arc::new(access::Access::new(queue::Queue::new(())));
+    let owner = q.bind();
+    for n in 0..3 {
+        q.local(&owner, || {})
+            .enqueue(0, n, false, false)
+            .by_itself();
+    }
+    let victim = q.clone();
+    let thief = sys::thread::spawn(move || {
+        let mut visit = victim.peer(|| {});
+        let half = visit.half(32);
+        visit.take(half)
+    });
+    let first = q.local(&owner, || {}).pop().unwrap();
+    let taken = thief.join().unwrap();
+    let last = q.local(&owner, || {}).pop();
+    assert!(
+        (first == 0 && taken == [1] && last == Some(2))
+            || (first == 2 && taken == [0, 1] && last.is_none())
+    );
+}
 
 /// The most tasks taken from another worker at once, half of its queue otherwise. Busy workers
 /// even out longer queues at their next look, see `level`.
@@ -212,7 +238,7 @@ type Queue = queue::Queue<Runnable<Header>, Roll<Reference<Header>>>;
 #[repr(align(128))]
 struct Worker {
     number: usize,
-    queue: Mutex<Queue>,
+    queue: access::Access<Queue>,
     /// Changes with each turn, so that others can see whether this one is stuck.
     turns: AtomicU32,
     /// Movable tasks and all tasks in the queue. Only hints outside the lock.
@@ -285,6 +311,7 @@ struct Own {
 
 /// The current thread as a worker.
 struct Current {
+    owner: access::Owner,
     /// Pinned tasks that this worker queued itself. No lock, because nobody else may run
     /// them. Those that others woke come through the queue with the lock.
     pinned: RefCell<VecDeque<Runnable<Header>>>,
@@ -433,7 +460,7 @@ impl Queue {
 
 /// The lock of a queue. The hints are written when it is released.
 struct Locked<'a> {
-    queue: MutexGuard<'a, Queue>,
+    queue: access::Visit<'a, Queue>,
     worker: &'a Worker,
 }
 impl Locked<'_> {
@@ -491,7 +518,7 @@ impl Worker {
     fn new(number: usize) -> Self {
         Self {
             number,
-            queue: Mutex::new(Queue::new(Roll::default())),
+            queue: access::Access::new(Queue::new(Roll::default())),
             turns: AtomicU32::new(0),
             movable: AtomicUsize::new(0),
             queued: AtomicUsize::new(0),
@@ -500,16 +527,28 @@ impl Worker {
     }
 
     fn lock(&self) -> Locked<'_> {
+        count(Count::Locks, 1);
         Locked {
-            queue: lock_counted(&self.queue, Count::Locks, Count::Contended),
+            queue: self.queue.peer(|| count(Count::Contended, 1)),
+            worker: self,
+        }
+    }
+
+    fn local<'a>(&'a self, current: &'a Current) -> Locked<'a> {
+        count(Count::Locks, 1);
+        Locked {
+            queue: self
+                .queue
+                .local(&current.owner, || count(Count::Contended, 1)),
             worker: self,
         }
     }
 
     /// The same for the tasks of a batch, counted apart.
     fn lock_for_push(&self) -> Locked<'_> {
+        count(Count::Pushes, 1);
         Locked {
-            queue: lock_counted(&self.queue, Count::Pushes, Count::PushesContended),
+            queue: self.queue.peer(|| count(Count::PushesContended, 1)),
             worker: self,
         }
     }
@@ -808,7 +847,7 @@ impl Shared {
         let Some(here) = here else {
             return self.distribute(task);
         };
-        let mut locked = self.workers[here].lock();
+        let mut locked = self.workers[here].local(current.unwrap());
         if locked.queue.closed {
             drop(locked);
             return self.distribute(task);
@@ -1078,7 +1117,8 @@ impl Shared {
             break;
         }
         count(Count::Moves, taken.len());
-        let mut own = self.workers[thief].lock();
+        let local = current().expect("only a worker steals");
+        let mut own = self.workers[thief].local(&local);
         // Only a worker that still runs steals, so the queue is open.
         own.keep(taken);
         let pile = own.pile();
@@ -1166,7 +1206,8 @@ impl Shared {
         if worker.pinned.load(Relaxed) > 0 {
             return true;
         }
-        let mut locked = worker.lock();
+        let local = current().expect("only a worker checks its queue");
+        let mut locked = worker.local(&local);
         // Its own offer ends here, so that others do not look in vain.
         locked.has_offer(&self.driver.duty) || locked.queue.len() > 0
     }
@@ -1235,7 +1276,7 @@ impl Shared {
                         if !holds {
                             self.deliver(own);
                         } else if driver.has_events(&own.scratch) {
-                            let mut locked = worker.lock();
+                            let mut locked = worker.local(current);
                             if let Some(task) = again.take() {
                                 locked.push(task).by_itself();
                             }
@@ -1256,7 +1297,7 @@ impl Shared {
                 if let Some(task) = again.take_if(|task| yield_for_events && !task.header().pinned)
                 {
                     // Offer the runnable before the OS can put this worker aside.
-                    let mut locked = worker.lock();
+                    let mut locked = worker.local(current);
                     locked.push(task).by_itself();
                     let pile = locked.pile();
                     drop(locked);
@@ -1279,7 +1320,7 @@ impl Shared {
                 let ended = current.ended.take();
                 // Only skip a speculative pop. Sleep rechecks under the lock after setting the bit.
                 if queued || again.is_some() || ended.is_some() {
-                    let mut locked = worker.lock();
+                    let mut locked = worker.local(current);
                     let forgotten = locked.queue.forget(ended);
                     if let Some(task) = again.take() {
                         locked.push(task).by_itself();
@@ -2185,6 +2226,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
     #[cfg(feature = "counters")]
     let _metrics = crate::metrics::register(me.worker());
     let current = Rc::new(Current {
+        owner: home.shared.workers[home.worker].queue.bind(),
         pinned: RefCell::default(),
         pinned_live: RefCell::default(),
         pinned_count: Cell::new(0),

@@ -17,6 +17,10 @@ GENMC = os.environ.get("GENMC", "genmc")
 def prepare(name, directory):
     model = directory / "model"
     model.mkdir()
+    if name == "reserve":
+        path = model / "reserve.rs"
+        path.write_bytes((CORE / "runtime/queue/reserve.rs").read_bytes())
+        return path, "fence(SeqCst);\n        if self.peer", "if self.peer", "Assertion violation: duplicate front"
     if name == "park":
         for source in ("token", "sleep", "publication"):
             path = CORE / f"{source}.rs"
@@ -147,7 +151,7 @@ def run(name, directory, site=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", choices=("park", "seat", "oneshot", "sites"))
+    parser.add_argument("model", choices=("park", "seat", "oneshot", "sites", "reserve"))
     args = parser.parse_args()
     rust = subprocess.check_output(RUSTC + ["-vV"], text=True)
     checker = subprocess.check_output(

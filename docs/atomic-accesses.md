@@ -298,6 +298,14 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/runtime/lookout.rs | keep_watch | `movable.load(Relaxed)` | Relaxed | 1 | Loom follow-up | Only a scheduling hint; a thief still rechecks work under the owner queue lock. |
 | ritsu-core-proto/runtime/lookout.rs | keep_watch | `worker.movable.load(Relaxed)` | Relaxed | 1 | herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
 | ritsu-core-proto/runtime/model_tests.rs | system_model_handoff | `replacement.0.load(SeqCst)` | SeqCst | 1 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/queue/reserve.rs | announce | `self.local.store(true, Relaxed)` | Relaxed | 1 | Loom, GenMC | The sole owner announces before the SC fence. |
+| ritsu-core-proto/runtime/queue/reserve.rs | announce | `fence(SeqCst)` | SeqCst | 1 | Loom, GenMC | Excludes simultaneous misses; delete in the control. |
+| ritsu-core-proto/runtime/queue/reserve.rs | announce | `self.peer.load(Acquire)` | Acquire | 1 | Loom, GenMC | A post-reservation clear carries peer writes. |
+| ritsu-core-proto/runtime/queue/reserve.rs | announce | `self.local.store(false, Release)` | Release | 1 | Loom, GenMC | Withdraw before fallback, forwarding prior visits. |
+| ritsu-core-proto/runtime/queue/reserve.rs | reserve | `peer.compare_exchange(false, true, Acquire, Relaxed)` | Acquire/Relaxed | 1 | Loom, GenMC | Serializes peers; a failure grants no access. |
+| ritsu-core-proto/runtime/queue/reserve.rs | reserve | `fence(SeqCst)` | SeqCst | 1 | Loom, GenMC | Pairs with the owner fence. |
+| ritsu-core-proto/runtime/queue/reserve.rs | ready | `self.local.load(Acquire)` | Acquire | 1 | Loom, GenMC | Inspect only after a clear. |
+| ritsu-core-proto/runtime/queue/reserve.rs | finish | `flag.store(false, Release)` | Release | 1 | Loom, GenMC | Publish the exclusive visit, including hint changes. |
 | ritsu-core-proto/runtime/retirement.rs | a_stale_empty_hint_cannot_authorize_sleep | `queued.store(0, SeqCst)` | SeqCst | 1 | GenMC test Usize +handoff | Plant a stale hint while the sole worker is held. Release via channel, no concurrent overwrite. |
 | ritsu-core-proto/runtime/retirement.rs | concurrent_home_selection_returns_a_home_of_the_same_runtime | `turn.store(usize::MAX - 1, SeqCst)` | SeqCst | 1 | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/runtime/retirement.rs | held | `slot.store(place, SeqCst)` | SeqCst | 1 | GenMC test U32 +handoff | Test update visible after transfer; no concurrent overwrite. |

@@ -18,6 +18,12 @@ logic or generated code. Inspect safety comments on every change.
 
 [The disconnected window](blocking-proof.md#recovery-after-disconnection) records the current iterator's observations in ghost state. `None` does not certify an empty kernel queue. The data callback finishes the claimed flight and the drain callback disposes of its pair once. `drain_window_keeps_confirmation_and_dispatches_later_data_first` and `failed_drain_cannot_claim_slot_255_or_recycle_a_new_loan` exercise these Linux adapters.
 
+The moving-core [queue reservation](core-park-proof.md#queue-ownership)
+trusts key identity, fence coherence and the lifetime of the checked cell
+borrow through the last use of a visit. The adapter's `Sync` only requires
+`Send` because the payload is exclusive. A leaked visit can prevent progress
+but cannot issue another matching key.
+
 ## External assumptions
 
 - Rust type checking, standard library synchronization, panic behavior,

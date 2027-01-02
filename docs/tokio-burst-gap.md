@@ -14,6 +14,65 @@ user cycles. Disabling regular help removed the switch excess but left
 and a [portable pilot](#portable-pilot-results).
 They use new hosts, not one additive breakdown.
 
+## Round three: breaking schedules and screen
+
+Control `46a7227d` retains all five independent edits, including the empty
+hint only for speculative pops. The following are predictions, not results.
+
+1. **Queue.** Leave a single runnable A. The owner reads the front, a
+   thief reads the same front, then both run A. Two Release announcements
+   and Acquire observations alone still allow both to see the initial
+   clear flags. A second thief can also overlap the first if either can
+   clear the other's reservation. Never borrow the owner path by worker
+   number: worker zero of a foreign runtime can run concurrently. A private
+   newest slot or deferred delivery hides A when the next user waker blocks.
+2. **Idle.** A publisher sees an awake worker; the worker arms and reads
+   a stale empty hint, then parks forever. Keep the synchronized second
+   inspection. A role holder can return on timeout without a token, and a
+   delayed ring can reach a later wait: neither the queue nor a successful
+   park says that somebody claimed this sleep. A worker with no watch cannot
+   have a resting watcher to relieve. A cleared bit need not be cleared again
+   if only this worker can rearm it.
+3. **Poll.** A future clones the waker and returns Pending. Cancellation
+   drops the runnable and roll reference; the clone is called from a foreign
+   thread. A bitwise borrowed clone is dangling. Dropping the temporary as
+   an owner instead can free the task during unwinding. Keep the poll Arc
+   alive through the borrow and charge each escaping clone exactly once.
+4. **Target.** A worker selects an LSE loop but the enqueue occurs in a
+   generic non-inlined callee or on a foreign thread. Enabling LSE globally
+   in a portable binary instead can fault on that foreign thread on an older
+   machine, even before worker selection.
+5. **Client.** A warm send finishes just after the left boundary and the
+   last timed send finishes before the right. A finish-time count can then
+   exceed the launch cohort by one. Count the same cohort through drain;
+   a missing or misrouted reply must still fail.
+
+### Which end is contested?
+
+Successful uncontended path, excluding resize, allocation and reclamation.
+A reservation is exclusive, not a promise of lock-free progress.
+
+| Algorithm | Owner push / pop RMWs | Steal | Mismatch or choice |
+| --- | --- | --- | --- |
+| [Tokio 1.55.0](https://docs.rs/crate/tokio/1.55.0/source/src/runtime/scheduler/multi_thread/queue.rs) | 0 / 1 head CAS | 2 successful head CASes, reserve then finish | FIFO, visible half; its separate private slot is not available to a helper. |
+| [Dynamic circular deque](https://doi.org/10.1145/1073970.1073974) | 0 / 0 except last-item CAS; pop fence | 1 CAS for one oldest item | Newest-first owner, not FIFO; changing to batch theft changes the last-item race. |
+| [crossbeam-deque 0.8.8](https://docs.rs/crate/crossbeam-deque/0.8.8/source/src/deque.rs) | 0 / 1 fetch-add FIFO (undo on loss); LIFO like the circular deque | FIFO batch 1 front CAS, LIFO repeated claims | FIFO owner still pays; copying descriptors speculatively needs storage and reclamation rules. |
+| Local announcement plus peer reservation | 0 / 0, one SC fence per visit | 1 successful CAS per victim batch, Release clear | Keep the verified deque operations, not speculative copies of intrusive task rights. A contended owner yields its announcement and competes as a peer. |
+
+Use the last design: all arrivals, the optional stealable newest slot,
+three-turn streak, pinned alternation, ceiling half capped by haul, roll and
+close share the same exclusive interval. No callback inside it. Test for
+stalling behind a preempted visitor; this is still mutual exclusion.
+Predict at least 5 fewer RMW attempts per burst reply including two poll
+references, not proportional CPU savings. Compare separate counted builds
+and uninstrumented GitHub-hosted paired runs, ten rotated rounds, present
+and trial duplicate starts, five ARM and three x64 hosts, as in the
+[previous pilot](#portable-pilot-results). Require burst CPU ≤1.03× both
+Tokio and present, no other regressions including singles and HTTP, no lost
+help and held p99 ≤3 ms. Keep the [duplicate vote](task-core-swap-checks.md#rule-of-the-free-runners)
+and validity rules; missing votes are inconclusive. No freeze or changed
+limits. Keep timer gates, accept placement and lookout policy out of scope.
+
 ## Operations by reply step
 
 **The 50–80 lead was wrong.** Before the edits, the candidate made 13.37

@@ -37,6 +37,16 @@ if ! grep -Fq 'postcondition not satisfied' "$log" || ! grep -Fq 'value == 42' "
 fi
 echo "iRC11 relaxed control failed the expected visibility postcondition."
 
+model=crates/verus-memory/irc11/core_queue.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg missing_fence "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'seen_local > local_set' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected two observers without a fence-order edge."
+
 model=crates/verus-memory/irc11/core_token.rs
 "$IRC11_VERUS" "$model"
 if "$IRC11_VERUS" --cfg weak_take "$model" >"$log" 2>&1 ||

@@ -417,6 +417,27 @@ transfer of a drained group.
 
 ## Queue ownership
 
+In the [burst experiment](tokio-burst-gap.md#which-end-is-contested),
+“lock” in the scheduler proof means an exclusive visit, not a particular
+mutex. The [adapter](../crates/ritsu-core-proto/src/runtime/queue/access.rs)
+binds a single non-cloneable, non-Sync key to an allocation and rejects
+reentry. The independent peer flag serializes thieves and all outside
+writers by Acquire CAS and Release clear. An owner that sees a peer
+withdraws before joining this path. There is no unguarded deque access.
+
+For any successful opposite-side visits, order the two SC fences. The
+second side's Acquire cannot observe a clear preceding the first side's
+announcement in modification order (SC fence coherence). A clear after it
+is the first side's Release or a later clear carrying that view by program
+order or peer acquisition. Thus the first visit ends before the second
+access. Keep failed visits in that chain too. The [iRC11 cut](../crates/verus-memory/irc11/core_queue.rs)
+checks the view transfer given the fence projection, matching flag history
+and successive exits. It does not derive SC or verify raw references.
+The GenMC `reserve` cut uses the actual atomics with a missing-fence
+control; `runtime_loom` races a real three-item queue against a half steal.
+Neither establishes fairness. A descheduled holder can delay everyone;
+no user code may run while a queue is reserved.
+
 [The checked operations](../crates/ritsu-core-proto/src/runtime/queue.rs)
 count occurrences of the runnable itself, not a task ID or a length hint.
 The invariant is the sum of movable, pinned and latest-slot multisets plus

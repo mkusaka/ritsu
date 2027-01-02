@@ -20,6 +20,11 @@ fn model(preemptions: usize, test: impl Fn() + Send + Sync + 'static) {
 }
 
 #[test]
+fn a_half_steal_and_owner_pop_serialize() {
+    loom::model(ritsu_core_loom::runtime::race_half_with_pop);
+}
+
+#[test]
 fn a_task_from_outside_wakes_a_worker() {
     // Two workers and two preemptions take minutes.
     for (workers, preemptions) in [(1, 3), (2, 1)] {

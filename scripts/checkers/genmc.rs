@@ -45,6 +45,35 @@ mod model {
     include!("site.rs");
 }
 
+#[cfg(reserve)]
+mod model {
+    use super::check;
+    use std::sync::atomic::{fence, AtomicBool, Ordering::*};
+    mod reserve;
+    static CLAIMS: reserve::Claims = reserve::Claims {
+        local: AtomicBool::new(false),
+        peer: AtomicBool::new(false),
+    };
+    static TAKEN: AtomicBool = AtomicBool::new(false);
+    pub fn init() {}
+    pub fn send() {
+        if CLAIMS.announce() {
+            TAKEN.store(true, Relaxed);
+            check(TAKEN.load(Relaxed), c"duplicate front");
+            CLAIMS.finish(true);
+        }
+    }
+    pub fn observe() {
+        if CLAIMS.reserve() {
+            if CLAIMS.ready() {
+                TAKEN.store(false, Relaxed);
+                check(!TAKEN.load(Relaxed), c"duplicate front");
+            }
+            CLAIMS.finish(false);
+        }
+    }
+}
+
 #[cfg(park)]
 mod model {
     use super::*;

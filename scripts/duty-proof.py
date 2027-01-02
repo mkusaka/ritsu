@@ -194,7 +194,8 @@ def check_delivery():
             "if !locked.has_offer(&self.driver.duty) { return false; } let half = locked.queue.half(self.haul); "
             "if taken.capacity() < half { drop(locked); taken.reserve(half); continue; } "
             "locked.queue.take_into(half, taken); locked.has_offer(&self.driver.duty); break; } "
-            "count(Count::Moves, taken.len()); let mut own = self.workers[thief].lock(); own.keep(taken); "
+            "count(Count::Moves, taken.len()); let local = current().expect(\"only a worker steals\"); "
+            "let mut own = self.workers[thief].local(&local); own.keep(taken); "
             "let pile = own.pile(); drop(own); self.offer(pile);",
             "fn keep(&mut self, group: &mut Vec<Runnable<Header>>) { "
             "self.queue.keep(self.worker.number, group).by_itself(); }",
