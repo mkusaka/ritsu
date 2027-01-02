@@ -3,7 +3,7 @@ mod common;
 use common::{pipe, within, End, Script, Step};
 use ritsu::{
     channel,
-    io::{AsyncRead, TcpListener, TcpStream},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
     stream,
     sync::CancellationToken,
     time::{self, TestClock},
@@ -39,9 +39,7 @@ fn pieces(list: &[&str]) -> Body {
 }
 
 /// Echo each piece at once, so both directions stay full.
-async fn echo<S: AsyncRead + ritsu::io::AsyncWrite>(
-    mut exchange: Exchange<S>,
-) -> Result<(), Error> {
+async fn echo<S: AsyncRead + AsyncWrite>(mut exchange: Exchange<S>) -> Result<(), Error> {
     exchange.start(Status::OK, Headers::new(), None).await?;
     let mut piece = [0; 4096];
     loop {
@@ -651,4 +649,75 @@ fn an_expired_write_gets_only_one_budget_to_get_past_interruptions() {
             }
         }));
     }
+}
+
+/// The peer takes none of a request body, and sends the response in parts, each
+/// after a quarter of the write limit. Return the client's answer and how many
+/// parts it was given.
+fn trickled_head(pieces: &[&str]) -> (Option<Result<Status, Error>>, usize) {
+    let limit = Duration::from_millis(40);
+    let mut config = ConnectionConfig::default();
+    config.write_stall_timeout = limit;
+    let (near, mut far) = pipe(100);
+    let clock = TestClock::new();
+    within(clock.scope(async {
+        let mut c = ClientConnection::new(near, config);
+        let host = host();
+        let mut send = pin!(c.send(&Method::Post, "/", &host, vec![0; 1000]));
+        assert!(poll_once(send.as_mut()).await.is_pending());
+        for (count, piece) in pieces.iter().enumerate() {
+            clock.advance(limit / 4);
+            ritsu::coop::yield_now().await;
+            assert_eq!(far.write(piece.as_bytes()).await.unwrap(), piece.len());
+            if let Poll::Ready(result) = poll_once(send.as_mut()).await {
+                return (Some(result.map(|head| head.status)), count + 1);
+            }
+        }
+        (None, pieces.len())
+    }))
+}
+
+#[test]
+fn a_trickled_head_does_not_extend_a_stalled_upload() {
+    let pieces: Vec<&str> = OK.split_inclusive(|_| true).collect();
+    let (result, sent) = trickled_head(&pieces);
+    assert!(
+        matches!(result, Some(Err(Error::Timeout(Phase::Write)))),
+        "{result:?}"
+    );
+    assert!(sent <= 6, "{sent}");
+}
+
+#[test]
+fn an_early_response_in_parts_beats_the_write_limit() {
+    let (head, body) = OK.split_at(20);
+    let (result, _) = trickled_head(&[head, body]);
+    assert!(matches!(result, Some(Ok(Status::OK))), "{result:?}");
+}
+
+#[test]
+fn response_body_keeps_a_slow_full_duplex_exchange_alive() {
+    let limit = Duration::from_millis(40);
+    let mut config = ConnectionConfig::default();
+    config.write_stall_timeout = limit;
+    let (near, mut far) = pipe(100);
+    let clock = TestClock::new();
+    within(clock.scope(async {
+        let mut c = ClientConnection::new(near, config);
+        let host = host();
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n";
+        assert_eq!(far.write(head).await.unwrap(), head.len());
+        let head = c.send(&Method::Post, "/", &host, vec![0; 1000]).await;
+        assert_eq!(head.unwrap().status, Status::OK);
+        // Four limits in all, without a byte of the request being taken.
+        for _ in 0..8 {
+            let mut byte = [0; 1];
+            let mut read = pin!(c.read(&mut byte));
+            assert!(poll_once(read.as_mut()).await.is_pending());
+            clock.advance(limit / 2);
+            ritsu::coop::yield_now().await;
+            assert_eq!(far.write(b"x").await.unwrap(), 1);
+            assert_eq!(read.await.unwrap(), 1);
+        }
+    }));
 }

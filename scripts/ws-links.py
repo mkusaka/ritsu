@@ -7,7 +7,7 @@ those modules, and pins what a template cannot hold.
 """
 import runpy
 
-from wrong_rules import ROOT
+from wrong_rules import REFUSED, ROOT
 
 links = runpy.run_path(str(ROOT / "scripts/http-links.py"))
 body, cut, flat, group, replace, verify = (links[k] for k in ("body", "cut", "flat", "group", "replace", "verify"))
@@ -58,14 +58,15 @@ def outbound():
                         ("Stop::Io(io::ErrorKind::WriteZero)", "Stop::Io(WRITE_ZERO)"),
                         ("Stop::Io(io::ErrorKind::InvalidData)", "Stop::Io(INVALID_DATA)")),
         "HALT": session("fn halt(&mut self, stop: Stop)", after="pub(crate) struct Outbound"),
-        "END": session("fn end(&mut self, outcome: Outcome)", ("Instant::now()", "clock()"),
+        "END": session("fn end(&mut self, outcome: Outcome)", ("time::now()", "clock()"),
                        after="pub(crate) struct Outbound"),
-        "ARM": session("fn arm_close(&mut self)", ("Instant::now", "clock")),
+        "ARM": session("fn arm_close(&mut self)", ("time::now", "clock")),
         "START_CLOSE": session("fn start_close(&mut self, frame: Option<CloseFrame>)",
                                after="pub(crate) struct Outbound"),
         "APPLY": session("fn apply_control(&mut self, event: Event)"),
         "FIRST_FLUSH": session("fn first_flush(&mut self, chunk: &mut Chunk, done: bool) -> bool"),
-        "STEP": session("fn step(&mut self, out: &mut Outbound) -> Step", ("Duration::ZERO", "0", 2),
+        "STEP": session("fn step(&mut self, out: &mut Outbound) -> Step", ("self.keepalive.received", "self.received", 2),
+                        ("time::now()", "clock()"),
                         ("self.decoder.gathered()", "allocated(self.decoder.gathered())", 2),
                         ("Payload::from(message).as_bytes().len()", "message_len(message)"),
                         ("out.apply_control(event)", "out.apply_control(event, Ghost(chunk))"),
@@ -77,8 +78,8 @@ def outbound():
                          '#[cfg(feature = "diagnostics")] '
                          "crate::diagnostics::count_poll_event(&crate::diagnostics::EXPLICIT_YIELDS); "
                          "cx.waker().wake_by_ref();", "cx.wake();").replace("std::mem::take(&mut first)", "take(first)"),
-        "RECEIVED": session("fn received(&mut self, result: io::Result<usize>)",
-                            ("self.keepalive.received = Instant::now()", "self.received = clock()"),
+        "RECEIVED": session("fn received(&mut self, result: io::Result<usize>, timed: bool)",
+                            ("self.keepalive.received = time::now()", "self.received = clock()"),
                             ("Outcome::Io(io::ErrorKind::InvalidData)", "Outcome::Io(INVALID_DATA)"),
                             ("Outcome::Io(error.kind())", "Outcome::Io(error)")),
     }
@@ -95,6 +96,12 @@ def outbound():
         ("leave a polled flush uncounted", "if done { self.flushes = self.flushes.wrapping_add(1); }", ""),
         ("leave a timed flush uncounted",
          "self.flushes = self.flushes.wrapping_add(1); return Ok(());", "return Ok(());"),
+        ("flush for as long as something is queued", "if !out.load_owed(chunk, start)? {",
+         "if !out.load(chunk)? {"),
+        ("pump without recording what the stream took", "out.sent(chunk, taken)?;", ""),
+        ("start the time of a message anew with each fragment", "} else if self.begun.is_none() {", "} else {"),
+        ("pump while the receiver queues answers", "out.sent(chunk, taken)?;",
+         "out.sent(chunk, taken)?; out.apply_control(heard(), Ghost(*chunk));"),
         ("offer two turns of input at once", "bytes.len().min(*start + TURN)", "bytes.len().min(*start + 2 * TURN)"),
         ("charge no headers to the turn", "self.work += given.saturating_sub(payload + (end - *start));", ""),
         ("keep the turn after its bound", "if self.work >= TURN {", "if false {"),
@@ -118,7 +125,7 @@ def outbound():
         ("answer a close without its limit", "if started { self.arm_close(); }", ""),
         ("restart the message limit inside a message", "if self.decoder.is_idle() {", "if true {"),
         ("accept a count that was not appended", "count != self.input.bytes.len()", "false"),
-    ], crate=WS)
+    ], crate=WS, refused=(*REFUSED, "decreases not satisfied"))
 
 
 def pins():
@@ -148,6 +155,8 @@ def pins():
          ("load_owed(start)?", "load()?"), "the undivided flush is bounded"),
         (connection_rs, "if !self.link.load_owed(start)? {", ("load_owed(start)?", "load()?"),
          "the input turn of a flush is bounded"),
+        (connection_rs, "while self.load()? { let limit = self.out.send_timeout;",
+         ("self.load()?", "true"), "the undivided pump runs while there is something to load"),
         (connection_rs, "fn load_owed(&mut self, start: u64) -> Result<bool, Error> { "
          "self.out.load_owed(&mut self.chunk, start) }", ("load_owed(&mut self.chunk, start)", "load(&mut self.chunk)"),
          "the undivided flush asks the bounded load"),
@@ -182,8 +191,8 @@ def pins():
          "a write offers the unsent suffix and a flush is reported only when none is left"),
         (session_rs, "self.bytes.clear(); self.start = 0; append_some(reader, &mut self.bytes, self.limit).await",
          ("self.bytes.clear();", "self.bytes.truncate(1);"), "a dropped read leaves no consumed offset behind"),
-        (session_rs, "*self.0 = waits::charge(*self.0, self.1.elapsed());", ("*self.0,", "Duration::ZERO,"),
-         "a dropped wait is charged to the message"),
+        (session_rs, "self.begun .map_or(Duration::ZERO, |at| now.saturating_duration_since(at))",
+         ("now.saturating_duration_since(at)", "Duration::ZERO"), "the time of a message runs since it began"),
         (split_rs, "restore_port(&mut self.shared.lock().port, &mut self.port); port_steps::release(&mut self.shared);",
          ("port_steps::release(&mut self.shared);", "drop(());"), "a dropped lease returns the port before it wakes anybody"),
         (split_rs, "let released = self.released.listen(); if let Some(port) = take_port(&mut self.lock().port)",
