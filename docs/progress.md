@@ -6003,3 +6003,16 @@ are not gated; their callers, heap calls and bytes are still counted. The
 [30-run minimum](zero-cost-checks.md#qualification-rule) requires both phases
 and matching executable digests. Local fixture and parser tests passed;
 Linux linker and hosted repetition evidence remain to be collected.
+
+## 2027-01-02 — Explain static costs by source site
+
+The [ir-debug replay](ir-debug.md) uses the workload's release recipe and
+compiler-produced locations, coroutine layout and inlining reasons. On
+stable 1.101.0, an independent rebuild produced empty IR diffs for the
+present signal and moving parker; the five planted costs were attributed to
+their five outer lines. The moving process future's 1,296 B suspension
+state is not its 1,312 B allocation-free poll type. The cached native
+replays on both cores finished below five seconds per query. These are
+compiler-artifact tests, not bounds on dynamic calls or a production timing
+measurement. When IR and the measured binary disagree, use the linked
+artifact to locate backend and linker changes.

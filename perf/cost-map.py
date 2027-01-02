@@ -265,15 +265,25 @@ def toolchain():
     return os.environ.get("COST_TOOLCHAIN", "stable")
 
 
-def build(root, out, counted=False, gate=False):
-    env = os.environ | {"CARGO_INCREMENTAL": "0", "RUSTFLAGS": "-C force-unwind-tables=yes",
-                        "CARGO_PROFILE_RELEASE_DEBUG": "0"}
+def build_command(root, out, counted=False, gate=False, toolchain=None):
+    env = {"CARGO_INCREMENTAL": "0", "RUSTFLAGS": "-C force-unwind-tables=yes",
+           "CARGO_PROFILE_RELEASE_DEBUG": "0"}
     # Non-PIE applies only to the executable, not to proc macros (shared libraries).
-    run("cargo", "+" + toolchain(), "rustc", "--locked", "--release", "--manifest-path", root / MANIFEST,
-        "--target-dir", out, "--no-default-features", "--features",
-        ("cost-counts" if counted else "cost-map") + (",cost-gate" if gate else ""),
-        "--bin", "cost-work", "--", "-C", "relocation-model=static", "-C", "link-arg=-no-pie",
-        *(["--cfg", "costgate_clock", "-C", "link-arg=-Wl,--wrap=clock_gettime"] if gate else []), env=env, stdout=2)
+    args = ["cargo", "+" + (toolchain or os.environ.get("COST_TOOLCHAIN", "stable")), "rustc",
+            "--locked", "--release", "--manifest-path", str(root / MANIFEST),
+            "--no-default-features", "--features", ("cost-counts" if counted else "cost-map") + (",cost-gate" if gate else ""),
+            "--bin", "cost-work"]
+    if out is not None:
+        args += ["--target-dir", str(out)]
+    args += ["--", "-C", "relocation-model=static", "-C", "link-arg=-no-pie"]
+    if gate:
+        args += ["--cfg", "costgate_clock", "-C", "link-arg=-Wl,--wrap=clock_gettime"]
+    return args, env
+
+
+def build(root, out, counted=False, gate=False):
+    args, env = build_command(root, out, counted, gate, toolchain())
+    run(*args, env=os.environ | env, stdout=2)
     return out / "release/cost-work"
 
 

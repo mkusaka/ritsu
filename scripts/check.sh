@@ -60,6 +60,7 @@ case "${1:-all}" in
     bash scripts/deny.sh
     ;;
   stable)
+    python3 scripts/test-ir-debug.py
     python3 scripts/test-run-proofs.py
     python3 scripts/test-mutate.py
     python3 scripts/concurrent-types.py

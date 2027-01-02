@@ -12,6 +12,7 @@ from pathlib import Path
 import platform
 import re
 import runpy
+import shlex
 import subprocess
 import tempfile
 import time
@@ -340,7 +341,7 @@ def write_table(table, profiles):
     (ROOT / FUNCTIONS).write_text("{\n" + ",\n".join(lines) + "\n}\n")
 
 
-def check_round(arch, compiler, measured, table, profiles, *, quiet=False, lowered=None, overrides=None):
+def check_round(arch, compiler, measured, table, profiles, *, quiet=False, lowered=None, overrides=None, base=None):
     failure = False
     for k, row in sorted(table.items()):
         row_arch, row_compiler, op, core, unit = k
@@ -360,9 +361,14 @@ def check_round(arch, compiler, measured, table, profiles, *, quiet=False, lower
                 failure |= level == "deny"
                 print(f"over [{level}] {label}: old {old}, new {value}, difference {value - old:+d}, tolerance {tolerance} (per {N})")
                 diagnostic = "rmw" if unit == "rmw" else "instructions"
-                print_growth(diagnostic, profiles.get(profile_key((*k[:-1], diagnostic))), case[1].get(diagnostic))
+                names = print_growth(diagnostic, profiles.get(profile_key((*k[:-1], diagnostic))), case[1].get(diagnostic))
                 if unit == "syscalls":
                     print_growth(unit, profiles.get(profile_key(k)), case[1].get(unit))
+                args = ["python3", "scripts/ir-debug.py", "--costgate", "--toolchain", compiler]
+                if base:
+                    args += ["--against", base]
+                args += ["--", names[0]] if names else ["--list"]
+                print("  inspect: " + shlex.join(args))
                 print("  accept after qualification: python3 perf/costgate.py record target/costgate/receipts --update --reason 'explain the extra work'")
         elif value < old - tolerance and level != "allow":
             lower = row | {"value": value}
@@ -377,9 +383,10 @@ def check_round(arch, compiler, measured, table, profiles, *, quiet=False, lower
 def print_growth(unit, before, after):
     if before is None or after is None:
         print(f"  {unit}: attribution unavailable")
-        return
+        return []
     growth = sorted(((after.get(fn, 0) - before.get(fn, 0), fn) for fn in before.keys() | after.keys()), reverse=True)
     print(f"  most {unit} growth: " + (", ".join(f"{fn} +{delta}" for delta, fn in growth[:5] if delta > 0) or "none attributed"))
+    return [fn for delta, fn in growth if delta > 0 and not fn.startswith("[")]
 
 
 def verify(arch, hosts, table, profiles):
@@ -553,8 +560,13 @@ def main():
         match_modes({found["atomic_mode"]}, table)
     if not any(k[:2] == (arch, compiler) and row["atomic_mode"] != "unobserved" for k, row in table.items()):
         print(f"inconclusive [warn] no qualified limits for {arch}/{compiler}")
+    base = opts.base if opts.base and subprocess.run(
+        ["git", "grep", "-q", "costgate_clock", opts.base, "--", "perf/connmem/src/cost_gate.rs"],
+        cwd=ROOT, stderr=subprocess.DEVNULL
+    ).returncode == 0 else None
     for measured in found["rounds"]:
-        failed |= check_round(arch, compiler, measured, table, profiles, quiet=opts.quiet, lowered=lowered, overrides=ordered)
+        failed |= check_round(arch, compiler, measured, table, profiles, quiet=opts.quiet, lowered=lowered,
+                              overrides=ordered, base=base)
         if not opts.quiet:
             print(f"\nOperation costs per {N} (present / moving, moving is report-only):")
             for op in opts.operation or OPERATIONS:

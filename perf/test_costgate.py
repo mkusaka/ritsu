@@ -90,13 +90,14 @@ class CostGate(unittest.TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 failure = gate.check_round(arch, compiler, observed, table, profiles, quiet=True,
-                                           lowered=lowered, overrides={"notify": level})
+                                           lowered=lowered, overrides={"notify": level}, base="origin/main")
             return failure, output.getvalue()
 
         self.assertEqual(check(102), (False, ""))
         self.assertTrue(check(103)[0])
         self.assertIn("old 100, new 103, difference +3", check(103)[1])
         self.assertIn("notify +3", check(103)[1])
+        self.assertIn(f"python3 scripts/ir-debug.py --costgate --toolchain {compiler} --against origin/main -- notify", check(103)[1])
         self.assertIn("record target/costgate/receipts --update --reason", check(103)[1])
         self.assertIn("over [warn]", check(103, "warn")[1])
         self.assertEqual(check(103, "allow"), (False, ""))
