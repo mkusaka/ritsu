@@ -5574,3 +5574,12 @@ misparsed deleted mappings, and standalone Mac System Trace missed a probe
 thread. These are parser tests and native diagnostics, not performance proofs
 or a calibrated Ritsu threshold. The [native screen](prof-assert.md#evidence-and-tuning)
 needs three valid hosts before any sampled-share margin can be recommended.
+
+The first x86-64 host could sample CPU-clock but not cycles; the named
+spawn ranking refused 700 of 3,368 bad samples. A 1% planted CPU-work dose
+added 70,002 Callgrind instructions with 89 syscalls in both arms. Standalone
+ARM64 CPU-clock did not open on the first hosted run, but the native error
+was not retained. The follow-up logs separate probes and screens four unwind
+settings without changing the 5% limit. The existing Ubicloud pilot runs
+separately; the runner guard rejected using its runner on a push.
+The Mac scheduler mode remains available as a slow diagnostic, not a gate.

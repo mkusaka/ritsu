@@ -526,6 +526,9 @@ row itself only when new evidence confirms or refines it.
 | 0491 | 2027-01-02 | Keep sampled shares advisory and exact counts eligible to deny | adopted | The eight-case corpus exercises weighting, uncertainty and levels but no three-host duplicate result justifies a numeric CI share margin. | [Levels](prof-assert.md#rules-and-levels), [screen](prof-assert.md#criteria-before-collecting-data) |
 | 0492 | 2027-01-02 | Use standalone System Trace for the Mac CPU ranking | rejected | Its 781 usable samples showed one probe thread where the combined Time Profiler and Thread State Trace showed two threads and 1,825 samples, though the combined capture still took 28.31 s. | [Tuning](prof-assert.md#evidence-and-tuning) |
 
+| 0493 | 2027-01-02 | Fall back to CPU-clock without mixing it with cycles | adopted | The first x86-64 host could collect software CPU time but not cycles and the ARM64 failure had no visible diagnostic, so preflight each event separately and label the actual unit. | [Profile follow-up](prof-assert.md#evidence-and-tuning) |
+| 0494 | 2027-01-02 | Compare Linux physical-symbol self shares and keep unwind alternatives experimental | open | The first fixture hid the planted function behind inline helpers and the named workload had 20.78% bad samples against 5%, so keep the gate intact and test four unwind settings without changing the default. | [Profile follow-up](prof-assert.md#evidence-and-tuning) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

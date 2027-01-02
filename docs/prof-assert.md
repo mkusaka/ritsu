@@ -61,9 +61,17 @@ python3 scripts/prof-assert.py report target/profile-spawn
   does not rebuild: keep the matching binary, debug files and kernel symbols.
 - Linux uses `perf` (override its executable with `PROF_PERF`). It records
   DWARF stacks and weights by sample period. `--event cycles` requests
-  hardware cycles, not a time estimate. A user-only retry is probed before
-  the workload starts and clearly labeled. Without an open event there is no
-  result. With `--scheduler`, it probes BPF off-CPU and the wake tracepoint
+  hardware cycles first. Before launching the workload, the collector tries
+  the requested event with both modes then as user-only; if cycles are
+  unavailable it tries CPU-clock alone and records **nanoseconds, not cycles**.
+  It retains every failed probe's stderr in `perf-probes.txt`. Without an
+  open event there is no result. Linux self shares use physical symbols, not
+  compiler inline frames (which remain available in the native viewer).
+  `--call-graph dwarf-wide` doubles the default 16 KiB dump; `fp` builds the
+  chosen Cargo binary and its source-built dependencies with frame pointers
+  but does not rebuild the shipped standard library. `run` never rebuilds.
+  `lbr` is a hardware-dependent trial, not equivalent to DWARF kernel coverage.
+  With `--scheduler`, it probes BPF off-CPU and the wake tracepoint
   before launching the workload once. BPF measures recorded blocked time;
   wake events are initiations **by** captured threads, not all wakeups **of**
   them. Neither is a substitute for exact switches. The viewer input is
@@ -73,7 +81,9 @@ python3 scripts/prof-assert.py report target/profile-spawn
   `samply load` and keep the adjacent symbols sidecar. The time weight is
   an observed thread CPU delta attributed to the current stack, not cycles.
   `--event cycles` selects Xcode CPU Profiler; `--scheduler` adds Thread
-  State Trace in the same launch. Open `.trace` in Instruments. Off-CPU
+  State Trace in the same launch. This is **slow mode**: it took 26.00 s
+  on hosted Intel and 41.76 s on hosted ARM64 for the fixture. Leave it off
+  for routine CPU diagnosis. Open `.trace` in Instruments. Off-CPU
   means blocked/runnable/preempted intervals; wakes are observed Runnable
   transitions, not wake calls. Stock Instruments exports and Samply on Mac
   provide no reliable privilege split: these reports say `unclassified`,
@@ -161,17 +171,20 @@ compiles a stable x86-64 fixture once, hashes it, and runs it on three free
 Linux runners. Read the `readout` summary and the three host artifacts;
 permission or quality failures are recorded as inconclusive. The dedicated
 Linux runners try file capabilities on a private copy of `perf` rather than
-changing system-wide permissions or running the workload as root. The portability
-jobs try the same source and named `spawn` separately on Linux ARM64 and
-both hosted Mac architectures. The study compares `cycles` or `cpu-clock`
-only with itself; if they differ across hosts there is no pooled verdict.
+changing system-wide permissions or running the workload as root. The first
+run tried Linux ARM64 and both hosted Mac architectures. The follow-up
+retries hosted ARM64. The [Ubicloud pilot](https://github.com/mkusaka/ritsu/actions/runs/53274100993)
+uses the existing ARM64 pilot input; the current branch's runner guard
+refuses adding that runner to the profiler's push workflow. The pilot is
+not a third qualifying host. The study compares `cycles` or `cpu-clock` only with itself;
+if they differ across hosts there is no pooled verdict.
 
 | Reference trial | What it gave | Gap against the bar |
 | --- | --- | --- |
-| [Gungraun 0.20.2](https://crates.io/crates/gungraun/0.20.2), tried first | The reference runner probe [has a reproducible Linux harness](../perf/prof-assert/gungraun.sh) using its companion `perf record`; the macOS probe exited 2 because the release has no macOS runner. | Linux result pending; it is a benchmark harness, not the Mac or validated-stack path. Keep its count/regression machinery as a reference, not a runtime dependency. |
+| [Gungraun 0.20.2](https://crates.io/crates/gungraun/0.20.2), tried first | The [reproducible Linux harness](../perf/prof-assert/gungraun.sh) exited 0 and emitted two companion `perf record` files; the macOS probe exited 2 because the release has no macOS runner. | It is a benchmark harness, not the Mac or validated-stack path. Keep its count/regression machinery as a reference, not a runtime dependency. |
 | [Samply 0.13.1](https://crates.io/crates/samply/0.13.1) | `samply record --save-only --cswitch-markers --unstable-presymbolicate` on a two-thread Rust probe: exit 0, 2,869 sample records, two threads, native viewer and symbols sidecar, 3.11 s wall; target panic propagated as 101. | Zero switch markers in that Mac capture, no privilege split or validity/assertion decision. Reuse its fast capture and symbols, not the inferred scheduler fields. |
 | Xcode 26.3 Time Profiler, CPU Profiler and System Trace | All three native launches and exports exited 0; the CPU table has cycle weights; Thread State Trace reports two thread IDs in the combined capture. | Stock CPU and time rows have `needs-kernel-callstack=0`. Standalone System Trace missed one probe thread. Adding an instrument named `System Trace` failed (56). Neither absence nor time weight is a user-cycle result. |
-| Linux `perf`, Callgrind, `strace` | The existing [function cost map](cost-map.md) already uses the count tools without building profiler policy into the workload. The new workflow runs each separately on the planted fixture. | Native receipts pending. In-process pprof and flamegraph rendering, and the timing and allocation harnesses, were not qualified; none is needed as a runtime dependency. |
+| Linux `perf`, Callgrind, `strace` | In the [first native run](https://github.com/mkusaka/ritsu/actions/runs/53268546620), x86-64 host 1 collected CPU-clock and counts; the PMU did not support cycles. The existing [function cost map](cost-map.md) keeps counts separate. | ARM64 did not open the event; its stderr was not surfaced. In-process pprof and flamegraph rendering, and timing and allocation harnesses, were not qualified. |
 
 | Round | Cases / observation | Disposition |
 | --- | --- | --- |
@@ -185,8 +198,25 @@ wall slowdown: the background and planted leaves run on separate threads.
 The [checked instruction limits](../perf/baseline/limits.csv) guard four
 existing operation cells, not this probe. Instructions can detect extra
 work even with absent PMU access; syscall counts can detect extra calls, not
-arithmetic that makes none. The workflow prints exact Callgrind and `strace`
-counts on short copies of the fixture as separate runs. No native three-host
-spread, smallest caught dose or reusable deny margin is claimed until there
-are qualifying receipts. Keep the existing counts for CI and sampled
-findings advisory by default.
+arithmetic that makes none. On x86-64 host 1 in the first run, Callgrind recorded 8,092,577
+instructions at baseline and 8,162,579 at the 1% dose; `strace` counted 89
+calls in each arm. Gungraun emitted two companion profiles and counted two
+switches in each case. The named spawn capture refused to rank 700/3,368
+bad samples (20.78%). The fixture had clean stacks, but inline expansion
+made Rust core helpers the leaves rather than the planted function. A
+post-hoc one-host inclusive read found a 0.033 pp duplicate spread and
+all three 1% pairs above it (+0.808 to +0.891 pp); that is neither the
+registered self-share measurement nor a user-cycle threshold.
+
+The first three-host workflow finished without a verdict: host 3 had
+444–488 user samples in each arm, below 1,000, and none of the three hosts
+reported the planted symbol as a self leaf. Fix the next run at 1.8 billion
+loops rather than lowering the gate. Before that run, require the physical
+planted leaf in both arms, and compare 16 KiB DWARF, 32 KiB DWARF, LBR, and frame
+pointers against the same 200,000-spawn operation count. Record capture
+plus decode time and sample loss separately from Cargo build time. Probe
+cycles and CPU-clock independently on ARM64, record the kernel, perf build,
+paranoid level and caps, and treat the Ubicloud port as a pilot. Do not
+infer a PMU or permissions cause from a generic exit code. No native
+three-host spread, smallest caught dose or reusable deny margin is claimed
+until there are qualifying receipts. Keep sampled findings advisory.

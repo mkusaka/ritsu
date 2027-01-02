@@ -33,8 +33,12 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def cargo_binary(options, cwd=None):
+def cargo_binary(options, cwd=None, frame_pointers=False):
     env = dict(os.environ, CARGO_PROFILE_RELEASE_DEBUG="2", CARGO_PROFILE_RELEASE_STRIP="none")
+    if frame_pointers:
+        flags = env.get("CARGO_ENCODED_RUSTFLAGS")
+        flags = flags.split("\x1f") if flags else shlex.split(env.get("RUSTFLAGS", ""))
+        env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([*flags, "-Cforce-frame-pointers=yes"])
     res = subprocess.run(["cargo", "+stable", "build", "--release", "--message-format=json-render-diagnostics", *options],
                          cwd=cwd, env=env, stdout=subprocess.PIPE, text=True)
     executables = []
@@ -50,10 +54,26 @@ def cargo_binary(options, cwd=None):
     return Path(executables[0]).resolve(strict=True)
 
 
-def linux_capture(out, cmd, event, scheduler):
+CALL_GRAPHS = {"dwarf": "dwarf,16384", "dwarf-wide": "dwarf,32768", "fp": "fp", "lbr": "lbr"}
+
+
+def choose_event(probe, requested):
+    errors = []
+    options = (requested, "cpu-clock") if requested == "cycles" else (requested,)
+    for event in options:
+        for suffix, scope in (("", "user+kernel"), (":u", "user-only")):
+            selected = event + suffix
+            ok, why = probe(["-e", selected])
+            if ok:
+                return selected, scope, errors
+            errors.append(f"{selected}: {why.strip()}")
+    return None, None, errors
+
+
+def linux_capture(out, cmd, event, scheduler, graph):
     perf = os.environ.get("PROF_PERF", "perf")
     native = out / "perf.data"
-    capture = [perf, "record", "-F", str(RATE), "--call-graph", "dwarf,16384"]
+    capture = [perf, "record", "-F", str(RATE), "--call-graph", CALL_GRAPHS[graph]]
     env = dict(os.environ, LC_ALL="C")
 
     def probe(opts):
@@ -61,15 +81,15 @@ def linux_capture(out, cmd, event, scheduler):
                                 env=env, capture_output=True, text=True)
         return result.returncode == 0, result.stderr
 
-    scope = "user+kernel"
-    ok, why = probe(["-e", event])
-    if not ok:
-        event += ":u"
-        scope = "user-only"
-        ok, user_why = probe(["-e", event])
-        if not ok:
-            (out / "perf-error.txt").write_text(why + user_why)
-            raise ValueError(f"perf cannot open the event (see {out / 'perf-error.txt'}); check host PMU/permissions or try --event cpu-clock")
+    requested = event
+    event, scope, errors = choose_event(probe, requested)
+    if errors:
+        (out / "perf-probes.txt").write_text("\n".join(errors) + "\n")
+        print("\n".join(errors), file=sys.stderr)
+    if event is None:
+        raise ValueError(f"perf cannot open a sampling event with {graph}; see perf-probes.txt for native errors")
+    if requested == "cycles" and event.startswith("cpu-clock"):
+        print("Hardware cycles unavailable; using CPU-clock alone (nanoseconds, not cycles).")
     opts = ["-e", event]
     off_cpu = wakes = False
     if scheduler:
@@ -93,7 +113,7 @@ def linux_capture(out, cmd, event, scheduler):
             print(diagnostics, file=sys.stderr)
             result.check_returncode()
     fields = "comm,pid,tid,misc,time,period,event"
-    decode = [perf, "script", "-i", str(native), "--show-lost-events",
+    decode = [perf, "script", "-i", str(native), "--show-lost-events", "--no-inline",
               "-F", fields + ",ip,sym,dso"]
     if wakes:
         decode += ["-F", "trace:" + fields + ",trace"]
@@ -147,6 +167,10 @@ def mac_capture(out, cmd, event, scheduler):
 
 
 def capture(args, target_args):
+    system = platform.system()
+    if system != "Linux" and args.call_graph != "dwarf":
+        raise ValueError("--call-graph is only supported on Linux")
+    fp = args.call_graph == "fp"
     if args.action == "run":
         binary = args.binary.resolve(strict=True)
         name = binary.name
@@ -156,7 +180,7 @@ def capture(args, target_args):
             raise ValueError("a named workload takes one positive operation count after --")
         target_args = ["ritsu", args.name, *(target_args or ["100000"])]
         binary = cargo_binary(["--manifest-path", "perf/connmem/Cargo.toml", "--locked", "--no-default-features",
-                               "--features", "cost-map", "--bin", "cost-work"], ROOT)
+                               "--features", "cost-map", "--bin", "cost-work"], ROOT, frame_pointers=fp)
     else:
         name = args.bin
         opts = ["--bin", args.bin]
@@ -165,16 +189,18 @@ def capture(args, target_args):
                 opts.extend((f"--{key.replace('_', '-')}", value))
         if args.no_default_features:
             opts.append("--no-default-features")
-        binary = cargo_binary(opts + (["--locked"] if args.locked else []))
+        binary = cargo_binary(opts + (["--locked"] if args.locked else []), frame_pointers=fp)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    system = platform.system()
     backend = {"Darwin": mac_capture, "Linux": linux_capture}.get(system)
     if backend is None:
         raise ValueError("capture requires Linux perf or macOS Xcode Instruments")
     exe = digest(binary)
     started = time.monotonic()
-    data, scope, unit, native, off_cpu, wakes = backend(out, [str(binary), *target_args], args.event, args.scheduler)
+    opts = [args.call_graph] if system == "Linux" else []
+    data, scope, unit, native, off_cpu, wakes = backend(out, [str(binary), *target_args], args.event, args.scheduler, *opts)
+    event = "cycles" if unit == "cycles" else "cpu-clock"
+    print(f"Event: {event} ({unit}); collector: {args.call_graph if system == 'Linux' else native.suffix}")
     if digest(binary) != exe:
         raise ValueError("binary changed during capture; keep a separate build directory per revision")
     rows = data.records()
@@ -188,8 +214,9 @@ def capture(args, target_args):
             for row in rows:
                 row[2] = [symbols.get(frame, frame) for frame in row[2]]
     profile = dict(version=1, workload=[name, *target_args], sha256=exe,
-                   settings=[system, platform.machine(), args.event, args.scheduler, scope, unit,
-                             RATE if system == "Linux" else None, bool(demangler), native.suffix],
+                   settings=[system, platform.machine(), event, args.scheduler, scope, unit,
+                             RATE if system == "Linux" else None, bool(demangler), native.suffix,
+                             (args.call_graph, "physical-symbols") if system == "Linux" else None],
                    host=hashlib.sha256(platform.node().encode()).hexdigest(), lost=data.lost, rows=rows)
     (out / "profile.json").write_text(json.dumps(profile) + "\n")
     print(f"Viewer: {native} | capture and decode: {time.monotonic() - started:.2f}s")
@@ -465,7 +492,8 @@ def main(argv):
         sub = actions.add_parser(action)
         sub.add_argument("--out", type=Path, required=True, help="new output directory")
         sub.add_argument("--event", choices=("cycles", "cpu-clock"), default="cpu-clock")
-        sub.add_argument("--scheduler", action="store_true", help="also ask the host for off-CPU and wake data")
+        sub.add_argument("--scheduler", action="store_true", help="also ask for off-CPU and wakes (slow mode on macOS)")
+        sub.add_argument("--call-graph", choices=CALL_GRAPHS, default="dwarf", help="Linux unwind method; fp enables frame pointers for Cargo builds")
     actions.choices["workload"].add_argument("name", choices=WORKLOADS)
     actions.choices["run"].add_argument("binary", type=Path)
     cargo = actions.choices["cargo"]

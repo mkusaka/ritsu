@@ -27,7 +27,7 @@ fn main() {
     let dose = std::env::var("PROF_DOSE")
         .map(|dose| dose.parse::<u64>().unwrap())
         .unwrap_or(0);
-    assert!((10..=1_000_000_000).contains(&n) && dose <= 10);
+    assert!((10..=2_000_000_000).contains(&n) && dose <= 10);
     let worker = thread::Builder::new()
         .name("control-worker".into())
         .spawn(move || {

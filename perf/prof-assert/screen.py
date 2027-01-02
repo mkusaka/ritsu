@@ -14,7 +14,8 @@ sys.path.insert(0, str(SCRIPTS))
 P = runpy.run_path(str(TOOL))
 DOSES = (0, 1, 2, 5, 10)
 REPEATS = 3
-N = "600000000"
+# The fastest host in round one got only 444 user samples at 600M loops.
+N = "1800000000"
 LEAF = "profassert_planted"
 
 
@@ -38,11 +39,9 @@ def collect(binary, root):
     event = "cycles"
     first = record(event, "first-cycles", 0)
     if first is None:
-        event = "cpu-clock"
-        first = record(event, "first-clock", 0)
-    if first is None:
         print("Inconclusive: neither cycles nor CPU clock produced a target receipt and normalized profile")
         return
+    event = first["settings"][2]
     for dose in DOSES:
         for i in range(REPEATS):
             arms = (("base", 0), ("trial", dose))
@@ -72,6 +71,8 @@ def analyze(root):
                         if p["sha256"] != anchor["sha256"] or p["host"] != host_id:
                             raise ValueError("binary hash or within-host pairing changed")
                     pair = P["controls"](a, [(host / f"{dose}-{i}-base", host / f"{dose}-{i}-trial")], "user")[0]
+                    if any(LEAF not in arm[0] for arm in pair):
+                        raise ValueError(f"{LEAF} not found as a physical leaf in {host.name}, dose {dose}, pair {i}")
                     paired[dose].append([P["bound"](arm, LEAF) for arm in pair])
         if len(labels) != 3:
             raise ValueError("controls did not run on three distinct hosts")

@@ -46,7 +46,7 @@ jobs:
       - name: Install native tools and probe host permissions
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy linux-tools-generic valgrind strace libcap2-bin
+          sudo apt-get install -qy linux-tools-generic libcap2-bin
           perf=$(find -L /usr/lib/linux-tools -name perf -type f | sort -V | tail -n1)
           test -x "$perf"
           native="$RUNNER_TEMP/prof-tools/perf"
@@ -58,30 +58,26 @@ jobs:
           uname -r
           sha256sum fixture/probe
           "$perf" version --build-options
-          "$perf" stat -e cycles:u,cycles:k,context-switches -- fixture/probe 1000000 || echo 'PMU or permission unavailable'
-      - name: Reference trial (Gungraun 0.20.2)
-        if: matrix.host == 1
-        run: bash perf/prof-assert/gungraun.sh "$PWD/fixture/probe" "$PWD/gungraun"
+          sysctl kernel.perf_event_paranoid kernel.kptr_restrict
+          getcap "$perf"
+          for event in cycles:u cpu-clock cpu-clock:u; do
+            "$perf" stat -e "$event" -- fixture/probe 1000000 || echo "$event unavailable"
+          done
       - name: Record duplicates and doses as the ordinary workload user
         if: always()
-        run: |
-          python3 perf/prof-assert/screen.py collect fixture/probe evidence
-          if test -f gungraun/receipt.txt; then cp gungraun/receipt.txt evidence/gungraun.txt; fi
-      - name: Time the cold named workload
+        run: python3 perf/prof-assert/screen.py collect fixture/probe evidence
+      - name: Compare unwind methods on the named workload
         if: matrix.host == 1 && always()
         run: |
           rustup toolchain install stable --profile minimal
-          status=0
-          time python3 scripts/prof-assert.py workload --out spawn-profile spawn -- 200000 || status=$?
-          echo "Named spawn profile on Linux x86-64: exit $status" >> "$GITHUB_STEP_SUMMARY"
-      - name: Count instructions and syscalls in separate short windows
-        if: always()
-        run: |
-          for dose in 0 1 2 5 10; do
-            PROF_DOSE=$dose valgrind --tool=callgrind --callgrind-out-file="evidence/ir-$dose.txt" fixture/probe 1000000
-            PROF_DOSE=$dose strace -f -c -o "evidence/calls-$dose.txt" fixture/probe 1000000
-            grep '^summary:' "evidence/ir-$dose.txt"
-            tail -n1 "evidence/calls-$dose.txt"
+          for graph in dwarf dwarf-wide lbr fp; do
+            status=0
+            out="evidence/spawn-$graph"
+            { time python3 scripts/prof-assert.py workload --out "$out" --call-graph "$graph" spawn -- 200000; } \
+              > "$out.txt" 2>&1 || status=$?
+            grep -E 'Quality:|capture and decode:|Inconclusive:|^Event:|^real' "$out.txt" | tee -a "$GITHUB_STEP_SUMMARY" || true
+            echo "Named spawn $graph on Linux x86-64: exit $status" | tee -a "$GITHUB_STEP_SUMMARY"
+            rm -f -- "$out/perf.data" "$out/perf-script.txt"
           done
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -103,11 +99,7 @@ jobs:
           path: profiles
       - run: python3 perf/prof-assert/screen.py analyze profiles | tee -a "$GITHUB_STEP_SUMMARY"
   portability:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04-arm, macos-15, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -131,10 +123,18 @@ jobs:
           sudo install -D -m 0755 "$perf" "$native"
           if sudo setcap cap_perfmon,cap_syslog=ep "$native" && "$native" version; then perf=$native; fi
           printf 'PROF_PERF=%s\n' "$perf" >> "$GITHUB_ENV"
+          uname -r
+          lscpu
+          sysctl kernel.perf_event_paranoid kernel.kptr_restrict
+          getcap "$perf"
+          "$perf" version --build-options
+          for event in cycles:u cpu-clock cpu-clock:u; do
+            "$perf" stat -e "$event" -- ./probe 1000000 || echo "$event unavailable"
+          done
       - name: Profile fixture and named spawn workload
         run: |
           probe=0 spawn=0
-          python3 scripts/prof-assert.py run --out probe-profile --scheduler ./probe -- 600000000 || probe=$?
+          python3 scripts/prof-assert.py run --out probe-profile --event cycles ./probe -- 600000000 || probe=$?
           time python3 scripts/prof-assert.py workload --out spawn-profile spawn -- 200000 || spawn=$?
           echo "Fixture: exit $probe; named spawn: exit $spawn" >> "$GITHUB_STEP_SUMMARY"
           if [[ $probe != 0 || $spawn != 0 ]]; then

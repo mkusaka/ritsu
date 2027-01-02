@@ -37,6 +37,19 @@ def save(root, name, p):
 
 
 class Corpus(unittest.TestCase):
+    def test_cpu_clock_fallback_is_a_separate_event(self):
+        calls = []
+
+        def probe(options):
+            calls.append(options)
+            return options == ["-e", "cpu-clock"], "test diagnostic"
+
+        event, scope, errors = P["choose_event"](probe, "cycles")
+        self.assertEqual((event, scope), ("cpu-clock", "user+kernel"))
+        self.assertEqual(calls, [["-e", "cycles"], ["-e", "cycles:u"], ["-e", "cpu-clock"]])
+        self.assertEqual(len(errors), 2)
+        self.assertEqual(P["choose_event"](lambda _: (False, "denied"), "cpu-clock")[:2], (None, None))
+
     def test_cycle_share_is_weighted_and_not_inclusive(self):
         rule = dict(kind="share", symbol="probe::extra*", max=5, margin=1)
         controls = [(({"probe::extra": 4.3}, 0), ({"probe::extra": 4.1}, 0))]
