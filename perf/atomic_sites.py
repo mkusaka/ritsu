@@ -10,7 +10,7 @@ from help_cost import cut
 
 OPS = ('load', 'swap', 'add', 'sub', 'compare_exchange', 'compare_exchange_weak',
        'and', 'nand', 'or', 'xor', 'max', 'min', 'umax', 'umin', 'lock', 'try_lock', 'driver_claim',
-       'queue_local', 'queue_peer', 'queue_fence')
+       'queue_local', 'queue_peer', 'queue_fence', 'queue_visit')
 
 
 def probes(library):
@@ -106,6 +106,14 @@ def counted(tree, cargo, target, library, check):
     subprocess.run(['cc', '-O2', '-std=c11', '-march=armv8-a+lse', '-mno-outline-atomics',
                     '-c', Path(__file__).with_suffix('.c'), '-o', obj], check=True)
     assert '__aarch64_' not in subprocess.check_output(['nm', '-u', obj], text=True)
+    rebuild(tree, cargo, target, check)
+    if not check:
+        subprocess.run([*cargo, 'build', '--release', '--locked', '--bin', 'multicore_client'], cwd=home, check=True)
+
+
+def rebuild(tree, cargo, target, check):
+    """Recompile a patched runtime with the same counted std and probes."""
+    home, copy, tokio, obj = tree / 'perf/baseline', tree / 'library', tree / 'tokio-1.55.0', tree / 'atomic_sites.o'
     flags = f'-Ctarget-feature=+lse,-outline-atomics -Crelocation-model=static -Clink-arg={obj}'
     env = os.environ | dict(__CARGO_TESTS_ONLY_SRC_ROOT=str(copy), RUSTC_BOOTSTRAP='1', RUSTFLAGS=flags,
                             CARGO_PROFILE_RELEASE_DEBUG='2', CARGO_PROFILE_RELEASE_STRIP='none')
@@ -115,7 +123,6 @@ def counted(tree, cargo, target, library, check):
                     '--features', 'proto-candidate'], cwd=home, env=env, check=True)
     if not check:
         shutil.copy2(tree / 'count' / target / 'release/server', tree / 'counted')
-        subprocess.run([*cargo, 'build', '--release', '--locked', '--bin', 'multicore_client'], cwd=home, check=True)
 
 
 def symbolize(binary, raw):

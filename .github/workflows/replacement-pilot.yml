@@ -10,12 +10,12 @@ permissions:
   contents: read
 jobs:
   compare:
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.group == 'tokio-visits' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
         runner: ${{ fromJSON((startsWith(inputs.group, 'tokio-') && inputs.group != 'tokio-sum') && '["ubuntu-24.04-arm"]' || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
-        host: ${{ fromJSON(startsWith(inputs.group, 'tokio-') && '[1, 2, 3, 4, 5]' || inputs.group == 'sleep-trace' && '[1]' || '[1, 2, 3]') }}
+        host: ${{ fromJSON((inputs.group == 'tokio-visits' || inputs.group == 'sleep-trace') && '[1]' || startsWith(inputs.group, 'tokio-') && '[1, 2, 3, 4, 5]' || '[1, 2, 3]') }}
         exclude:
           - {runner: ubuntu-24.04, host: 4}
           - {runner: ubuntu-24.04, host: 5}
@@ -51,6 +51,12 @@ jobs:
             if [[ "$GROUP" == tokio-trace ]]; then extra+=(--trace-only); fi
             if [[ "$GROUP" == tokio-lines ]]; then extra+=(--lines-only); fi
             python3 perf/tokio_sites.py --host "$HOST" --out results "${extra[@]}"
+          elif [[ "$GROUP" == tokio-visits ]]; then
+            rustup component add --toolchain "$BASELINE_RUST" rust-src
+            group=$(sudo mktemp -d /sys/fs/cgroup/ritsu-visits.XXXXXX)
+            trap 'sudo rmdir "$group"' EXIT
+            sudo chmod 0755 "$group"
+            python3 perf/tokio_visits.py --out results --group "$group"
           elif [[ "$GROUP" == tokio-attribution ]]; then
             sudo apt-get install -qy bpftrace
             sudo sysctl -qw kernel.kptr_restrict=0

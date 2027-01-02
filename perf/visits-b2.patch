@@ -1,0 +1,113 @@
+--- a/crates/ritsu-core-proto/src/runtime.rs
++++ b/crates/ritsu-core-proto/src/runtime.rs
+@@ -1077,5 +1077,5 @@
+
+     /// Take half of the movable tasks of another worker, or its only one.
+-    fn steal(&self, thief: usize, victim: usize, taken: &mut Vec<Runnable<Header>>) -> bool {
++    fn take_half(&self, victim: usize, taken: &mut Vec<Runnable<Header>>) -> bool {
+         taken.reserve(self.haul.min(HAUL));
+         loop {
+@@ -1097,4 +1097,11 @@
+         }
+         count(Count::Moves, taken.len());
++        true
++    }
++
++    fn steal(&self, thief: usize, victim: usize, taken: &mut Vec<Runnable<Header>>) {
++        if !self.take_half(victim, taken) {
++            return;
++        }
+         let mut own = self.workers[thief].lock();
+         // Only a worker that still runs steals, so the queue is open.
+@@ -1103,5 +1110,4 @@
+         drop(own);
+         self.offer(pile);
+-        true
+     }
+
+@@ -1112,19 +1118,30 @@
+
+     /// Look for spare work. Reads one word if there is none.
+-    fn search(&self, place: &mut Me, taken: &mut Vec<Runnable<Header>>) -> bool {
++    fn search(
++        &self,
++        place: &mut Me,
++        taken: &mut Vec<Runnable<Header>>,
++    ) -> Option<(Runnable<Header>, usize)> {
+         let me = place.worker();
+         let offers = self.driver.duty.offers(place);
+         // Begin behind the own number, so that not everybody goes to the first queue.
+         let later = offers & (u64::MAX << me);
+-        [later, offers & !later].into_iter().any(|mut offers| {
++        for mut offers in [later, offers & !later] {
+             while offers != 0 {
+                 let peer = offers.trailing_zeros() as usize;
+                 offers &= offers - 1;
+-                if self.steal(me, peer, taken) {
+-                    return true;
++                if self.take_half(peer, taken) {
++                    let mut own = self.workers[me].lock();
++                    own.keep(taken);
++                    // A concurrent arrival can be ahead of the entire batch.
++                    let task = own
++                        .queue
++                        .pop()
++                        .expect("positive haul from a nonempty queue");
++                    return Some((task, own.queue.movable()));
+                 }
+             }
+-            false
+-        })
++        }
++        None
+     }
+
+@@ -1322,22 +1339,30 @@
+                 break;
+             }
+-            let Some(task) = next else {
+-                if !self.search(place, &mut own.stolen) {
+-                    let mut sleeper: Asleep<SWEEP> = Asleep::new(self, current, own);
+-                    if owned {
+-                        self.driver.duty.sleep_owned(place, &mut sleeper, false);
+-                    } else {
+-                        self.driver.duty.sleep(place, &mut sleeper);
+-                    }
+-                    // The sleep was a look as well.
+-                    (turns, looked) = (0, sys::time::now());
+-                    if !owned && patrol::after_nap(looked, own.patrol) {
+-                        // The lookout sees no sleeper if each nap falls between two of its looks. So the
+-                        // end of a nap is one of the two looks at a turn that does not end. It is not in
+-                        // `Count::Looks`: whoever the lookout calls ends a sleep, and the call has helped.
+-                        let idle = !lookout_watches(self.watch);
+-                        count(Count::Looks, usize::from(idle && self.watch.is_some()));
+-                        self.patrol(own, looked, idle);
+-                    }
++            let task = if let Some(task) = next {
++                task
++            } else if let Some((task, remaining)) = self.search(place, &mut own.stolen) {
++                if !self.phase.seems_open() && self.has_to_end(current) {
++                    again = Some(task);
++                    break;
++                }
++                skipped = false;
++                left = remaining;
++                task
++            } else {
++                let mut sleeper: Asleep<SWEEP> = Asleep::new(self, current, own);
++                if owned {
++                    self.driver.duty.sleep_owned(place, &mut sleeper, false);
++                } else {
++                    self.driver.duty.sleep(place, &mut sleeper);
++                }
++                // The sleep was a look as well.
++                (turns, looked) = (0, sys::time::now());
++                if !owned && patrol::after_nap(looked, own.patrol) {
++                    // The lookout sees no sleeper if each nap falls between two of its looks. So the
++                    // end of a nap is one of the two looks at a turn that does not end. It is not in
++                    // `Count::Looks`: whoever the lookout calls ends a sleep, and the call has helped.
++                    let idle = !lookout_watches(self.watch);
++                    count(Count::Looks, usize::from(idle && self.watch.is_some()));
++                    self.patrol(own, looked, idle);
+                 }
+                 continue;

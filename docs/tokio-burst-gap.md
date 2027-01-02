@@ -25,6 +25,109 @@ user cycles. Disabling regular help removed the switch excess but left
 and a [portable pilot](#portable-pilot-results).
 They use new hosts, not one additive breakdown.
 
+## Round five: before implementation
+
+**Do not rebuild A or A+B.** In [0485](task-core-sticky.md#reject-the-split-without-a-local-offer)
+a callback woke X locally and sent Y back to its previous worker. It then
+waited for both; nobody saw X. A safe preference must publish every runnable
+once, tell a remote destination after releasing its lock, keep *both*
+singletons stealable before the next callback, and redistribute a refusal.
+A stale preference may never override FIFO, pinned service or eventual
+steals. A worker blocked just after selection cannot be the only path to X.
+[0486](task-core-sticky.md#fewer-moves-almost-the-same-cpu) did offer both
+sides. Changes of worker fell .569 → .116/reply, but CPU was .994× base,
+1.153× present and 1.047× Tokio. Candidate 3 already offers singletons
+before unknown callbacks. This removes a reason for the old extra local
+inspection, not the remote locked push, tell and possible theft back.
+Round four found half the sends change workers on **both** moving and
+Tokio. Pinning also skips shared queue work and forbids rescue. There is
+no material new reason to predict that preference will close the gap.
+
+### Queue visit invariants and breaking schedules
+
+Start from `853ea328`, shared `proto-candidate` with the sleep-floor port,
+not this branch's rejected queue. Both trials leave `Duty::sleep`, alarm
+coverage, `Turn::transfer`, driver wait, the time checks at the top of each
+turn and callback delivery intact. In the [independent audit](https://github.com/mkusaka/ritsu/blob/b911b6e1af0623c03e56f0a6d2cafe755bab6d105298651fce82a6c5a58f0ea2/docs/audit-candidate-3.md#high-a-timer-that-nobody-attends),
+the lookout blocks in one waker; the event waiter records the next deadline
+and blocks in another. The remaining sleeper has no timed wait. Never use
+that lookout as an excuse to skip a work offer, recheck or ring. This is
+not a repair or proof of that existing timer case.
+
+1. **B1: prune redundant inspections.** A relaxed empty hint can skip one
+   speculative empty pop, never a pending requeue, retirement, or the locked
+   check **after** announcing sleep. Force a real shared visit on the next
+   opportunity, even with private pinned work, so a stale zero cannot
+   starve the FIFO behind repeated peer searches. Drop the ignored final own-queue read of patrol,
+   not the patrol or its steals. Any stale positive offer is still checked
+   and withdrawn only under the queue lock; it cannot license a park. Break
+   it by publishing between a stale zero and the sleep bit. The producer
+   sees an awake worker and doesn't ring; using that zero again after arming
+   loses the wake. Dropping a pending retirement can also strand shutdown.
+2. **B2: B1 plus one destination visit for a successful idle search.**
+   The worker has already checked events and looked for a local task on
+   this turn. Take the usual half under the victim lock. Release it, append
+   under the destination lock and select one by the ordinary pop in that
+   same visit. An older destination task must win according to the existing
+   FIFO/slot/pinned rules. Before polling, recheck shutdown, end searching
+   and advertise every remaining movable task, including a singleton.
+   Never run a callback with a batch in hand. Patrol still deposits its
+   entire batch: its caller may run a waker next. Break it by polling a
+   stolen task before offering the other one, then blocking on that second
+   task. Taking directly from the stolen vector can also starve earlier
+   arrivals. Require a model that catches missing recheck and missing
+   singleton offer, respectively, before timing.
+
+[Tokio `a5f315c9`](https://github.com/tokio-rs/tokio/blob/a5f315c9d0f1b2ab1e382e5db2bcfbf680f964b7/tokio/src/runtime/scheduler/multi_thread/worker.rs)
+uses the current worker's LIFO slot or FIFO and injects remote wakes
+(`schedule_task`, `schedule_local`); `steal_work` can return one task.
+[Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/runtime/proc.go)
+uses the current P's queue or `runnext` in `ready`/`runqput`, then `wakep`;
+a shared time slice relies on preemption against starvation. In
+[async-executor 1.14.1](https://docs.rs/crate/async-executor/1.14.1/source/src/lib.rs)
+`schedule` pushes globally and notifies; a runner can steal into its local
+queue. None justifies a private handoff across an arbitrary Rust callback.
+Use only the idea of selecting during transfer, with Ritsu's existing
+queue and publication operations.
+
+### Queue visit screen
+
+Predict B1 removes ≥0.3 queue visits per burst reply, B2 removes more on
+successful searches. Count exact Rust RMW attempts, including failed CAS,
+and queue acquisitions in separate builds. First use one free GitHub ARM64
+host to reject misses. Rotate present, Tokio, base, B1 and B2 on both
+`burst-5000-64` and `burst-5000` (1,000 connections), same 5,000/s fixed
+client and validity checks as round four. Ten 10 s rounds, require ≥8
+common rounds per cell, median of paired ratios. Repeat the best viable
+arm on free hosts of both architectures before drawing a positive conclusion.
+A single host can reject a trial, not qualify it. Stop if neither clears
+ARM64 CPU ≤1.03× **both** references at both depths. Also require x86-64
+CPU ≤1.01× base, echo p99 ≤1.05× base, held p99 ≤3 ms with no loss,
+and ≤2.7 calls per serial 1 ms sleep (median of three 500→1,000 slopes).
+No extension of limits or third variant.
+
+[Collector](../perf/tokio_visits.py): apply [B1](../perf/visits-b1.patch)
+then [B2](../perf/visits-b2.patch) in a disposable archive only. Set
+`BASELINE_RUST=stable` with 1.101.0 and `rust-src` for `python3
+perf/tokio_visits.py --check`. The [Shuttle cut](../perf/visits_shuttle.rs)
+uses the archive's `Queue`, `Duty`, token and offer code. With the other
+worker racing the sleeper it completed 823 schedules for a direct push and
+71,489 for a steal, selection and offer. Reusing the zero after arming and
+using `grown` instead of `behind` for the remaining singleton each reached
+`work without a ring`. This models the composition, not runtime control
+flow, weak memory, bounded service or the audited alarm problem. No change
+to the candidate or to the proofs of the unpatched queue operations.
+
+Count before timing: three starts, keep complete five-arm rounds only,
+at least one per depth. Use the [intrinsic wrappers](../perf/atomic_sites.py)
+plus a separate marker per `Locked` guard release, including push and
+empty visits. No warm sends or close traffic inside the count. Check
+all three moving builds for held p99 on two CPUs, one CPU and half quota
+(200 blocks each, require actual throttling; 40 disabled-help controls
+with median ≥25 ms). Measure native CPU from the unlimited server-only
+cgroup, not the counted build. Compare the largest of the four ARM64 CPU
+ratios for each design, not the best individual cell.
+
 ## Round four: where the CPU goes
 
 [Five GitHub ARM64 hosts](https://github.com/mkusaka/ritsu/actions/runs/53314051854),

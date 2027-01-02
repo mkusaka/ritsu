@@ -193,7 +193,7 @@ def snapshot(pid):
     return dict(ns=b.cpu_time(pid), user=int(ticks[11]), kernel=int(ticks[12]), switches=switches)
 
 
-def sample(tree, cpus, arm, tool, raw):
+def sample(tree, cpus, arm, tool, raw, case=CASE):
     name = 'clock' if arm == 'off' else arm
     if tool == 'counters':
         name = 'counted-late' if arm == 'late' else 'counted'
@@ -203,7 +203,8 @@ def sample(tree, cpus, arm, tool, raw):
     if tool == 'sites':
         name = 'counted'
         cmd.append(f'ATOMIC_SITES={raw}')
-    cmd.extend([tree / name, 'tokio' if arm.split('-')[0] == 'tokio' else 'proto'])
+    runtime = {'tokio': 'tokio', 'present': 'ritsu'}.get(arm.split('-')[0], 'proto')
+    cmd.extend([tree / name, runtime])
     if tool == 'profile':
         cmd = ['perf', 'record', '-q', '-e', 'cycles:u', '-c', '40009', '-o', raw, '--', *cmd]
     if tool in ('pmu', 'cache'):
@@ -211,7 +212,7 @@ def sample(tree, cpus, arm, tool, raw):
         cmd = ['perf', 'stat', '-x,', '--no-big-num', '-o', raw, '-e', events, '--', *cmd]
     elif tool == 'calls':
         cmd = ['strace', '-qq', '-f', '-c', '-o', raw, *cmd]
-    _, conns, size, load, mode = CASE
+    _, conns, size, load, mode = case
     server = defaults.Child(cpus[0], *cmd, 2, size, mode)
     client = None
     try:
@@ -253,6 +254,8 @@ def sample(tree, cpus, arm, tool, raw):
                client_lag_us=float(values['lag'][3]), max_us=float(values['latency'][4]),
                p99_us=float(values['latency'][2]))
     row['per_second'] = row['replies'] * 1000 / WINDOW
+    if tool == 'sites':
+        row.update(sent=int(values['arrivals'][0]), latency_samples=int(values['latency'][0]))
     row['valid'] = row['replies'] == 50000 and small_load_ok(row, True)
     row.update({key: after[key] - before[key] for key in before})
     if tool == 'counters':

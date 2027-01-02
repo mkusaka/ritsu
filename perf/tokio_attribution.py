@@ -157,8 +157,8 @@ def perf(pid, tool, path):
             data.unlink()
 
 
-def window(tree, cpus, group, arm, conns, tool, path):
-    binary, runtime, workers = ARMS[arm]
+def window(tree, cpus, group, arm, conns, tool, path, *, arms=ARMS):
+    binary, runtime, workers = arms[arm]
     ms = 10000 if tool == 'time' else 6000
     cmd = [tree / f'server-{binary}', runtime, workers, b.SMALL, 'plain']
     server = Child(cpus[0], *quota_command(cmd, group))

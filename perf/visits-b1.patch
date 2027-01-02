@@ -1,0 +1,60 @@
+--- a/crates/ritsu-core-proto/src/runtime.rs
++++ b/crates/ritsu-core-proto/src/runtime.rs
+@@ -1136,9 +1136,7 @@
+     /// next one that is awake, and further only if that one is stuck. So each worker is
+     /// looked at by one other, and the cost for each does not grow with their number.
+-    ///
+-    /// Returns whether there is something to run.
+-    fn patrol(&self, own: &mut Own, now: Instant, idle: bool) -> bool {
++    fn patrol(&self, own: &mut Own, now: Instant, idle: bool) {
+         let Some(watch) = self.watch else {
+-            return false;
++            return;
+         };
+         own.patrol = later(now, watch);
+@@ -1160,5 +1158,4 @@
+             }
+         }
+-        self.has_work(own.me)
+     }
+
+@@ -1198,4 +1195,5 @@
+         let mut again = None;
+         let mut pinned_turn = false;
++        let mut skipped = false;
+         let mut turn = 0u32;
+         let (mut turns, mut looked) = (0, sys::time::now());
+@@ -1287,13 +1285,21 @@
+             }
+             // Pinned tasks of this worker and all others in turn. The former need no lock.
+-            let mut next = None;
+-            if pinned_turn || worker.queued.load(Relaxed) == 0 {
+-                next = current.pop_pinned();
+-            }
++            let mut next = if pinned_turn && !skipped {
++                current.pop_pinned()
++            } else {
++                None
++            };
+             pinned_turn = next.is_none();
+             let mut left = worker.movable.load(Relaxed);
+-            if next.is_none() || again.is_some() {
++            let ended = current.ended.take();
++            // A hint can defer one visit, never the locked check after arming sleep.
++            skipped = !skipped
++                && next.is_none()
++                && again.is_none()
++                && ended.is_none()
++                && worker.queued.load(Relaxed) == 0;
++            if !skipped && (next.is_none() || again.is_some() || ended.is_some()) {
+                 let mut locked = worker.lock();
+-                let forgotten = locked.queue.forget(current.ended.take());
++                let forgotten = locked.queue.forget(ended);
+                 if let Some(task) = again.take() {
+                     locked.push(task).by_itself();
+@@ -1308,4 +1314,5 @@
+             if next.is_none() {
+                 next = current.pop_pinned();
++                pinned_turn = next.is_none();
+             }
+             // Not before the look, which runs wakers. One that blocks can end after a shutdown has
