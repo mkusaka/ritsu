@@ -683,7 +683,7 @@ mod on_proto {
     use ritsu_core_proto::{
         local::{spawn_local, LocalTask},
         net::TcpStream as Stream,
-        runtime::{Builder, Spawner},
+        runtime::Spawner,
         source::sleep,
         task::Handle,
     };
@@ -707,7 +707,7 @@ mod on_proto {
     }
 
     pub fn counts() {
-        let workers = Builder::new(WORKERS).build().unwrap();
+        let workers = baseline::prototype_builder(WORKERS).build().unwrap();
         let spawner = workers.spawner();
         workers.block_on(spawns("outside", spawner.clone()));
         let task = workers.spawn(spawns("worker", spawner));
@@ -741,7 +741,7 @@ mod on_proto {
 
     pub fn memory() {
         let nap = thread::yield_now;
-        let workers = Builder::new(WORKERS).build().unwrap();
+        let workers = baseline::prototype_builder(WORKERS).build().unwrap();
         let start = |polled| workers.spawn(waits(polled)).detach();
         sleepers("worker/trivial", "proto", start, nap);
         let start = |polled| workers.spawn(sleeps(polled, || sleep(HOUR))).detach();

@@ -31,13 +31,24 @@ fn any_port() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
 
+async fn sleep_lateness<F: Future<Output = ()>>(count: usize, sleep: impl Fn(Duration) -> F) {
+    let delay = Duration::from_millis(1);
+    let mut latest = Duration::ZERO;
+    for _ in 0..count {
+        let due = std::time::Instant::now() + delay;
+        sleep(delay).await;
+        latest = latest.max(std::time::Instant::now().saturating_duration_since(due));
+    }
+    println!("{}", latest.as_nanos());
+}
+
 fn until_closed() {
     std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
 }
 
 // The runtime adapters differ; the work done before each barrier does not.
 macro_rules! swap_arm {
-    ($workers:ident, $build:expr, |$runtime:ident, $job:ident| $spawn:expr, $shutdown:expr) => {
+    ($workers:ident, $build:expr, |$runtime:ident, $job:ident| $spawn:expr, $shutdown:expr, $inside:expr, $turn:expr) => {
         pub fn swap(work: &str, count: usize, $workers: usize) {
             match work {
                 "lifecycle" | "lifecycle-smoke" => {
@@ -48,6 +59,22 @@ macro_rules! swap_arm {
                         |$runtime, $job| $spawn,
                         $shutdown,
                     );
+                }
+                "help" | "help-bare" => {
+                    let runtime = $build;
+                    let start = |$job: swap::Job| {
+                        let $runtime = &runtime;
+                        $spawn
+                    };
+                    let pause = |time| -> swap::Job {
+                        Box::pin(async move {
+                            sleep(time).await;
+                        })
+                    };
+                    swap::help(count, work == "help", start, $inside, pause, || {
+                        Box::pin($turn)
+                    });
+                    ($shutdown)(runtime);
                 }
                 "idle-sockets" => {
                     let runtime = $build;
@@ -83,7 +110,14 @@ mod on_ritsu {
         workers,
         Runtime::new(workers, 1024).unwrap(),
         |rt, job| rt.spawn(job).ok().unwrap().detach(),
-        |rt: Runtime| rt.shutdown_timeout(swap::LIMIT).unwrap()
+        |rt: Runtime| rt.shutdown_timeout(swap::LIMIT).unwrap(),
+        |job| Spawner::current()
+            .unwrap()
+            .spawn(job)
+            .ok()
+            .unwrap()
+            .detach(),
+        ritsu::coop::yield_now()
     );
 
     async fn echo(mut socket: TcpStream) {
@@ -124,6 +158,10 @@ mod on_ritsu {
                 runtime.spawn(server).ok().unwrap().detach();
                 until_closed();
             }
+            "sleep-lateness" => {
+                let task = runtime.spawn(sleep_lateness(count, sleep));
+                runtime.block_on(task.ok().unwrap()).unwrap();
+            }
             "sleep" => {
                 let task = runtime.spawn(async move {
                     for _ in 0..count {
@@ -155,7 +193,9 @@ mod on_tokio {
         workers,
         start(workers),
         |rt, job| drop(rt.spawn(job)),
-        |rt: Runtime| rt.shutdown_timeout(swap::LIMIT)
+        |rt: Runtime| rt.shutdown_timeout(swap::LIMIT),
+        |job| drop(tokio::spawn(job)),
+        tokio::task::yield_now()
     );
 
     fn start(workers: usize) -> Runtime {
@@ -190,6 +230,10 @@ mod on_tokio {
             "echo" | "accept" => {
                 runtime.spawn(accept());
                 until_closed();
+            }
+            "sleep-lateness" => {
+                let task = runtime.spawn(sleep_lateness(count, sleep));
+                runtime.block_on(task).unwrap();
             }
             "sleep" => {
                 let task = runtime.spawn(async move {
@@ -260,16 +304,29 @@ mod on_proto {
     use super::*;
     use ritsu_core_proto::{
         net::{TcpListener, TcpStream},
-        runtime::{Builder, Runtime, Spawner},
+        runtime::{Runtime, Spawner},
         source::sleep,
     };
 
     swap_arm!(
         workers,
-        Builder::new(workers).limit(workers * 1024).build().unwrap(),
+        baseline::prototype_builder(workers)
+            .limit(workers * 1024)
+            .watch(watch())
+            .build()
+            .unwrap(),
         |rt, job| rt.spawn(job).detach(),
-        |rt: Runtime| rt.shutdown(swap::LIMIT).unwrap()
+        |rt: Runtime| rt.shutdown(swap::LIMIT).unwrap(),
+        |job| Spawner::current().unwrap().spawn(job).detach(),
+        ritsu::coop::yield_now()
     );
+
+    /// How often a worker looks at the others. Zero switches these looks off, which plants the
+    /// loss of help that the `help` probe has to find.
+    fn watch() -> Option<Duration> {
+        let every = std::env::var("PROTO_WATCH_US").map_or(1000, |text| text.parse().unwrap());
+        (every > 0).then_some(Duration::from_micros(every))
+    }
 
     async fn echo(mut socket: TcpStream) {
         let mut frame = [0; SIZE];
@@ -547,10 +604,8 @@ mod on_proto {
     }
 
     pub fn run(work: &str, count: usize) {
-        let every = std::env::var("PROTO_WATCH_US").ok();
-        let every = every.map_or(1000, |text| text.parse().unwrap());
-        let every = Some(Duration::from_micros(every));
-        let runtime = Builder::new(WORKERS).watch(every).build().unwrap();
+        let builder = baseline::prototype_builder(WORKERS).watch(watch());
+        let runtime = builder.build().unwrap();
         match work {
             "gap" => gap(count, &runtime),
             "rescue" | "rescue-first" | "rescue-series" => {
@@ -590,6 +645,10 @@ mod on_proto {
             "echo" | "accept" => {
                 runtime.spawn(accept()).detach();
                 until_closed();
+            }
+            "sleep-lateness" => {
+                let task = runtime.spawn(sleep_lateness(count, sleep));
+                runtime.block_on(task).unwrap();
             }
             "sleep" => {
                 let task = runtime.spawn(async move {

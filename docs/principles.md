@@ -141,6 +141,9 @@ leave a division and call on the ready path. Inlining [both decoder boundaries](
 removes packaging on the eligible path but can grow the frame for fallback.
 Inspect both paths rather than assuming the annotation helps them equally.
 
+
+**Count the wait as well as the operation.** [Server-only echo counts](echo-cost.md#forced-park-changes-the-instruction-bill) differed by at most 3.0% between adjacent sample slopes when the peer verified a park, but by up to 30.6% in unforced short trains. An instruction budget that spans a wait needs an explicit batching and parking condition. Run the actual CPU and tail screen separately.
+
 An empty result can survive [enrollment](readiness-loop.md#retaining-a-miss-across-enrollment)
 if a generation sampled **before** the call still matches after enrollment.
 Count reports even without waiters. Another waiter's clear is not evidence
@@ -184,6 +187,21 @@ halved the loop when compiled as one unit, but went through the stack in the lib
 
 **Count lookups that return nothing.** In the [HTTP/2 control](http2-request-cost.md#baseline-server-only-instruction-slopes), the coalesced grant function rose from 166 instructions per serial request to 11,547 in the 100-stream replay. A scan for an eligible window can cost more than sending a grant. Count attempted lookups separately from selected updates before replacing the table or changing fairness; the burst slope itself was unstable. In the [indexed replay](http2-shape.md#where-the-gap-remains), the two grant bodies together fell to 72 instructions per burst request, but allocating and handling bytes still left the server above target. Charge index maintenance too: clearing already empty bits during collection cost more than choosing the next ready row.
 
+
+**A nonblocking wait can still consume someone else's wake.** Before letting another worker scan a kernel queue, separate transferable readiness from private park and retirement bells. A bounded drain also needs a way to observe the remainder without another arrival. The [Linux trial](few-cpus.md) uses level readiness of an inner epoll set; it assumes kernel progress and does not protect against a blocking poll.
+
+**Count the cost of keeping work local.** [Returning a wake to the previous worker](task-core-sticky.md#fewer-moves-almost-the-same-cpu) replaced steals with remote publications. On ARM64, worker changes fell from 0.569 to 0.116 per reply but CPU fell by less than 1%. Check both sides of the split: a successful remote wake does not advertise a singleton left behind a blocking callback.
+
+**Identify what is waiting before moving a queue.** A peer can steal a runnable, not an unread socket edge. Conversely, waiting on every socket cannot reveal a lone child hidden behind its parent's poll. In the [joined replay](own-busy.md), even the median child wait exceeded the p99 budget in 47 of 48 pairs. Check that floor before tuning rare outliers.
+
+**Balance is not a tail budget.** In the [shard replay](shard-lookout.md), independent queues at the archived shard CPU cost looked fast enough until the two-worker dispersion not explained by the queue model was carried forward. Report that residual and an idealized bound separately; do not transfer a p99 advantage from a saturated client or transfer a watch saving from a different reactor.
+
+**Count activations, but trace the wait.** In the [one-CPU screen](one-cpu-tail.md), the lazy arm used the same CPU as the present core with about one eighth the activations and over four times the p99. This does not show whether the event waiter was runnable, asleep or working on other events. Join kernel and user traces by request, then compare additive terms on the same tail requests.
+
+**Time the wake itself.** On [Xeon guests](single-tail.md#where-the-time-went) the interval from `sched_waking` to `sched_wakeup` averaged 159 µs on slow replies, before the worker was reported runnable. A trace starting at `sched_wakeup` misses it. Compare the same executable with itself and count consecutive uses of the same waiter: a shared driver and two fixed owners can expose different wake costs at the same arrival rate.
+
+**Separate waking from running.** An epoll waiter can be awake in the kernel while the runtime still counts it as parked. In the [handoff traces](one-cpu-handoff.md), two waiters slept about 10 µs at median but then waited 87 versus 678 µs to run. Count compute boundaries crossed after the wake, and switches without a sleep, before changing who rings a bell. An earlier switch alone need not drain the old backlog.
+
 **Next places:** permits of a semaphore that are given back together, and a scoped start of n tasks that wakes n workers (idea).
 
 ## 5. Let a measured signal set the amount
@@ -215,7 +233,13 @@ passed with the assigned labels, but crossing 1.20 was possible on three of its 
 hosts by relabeling unchanged builds. Report host models, within-host paired rounds and
 power for host-local losses before changing a future screen; never rescore a recorded miss.
 
+**Check who stops voting.** The [single-arrival replay](task-core-swap-checks.md#what-the-archived-controls-can-and-cannot-detect) can detect a uniform loss and still pass a loss confined to hosts whose duplicates disagree. Repeatability of selected hosts is not coverage of a CPU stratum; retain those observations and confirm the stratum separately.
+
 For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
+
+A scheduled look before a deadline can save a signal, not the obligation. [A 1 ms look](task-core-idle.md#one-active-clock-trial) just before expiry must retain the request or commit another wait: the next ordinary look can already be 999 µs late.
+
+Count the observations needed before a call, not just the tick length. A wake can resume an overdue patrol or start a whole new interval. A fresh turn may then need a second interval even when work is already visible ([confirmation trial](lookout-confirmation.md)).
 
 For retained memory, count the live blocks after a completed exchange **and**
 the allocation calls on return to work. A smaller idle footprint can just
@@ -248,6 +272,12 @@ only one turn runs there at a time, so the running ones alone could never ask fo
 
 The same view for a small load: a worker that is awake without work is not free capacity but cost.
 Count driver returns separately from task polls: [two event batches per poll](research-light-load.md) on one backend do not imply two runnable tasks or predict another backend's wake cost.
+
+In a closed-loop benchmark, a busy server is not enough to qualify a result.
+In the [ARM64 depth screen](task-core-swap-checks.md#depth-reviews-and-small-loads)
+both server workers could be busy while the client ran out of headroom.
+Measure the busiest client thread as well as server CPU; scaling the server
+down can preserve local depth but removes the very handoffs a wider test measures.
 
 ## 7. Go on early, and hold back only what others can see
 
@@ -329,6 +359,11 @@ Not everything here should be built. An idea fits if the answer to each question
 4. Does it leave the promises alone: strict order where it is documented, help within about 1 ms, cancellation that loses nothing?
 5. Is the ordinary case at most 3% worse?
 6. Does it replace a mechanism, or stand apart from the others? One more rule in the scheduler has to remove another one.
+
+Count the obligations, not just `unsafe` blocks. When a proof replaces a storage type,
+check implicit destruction as well as explicit transitions. In the [task cell trial](task-core-prototype.md#unsafe-code-and-its-alternatives)
+the proof cell had the same allocation and atomic counts but did not destroy a pending
+future at last release. Boxing alone and locking the transfer had different costs.
 
 **Take.** They fit as they are, and touch the scheduler little or not at all.
 

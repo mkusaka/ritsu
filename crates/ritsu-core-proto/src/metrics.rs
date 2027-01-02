@@ -82,6 +82,10 @@ const NAMES: &[&str] = &[
     "lookout_finds",
     "lookout_retries",
     "lookout_rests",
+    #[cfg(feature = "few-cpus")]
+    "sweeps",
+    #[cfg(feature = "replacement-candidate")]
+    "kernel_entries",
 ];
 const N: usize = NAMES.len();
 #[repr(align(128))]
@@ -150,6 +154,14 @@ pub(crate) fn add(index: usize, by: u64) {
             block.add(index, by)
         }
     });
+}
+#[cfg(all(
+    feature = "replacement-candidate",
+    target_os = "linux",
+    not(ritsu_model)
+))]
+pub(crate) fn kernel_entry() {
+    add(N - 1, 1);
 }
 pub(crate) fn lookout_timers(count: usize) {
     LOCAL.with(|local| {

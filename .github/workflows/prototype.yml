@@ -11,10 +11,10 @@ on:
         description: Runtimes in one comparison, see PROTOTYPES in perf/baseline.py
         default: ritsu,tokio,proto,proto-lazy
       groups:
-        description: JSON list of groups (micro, echo, skew, any, swap, quota, capacity or overload). [] for checks alone
+        description: JSON list of groups (micro, echo, skew, any, swap, quota, quota-trace, capacity, busy-trace, single-trace or overload). [] for checks alone
         default: '["micro", "echo", "skew"]'
       only:
-        description: Regular expression for the scenarios
+        description: Scenario regex (protocol timing uses protocol/cell/load)
         default: '.*'
       runner:
         description: GitHub-hosted x64 or ARM64 for timing; github-arm64 also forces GitHub for smoke
@@ -41,16 +41,41 @@ on:
         description: Exact replacement commit for the selected three-core protocol job; leave empty to skip
         default: ''
       protocol_work:
-        description: Three-core job (protocol load, memory, overload, or untimed plumbing smoke)
+        description: Protocol load, controls-only calibration, memory, overload, or untimed smoke
         type: choice
-        options: [protocol, memory, overload, smoke]
+        options: [protocol, protocol-controls, protocol-headroom, protocol-headroom-one, protocol-headroom-eight, protocol-headroom-tail, memory, overload, smoke]
         default: protocol
+      protocol_prototype:
+        description: Use the opt-in candidate on this exact checkout instead of a public replacement archive
+        type: boolean
+        default: false
+      candidate_layout:
+        description: Event queues when protocol_prototype selects the opt-in candidate
+        type: choice
+        options: [shared, owned]
+        default: shared
+      replacement_pilot:
+        description: Count attempt 1, pilot immediate delivery, or diagnose the attempt 2 base; never a gate
+        type: choice
+        options: [none, counts, pilot, help, base, base-half, sleep-trace, alarm-screen, help-cost, sleep-attribution]
+        default: none
 permissions:
   contents: read
 env:
   BASELINE_RUST: 1.101.0
   RUNTIMES: ${{ inputs.runtimes }}
 jobs:
+  help-cost:
+    if: inputs.replacement_pilot == 'help-cost'
+    uses: ./.github/workflows/help-cost.yml
+  sleep-attribution:
+    if: inputs.replacement_pilot == 'sleep-attribution'
+    uses: ./.github/workflows/sleep-attribution.yml
+  replacement-pilot:
+    if: inputs.replacement_pilot != '' && inputs.replacement_pilot != 'none' && inputs.replacement_pilot != 'help-cost' && inputs.replacement_pilot != 'sleep-attribution'
+    uses: ./.github/workflows/replacement-pilot.yml
+    with:
+      group: ${{ inputs.replacement_pilot }}
   checks:
     if: inputs.checks && inputs.arm_mode != 'pilot'
     # No time counts for a version that fails here.
@@ -102,7 +127,7 @@ jobs:
             echo "300 rounds of $program with '$VARIANT'"
           done <programs
   adaptive-checks:
-    if: inputs.checks && inputs.arm_mode != 'pilot' && contains(inputs.runtimes, 'proto-lazy-adaptive')
+    if: inputs.checks && inputs.arm_mode != 'pilot' && (contains(inputs.runtimes, 'proto-lazy-adaptive') || contains(inputs.runtimes, 'proto-lazy-shards'))
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
@@ -113,7 +138,69 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
-      - run: cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,ritsu-core-loom/lazy-role,ritsu-core-shuttle/lazy-role
+      - run: cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,ritsu-core-loom/lazy-role,ritsu-core-shuttle/lazy-role,ritsu-core-shuttle/adaptive-lookout
+  candidate-checks:
+    if: inputs.checks && contains(inputs.runtimes, 'proto-candidate')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runner == 'ubuntu-24.04' && '["ubuntu-24.04","macos-15","windows-latest"]' || '["ubuntu-24.04-arm"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - name: Exercise the replacement candidate on native Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          RITSU_LOOKOUT_SCREEN: '1'
+        run: |
+          mkdir -p evidence
+          { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; } > evidence/environment.txt
+          python3 -B -m unittest discover -s perf -p test_replacement.py
+          bash scripts/lookout-model-control.sh | tee evidence/lookout-models.txt
+          cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate,counters,ritsu-core-loom/lazy-role,ritsu-core-shuttle/replacement-candidate --test lookout_park --test sockets --test counters --test runtime_loom --test call_loom --test runtime_shuttle --test offer_shuttle -- --test-threads 1 --nocapture | tee evidence/candidate-models.txt
+          for layout in shared owned; do
+            export RITSU_TEST_CANDIDATE_LAYOUT=$layout
+            cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate --test lookout -- --test-threads 1 --nocapture | tee "evidence/candidate-tests-$layout.txt"
+            echo 'replacement-candidate tests passed' >> "evidence/candidate-tests-$layout.txt"
+            for cpus in 1 2; do
+              set=$(python3 -c 'import os,sys; n=int(sys.argv[1]); cpus=sorted(os.sched_getaffinity(0)); assert len(cpus)>=n; print(",".join(map(str, cpus[:n])))' "$cpus")
+              taskset -c "$set" cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate,counters --test kernel_entry --test turn_counts --test shutdown -- --test-threads 1 --nocapture | tee "evidence/candidate-$layout-$cpus-cpu.txt"
+            done
+          done
+      - name: Exercise candidate fallback on macOS and Windows
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          mkdir -p evidence
+          { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; } > evidence/environment.txt
+          for layout in shared owned; do
+            RITSU_TEST_CANDIDATE_LAYOUT=$layout cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate --test lookout --test shutdown --test sockets -- --test-threads 1 | tee "evidence/platform-tests-$layout.txt"
+          done
+      - name: Protocol, worker primitives and strict native Linux ring
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate --test threads --test process --test local_executor --test local_compat --test task_cost | tee evidence/primitives.txt
+          cargo "+$BASELINE_RUST" test --locked -p ritsu-http -p ritsu-tls -p ritsu-ws | tee evidence/protocol-tests.txt
+          cargo "+$BASELINE_RUST" test --locked -p ritsu-http --test duplex blocked_writes_time_out_but_a_slow_source_does_not | tee evidence/duplex-deadline.txt
+          cargo "+$BASELINE_RUST" test --locked -p ritsu-ws --test http handed_out_websockets_outlive_the_http_admission_seat | tee evidence/websocket-handoff.txt
+          python3 perf/h2.py --smoke --native | tee evidence/h2-smoke.txt
+          RITSU_REQUIRE_DIRECT=1 RITSU_REQUIRE_URING=1 cargo "+$BASELINE_RUST" test --locked -p ritsu --features uring --test uring --test files --test byte_stream | tee evidence/native-ring.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: candidate-tests-${{ runner.os }}-${{ runner.arch }}
+          path: evidence
+          if-no-files-found: error
   miri:
     if: inputs.checks && inputs.arm_mode != 'pilot'
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
@@ -146,12 +233,20 @@ jobs:
       - name: Counts that do not depend on the load
         run: |
           set -o pipefail
-          python3 perf/baseline.py prototype-counts --runtimes "$RUNTIMES" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p evidence
+          { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; } > evidence/environment.txt
+          python3 perf/baseline.py prototype-counts --runtimes "$RUNTIMES" --out evidence | tee -a "$GITHUB_STEP_SUMMARY"
           for features in counters counters,lazy-role; do
             echo "Looks at other workers for each second, $features" | tee -a "$GITHUB_STEP_SUMMARY"
             cargo "+$BASELINE_RUST" run --locked --release -p ritsu-core-proto --features "$features" --example watching | tee -a "$GITHUB_STEP_SUMMARY"
           done
           python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: prototype-counts
+          path: evidence
+          if-no-files-found: error
   measure:
     if: inputs.groups != '[]' && (inputs.arm_mode != 'pilot' || inputs.protocol_candidate == '')
     runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || (inputs.runner == 'github-arm64' || inputs.runner == 'ubuntu-24.04-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
@@ -163,10 +258,15 @@ jobs:
       matrix:
         group: ${{ fromJSON(inputs.arm_mode == 'pilot' && format('[{0}]', toJSON(fromJSON(inputs.groups)[0])) || inputs.groups) }}
         host: ${{ fromJSON(inputs.arm_mode == 'pilot' && '[1, 2, 3]' || inputs.hosts) }}
+    defaults:
+      run:
+        working-directory: host-${{ matrix.host }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The path is part of a build, and another build can cost some percent more or less.
+          path: host-${{ matrix.host }}
           # An arm can be an older commit.
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -179,6 +279,24 @@ jobs:
         run: |
           mkdir -p results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
+      - name: Check split waits and ordinary turn counts before quota measurements
+        if: matrix.group == 'quota' && matrix.host == 1 && contains(inputs.runtimes, 'proto-lazy-few')
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          for layout in '' ',own-event-queues'; do
+            for arm in lazy-role few-cpus; do
+              cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "counters,$arm$layout" --test turn_counts -- --nocapture
+            done
+            test=(cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "counters,few-cpus$layout")
+            "${test[@]}" --lib scans_leave_private_bells
+            timeout 300 taskset -c "$cpu" "${test[@]}" --test turn_counts --test active_reader --test split_wait --test sockets --test lookout --test shutdown -- --test-threads 1
+          done
+      - if: matrix.group == 'quota-trace' || matrix.group == 'busy-trace' || matrix.group == 'single-trace'
+        run: sudo apt-get update -q && sudo apt-get install -qy bpftrace
       - if: matrix.group == 'quota'
         shell: bash
         run: |
@@ -214,11 +332,19 @@ jobs:
         run: |
           sudo prlimit --pid $$ --nofile=65536:65536
           sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.ipv4.tcp_max_tw_buckets=2000
+          python3 -c 'import json,os; keys="GROUP HOST ROUNDS ONLY WORKERS WINDOW RUNTIMES".split(); print(json.dumps({k.lower():os.environ[k] for k in keys}))' > results/baseline-build.json
           python3 perf/baseline.py "$GROUP" --host "$HOST" --rounds "$ROUNDS" --runtimes "$RUNTIMES" --only "$ONLY" --workers "$WORKERS" --window "$WINDOW" --out results
-      - if: always() && matrix.group == 'quota'
-        run: if [[ -n "${BASELINE_SERVER_CGROUP:-}" ]]; then sudo rmdir "$BASELINE_SERVER_CGROUP"; fi
+      - name: Busy-worker diagnostic operation counts
+        if: ${{ !cancelled() && matrix.group == 'busy-trace' }}
+        run: |
+          set -o pipefail
+          python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" \
+            --only 'busy-worker(-paced)?' | tee results/busy-counts.md
+      - name: Count light and busy looks separately from confirmation timings
+        if: matrix.group == 'any' && (contains(inputs.runtimes, 'proto-lazy-adaptive+') || contains(inputs.runtimes, 'proto-candidate+'))
+        run: python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'single-5000(-64)?|busy-worker|blocked-worker' > results/confirmation-counts.md
       - name: Adaptive service and settled idle on this architecture
-        if: matrix.host == 1 && matrix.group == 'any' && (contains(inputs.runtimes, 'proto-lazy-adaptive-h') || (inputs.checks && contains(inputs.runtimes, 'proto-lazy-adaptive')))
+        if: matrix.host == 1 && matrix.group == 'any' && (contains(inputs.runtimes, 'proto-lazy-adaptive-h') || contains(inputs.runtimes, 'proto-lazy-adaptive+') || (inputs.checks && contains(inputs.runtimes, 'proto-lazy-adaptive')))
         env:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_DEV_DEBUG: '0'
@@ -229,13 +355,28 @@ jobs:
             echo "Service and settled idle: hold $hold"
             RITSU_TRIAL_LOOKOUT_HOLD=$hold cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,counters --test lookout --test counters -- --test-threads 1
           done
+      - name: Joined socket, timer and idle checks on this architecture
+        if: inputs.checks && matrix.host == 1 && matrix.group == 'any' && contains(inputs.runtimes, 'proto-lazy-shards')
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,own-event-queues,counters --test lookout --test sockets --test counters -- --test-threads 1
+      - name: Joined light-load attribution on this architecture
+        if: inputs.checks && matrix.host == 1 && matrix.group == 'any' && contains(inputs.runtimes, 'proto-lazy-shards')
+        run: |
+          set -o pipefail
+          python3 perf/baseline.py prototype-work --runtimes proto-lazy-adaptive,proto-lazy-shards \
+            --only 'single-5000(-64)?' | tee results/shard-counts.md
+      - if: always() && matrix.group == 'quota'
+        shell: bash
+        run: if [[ -n "${BASELINE_SERVER_CGROUP:-}" ]]; then sudo rmdir "$BASELINE_SERVER_CGROUP"; fi
       - if: always()
         run: python3 perf/arm-host.py finish results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: baseline-${{ matrix.group }}-${{ matrix.host }}
-          path: results
+          path: host-${{ matrix.host }}/results
           if-no-files-found: ignore
   protocols:
     if: inputs.protocol_candidate != ''
@@ -252,13 +393,21 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CANDIDATE: ${{ inputs.protocol_candidate }}
       PROTOCOL_WORK: ${{ inputs.protocol_work }}
+      PROTOCOL_ONLY: ${{ inputs.only }}
+      PROTOCOL_PROTOTYPE: ${{ inputs.protocol_prototype }}
+      PROTO_CANDIDATE_LAYOUT: ${{ inputs.candidate_layout }}
       WIDTH: ${{ matrix.width }}
       HOST: ${{ matrix.host }}
       ROUNDS: ${{ inputs.rounds }}
+    defaults:
+      run:
+        working-directory: host-${{ matrix.host }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The path is part of a build, and another build can cost some percent more or less.
+          path: host-${{ matrix.host }}
           fetch-depth: 0
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - run: python3 perf/arm-host.py start results
@@ -278,14 +427,32 @@ jobs:
             refuse 'protocol_candidate did not resolve to that exact commit in the checkout; publish it and use the full object ID'
           fi
           { git rev-parse HEAD; printf '%s\n' "$CANDIDATE"; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
+          mode=()
+          if [[ $PROTOCOL_PROTOTYPE == true ]]; then
+            [[ $CANDIDATE == "$(git rev-parse HEAD)" ]] || refuse 'prototype screen requires the exact checkout commit'
+            mode+=(--prototype)
+          fi
           case "$PROTOCOL_WORK" in
-            protocol) python3 perf/protocells.py --candidate "$CANDIDATE" --host "$HOST" --rounds "$ROUNDS" --out results ;;
+            protocol|protocol-controls|protocol-headroom|protocol-headroom-one|protocol-headroom-eight|protocol-headroom-tail)
+              calibration=()
+              case "$PROTOCOL_WORK" in
+                protocol-controls) calibration+=(--controls) ;;
+                protocol-headroom*) calibration+=(--controls --headroom) ;;
+              esac
+              case "$PROTOCOL_WORK" in
+                protocol-headroom-one) calibration+=(--one-worker) ;;
+                protocol-headroom-eight) calibration+=(--one-worker --lanes 8) ;;
+                protocol-headroom-tail) calibration+=(--pacer-lead-us 175) ;;
+              esac
+              python3 perf/protocells.py "${mode[@]}" "${calibration[@]}" --candidate "$CANDIDATE" \
+                --only "$PROTOCOL_ONLY" --host "$HOST" --rounds "$ROUNDS" --out results
+              ;;
             memory|overload)
               ulimit -n 16384 || refuse 'The runner could not provide the 16384-descriptor limit required by the census'
-              python3 perf/gatecensus.py "$PROTOCOL_WORK" --candidate "$CANDIDATE" --host "$HOST" --rounds "$ROUNDS" --workers "$WIDTH" --out results
+              python3 perf/gatecensus.py "$PROTOCOL_WORK" "${mode[@]}" --candidate "$CANDIDATE" --host "$HOST" --rounds "$ROUNDS" --workers "$WIDTH" --out results
               ;;
-            smoke) python3 perf/protocells.py --smoke --candidate "$CANDIDATE" --host "$HOST" --out results ;;
-            *) refuse 'Unsupported protocol_work; choose protocol, memory, overload or smoke' ;;
+            smoke) python3 perf/protocells.py --smoke "${mode[@]}" --candidate "$CANDIDATE" --host "$HOST" --out results ;;
+            *) refuse 'Unsupported protocol_work; choose protocol, protocol-controls, memory, overload or smoke' ;;
           esac
       - if: always()
         run: python3 perf/arm-host.py finish results
@@ -293,7 +460,7 @@ jobs:
         if: always()
         with:
           name: ${{ inputs.protocol_work == 'protocol' && 'protocols' || inputs.protocol_work }}-${{ matrix.host }}-w${{ matrix.width }}
-          path: results
+          path: host-${{ matrix.host }}/results
           if-no-files-found: error
   protocol-report:
     needs: protocols

@@ -196,6 +196,17 @@ mod budget_tests {
     }
 
     #[test]
+    fn slot_observer_notifies_and_consumes_its_registration() {
+        let (_tx, rx) = channel();
+        let signal = Arc::new(Signal(rx.0.as_ref().unwrap().clone(), AtomicUsize::new(0)));
+        let observer = AtomicWaker::new();
+        observer.register(&Waker::from(signal.clone()));
+        verus_memory::Observer::notify(&observer);
+        verus_memory::Observer::notify(&observer);
+        assert_eq!(signal.1.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn exhausted_receiver_defers_a_racing_send_or_close() {
         for publish in [true, false] {
             let (tx, mut rx) = channel();

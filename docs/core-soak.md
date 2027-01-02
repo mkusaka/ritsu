@@ -50,7 +50,9 @@ the same order of threads.
 ## Runs
 
 A long run is started by hand: `gh workflow run core-soak.yml -f seconds=9000`. It has to be
-repeated on the version that replaces the present core.
+repeated on the version that replaces the present core. The later
+[stage 2 fault-finding rehearsal](task-core-stage2-rehearsal.md#endurance-observation)
+ran 9,000 s on the opt-in shared candidate, not the final replacement.
 
 The [Linux run][run] used `5884675d`: `9ed82c49` with a temporary workflow. It tested the new
 core from `9e5416e3` with runtime reporting added. **This does not meet the replacement condition.**

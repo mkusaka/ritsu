@@ -17,6 +17,7 @@
 //! | All of the bytes asked for were passed to the kernel | It takes 1,024 buffers in one call, and more can be there |
 //! | Edge-triggered epoll or kqueue | Another driver would not report the rest |
 //! | More than 0 and less than 1 GiB | 0 is the end, and the kernel cuts very long transfers |
+//! | For a read, less than 1 KiB | The peer of a bulk transfer is often still sending, and a wait costs the place in the queue |
 //! | No end of the stream was reported | It came in the same edge, and none follows |
 //! | No urgent data was reported | A read stops there |
 use crate::{
@@ -116,12 +117,16 @@ fn exposed_descriptor_survives_registration_migration() {
     assert_eq!(byte, *b"a");
 }
 
-fn nearest() -> io::Result<(Owner, Option<usize>)> {
+fn nearest(socket: bool) -> io::Result<(Owner, Option<usize>)> {
     #[cfg(not(ritsu_model))]
     if let Some(driver) = crate::executor::current() {
         return Ok((driver, Some(0)));
     }
-    let worker = runtime::nearest();
+    let worker = if socket {
+        runtime::nearest_for(true)
+    } else {
+        runtime::nearest()
+    };
     #[cfg(not(ritsu_model))]
     if worker.is_err() {
         return Ok((crate::executor::fallback()?, None));
@@ -148,12 +153,22 @@ pub(crate) use crate::readiness::is_short;
 /// What a source needs to be watched.
 pub trait Watch {
     #[doc(hidden)]
+    fn descriptor(&self) -> Option<i32> {
+        None
+    }
+
+    #[doc(hidden)]
     fn watch(&self, queue: &Queue, key: u64) -> io::Result<()>;
     #[doc(hidden)]
     fn forget(&self, queue: &Queue);
 }
 #[cfg(all(unix, not(ritsu_model)))]
 impl<S: std::os::fd::AsFd> Watch for S {
+    fn descriptor(&self) -> Option<i32> {
+        use std::os::fd::AsRawFd;
+        Some(self.as_fd().as_raw_fd())
+    }
+
     fn watch(&self, queue: &Queue, key: u64) -> io::Result<()> {
         queue.add(self, key)
     }
@@ -305,7 +320,7 @@ impl<S: Watch> Io<S> {
     /// Watch the source now if this runs inside of a runtime.
     #[cfg(all(unix, not(ritsu_model)))]
     pub(crate) fn watch_if_possible(&self) -> io::Result<()> {
-        if crate::executor::current().is_some() || runtime::nearest().is_ok() {
+        if crate::executor::current().is_some() || runtime::has_driver() {
             self.place()?;
         }
         Ok(())
@@ -315,7 +330,7 @@ impl<S: Watch> Io<S> {
     /// the others use that place.
     #[cold]
     fn enter(&self, set: impl FnOnce(Place) -> bool) -> io::Result<()> {
-        let (home, _) = nearest()?;
+        let (home, _) = nearest(true)?;
         let readiness = Arc::<Readiness>::default();
         // A new stream can nearly always be written. If not, the first try says so.
         readiness
@@ -345,6 +360,7 @@ impl<S: Watch> Io<S> {
             if !first {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
+            home.reserve(key, || self.get_ref().descriptor())?;
             self.get_ref().watch(queue, key)
         });
         if let (Err(error), true) = (added, first) {
@@ -442,77 +458,9 @@ impl<S: Watch> Io<S> {
         Poll::Ready(result)
     }
 
-    /// `is_drained` says of a result that the next attempt would block.
-    fn attempt<R, F>(
-        &self,
-        waker: &Waker,
-        side: Side,
-        mut wait: impl FnMut(&Arc<Readiness>, &Waker) -> bool,
-        (operation, run): (&mut F, impl Fn(&mut F, &S) -> io::Result<R>),
-        is_drained: impl Fn(&R) -> bool,
-    ) -> Poll<io::Result<R>> {
-        if self.place.get().is_none() {
-            // Often a request has arrived with its connection. Then this saves the registration
-            // and an event. If not, the kernel reports the present state after the registration,
-            // so nothing that comes in between is lost.
-            loop {
-                match run(operation, self.get_ref()) {
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    result => return Poll::Ready(result),
-                }
-            }
-        }
-        let first = self.place()?;
-        let mut moved = None;
-        let mut look = side == Side::Read;
-        loop {
-            let place = moved.as_deref().unwrap_or(first);
-            let readiness = &place.readiness;
-            let Some(seen) = readiness.may_try(side) else {
-                // The record is as old as the last events that were collected. A caller that
-                // judges by this poll needs the source itself, once before the wait. The wait
-                // is refused if an event came meanwhile.
-                if look && budget::looks() {
-                    match run(operation, self.get_ref()) {
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => look = false,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                        result => return Poll::Ready(result),
-                    }
-                    continue;
-                }
-                #[cfg(not(ritsu_model))]
-                if away(&place.home) && !self.promoted.load(Relaxed) {
-                    self.promote(place)?;
-                }
-                if wait(readiness, waker) {
-                    return Poll::Pending;
-                }
-                continue;
-            };
-            if seen.is_broken() {
-                return Poll::Ready(Err(io::Error::other("the source cannot be watched")));
-            }
-            match run(operation, self.get_ref()) {
-                Ok(result) => {
-                    if is_drained(&result) && seen.trusts_short() {
-                        readiness.nothing_left(side, seen);
-                    }
-                    return Poll::Ready(Ok(result));
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if place.home.kind == Kind::Worker && place.home.is_closed() {
-                        // It counts as ready for good, so every later poll comes here too.
-                        let next = self.place_after(place)?;
-                        moved = Some(next);
-                        continue;
-                    }
-                    readiness.nothing_left(side, seen);
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Poll::Ready(Err(error)),
-            }
-        }
+    #[inline]
+    fn looking(&self) -> bool {
+        budget::looks()
     }
 }
 
@@ -548,6 +496,7 @@ impl<S: Watch> Io<S> {
     }
 }
 
+mod attempt;
 pub(crate) mod key;
 mod polling;
 pub use polling::PollState;
@@ -675,7 +624,7 @@ impl Future for Sleep {
             }
         }
         self.cancel();
-        let (home, current) = nearest().expect("timer driver");
+        let (home, current) = nearest(false).expect("timer driver");
         self.alarm = Some(alarm(home, current, self.due, context.waker()));
         Poll::Pending
     }

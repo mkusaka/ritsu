@@ -7,18 +7,26 @@ pub(crate) const FAST_MS: u64 = 1;
 #[cfg_attr(verus_only, verus_verify)]
 pub(crate) const SLOW_MS: u64 = 10;
 #[cfg_attr(verus_only, verus_verify)]
+pub(crate) const CONFIRM_US: u64 = 150;
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) const HEAD_US: u64 = 750;
+#[cfg_attr(verus_only, verus_verify)]
 pub(crate) struct Cadence {
     pub(crate) left: u8,
     pub(crate) confirming: bool,
+    pub(crate) saved: u8,
+    pub(crate) held_us: u64,
 }
 
 #[cfg_attr(verus_only, verus_verify)]
 impl Cadence {
-    #[cfg_attr(verus_only, verus_spec(out => ensures out.left == 0, out.confirming == startup))]
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.left == 0, out.confirming == startup, out.saved == 0, out.held_us == 1000))]
     pub(crate) fn new(startup: bool) -> Self {
         Self {
             left: 0,
             confirming: startup,
+            saved: 0,
+            held_us: 1000,
         }
     }
 
@@ -34,13 +42,45 @@ impl Cadence {
         }
     }
 
+    #[cfg_attr(verus_only, verus_spec(us =>
+        requires self.held_us == CONFIRM_US || self.held_us == HEAD_US || self.held_us == 1000,
+        ensures us == if self.left > 0 && self.saved > 0 { self.held_us } else if self.left > 0 || self.confirming { 1000 } else { 10000 },
+        100 < us <= 10000,
+    ))]
+    pub(crate) fn micros(&self) -> u64 {
+        if self.left > 0 && self.saved > 0 {
+            self.held_us
+        } else {
+            self.millis() * 1000
+        }
+    }
+
     #[cfg_attr(verus_only, verus_spec(ensures
+        final(self).held_us == if found { HEAD_US } else if retry { CONFIRM_US } else { 1000 },
+        final(self).saved == if (found && old(self).left > 1) || (old(self).left == 0 && !old(self).confirming && !retry) {
+            4int
+        } else if old(self).left > 0 && old(self).held_us < 1000 && old(self).saved > 0 {
+            old(self).saved - 1
+        } else { old(self).saved as int },
         final(self).left == if found { hold as int } else if old(self).left > 0 {
             old(self).left - 1
         } else { 0 },
         final(self).confirming == (!found && retry && old(self).left == 0 && !old(self).confirming),
     ))]
     pub(crate) fn sampled(&mut self, found: bool, retry: bool, hold: u8) {
+        // One unused hold unit or slow surplus pays for four advances, never extra looks.
+        if (found && self.left > 1) || (self.left == 0 && !self.confirming && !retry) {
+            self.saved = 4;
+        } else if self.left > 0 && self.held_us < 1000 {
+            self.saved = self.saved.saturating_sub(1);
+        }
+        self.held_us = if found {
+            HEAD_US
+        } else if retry {
+            CONFIRM_US
+        } else {
+            1000
+        };
         // A slow look can buy one fast confirmation; a fast look cannot.
         self.confirming = !found && retry && self.left == 0 && !self.confirming;
         self.left = if found {
@@ -51,10 +91,16 @@ impl Cadence {
     }
 
     #[cfg_attr(verus_only, verus_spec(ensures
+        final(self).held_us == HEAD_US,
+        final(self).saved == if elapsed > 0 && old(self).left > 0 || elapsed >= 9 { 4 } else { old(self).saved },
         final(self).left == if old(self).left > elapsed { old(self).left - elapsed } else { 0 },
         final(self).confirming == (final(self).left == 0 && elapsed as int >= SLOW_MS - FAST_MS),
     ))]
     pub(crate) fn after_rest(&mut self, elapsed: u8) {
+        self.held_us = HEAD_US;
+        if elapsed > 0 && self.left > 0 || elapsed >= 9 {
+            self.saved = 4;
+        }
         self.left = self.left.saturating_sub(elapsed);
         // The idle gap pays for a short baseline even if the hold expired.
         self.confirming = self.left == 0 && u64::from(elapsed) >= SLOW_MS - FAST_MS;

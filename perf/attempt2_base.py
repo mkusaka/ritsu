@@ -1,0 +1,210 @@
+"""Free three-host diagnostics for attempt 2's base, not an acceptance screen."""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import resource
+import shutil
+import subprocess
+import tempfile
+
+import attempt2_http
+import baseline as b
+from replacement_judge import small_load_ok
+from replacement_pilot import CELLS, STOCK, WINDOW, count_sample
+from swap_checks import help_sample
+
+ARMS = ('ritsu', 'tokio', 'before', 'after')
+DEADLINE_AWARE = '971ccad222be7efaa4b882f7f76b5a7d3da1201c6db10ee89d4051845b355af7'
+
+
+def built_pair(scratch, *, with_counts=True, alarm_screen=False):
+    def build(arm):
+        for counter in (False, True) if with_counts and arm != 'ring' else (False,):
+            b.build_prototypes((b.CANDIDATE,), counters=counter)
+            root = b.built(b.CANDIDATE, counter) / 'release'
+            if counter:
+                shutil.copy2(root / 'server', scratch / f'{arm}-counters')
+            else:
+                for exe in ('server', 'probe'):
+                    shutil.copy2(root / exe, scratch / f'{arm}-{exe}')
+
+    build('after')
+    src = 'crates/ritsu-core-proto/src'
+    if alarm_screen:
+        paths = [Path(src) / name for name in ('driver.rs', 'runtime/lookout.rs', 'runtime/alarm_look.rs')]
+        saved = [path.read_bytes() for path in paths]
+        try:
+            for path in paths:
+                path.write_bytes(subprocess.check_output(['git', 'show', f'{DEADLINE_AWARE}:{path}']))
+            build('before')
+            driver = paths[0].read_text()
+            start = driver.index('        #[cfg(', driver.index('        if let Some(waiter) = crate::timers::deadline::hasten'))
+            end = driver.index('        if by.is_some() {', start)
+            paths[0].write_text(driver[:start] + driver[end:])
+            build('ring')
+        finally:
+            for path, original in zip(paths, saved, strict=True):
+                path.write_bytes(original)
+        subprocess.run(['git', 'diff', '--exit-code', '--', src], check=True)
+        return
+    patch = subprocess.check_output(['git', 'diff', '--binary', STOCK, 'HEAD', '--', src])
+    if not patch:
+        raise SystemExit('need a changed prototype')
+    subprocess.run(['git', 'apply', '--reverse'], input=patch, check=True)
+    try:
+        build('before')
+    finally:
+        subprocess.run(['git', 'apply'], input=patch, check=True)
+    subprocess.run(['git', 'diff', '--exit-code', '--', src], check=True)
+
+
+def report(out, scratch, cpus, host, *, half_only=False, alarm_screen=False):
+    def cmd(arm, binary):
+        if arm in ('before', 'after', 'ring'):
+            return ['env', 'PROTO_CANDIDATE_LAYOUT=shared', scratch / f'{arm}-{binary}', 'proto']
+        return b.program(binary, arm)
+
+    def rotate(arms, round):
+        at = (host + round) % len(arms)
+        return arms[at:] + arms[:at]
+
+    failed = False
+    with (out / 'samples.csv').open('w', newline='') as file:
+        writer = csv.writer(file)
+        writer.writerow(('cell', 'arm', 'round', 'tool', 'replies', 'metric', 'value'))
+
+        def run(cell, arm, round, tool, sample):
+            nonlocal failed
+            try:
+                replies, data = sample()
+                writer.writerows((cell, arm, round, tool, replies, m, n) for m, n in data.items())
+            except (b.defaults.Failure, subprocess.SubprocessError) as error:
+                print(f'{cell} {arm} {round} {tool}: {error}', flush=True)
+                failed = True
+            file.flush()
+
+        for case in (c for c in b.EVERY if not half_only and c[0] in CELLS):
+            cell = case[0]
+            for arm in rotate(('ritsu', 'before', 'after'), 0):
+                tools = ('strace', 'perf', 'bell') + (('scheduler',) if arm != 'ritsu' else ())
+                for tool in tools:
+                    b.WARM = 500 if tool == 'scheduler' else 0
+                    raw = out / f'{cell}-{arm}-{tool}.log'
+                    command = cmd(arm, 'counters' if tool == 'scheduler' else 'server')
+                    run(cell, arm, 0, tool, lambda: count_sample(case, arm, cpus, scratch, tool, raw, command=command))
+            if alarm_screen:
+                for n in (1, 2):
+                    b.WARM = 0
+                    for arm in rotate(('before', 'after'), n):
+                        raw = out / f'{cell}-{arm}-strace-{n}.log'
+                        command = cmd(arm, 'server')
+                        run(cell, arm, n, 'strace', lambda: count_sample(case, arm, cpus, scratch, 'strace', raw, command=command))
+            if cell == 'single-5000-64':
+                b.WARM = 500
+                for n in range(5):
+                    for arm in rotate(ARMS, n):
+                        def timing():
+                            row = b.socket_sample(case, arm, cpus, server_command=cmd(arm, 'server'))
+                            if not small_load_ok({**row, 'isolated': True}, False):
+                                raise b.defaults.Failure('invalid small-load round')
+                            return int(row['replies']), row
+                        run(cell, arm, n, 'timing', timing)
+
+        for work in () if half_only else ('sleep', 'http'):
+            for n in range(3):
+                arms = ('ritsu', 'before', 'after')
+                if alarm_screen:
+                    arms = (*ARMS, 'ring') if work == 'sleep' else (*arms, 'ring')
+                for arm in rotate(arms, n):
+                    exe = [scratch / f'http-{arm}', 'ritsu'] if work == 'http' and arm != 'ritsu' else cmd(arm, 'probe')
+
+                    def calls():
+                        before, after = (b.traced(arm, work, count, probe=exe, cpus=cpus[0]) for count in (500, 1000))
+                        value = {k: (after.get(k, 0) - before.get(k, 0)) for k in before.keys() | after.keys()}
+                        return 500, {'syscalls': sum(value.values()), **value}
+
+                    run(work, arm, n, 'strace-residual', calls)
+
+        if alarm_screen:
+            cpu_list = ','.join(map(str, cpus[0]))
+            for n in range(3):
+                for arm in rotate((*ARMS, 'ring'), n):
+                    command = ['taskset', '-c', cpu_list, *cmd(arm, 'probe')]
+
+                    def cpu_sample():
+                        elapsed = []
+                        for count in (500, 3000):
+                            before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                            subprocess.run([*command, 'sleep', str(count)], check=True, timeout=60)
+                            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                            cpu = after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime
+                            elapsed.append(round(cpu * 1e9))
+                        short, long = elapsed
+                        if long <= short:
+                            raise b.defaults.Failure('no positive CPU slope')
+                        return 2500, {'cpu_ns': long - short, 'cpu_500_ns': short, 'cpu_3000_ns': long}
+
+                    def lateness():
+                        output = subprocess.check_output([*command, 'sleep-lateness', '1000'], text=True, timeout=60)
+                        return 1000, {'latest_lateness_ns': int(output.strip())}
+
+                    run('sleep', arm, n, 'cpu', cpu_sample)
+                    run('sleep', arm, n, 'lateness', lateness)
+
+        quota = Path(os.environ['BASELINE_SERVER_CGROUP'])
+        cells = (('help-half-cpu', quota),) if half_only else (('help-one-cpu', None), ('help-half-cpu', quota))
+        for cell, path in cells:
+            for arm in rotate(('before', 'after'), 0):
+                def held():
+                    row = help_sample(cmd(arm, 'probe'), None, cpus[0][:1], 2, b.HELP_BLOCKS,
+                                      out / f'{cell}-{arm}.log', path)
+                    if row['lost'] or (path and not row.get('throttled_us')):
+                        raise b.defaults.Failure('lost help or no half-CPU throttling observed')
+                    return b.HELP_BLOCKS, row
+                run(cell, arm, 0, 'help', held)
+    return int(failed)
+
+
+def trace_sleep(out, cpus):
+    """Keep thread names and futex addresses, not timing results, for the serial sleep."""
+    b.build_prototypes((b.CANDIDATE,))
+    command = b.program('probe', b.CANDIDATE)
+    for count in (500, 1000):
+        subprocess.run(['taskset', '-c', ','.join(map(str, cpus)), 'strace', '-ff', '-qq', '-ttt', '-yy',
+                        '-o', out / f'sleep-{count}', *command, 'sleep', str(count)], check=True, timeout=120)
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--host', choices=range(1, 4), type=int, required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--half-only', action='store_true', help='retry only the half-CPU hold diagnostic')
+    mode.add_argument('--sleep-trace', action='store_true', help='trace thread roles in the original sleep probe')
+    mode.add_argument('--alarm-screen', action='store_true', help='compare event-cover alarm arms, with serial sleep CPU and lateness')
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    cpus = b.processors()
+    server, client = map(b.physical_cpus, cpus)
+    if not (server and client and server.isdisjoint(client)):
+        raise SystemExit('need disjoint physical server and client CPUs')
+    (args.out / 'placement.json').write_text(json.dumps(dict(server=cpus[0], client=cpus[1], physical_disjoint=True)) + '\n')
+    if args.sleep_trace:
+        return trace_sleep(args.out, cpus[0])
+    b.PACED_WINDOW = WINDOW
+    if not args.half_only:
+        b.build()
+        b.run('cargo', f'+{b.RUST}', 'build', '--locked', '--release', '--bin', 'defaults_client', cwd=b.ROOT)
+    with tempfile.TemporaryDirectory() as directory:
+        scratch = Path(directory)
+        built_pair(scratch, with_counts=not args.half_only, alarm_screen=args.alarm_screen)
+        if not args.half_only:
+            attempt2_http.build_pair(scratch, deadline_aware=DEADLINE_AWARE if args.alarm_screen else None)
+        return report(args.out, scratch, cpus, args.host, half_only=args.half_only, alarm_screen=args.alarm_screen)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

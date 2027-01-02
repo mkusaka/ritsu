@@ -65,8 +65,9 @@ tracing job must not delay the start of stress and duplex tests.
   its own cache key so the two saves cannot race.
 - Full Checks give each demo server a separate job. Both Miri models of the
   prototype run concurrently. Each runs `room_check` separately from the
-  other targets, with its own Cargo directory. All four processes must
-  pass. They have a runner of their own: beside the other Miri suites they took
+  other targets, and after those the unit tests and the limit, readiness and
+  socket tests, each part with its own Cargo directory. Four processes run at
+  a time, and all eight must pass. They have a runner of their own: beside the other Miri suites they took
   766 of their 900 s, and more shutdown tests [passed that limit](https://github.com/mkusaka/ritsu/actions/runs/52664622884). Stress keeps the debug pair together and builds release separately.
 - The first job starts at once for every push. The suites of one push run at a
   time, and only the newest push waits for them. GitHub ends the ones in between

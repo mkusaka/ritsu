@@ -23,7 +23,12 @@ const SHORT: Duration = Duration::from_millis(5);
 const EVER: Duration = Duration::MAX;
 
 fn runtime(workers: usize) -> Runtime {
-    Builder::new(workers).build().unwrap()
+    let builder = Builder::new(workers);
+    #[cfg(feature = "replacement-candidate")]
+    let builder = builder.replacement_candidate(
+        std::env::var("RITSU_TEST_CANDIDATE_LAYOUT").as_deref() != Ok("shared"),
+    );
+    builder.build().unwrap()
 }
 
 /// Fails instead of hanging.

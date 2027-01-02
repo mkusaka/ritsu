@@ -1,4 +1,4 @@
-//! Matched, self-checking operations for cost-map.py. The blocking peer is in the same process.
+//! Matched operations for cost-map.py and a server-only echo-cost.py mode.
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::rt::TokioIo;
 use ritsu::{
@@ -56,18 +56,32 @@ impl<F: Future<Output = ()> + Send + 'static> hyper::rt::Executor<F> for Spawn {
 impl Runtime {
     fn new(name: &str) -> Self {
         match name {
-            "ritsu" => Self::Ritsu(ritsu::Runtime::new(2, 128).unwrap()),
-            "proto-lazy" => Self::Proto(
-                ritsu_core_proto::runtime::Builder::new(2)
-                    .watch(Some(Duration::from_millis(
-                        std::env::var("COST_PATROL_MS").map_or(1, |value| value.parse().unwrap()),
-                    )))
+            "ritsu" => Self::Ritsu(
+                ritsu::Runtime::builder()
+                    .workers(2)
+                    .capacity(128)
+                    .thread_name("cost-worker")
                     .build()
                     .unwrap(),
             ),
+            "proto-lazy" | "proto-lazy-adaptive" | "proto-lazy-shards" => {
+                let builder = ritsu_core_proto::runtime::Builder::new(2).thread_name("cost-worker");
+                let builder = match name {
+                    "proto-lazy" => builder.watch(Some(Duration::from_millis(
+                        std::env::var("COST_PATROL_MS").map_or(1, |value| value.parse().unwrap()),
+                    ))),
+                    #[cfg(feature = "echo-cost")]
+                    "proto-lazy-adaptive" => builder,
+                    #[cfg(feature = "echo-cost")]
+                    "proto-lazy-shards" => builder.own_event_queues(),
+                    _ => panic!("{name} needs the echo-cost feature"),
+                };
+                Self::Proto(builder.build().unwrap())
+            }
             "tokio" => Self::Tokio(
                 tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
+                    .thread_name("cost-worker")
                     .enable_all()
                     .build()
                     .unwrap(),
@@ -183,9 +197,13 @@ fn external_wake(rt: &Runtime, n: usize) {
     });
 }
 
-async fn echo(mut io: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin) {
+async fn echo<F: Future<Output = ()> + Send>(
+    mut io: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    mut before_reply: impl FnMut() -> F,
+) {
     let mut frame = [0; PAYLOAD.len()];
     while io.read_exact(&mut frame).await.is_ok() {
+        before_reply().await;
         if io.write_all(&frame).await.is_err() {
             break;
         }
@@ -222,7 +240,18 @@ async fn native(
     op: &'static str,
 ) {
     match op {
-        "echo" | "rest" | "light" => echo(ritsu_compat::Compat::new(socket)).await,
+        "echo" | "rest" | "light" => echo(ritsu_compat::Compat::new(socket), || async {}).await,
+        "timer" => {
+            let proto = matches!(spawn, Spawn::Proto(_));
+            echo(ritsu_compat::Compat::new(socket), || async move {
+                if proto {
+                    cancel_after_first_poll(ritsu_core_proto::source::sleep(FAR)).await;
+                } else {
+                    cancel_after_first_poll(ritsu::time::Timer::after(FAR)).await;
+                }
+            })
+            .await;
+        }
         "h1" => {
             ServerConnection::new(socket, Default::default())
                 .run(&|mut x| async move { x.respond(Response::new(Status::OK)).await })
@@ -251,7 +280,13 @@ async fn native(
 
 async fn reference(socket: tokio::net::TcpStream, spawn: Spawn, op: &'static str) {
     match op {
-        "echo" | "rest" | "light" => echo(socket).await,
+        "echo" | "rest" | "light" => echo(socket, || async {}).await,
+        "timer" => {
+            echo(socket, || async {
+                cancel_after_first_poll(tokio::time::sleep(FAR)).await
+            })
+            .await
+        }
         "ws" => {
             let mut ws = WebSocketStream::from_raw_socket(socket, Role::Server, None).await;
             while let Some(Ok(Message::Binary(bytes))) = ws.next().await {
@@ -273,32 +308,7 @@ fn setup(rt: &Runtime, op: &'static str) -> TcpStream {
         .unwrap();
     peer.set_write_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    let (socket, _) = listener.accept().unwrap();
-    socket.set_nodelay(true).unwrap();
-    socket.set_nonblocking(true).unwrap();
-    let spawn = rt.spawn();
-    let service = spawn.clone();
-    match rt {
-        Runtime::Ritsu(_) => spawn.start(async move {
-            native(ritsu::io::TcpStream::from_std(socket).unwrap(), service, op).await
-        }),
-        Runtime::Proto(_) => spawn.start(async move {
-            native(
-                ritsu_core_proto::net::TcpStream::from_std(socket).unwrap(),
-                service,
-                op,
-            )
-            .await
-        }),
-        Runtime::Tokio(_) => spawn.start(async move {
-            reference(
-                tokio::net::TcpStream::from_std(socket).unwrap(),
-                service,
-                op,
-            )
-            .await
-        }),
-    }
+    let _done = serve(rt, &listener, op);
     if op == "h2" {
         peer.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
             .unwrap();
@@ -312,6 +322,40 @@ fn setup(rt: &Runtime, op: &'static str) -> TcpStream {
         }
     }
     peer
+}
+
+fn serve(rt: &Runtime, listener: &TcpListener, op: &'static str) -> std::sync::mpsc::Receiver<()> {
+    let (socket, _) = listener.accept().unwrap();
+    socket.set_nodelay(true).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let spawn = rt.spawn();
+    let service = spawn.clone();
+    let (done, wait) = sync_channel(1);
+    spawn.start(async move {
+        match &service {
+            Spawn::Ritsu(_) => {
+                native(ritsu::io::TcpStream::from_std(socket).unwrap(), service, op).await
+            }
+            Spawn::Proto(_) => {
+                native(
+                    ritsu_core_proto::net::TcpStream::from_std(socket).unwrap(),
+                    service,
+                    op,
+                )
+                .await
+            }
+            Spawn::Tokio(_) => {
+                reference(
+                    tokio::net::TcpStream::from_std(socket).unwrap(),
+                    service,
+                    op,
+                )
+                .await
+            }
+        }
+        let _ = done.send(());
+    });
+    wait
 }
 
 fn h2_frame(peer: &mut TcpStream) -> (u8, u8, u32) {
@@ -503,8 +547,25 @@ mod counts {
 
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if let [_, flag, core, op] = &args[..] {
+        if flag == "--server" {
+            let op = ["echo", "ws", "timer"]
+                .into_iter()
+                .find(|x| x == op)
+                .unwrap();
+            let rt = Runtime::new(core);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            println!(
+                "listen,{},{}",
+                std::process::id(),
+                listener.local_addr().unwrap().port()
+            );
+            serve(&rt, &listener, op).recv().unwrap();
+            return;
+        }
+    }
     let [_, core, op, n] = &args[..] else {
-        panic!("usage: cost-work CORE OP N")
+        panic!("usage: cost-work CORE OP N | --server CORE OP")
     };
     let n: usize = n.parse().unwrap();
     assert!(n > 0);

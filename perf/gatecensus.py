@@ -11,7 +11,7 @@ import statistics
 import tempfile
 import time
 
-from protocells import ARMS, ROOT, build, git, placement, process, revision
+from protocells import ARMS, ROOT, build, candidate_layout, git, placement, process, revision
 
 KEYS = 'accepted closed ready replies errors refused timers charged deadlines tasks heap_bytes'.split()
 MEMORY_CYCLES = 2
@@ -78,7 +78,7 @@ def os_counts(proc):
 
 
 def sample(built, arm, protocol, workers, n, kind, smoke, cpus, record, plant=None):
-    server_cpu, client_cpu, _ = cpus
+    server_cpu, client_cpu, *_ = cpus
     cycles = OVERLOAD_CYCLES if kind == 'overload' else MEMORY_CYCLES
     with tempfile.TemporaryDirectory() as tmp:
         cert = Path(tmp) / 'cert.der'
@@ -246,6 +246,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('kind', choices=('memory', 'overload'))
     p.add_argument('--candidate', required=True)
+    p.add_argument('--prototype', action='store_true', help='screen the opt-in candidate on this exact checkout')
     p.add_argument('--smoke', action='store_true')
     p.add_argument('--host', default='local')
     p.add_argument('--rounds', type=int, default=5)
@@ -262,8 +263,8 @@ def main():
     if git(ROOT, 'status', '--porcelain', '--untracked-files=no', *paths):
         p.error('runtime and protocol packages must be committed (measurements also require the harness committed)')
     candidate = revision(args.candidate)
-    if base == candidate[1]:
-        p.error('candidate must differ from present')
+    if (base == candidate[1]) != args.prototype:
+        p.error('--prototype uses this exact commit; the public replacement must be a different commit')
     if (args.kind == 'memory' and not args.smoke and args.workers is None
             or args.kind == 'overload' and args.workers not in (None, 2)):
         p.error('select --workers 2 or 8 for memory jobs; overload uses two')
@@ -276,7 +277,8 @@ def main():
                     toolchain=os.getenv('BASELINE_RUST', 'stable'), host=args.host, kind=args.kind,
                     smoke=args.smoke, rounds=rounds, workers=args.workers,
                     cycles=OVERLOAD_CYCLES if args.kind == 'overload' else MEMORY_CYCLES,
-                    server_cpus=cpus[0], client_cpu=cpus[1])
+                    server_cpus=cpus[0], client_cpu=cpus[1], layout=candidate_layout(args.prototype),
+                    mode='prototype' if args.prototype else 'public')
     print(json.dumps(metadata), flush=True)
     target = args.target_dir.resolve()
     target.mkdir(parents=True, exist_ok=True)
@@ -284,7 +286,7 @@ def main():
     (args.out / 'census-build.json').write_text(json.dumps(metadata, indent=2) + '\n')
     checked = 0
     with tempfile.TemporaryDirectory(dir=target) as tmp, (args.out / f'{args.kind}.jsonl').open('w') as out:
-        built = build(candidate, base, target, Path(tmp), args.smoke, census=True)
+        built = build(candidate, base, target, Path(tmp), args.smoke, census=True, prototype=args.prototype)
         if args.kind == 'overload':
             with (args.out / 'overload-leak-control.jsonl').open('w') as control:
                 leak_control(built, args.smoke, cpus, lambda row: print(json.dumps(row), file=control, flush=True))

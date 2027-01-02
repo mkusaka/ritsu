@@ -1,11 +1,19 @@
 """Check that the production exchange gate rejects premature reuse."""
-from wrong_rules import REFUSED, refuse
+from wrong_rules import REFUSED, ROOT, refuse
 
 OBSERVATION = "ritsu-http/src/transport/observation.rs"
 STEPS = "ritsu-http/src/client_steps.rs"
 TRANSPORT = "ritsu-http/src/transport_steps.rs"
 POLL = "verus-async/proofs/shared/poll.rs"
 LOOK = "ritsu-http/proofs/support/look.rs"
+
+
+def forwards_mark(text):
+    # A Boolean handed to the checked classifier is not proof that fill saw the mark.
+    probe = text.split("pub async fn probe(", 1)[1].split("    ///", 1)[0]
+    cut = """let poll = coop::look(|| fill.as_mut().poll(&mut Context::from_waker(&waker)));
+            seen = look(poll, woken.0.load(Ordering::Acquire), true);"""
+    return probe.count(cut) == 1
 
 
 def client(production, changes, *options):
@@ -186,9 +194,26 @@ if __name__ == "__main__":
         ("wait again on pending", "Poll::Pending => None,\n", "Poll::Pending => return Poll::Pending,\n"),
     ], "--verify-only-module", "observation", "--verify-function", "once")
     client(TRANSPORT, [
-        ("take an interruption for silence", "Poll::Pending if woken => Look::Unknown", "Poll::Pending if woken => Look::Empty"),
-        ("never find a connection idle", "Poll::Pending => Look::Empty", "Poll::Pending => Look::Unknown"),
+        ("take an interruption for silence", "Poll::Pending if !fresh || woken => Look::Unknown", "Poll::Pending if !fresh => Look::Unknown"),
+        ("take a poll without fresh evidence for silence", "Poll::Pending if !fresh || woken => Look::Unknown", "Poll::Pending if woken => Look::Unknown"),
+        ("never find a connection idle", "Poll::Pending => Look::Empty(ConfirmedEmpty(()))", "Poll::Pending => Look::Unknown"),
     ], "--verify-only-module", "transport_steps", "--verify-function", "look")
+    transport = (ROOT / "crates/ritsu-http/src/transport.rs").read_text()
+    if not forwards_mark(transport):
+        raise SystemExit("probe must classify the same poll it ran under coop::look")
+    dropped = transport.replace(
+        "coop::look(|| fill.as_mut().poll(&mut Context::from_waker(&waker)))",
+        "fill.as_mut().poll(&mut Context::from_waker(&waker))",
+    )
+    if forwards_mark(dropped):
+        raise SystemExit("the probe source check accepted a wrapper that drops the mark")
+    print("Rejected by source check: a wrapper that drops the mark")
+    evidence = "ritsu-http/proofs/idle_evidence.rs"
+    refuse("crates", evidence, evidence, [
+        ("claim that a wrapper preserved the missing mark", "look(read, woken, socket.marked)", "look(read, woken, true)"),
+        ("take foreign Pending for fresh evidence", "(Poll::Pending, woken, false)", "(Poll::Pending, woken, true)"),
+    ], also=[STEPS, TRANSPORT, POLL, LOOK, "ritsu-core-proto/proofs/support/source_attempt.rs",
+             "ritsu-core-proto/src/source/attempt.rs"])
     client(POLL, [
         ("reuse on an unknown answer", "|| report == Outcome::Empty", "|| action == Use::Reuse || report == Outcome::Empty"),
     ], "--verify-only-module", "poll", "--verify-function", "safety")
@@ -202,12 +227,12 @@ if __name__ == "__main__":
         ("failure", [("ignore bytes received", "(error, !received && closed)", "(error, closed)"),
                      ("ignore an earlier write failure", "Some(first) => first", "Some(first) => read")]),
         ("stale", [
-            ("ignore buffered input after the probe", "!empty || !matches!(read, Look::Empty)", "!matches!(read, Look::Empty)"),
-            ("admit data", "!matches!(read, Look::Empty)", "!matches!(read, Look::Empty | Look::Done(Ok(1..)))"),
-            ("admit EOF", "!matches!(read, Look::Empty)", "!matches!(read, Look::Empty | Look::Done(Ok(0)))"),
-            ("admit a read error", "!matches!(read, Look::Empty)", "!matches!(read, Look::Empty | Look::Done(Err(_)))"),
-            ("admit an interrupted look", "!matches!(read, Look::Empty)", "matches!(read, Look::Done(_))"),
-            ("reject a pending read", "!matches!(read, Look::Empty)", "true"),
+            ("ignore buffered input after the probe", "!empty || !matches!(read, Look::Empty(_))", "!matches!(read, Look::Empty(_))"),
+            ("admit data", "!matches!(read, Look::Empty(_))", "!matches!(read, Look::Empty(_) | Look::Done(Ok(1..)))"),
+            ("admit EOF", "!matches!(read, Look::Empty(_))", "!matches!(read, Look::Empty(_) | Look::Done(Ok(0)))"),
+            ("admit a read error", "!matches!(read, Look::Empty(_))", "!matches!(read, Look::Empty(_) | Look::Done(Err(_)))"),
+            ("admit an interrupted look", "!matches!(read, Look::Empty(_))", "matches!(read, Look::Done(_))"),
+            ("reject a pending read", "!matches!(read, Look::Empty(_))", "true"),
         ]),
     ]:
         client(STEPS, changes, "--verify-only-module", "steps", "--verify-function", routine)

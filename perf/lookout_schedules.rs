@@ -28,7 +28,7 @@ fn busy(blocked: usize, events: bool) -> Vec<usize> {
 }
 
 fn workers() {
-    for sleepers in [1, 7] {
+    for sleepers in [1, 7, 31] {
         for resume in [0, 50] {
             let mut gate = State::new();
             let mut clock = Cadence::new(false);
@@ -78,7 +78,7 @@ fn workers() {
     }
     assert_eq!(helps, [(0, 11), (1, 12)]);
     println!("2. staggered decisions (worker, ms) {helps:?}");
-    for n in [1, 2, 8] {
+    for n in [1, 2, 8, 32] {
         let mut gate = State::new();
         let now = vec![1; n];
         assert_eq!(gate.look(&vec![0; n], &now), Action::Wait);
@@ -121,7 +121,7 @@ fn park(hold: u8) {
                 let mut gate = State::new();
                 let mut clock = Cadence {
                     left,
-                    confirming: false,
+                    ..Cadence::new(false)
                 };
                 gate.enter();
                 gate.enter();
@@ -157,7 +157,7 @@ fn park(hold: u8) {
                         for elapsed in [3, 25, 100] {
                             let mut resumed = Cadence {
                                 left: clock.left,
-                                confirming: clock.confirming,
+                                ..Cadence::new(clock.confirming)
                             };
                             resumed.after_rest(elapsed);
                             assert_eq!(
@@ -189,7 +189,103 @@ fn park(hold: u8) {
     println!("4. hold={hold}: {cases} gate cuts, rest in 2/11/20 ms, leave signals iff resting, stop wins");
 }
 
+// The older cuts above use millis(), the unadvanced grid. Here use the
+// actual waits, including two quiet samples then rest between children.
+fn series(hold: u8, slack: u64, handoff: u64) -> (u64, u64) {
+    let mut clock = Cadence::new(false);
+    let mut waits = Vec::new();
+    for i in 0..500 {
+        if i % 8 == 0 {
+            clock.after_rest(50);
+            clock.sampled(false, true, hold); // discarded seed
+            clock.sampled(true, false, hold);
+        }
+        let gap = match i % 7 {
+            0 => handoff,
+            ms => handoff + ms * 1000 + slack,
+        };
+        let mut at = 0;
+        for quiet in 1..=2 {
+            let due = at + clock.micros() + slack;
+            if due > gap {
+                break;
+            }
+            at = due;
+            clock.sampled(false, false, hold);
+            if quiet == 2 {
+                clock.after_rest(((gap - at) / 1000) as u8);
+                at = gap;
+            }
+        }
+        at += clock.micros() + slack;
+        clock.sampled(false, true, hold);
+        at += clock.micros() + slack;
+        clock.sampled(true, false, hold);
+        waits.push(at - gap + handoff);
+    }
+    waits.sort_unstable();
+    (waits[250], waits[495])
+}
+
+fn confirmation() {
+    for hold in [8, 16, 100] {
+        for (slack, handoff) in [(0, 0), (60, 20), (85, 50), (180, 80), (300, 80)] {
+            let (p50, p99) = series(hold, slack, handoff);
+            println!(
+                "hold={hold} slack/wait={slack} handoff={handoff} series p50/p99={p50}/{p99} us"
+            );
+            assert_eq!(p99 <= 1500, slack < 300);
+        }
+    }
+    // Compare every prefix of a light second, even with a changed turn
+    // next to work on every look. Neither path has had a confirmed find.
+    for retry in [false, true] {
+        let mut clock = Cadence::new(false);
+        let mut at = 0;
+        let mut looks = 0;
+        while at + clock.micros() <= 1_000_000 {
+            assert_eq!(clock.micros(), clock.millis() * 1000);
+            at += clock.micros();
+            clock.sampled(false, retry, 8);
+            looks += 1;
+        }
+        // The inclusive endpoint includes the slow look at 990 + 10 ms.
+        assert_eq!(
+            (at, looks),
+            (1_000_000, if retry { 2 * 90 + 1 } else { 100 })
+        );
+        println!("no finds, retry={retry}: {looks} looks per 5000 replies");
+    }
+    // Retries spend the reserve even if there is always another child.
+    let mut clock = Cadence::new(false);
+    clock.after_rest(50);
+    clock.sampled(true, false, 8);
+    for due in [750, 150, 150, 150, 1000, 1000, 1000, 1000, 10000] {
+        assert_eq!(clock.micros(), due);
+        clock.sampled(false, true, 8);
+    }
+    // A new turn starts 0..999 us before a funded sample. The owner
+    // removes the child at poll end, before a tied confirmation.
+    for (poll, expected) in [(100, 0), (151, 1), (250, 100), (1000, 850)] {
+        let mut offers = 0;
+        let mut cold = 0;
+        for age in 0..1000 {
+            let mut c = Cadence::new(false);
+            c.after_rest(50);
+            c.sampled(true, false, 8);
+            c.sampled(false, age < poll, 8);
+            offers += usize::from(waiting_work(1, 1, age + c.micros() < poll) == Work::Help);
+            let mut c = Cadence::new(false);
+            c.sampled(false, age < poll, 8);
+            cold += usize::from(waiting_work(1, 1, age + c.micros() < poll) == Work::Help);
+        }
+        assert_eq!((cold, offers), (0, expected));
+        println!("poll={poll} us: cold/held {cold}/{offers} potential false offers per 1000");
+    }
+}
+
 fn main() {
+    confirmation();
     workers();
     turns();
     for hold in [8, 16, 100] {

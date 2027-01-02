@@ -7,7 +7,7 @@ value read elsewhere, [the audit](core-skipped-wakes.md) names who is responsibl
 | Obligation | Production path | Evidence at baseline | Consequence of failure |
 | --- | --- | --- | --- |
 | A publication prevents sleep or leaves a call outstanding | `runtime::give` → `tell`, `Marks::take_asleep`, `Duty::park`, `Marks::{try_park,set_token,take_token}` | `watch.rs` proves duty with substitute marks; `runtime_loom` tests production races | A request can strand a worker indefinitely |
-| Exactly one queue or hand owns each live runnable until poll or retirement | `push`, `push_woken`, `take_half`, `steal`, `hand_or_keep`, `distribute`, pinned push/pop | Runtime tests; task rights cover poll authority, not location | Lost requests or duplicate execution attempts |
+| Exactly one queue or hand owns each live runnable until poll or retirement | `push`, `push_woken`, `take_into`, `steal`, `hand_or_keep`, `distribute`, pinned push/pop | Runtime tests; task rights cover poll authority, not location | Lost requests or duplicate execution attempts |
 | Free, stocked, reserved and held units sum to capacity; serve eligible waiters in order | `Room::{try_take,refill,settle}`, `line::release`, `Take::leave` and drop | `room_check` and `room_loom` tests | Capacity bypass or starvation under cancellation |
 | Each placement charges exactly one destination; no exclusive slot issued twice | `Batch::place`, runtime `place` | `proofs/place.rs` proves choice and saturating update, not reservation | Overcommit if a load estimate is used as a permit |
 
@@ -18,6 +18,16 @@ value read elsewhere, [the audit](core-skipped-wakes.md) names who is responsibl
 | A transfer preserves the multiset of all queues, groups and hands, including refusal | `Queue::take`, `Locked::push_woken`, `place`, `hand_or_keep`, `steal`, `pop` | Placement proved, transfers tested; try vstd iterators with a drain contract | Lose a request or run one candidate twice |
 | Unlock of a nonlocal push owes a tell; from an empty observation to take, a sleeping seat is covered through ring selection | `give`, `hand`, `has_work`, `tell`, `Marks::wake`, `find` | SC seat proved, guard and routing tested; try induction across guard and atomic steps | Indefinitely strand queued work |
 | Constant capacity and ordered single service across cancellation, stop and restart | `line::serve`, `Take::leave`, `Room::refill`, `Part::clear`, `go_on` | Locked prefix proved; stock-word steps tested | Bypass a limit or starve the head |
+
+The steal-buffer trial reserves outside the victim lock, then `take_into`
+transfers into the empty buffer. `keep` empties it into the thief queue
+before the offer or another callback. The [queue proof](../crates/ritsu-core-proto/proofs/queue.rs)
+checks this collect/deliver multiset cut and FIFO insertion at `keep`.
+Its controls reject dropping a collected prefix or rotating the retained
+buffer. The delivery source guard pins the lock boundaries and offer
+order; neither check verifies the allocator. For a custom large haul a
+failed capacity check drops the lock before reserving and retries from the
+queue's new state.
 
 ## Park: what one seat guarantees
 
@@ -141,9 +151,13 @@ publication and scans anew, even if the worker number repeats. A nonblocking
 look does not sleep. With no holder, `used` and `attend` cover the need to
 look, not a particular alarm. Checked addition uses a finite, refundable
 registration credit; the native driver must supply a distinct credit for
-each live or provisional timer or source. The lookout below is not a
-substitute for a missing wake. The source checks pin the add, retry, fresh scan and fallback
-calls; they do not transfer the tracked borrow between proof roots.
+each live or provisional timer or source. The lookout is not a substitute for a missing wake of the current queue
+waiter. A shared adaptive runtime may instead [schedule timer-only service](task-core-swap-checks.md#deadline-aware-alarm-attendance-for-the-attempt-2-base)
+when no worker holds that role and the lookout has published a timed wait.
+The alarm enrollment and short-wait decision share the park gate. That
+protocol is modeled separately, not included in the queue-waiter theorem.
+The source checks pin the add, retry, fresh scan and fallback calls; they
+do not transfer the tracked borrow between proof roots.
 
 ## Rest and rescue on the shared event queue
 
@@ -154,7 +168,8 @@ ring. Instead `Asleep::new` enters a separate gate before `Duty::sleep` or
 `leave` but **before** any callback. This ends the interval, including on
 an unsuccessful park. Thus collecting at zero intervals cannot steal a
 park ring. Other workers can still make nonblocking looks. The worker
-watcher, role and token rules above do not change.
+watcher, role and token rules above do not change. With `adaptive-lookout` at the default
+interval there is no worker watcher, see [who helps](#who-helps-a-task-behind-a-blocked-turn).
 
 [The induction](../crates/ritsu-core-proto/proofs/lookout_park.rs) calls
 [the production transitions](../crates/ritsu-core-proto/src/runtime/arming.rs).
@@ -179,7 +194,9 @@ number of workers in range and any legal next step:
 * With `adaptive-lookout`, a mixed sample with an observed awake owner and
   movable work cannot enter rest. If the turn matches, it requests help and
   refreshes the selected fast budget. A changed turn consumes the current
-  tick; only a slow look can request a fast confirmation. The witness takes
+  tick; only a slow look can add a fast confirmation. With saved credit an
+  existing held tick can come earlier: `held_pair` checks 750 + 150 µs of
+  requested waits for a funded head followed by a retry. The witness takes
   both samples and confirms a persistent observed stall within two fast
   intervals if at least two held ticks remain, or a slow plus a fast interval
   at any cadence. A quiet sample can demote the last fast tick without
@@ -194,12 +211,231 @@ race two departures with registration at demotion, including lost signals
 if the gate is split. They also race a departure with the last fast tick
 and take the slow sample, fast confirmation and help at unchanged turns.
 They model wait registration and sample order, not the kernel or elapsed time.
-The general runtime models still omit this clock thread. Pairing the
+The [simulated runtime](#one-task-behind-a-blocked-turn) runs this clock thread. The
+general Loom models omit it, because Loom has no time. Pairing the
 adapter calls, locking, sampling and actual notification remain
 [assumptions](tcb.md#shared-queue-lookout). Eventual visibility of an unchanged
 turn and a movable hint, progress of the sleeper and the steal under its
 queue lock, and return of foreign callbacks are still premises. Neither a
 running callback nor an OS thread is proved to finish within 20 ms.
+
+### Linking candidate observations
+
+`python3 scripts/premise-links.py watch` checks bodies sliced from the actual
+candidate source (60 verified items in this cut). The
+builder and `lookout_watches` expressions prove that owned queues and the
+shared adaptive default both set `Duty.watched` to false. The old theorem
+about keeping a limited watcher is vacuous there; the non-vacuous obligations
+below concern the separate lookout and worker patrols.
+
+- `Locked::has_offer` can withdraw only after the physical `Queue::movable`
+  count is zero and requests withdrawal for that guard's worker. The actual
+  `pile`, `Pile::grown` and `Pile::behind` distinguish a newly queued singleton
+  from a singleton behind a turn. `Shared::has_work` cannot return false
+  without a zero pinned sample and an empty physical queue, including its
+  pinned entries, under the matching lock. This does not establish that a
+  relaxed hint is current or that no task enters after the cut.
+- The shared mixed branch uses the same worker number for both turn samples
+  and the sleeper bit. A movable, awake worker requests help only if its
+  sampled turn is unchanged. The owned branch can also request help with no
+  sleepers: it skips a parked owner, uses the first or changed sample only
+  for retry, and on confirmation requests help for movable work and rescue
+  for a used event queue. The proof runs the actual `State::look` for that
+  eligible confirmed step. A help bit does not find a sleeper, transfer a
+  task, or guarantee service. In particular, the shared path needs an eligible
+  worker patrol when the lookout never sees a sleeper, and the owned path can
+  have no available helper at all.
+
+The projection checks each held queue or per-peer iteration. Source checks
+complement, rather than replace, it: the same worker supplies the lock and
+row; the actual snapshot walks workers in row order, and the loop swaps
+those arrays. The model records rescue as a direct request and omits scratch
+allocation and driver internals. There is no proof of snapshot freshness,
+actual enter/leave pairing, waking, or theft. The prior nap control remains
+in `scripts/duty-proof.py`; the new controls also refuse a wrong queue, a
+premature withdrawal, false watch coverage, parked-owner rescue, and a
+first sample treated as confirmation.
+
+### Who helps a task behind a blocked turn
+
+One movable task that waits alone behind a turn is [not offered](../crates/ritsu-core-proto/src/marks.rs), so only a
+look finds it. Checked in the code on 2027-01-01, for the shared event queue. "Watched" is the argument of `Duty::new`.
+
+| Situation | Default build, watched | `adaptive-lookout` with the default `watch`, as in the replacement candidate, not watched |
+| --- | --- | --- |
+| Another worker sleeps | A sleeper with a limit looks. [watch.rs](../crates/ritsu-core-proto/proofs/watch.rs) proves that there is one or that somebody is about to give one | **The proof says nothing here:** nobody is `Deep`, so its claim holds without content. The lookout calls the sleeper at its second sample of the turn. The sample rules are proved, the rest is a [premise](#rest-and-rescue-on-the-shared-event-queue) |
+| All others are awake | A busy worker looks once in 1 ms, from its clock read | The same. The lookout only collects events, and only if no turn has changed |
+| The others nap, and the lookout samples between the naps | The end of a nap is a look | **Until 2027-01-01 nobody, without a limit.** A nap moved the deadline of the look. Now its end is a look |
+| All others are blocked | Nobody | Nobody |
+
+No lost wake, noticed events, the calls for spare work, the token and the order of the steps are proved for both values of
+`watched`. With another `watch` interval the feature uses the watched form. With `watch(None)` nobody looks.
+Worker-owned event queues have no busy look and [no help](task-core-swap-checks.md) in the second row.
+
+### One task behind a blocked turn
+
+**Two eligible looks by the same helper** suffice for a lone movable task
+behind a fixed, visible turn. The first records the turn; the second takes
+from its queue if the task is still there. An eligible look reaches the
+worker and observes it as awake. A task already taken by someone else no
+longer waits in that queue.
+
+For two workers, the nominal bound to the clock read for the deciding
+look is `2 × (1 ms + c × T + S)`. Here `c` is 1 if each turn checks the
+clock and at most 32 otherwise, `T` bounds one loop turn including event
+delivery and returning callbacks, and `S` bounds a helper's call to sleep.
+This assumes that the stalled turn and awake mark are visible by the
+first look and remain so, and that the helper gets CPU. With 100 µs turns
+and negligible naps the nominal estimates are 2.2 ms or 8.4 ms,
+respectively. Finishing the deciding look adds any remaining delivery,
+lock and transfer time. This does not bound time to the task's first poll.
+
+- A scan skips sleepers and in busy mode stops at the first awake peer
+  whose turn changed. In a wider runtime, a changing set of awake peers
+  can stop the scans or split the observations between helpers. The
+  two-worker bound is not a bound for that case.
+- The lookout requests help when a mixed sample sees an unchanged awake
+  turn with movable work. Its requested interval is at most 10 ms, but
+  samples are not a bound on `S`: the lookout and the helper also need CPU,
+  callback return, successful routing and service of the offer.
+- A turn advances at the top of the loop, not at the wake. A peer can
+  therefore become visible as awake before its turn advances. The scan
+  can mistake this peer for a stalled one and take queued movable work.
+  Neither the sleep mark nor the turn is a reservation; the queue lock
+  serializes that transfer with a pop, and pinned work is not moved.
+
+Evidence: [a search of every state](../scripts/models/help_bound.py) of a
+two-worker model, in which turns, naps and samples are chosen by an
+adversary. The wait stays within the modeled bound in 15 cells of small
+numbers. **The wrong rule, a nap that moves the deadline, gives a cycle
+without help.** The model repeats the clock rules, assumes an eligible
+look observes a fixed turn and abstracts a lookout request as immediate
+help; it does not check the Rust text, wake routing or queue locking. `a_worker_whose_naps_hide_from_the_lookout_still_helps` in
+[lookout.rs](../crates/ritsu-core-proto/src/runtime/lookout.rs) runs the production loop with a lookout that never sees a sleeper: 100 naps
+brought no help before the repair. The test is not a Verus proof. The
+[extracted decision](#extracting-the-nap-decision) checks when the worker must
+start a look and the eligible-observation bound, not the clock or scheduler.
+
+**Runtime model.** With `ritsu-core-shuttle/replacement-candidate` the general Shuttle suite uses
+shared queues, the candidate's adaptive cadence and `Duty::new(.., false)` at the default `watch`.
+It runs the same worker and lookout loops with simulated time. Two workers and one lone movable task
+suffice to exercise each source of help: a sleeping helper woken by the lookout, a pinned task keeping
+the helper busy, and a helper that naps after its patrol deadline passes in a turn. The busy test counts
+turns for two looks with 100 µs turns and no socket or timer; the nap test advances time only during
+a turn, so a late lookout sample can still race a nap.
+[Three controls](../scripts/lookout-model-control.sh) must fail their corresponding case: a silent
+lookout, no busy patrol, and the old rule that moves the deadline after a nap. The suite still uses
+`watch(None)` in lost-wake cases so neither the lookout nor patrol can mask a lost wake.
+Shuttle samples thread orders under sequential consistency. Its timed wait may return early after a
+yield; it does not check native timed-wait notification or establish the elapsed-time bound.
+
+**Measured** on 2027-01-01 in a Linux ARM64 container with 4 CPUs on a loaded Mac: two workers, one blocked with a lone task, the other with a
+pinned task that another thread wakes. Six rounds of 100 waits with the arms in turn, medians of the rounds, p50 / p99 in ms. The p99
+contains the load of the host, so it is no verdict.
+
+| Turn / nap in µs | Socket or timer | Default build | Before | After |
+| --- | --- | ---: | ---: | ---: |
+| 200 / 5 | None | 0.7 / 7.9 | 5.6 / 37.3 | 2.4 / 16.2 |
+| 200 / 5 | Timer | 1.9 / 6.8 | 2.9 / 17.6 | 1.9 / 6.8 |
+| 100 / 10 | None | 0.5 / 3.3 | 6.2 / 34.1 | 1.8 / 5.1 |
+| 100 / 10 | Timer | 1.5 / 12.8 | 2.6 / 19.7 | 2.3 / 21.6 |
+| 300 / 5 | None | 0.6 / 3.8 | 8.0 / 61.2 | 2.2 / 22.5 |
+| 300 / 5 | Timer | 1.8 / 4.7 | 2.0 / 7.0 | 1.8 / 4.4 |
+| 10 / 10 | None | 0.5 / 7.7 | 3.6 / 25.1 | 1.8 / 18.3 |
+| 10 / 10 | Timer | 1.2 / 9.5 | 2.9 / 20.2 | 1.9 / 22.1 |
+| 990 / 10 | None | 1.0 / 12.4 | 7.5 / 63.4 | 3.2 / 26.1 |
+| 990 / 10 | Timer | 1.9 / 18.0 | 2.9 / 21.0 | 2.3 / 29.3 |
+
+#### Extracting the nap decision
+
+The acceptance rule was unchanged runtime decisions and no rise in emitted
+instructions on the local default and replacement-candidate builds, also with
+counters enabled. These are static instruction counts, not timings. The trial
+used stable Rust 1.101.0 on arm64 macOS and the exact `dca4e3bd` sources, changing
+only `runtime.rs` and its new `runtime/patrol.rs` in each trial. Count the
+instruction lines in paired assembly from the same source and target paths;
+keep directives, labels and exception data out of the count. Use a scratch
+target and retain each assembly file before building the next arm and feature
+set:
+
+```sh
+cargo +stable rustc --locked --release -p ritsu-core-proto --lib \
+    --features "$features" -- --emit=asm -Ccodegen-units=1
+find target/release -name 'ritsu_core_proto-*.s'
+# Use the assembly from the indicated build; count by function as well as in total.
+awk '/^__R[[:alnum:]_]+:$/ { f=$1 } /^[\t][a-z]/ { n[f]++ } END { for (f in n) print f,n[f] }' "$asm" | sort
+```
+
+| Build | Baseline | Callback extraction | Predicate with eager deadline argument | Shared-queue guard before predicate |
+| --- | ---: | ---: | ---: | ---: |
+| Default | 69,508 | 69,518 | 69,508 | 69,508 |
+| `replacement-candidate` | 71,033 | 71,037 | 71,032 | 71,033 |
+| `replacement-candidate,counters` | 73,942 | 73,986 | 73,981 | 73,942 |
+
+The callback and eager-predicate forms are rejected. The growth is in the
+worker loop, not `Shared::patrol`. The pinned Verus also rejected both
+`std::mem::replace` and `Option::replace`; the trial copies the old turn and
+stores the new one explicitly rather than introducing an assumed contract.
+The final form keeps the shared-queue guard in the caller so it does not
+load an owned queue's deadline before the guard. Instruction counts match
+for every emitted symbol in all three macOS builds; that trial did not
+check byte equality or timing.
+
+A follow-up ran the same assembly count on stable 1.101.0 in a Linux arm64
+container, compiling for both `aarch64-unknown-linux-gnu` and
+`x86_64-unknown-linux-gnu`. Each cell compared `ff92ff36`, that tree with
+only the nap extraction, and the merged `ca27c4e6` tree at the same source
+and target paths. All three arms gave the totals below; no cell exceeded
+the predeclared stop threshold of a 0.5% increase. These are emitted
+instruction totals, not per-symbol equality, execution counts or timings.
+
+| Linux target | Default | `replacement-candidate` | `replacement-candidate,counters` |
+| --- | ---: | ---: | ---: |
+| arm64 | 71,708 | 73,359 | 76,309 |
+| x86-64 | 76,795 | 78,917 | 81,599 |
+
+The [Verus root](../crates/ritsu-core-proto/proofs/nap_patrol.rs) checks the
+[production predicate and turn update](../crates/ritsu-core-proto/src/runtime/patrol.rs).
+The predicate orders a patrol at or after the deadline. Its two-observation
+client starts from any previous turn and proves that a first equal sample
+already asks for help; otherwise the second equal sample does. The source
+checks in `scripts/duty-proof.py` tie the predicate's true arm to actual
+`Shared::patrol`, pin the sole deadline write inside that scan, and tie a
+matching eligible observation to a steal attempt. They are not a proof of
+native clock sampling, visibility, worker service or acquiring the queue
+lock. Verus refuses skipping a due look, missing equality at the deadline,
+and forgetting the first observation. The existing native nap test and
+bounded help model still run separately.
+
+#### Light-load counts for the nap repair
+
+On macOS arm64 with stable 1.101.0, use `server` and `multicore_client`
+from `perf/baseline` with `proto-candidate,proto-counters` on the server.
+Compare `0c6446dd` to `4a1f97a8`, with two shared-queue workers, 64-byte
+messages, 500 ms warmup and 2 s of 5,000 requests/s. Use fresh processes;
+alternate the arm order over three paired rounds per cell. Snapshot `counts`
+at the client's `begin` and `end`. For this probe only, include the
+post-nap patrol in `Count::Looks` on the repaired arm. Count `moves`
+(scheduler transfers, not all placement), `locks` (task-queue acquisitions)
+and `wake_*` (classified returns from worker waits, not rings issued or
+lookout wakes). A pair counts only if both arms have matching client
+arrival and reply counts. These are counts per reply, not timings.
+
+| Cell | Pairs | Patrols | Moves | Queue locks | Worker wait returns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `single-5000` | 2/3 | 0.030 → 0.202 | 0.011 → 0.032 | 6.053 → 6.164 | 1.943 → 1.884 |
+| `single-5000-64` | 3/3 | 0.033 → 0.201 | 0.029 → 0.026 | 5.745 → 5.902 | 1.831 → 1.825 |
+| `burst-5000` | 2/3 | 0.067 → 0.283 | 0.153 → 0.191 | 5.213 → 5.674 | 1.295 → 1.337 |
+| `burst-5000-64` | 2/3 | 0.100 → 0.318 | 0.299 → 0.292 | 5.564 → 5.665 | 1.260 → 1.215 |
+
+Medians over the matched rounds, before → after. Four arms in the second
+round had mismatched counts across three pairs; those pairs were dropped,
+not treated as lost requests or zero progress. Added patrols ranged from
+0.155 to 0.254 per reply, below the predicted ceiling of 0.4 for two
+workers. Queue-lock deltas ranged from −0.169 to +0.789 and worker wait
+returns from −0.147 to +0.183 per reply. The repair schedules no new wake,
+but it can transfer work and publish spare work. These samples do not
+establish unchanged wakes, stable migration rates or a CPU cost.
 
 ## Placement: a fresh position in a batch
 
@@ -468,6 +704,31 @@ release library, compile single-call Rust wrappers taking `&Room, usize`
 with `rustc +stable -O --emit asm`, and count through the first return,
 including `Room::stock` and `Part::take` from `otool -tvV` on the rlib.
 Valid part, first CAS succeeds, no spill or refill; not a whole-spawn count.
+
+### Linking the stock predecessor and seat
+
+`python3 scripts/premise-links.py stock` checks the actual `Part::change`
+loop against arbitrary finite sequences of modifications between its load and
+its strong CAS calls. After each failure the next operand is that failure's
+observed predecessor, not the old expectation. A returned debit corresponds
+to an actual success; a clear returns the units in the successful predecessor.
+The projection desugars the loop and its final `break` without changing
+which values left the call. It does not establish AcqRel visibility from this
+transcript or make the experimental weak wrapper report the right operand.
+
+The same cut checks `give_back_at` with the guarded cache operation: either
+one unit enters the selected part, or the fallback clears that part and
+serves exactly the cleared units plus one. A sibling part never changes in
+this model. This assumes the caller returned one live unit and the native
+lock and atomic references designate the modeled stock; this is not a proof
+of ownership through task destruction or of a whole-stock snapshot. `Marks::find`
+now links the actual ring worker to `Seat::at` and that seat's bed sample.
+The read is not a receipt for delivery, nor proof that the wait stays parked.
+
+Controls refuse a failed CAS counted as a debit, retry on the expected
+operand, a mismatched part or bed, and losing the uncached unit. The packed
+word control also refuses allowing the one-unit carry into the stop bit,
+reproducing the missing guard of decision 0395 at the boundary.
 
 ### Why the stock proof is still open
 

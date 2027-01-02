@@ -514,7 +514,11 @@ class Coverage(unittest.TestCase):
     def test_connection_census_dispatch(self):
         workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
         job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
-        self.assertIn('options: [protocol, memory, overload, smoke]\n        default: protocol', workflow)
+        self.assertIn('options: [protocol, protocol-controls, protocol-headroom, protocol-headroom-one, '
+                      'protocol-headroom-eight, protocol-headroom-tail, memory, overload, smoke]\n        default: protocol', workflow)
+        self.assertIn('calibration+=(--controls)', job)
+        self.assertIn('protocol-headroom*) calibration+=(--controls --headroom)', job)
+        self.assertIn('--only "$PROTOCOL_ONLY"', job)
         self.assertIn('timeout-minutes: 55', job)
         self.assertIn("inputs.protocol_work == 'memory' && '[2,8]'", job)
         self.assertIn('memory|overload)', job)
@@ -525,7 +529,7 @@ class Coverage(unittest.TestCase):
         self.assertIn('git rev-parse --verify --end-of-options "$CANDIDATE^{commit}"', job)
         self.assertIn('results/preflight.log', job)
         self.assertIn('if: always()', job)
-        self.assertIn('path: results', job)
+        self.assertIn('path: host-${{ matrix.host }}/results', job)
 
     def test_checks_counts_uses_short_runner_except_in_audit_hosted_and_forks(self):
         workflows = select["ROOT"] / ".github/workflows"

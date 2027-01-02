@@ -76,8 +76,14 @@ impl Spawner {
         Inventory {
             tasks: shared.workers.iter().map(live).sum(),
             places: shared.seats.as_ref().map_or(0, |seats| seats.used()),
-            sources: shared.driver.count_sources(),
-            timers: shared.driver.count_timers(),
+            sources: shared
+                .event_drivers()
+                .map(crate::driver::Driver::count_sources)
+                .sum(),
+            timers: shared
+                .event_drivers()
+                .map(crate::driver::Driver::count_timers)
+                .sum(),
         }
     }
 
@@ -138,10 +144,20 @@ impl Spawner {
                 kinds.entry(task.reference().kind()).or_default()[1] += 1;
             }
         }
-        let driver = &shared.driver;
-        let _ = write!(text, "sources: {}, ", driver.count_sources());
-        let _ = write!(text, "timers: {}", driver.count_timers());
-        if let Some(late) = driver.overdue() {
+        let sources: usize = shared
+            .event_drivers()
+            .map(crate::driver::Driver::count_sources)
+            .sum();
+        let timers: usize = shared
+            .event_drivers()
+            .map(crate::driver::Driver::count_timers)
+            .sum();
+        let _ = write!(text, "sources: {sources}, timers: {timers}");
+        if let Some(late) = shared
+            .event_drivers()
+            .filter_map(crate::driver::Driver::overdue)
+            .max()
+        {
             let _ = write!(text, ", THE FIRST IS {late:?} LATE");
         }
         if let Some(seats) = &shared.seats {

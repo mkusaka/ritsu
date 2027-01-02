@@ -107,6 +107,68 @@ fn a_result_does_not_wait_for_whoever_gets_the_place() {
     }
 }
 
+/// Tasks made spare by a waker must run even if it blocks before the rest of the batch is delivered.
+#[test]
+fn a_waker_that_blocks_holds_no_task_that_it_has_woken() {
+    struct WakesAndBlocks {
+        tasks: Mutex<Vec<Waker>>,
+        ran: Mutex<mpsc::Receiver<()>>,
+        result: mpsc::Sender<(Option<String>, Option<Duration>)>,
+    }
+    impl Wake for WakesAndBlocks {
+        fn wake(self: Arc<Self>) {
+            self.tasks.lock().unwrap().drain(..).for_each(Waker::wake);
+            let begin = Instant::now();
+            let ran = self.ran.lock().unwrap();
+            let both = (0..2).all(|_| ran.recv_timeout(LONG / 4).is_ok());
+            let name = thread::current().name().map(str::to_owned);
+            let _ = self.result.send((name, both.then(|| begin.elapsed())));
+        }
+    }
+    for watched in [true, false] {
+        let builder = Builder::new(2).thread_name("two");
+        let runtime = if watched {
+            builder.build()
+        } else {
+            builder.watch(None).build()
+        };
+        let runtime = runtime.unwrap();
+        let (register, registered) = mpsc::channel();
+        let (run, ran) = mpsc::channel();
+        let tasks: Vec<_> = (0..2)
+            .map(|_| {
+                let (register, run) = (register.clone(), run.clone());
+                let mut is_first = true;
+                runtime.spawn(std::future::poll_fn(move |cx| {
+                    if std::mem::take(&mut is_first) {
+                        register.send(cx.waker().clone()).unwrap();
+                        return std::task::Poll::Pending;
+                    }
+                    run.send(()).unwrap();
+                    std::task::Poll::Ready(())
+                }))
+            })
+            .collect();
+        let wakers = (0..2).map(|_| registered.recv().unwrap()).collect();
+        let (result, wait) = mpsc::channel();
+        let waker = Waker::from(Arc::new(WakesAndBlocks {
+            tasks: Mutex::new(wakers),
+            ran: Mutex::new(ran),
+            result,
+        }));
+        // Both workers sleep by then, and one of them delivers the timer.
+        let mut timer = Box::pin(sleep(SHORT));
+        runtime.block_on(async { assert!(poll(&mut timer, &waker).is_pending()) });
+        let (name, waited) = wait.recv_timeout(LONG).unwrap();
+        assert!(name.is_some_and(|name| name != "two-lookout"));
+        let waited = waited.expect("the tasks waited for the waker");
+        println!("watched {watched}: both ran after {waited:?}");
+        for task in tasks {
+            assert_eq!(block_on(task), Ok(()));
+        }
+    }
+}
+
 #[test]
 #[cfg(not(miri))]
 fn a_blocked_lookout_keeps_neither_earlier_tasks_nor_shutdown() {

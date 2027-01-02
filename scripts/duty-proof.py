@@ -157,24 +157,47 @@ def check_delivery():
     cuts = {
         "runtime.rs": [
             "fn ends(&mut self) -> bool { self.shared.phase.now().leave_park(self.current.may_tell()) }",
+            "let parks = if std::thread::available_parallelism().is_ok_and(|n| self.workers > n.get()) {",
+            "if sweep { shared.work::<true>(&current, &mut own, &mut me); shared.retire::<true>(&current, &mut own, &mut me); } "
+            "else { shared.work::<false>(&current, &mut own, &mut me); shared.retire::<false>(&current, &mut own, &mut me); }",
+            "let used = (SWEEP && owned) || driver.duty.is_used();",
+            "let index = if self.shared.owns_events() { me } else { 0 }; driver.wait_private(&self.shared.parks[index], limit, scratch);",
             "fn stop_polling(&self) { self.phase.raise(Stage::Stopping); self.refuse(); }",
             "fn close(&self) { self.stop_polling(); self.phase.raise(Stage::Ending); self.unpark_all(); }",
             "let stage = self.phase.now(); if !stage.stops_polling() { self.tell_pinned_gone(current); return false; } "
             "if stage == Stage::Stopping { self.close(); } true",
             "if !self.phase.seems_open() && self.has_to_end(current) { again = next; break; }",
-            "shared.lookout.enter(); Self { shared, current, own, }",
-            "Asleep::new(self, current, own); self.driver.duty.sleep(place, &mut sleeper);",
-            "Asleep::new(self, current, own); self.driver.duty.sleep_at_end(place, &mut sleeper);",
-            "self.shared.lookout.leave(); self.own.kept.take()",
-            "self.lookout.stop(); self.exits.announce(self.driver.close());",
+            "if shared.owns_events() { shared.lookout.enter_owner(own.me); } else { shared.lookout.enter(); } Self { shared, current, own, }",
+            "Asleep::new(self, current, own); if owned { self.driver.duty.sleep_owned(place, &mut sleeper, false); } "
+            "else { self.driver.duty.sleep(place, &mut sleeper); } (turns, looked) = (0, sys::time::now()); "
+            "if !owned && patrol::after_nap(looked, own.patrol) { let idle = !lookout_watches(self.watch); "
+            "count(Count::Looks, usize::from(idle && self.watch.is_some())); self.patrol(own, looked, idle); } } continue;",
+            "own.patrol = later(now, watch); for peer in self.others(own.me) { if self.driver.duty.is_asleep(peer) { continue; } "
+            "count(Count::Reads, 1); let turns = self.workers[peer].turns.load(Relaxed); "
+            "let stuck = patrol::note_turn(&mut own.seen[peer], turns); "
+            "if stuck || idle { self.steal(own.me, peer, &mut own.stolen); }",
+            "Asleep::new(self, current, own); if self.owns_events() { self.driver.duty.sleep_owned(place, &mut sleeper, true); } "
+            "else { self.driver.duty.sleep_at_end(place, &mut sleeper); }",
+            "let (duty, places) = Duty::new( self.workers, !owned && self.watch.is_some() && !lookout_watches(self.watch), );",
+            "if self.shared.owns_events() { self.shared.lookout.leave_owner(self.own.me); } "
+            "else { self.shared.lookout.leave(); } self.own.kept.take()",
+            "self.lookout.stop(); self.exits.announce(self.close_events());",
+            "self.event_drivers() .fold(Later::default(), |later, driver| later.and(driver.close()))",
             "let start = start % count; (start..count).chain(0..start)",
             "for worker in distribution(start, count) { "
             "match self.give(worker, task) { Ok(()) => return, Err(back) => task = back, } "
             "} self.exits.destroy(task);",
             "if group.is_empty() || self.hand(peer, group) { return; } let mut locked = self.workers[me].lock(); "
             "debug_assert!(!locked.queue.closed); locked.keep(group);",
-            "let taken = locked.queue.take_half(self.haul); locked.has_offer(&self.driver.duty); drop(locked); "
-            "count(Count::Moves, taken.len()); let mut own = self.workers[thief].lock(); own.haul(taken);",
+            "taken.reserve(self.haul.min(HAUL)); loop { let mut locked = self.workers[victim].lock(); "
+            "if !locked.has_offer(&self.driver.duty) { return false; } let half = locked.queue.half(self.haul); "
+            "if taken.capacity() < half { drop(locked); taken.reserve(half); continue; } "
+            "locked.queue.take_into(half, taken); locked.has_offer(&self.driver.duty); break; } "
+            "count(Count::Moves, taken.len()); let mut own = self.workers[thief].lock(); own.keep(taken); "
+            "let pile = own.pile(); drop(own); self.offer(pile);",
+            "fn keep(&mut self, group: &mut Vec<Runnable<Header>>) { "
+            "self.queue.keep(self.worker.number, group).by_itself(); }",
+            "if self.steal(me, peer, taken) { return true; }",
             "let mut locked = self.workers[worker].lock(); let queued = locked.give(task)?; "
             "let movable = locked.queue.movable(); self.tell(queued.after_unlock(locked), movable); Ok(())",
             "let Some(queued) = locked.hand(group) else { return false; }; count(Count::Pushed, moved); "
@@ -184,42 +207,97 @@ def check_delivery():
             "locked.has_offer(&self.driver.duty) || locked.queue.len() > 0",
             "let found = self.queue.movable() > 0; if !found { "
             "duty.withdraw(Empty::seen(self.worker.number, &mut self.queue)); } found",
-            "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.driver.wake(call);",
+            "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.wake(call);",
+            "if let Some(ring) = self.driver.duty.wake(call) { self.ring(ring); }",
+            # The callback's own queue offer is paid after unlocking, before the next waker.
+            "locked.push_woken(task).by_itself(); let pile = locked.pile(); drop(locked); "
+            "if let Some(current) = current { current .woken .set(current.woken.get().map(|count| count + 1)); } self.offer(pile);",
+            "fn offer(&self, pile: Pile) { let mut need: Option<Attend> = self.driver.duty.offer(pile); "
+            "if need.is_some() { if let Some(call) = self.driver.duty.call(&mut need) { count(Count::Calls, 1); self.wake(call); } } }",
+            "fn deliver(&self, own: &mut Own) { self.measure(); if self.owns_events() || self.spread == Spread::Own { "
+            "self.event_driver(own.me).deliver(&mut own.scratch); return; } let current = current().expect(\"only a worker delivers\"); "
+            "current.woken.set(Some(0)); self.driver.deliver(&mut own.scratch); "
+            "if let Some(woken @ 1..) = current.woken.take() { self.place(own, woken); } }",
+            "self.driver.duty.found(place); self.offer(Pile::behind(me, left)); budget::reset();",
+            "let Some(task) = next else { if !self.search(place, &mut own.stolen) {",
+            "if self.owns_events() { self.event_driver(ring.worker).interrupt(); } else { self.driver.ring(ring); }",
         ],
         "runtime/lookout.rs": [
+            "use crate::sys::{ sync::{atomic::AtomicU64, Condvar}, time::now as watch_now, };",
+            "#[cfg(not(ritsu_model))] #[inline(always)] fn since(start: Instant) -> Duration { start.elapsed() }",
+            # Shuttle must see the deadline across the unlocked scheduling point.
+            "let due = ritsu_check::sim::Due::new(deadline); drop(gate); sys::thread::yield_now(); "
+            "drop(due); state.lock().unwrap()",
+            "let gate = self.lookout.state.lock().unwrap(); if gate.clock.stopped { return; } "
+            "for driver in self.event_drivers() { if driver.duty.is_used() { driver.look_owned(&mut own.scratch); "
+            "driver.collect(&mut own.scratch); } } drop(gate); let wakers = own.scratch.pending_wakers();",
+            "locked.push(task).by_itself(); let left = locked.queue.movable(); drop(locked); "
+            "self.offer(Pile::behind(own.me, left)); id }); task::deliver(wakers);",
+            "if queue.len() > 1 && queue.front().is_some_and(|t| id.is(t)) { queue.rotate_left(1); }",
             "if adaptive { elapsed.as_millis().min(u8::MAX.into()) as u8 } else { u8::MAX }",
-            "let mut state = self.state.lock().unwrap(); if state.leave() { #[cfg(feature = \"counters\")] "
+            "let mut state = self.state.lock().unwrap(); if state.clock.leave() { #[cfg(feature = \"counters\")] "
             "crate::metrics::add(68, 1); self.bell.notify_one(); }",
-            "let mut state = self.state.lock().unwrap(); state.stop(); self.bell.notify_one();",
-            "let mut first = true; let mut cadence = Cadence::new(true); let adaptive = lookout_watches(self.watch); "
-            "let mut gate = state.lock().unwrap(); let mut start = Instant::now(); loop { "
-            "let interval = Duration::from_millis(cadence.millis()); while !gate.stopped { "
-            "let left = interval.saturating_sub(start.elapsed()); if left.is_zero() { break; } "
-            'gate = bell.wait_timeout(gate, left).unwrap().0; #[cfg(feature = "counters")] '
-            "crate::metrics::Lookout::Wake.record(); } start = Instant::now(); "
+            "let mut state = self.state.lock().unwrap(); state.alarm.leave_wait(); state.clock.stop(); self.bell.notify_one();",
+            "let mut gate = self.state.lock().unwrap(); if gate.alarm.covers(due) { return; } "
+            "match gate.alarm.enroll(due) { Enroll::Waiting => {} Enroll::Shorten => { attend(); self.bell.notify_one(); } "
+            "Enroll::Direct => { attend(); self.cover_alarm(&mut gate, due); } }",
+            "let was_resting = std::mem::take(&mut gate.clock.resting); "
+            "if gate.alarm.cover(due) || was_resting { self.bell.notify_one(); } gate.clock.quiet = false;",
+            "let mut gate = self.state.lock().unwrap(); let next = detach(); gate.alarm.end_event_wait(); "
+            "if let Some(due) = next { self.cover_alarm(&mut gate, due); }",
+            "self.state.lock().unwrap().alarm.begin_event_wait();",
+            "let regular = later(start, interval); while !gate.clock.stopped { let at = watch_now(); if gate.alarm.take_due(at) { "
+            "gate.alarm.leave_wait(); let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
+            "let next = self.driver.rescue_alarms(batch); gate.alarm.follow(next); "
+            "if next.is_some() { self.driver.attend(None); } drop(gate); "
+            "task::deliver(batch.pending_wakers()); gate = state.lock().unwrap(); continue; }",
+            "if at >= regular { break; } let due = gate.alarm.wait_until(regular); "
+            '#[cfg(not(ritsu_model))] let next = bell .wait_timeout(gate, due.saturating_duration_since(at)) .unwrap() .0; '
+            '#[cfg(ritsu_model = "shuttle")] let next = wait_timeout(state, gate, due);',
+            "let mut first = true; let mut cadence = Cadence::new(true); let owned = self.owns_events(); "
+            "let hold = if owned { 100 } else { FAST_LOOKS }; let adaptive = lookout_watches(self.watch); "
+            "let mut gate = state.lock().unwrap(); let mut start = watch_now(); loop { "
+            "let interval = Duration::from_micros(cadence.micros()); if interval < Duration::from_millis(1) { start = watch_now(); } "
+            "let regular = later(start, interval);",
+            'gate = next; #[cfg(feature = "counters")] '
+            "crate::metrics::Lookout::Wake.record(); } gate.alarm.leave_wait(); start = watch_now(); "
             "for (turn, worker) in now.iter_mut().zip(&self.workers) { "
-            "*turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now); "
+            "*turn = worker.turns.load(Relaxed); } if gate.alarm.pending() { gate.clock.quiet = false; } "
+            "let action = gate.clock.look(&before, &now); "
             '#[cfg(feature = "counters")] if action != Action::Stop { crate::metrics::Lookout::Look.record(); } '
-            "let mut help = 0u64; let mut retry = false; match action { Action::Stop => return, Action::Rest => { "
+            "let mut help = 0u64; let mut retry = false; let mut found_io = false; "
+            "match action { Action::Stop => return, Action::Rest => { "
             '#[cfg(feature = "counters")] crate::metrics::Lookout::Rest.record(); '
-            "cadence.sampled(false, false, FAST_LOOKS); while gate.resting { gate = bell.wait(gate).unwrap();",
+            "cadence.sampled(false, false, hold); while gate.clock.resting { gate = bell.wait(gate).unwrap();",
             'gate = bell.wait(gate).unwrap(); #[cfg(feature = "counters")] crate::metrics::Lookout::Wake.record(); } '
-            "cadence.after_rest(rested(adaptive, start.elapsed())); first = true; "
-            "std::mem::swap(&mut before, &mut now); start = Instant::now(); continue; } "
-            "Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => { "
+            "cadence.after_rest(rested(adaptive, since(start))); first = true; "
+            "std::mem::swap(&mut before, &mut now); start = watch_now(); continue; }",
+            "Action::Wait if adaptive && gate.clock.sleepers > 0 && gate.clock.sleepers < now.len() => { "
             "let asleep = self.driver.duty.sleepers(); for worker in &self.workers { let w = worker.number; "
             "let bit = 1 << w; let available = asleep & bit == 0 && worker.movable.load(Relaxed) != 0; "
             "match waiting_work(before[w], now[w], available) { Work::Help => help |= bit, "
             "Work::Retry => retry = true, Work::None => {} }",
             "let worker = offers.trailing_zeros() as usize; offers &= offers - 1; "
-            "self.offer(Pile::behind(worker, 1)); } self.driver.attend(None); gate = state.lock().unwrap();",
-            'std::mem::swap(&mut before, &mut now); #[cfg(feature = "counters")] { '
-            "if help != 0 { crate::metrics::Lookout::Find.record(); } "
+            "self.offer(Pile::behind(worker, 1)); } gate = state.lock().unwrap(); "
+            "if !gate.alarm.event_waiting() { self.driver.attend(None); }",
+            'std::mem::swap(&mut before, &mut now); let found = help != 0 || found_io; #[cfg(feature = "counters")] { '
+            "if found { crate::metrics::Lookout::Find.record(); } "
             "if retry { crate::metrics::Lookout::Retry.record(); } } "
-            "cadence.sampled(help != 0, retry, FAST_LOOKS); first = false;",
+            "cadence.sampled(found, retry, hold); first = false;",
+            "Action::Wait | Action::Collect if owned => { let asleep = parked_owners.load(Relaxed);",
+            "if asleep & bit != 0 { continue; }",
+            "if used { let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); driver.rescue(batch); } } drop(gate);",
+            "if let Some(batch) = &mut scratch { let wakers = batch.pending_wakers(); "
+            "found_io = !wakers.is_empty(); task::deliver(wakers); } gate = state.lock().unwrap();",
             "Action::Collect if !first && self.driver.duty.is_used() => { "
             "let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
             "let wakers = self.driver.rescue(batch); drop(gate); task::deliver(wakers);",
+        ],
+        "runtime/alarm_look.rs": [
+            "debug_assert!(!self.event_waiting); self.event_waiting = true; self.due = None;",
+            "self.event_waiting || self.due.is_some_and(|old| old <= due)",
+            "self.due = Some(self.due.map_or(due, |old| old.min(due))); "
+            "if self.next.is_some_and(|next| due < next) { self.next = Some(due); true } else { false }",
         ],
         "marks.rs": [
             "token::arm(&mut &self.asleep, me.worker);", "token::sees(&self.asleep, me.worker)",
@@ -253,21 +331,54 @@ def check_delivery():
             "fn stop_search(&self, worker: usize) { mark_clear_bit(&mut &self.searching, worker); }",
             "fn clear_searching(&self, me: &mut Me) { mark_clear_bit(&mut &self.searching, me.worker); }",
         ],
-        "duty.rs": ["match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }"],
+        "duty.rs": [
+            "match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }",
+            "self.marks.take_token(me); sleeper.keep(parked); } self.marks.clear_asleep(me); self.deliver(me, sleeper);",
+        ],
         "timers.rs": ["fn first(&self) -> Option<Instant> { deadline::first(self.begin, &self.stores) }"],
+        # src/sys/epoll.rs is the kernel boundary of the split-wait model.
+        "sys/epoll.rs": [
+            "for fd in std::iter::once(&self.bell).chain(&self.timer) { epoll::delete(&self.epoll, fd)?; "
+            "epoll::add( &park, fd, EventData::new_u64(NOTIFY), EventFlags::IN | EventFlags::ET, )?; } "
+            "epoll::add( &park, &self.epoll, EventData::new_u64(NOTIFY), EventFlags::IN, )?;",
+            "let deadline = if first.is_none() || self.set_alarm(|| first) { limit } "
+            "else { first.into_iter().chain(limit).min() }; self.fetch(raw, events, super::limit(false, deadline));",
+        ],
         "sys/alarm.rs": ["let mut current = self.0.lock().unwrap(); let Some(due) = first() else { return; }; "
                          "arm::update(&mut current, due, time::now(), set);"],
         "driver.rs": [
+            "let mut driver = Self::build(Kind::Worker, 0, 0, duty)?; driver.descriptors = Some(descriptors);",
             "let (alarm, first) = self.timers.add(current, due, waker, || { let (one, attend) = self.duty.add(); "
             "by = Some(attend); one }); if self.bells.is_empty() { if first && current.is_none() { self.queue.notify(); } "
             "return alarm; } if let Some(waiter) = crate::timers::deadline::hasten(first, current, || self.duty.waiter()) "
-            "{ if !self.queue.set_alarm(|| self.timers.first()) { self.unpark(waiter); } } if by.is_some() { self.attend(by); }",
-            "self.queue .wait(raw, events, false, || self.timers.first(), limit);",
+            "{ if !self.queue.set_alarm(|| self.timers.first()) { self.unpark(waiter); } } "
+            '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] '
+            "if let Some(lookout) = &self.alarm_lookout { if first { lookout.enroll_alarm(due, || self.attend(by)); } return alarm; } "
+            "if by.is_some() { self.attend(by); }",
+            "fn rescue_alarms(&self, scratch: &mut Scratch) -> Option<Instant> { self.collect_timers(scratch); self.timers.first() }",
+            "let first = || self.timers.first(); #[cfg(all(not(ritsu_model), target_os = \"linux\", feature = \"own-event-queues\"))] "
+            "if self.descriptors.is_some() { self.queue.wait_owned(raw, events, first(), limit);",
+            '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] self.begin_event_wait(); '
+            'self.queue.wait(raw, events, false, first, limit); #[cfg(feature = "counters")] '
+            'crate::metrics::fetched(events.len(), scratch.capacity); '
+            '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] self.end_event_wait(scratch);',
+            "self.begin_event_wait(); self.queue.wait_private(",
+            "self.look_owned(scratch); self.end_event_wait(scratch);",
+            "lookout.end_event_wait(|| { let first = self.timers.first(); if first.is_some_and(|due| due <= sys::time::now()) { "
+            "let had_events = !scratch.events.is_empty(); self.collect(scratch); scratch.returned_events = had_events; "
+            "self.timers.first() } else { first } });",
+            "scratch.returned_events || !scratch.events.is_empty() || !scratch.wakers.is_empty() || self",
+            "fn deliver(&self, scratch: &mut Scratch) { self.collect(scratch); crate::task::deliver(&mut scratch.wakers); }",
+            "source.set(&event, &mut scratch.wakers); } _ => {} } } } self.collect_timers(scratch); }",
+            "fn collect_timers(&self, scratch: &mut Scratch) { let end = |one| self.duty.remove(one);",
             "fn wake(&self, call: Wake) { if let Some(ring) = self.duty.wake(call) { self.ring(ring); } }",
             "fn ring(&self, ring: RingAt) { if ring.in_queue { self.queue.notify(); } "
             "else { self.bells[ring.worker].0.ring(); } }",
         ],
     }
+    runtime = (CRATE / "src/runtime.rs").read_text()
+    if runtime.count("own.patrol =") != 1:
+        raise SystemExit("review all writes to the patrol deadline")
     for file, paths in cuts.items():
         lines = (CRATE / "src" / file).read_text().splitlines()
         source = " ".join(" ".join(line.partition("//")[0] for line in lines).split())
@@ -279,6 +390,11 @@ def check_delivery():
 def main():
     check_pushes()
     check_delivery()
+    refuse("crates/ritsu-core-proto", "src/runtime/patrol.rs", "proofs/nap_patrol.rs", [
+        ("end a nap without looking", "    now >= deadline", "    false"),
+        ("skip a nap that ends exactly at its deadline", "    now >= deadline", "    now > deadline"),
+        ("forget the first observation", "*seen = Some(turn);", "*seen = None;"),
+    ], expected=("postcondition not satisfied",))
     # The rules and the shared memory do not change, and proofs/watch.rs is checked on its own.
     files = ("crates", "ritsu-core-proto/src/duty.rs", "ritsu-core-proto/proofs/watch.rs")
     also = ("ritsu-core-proto/src/runtime/queue.rs", "ritsu-core-proto/src/publication.rs",

@@ -14,20 +14,36 @@ use std::{
     sync::{mpsc, Arc},
     task::{Context, Wake, Waker},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const LIMIT: Duration = Duration::from_secs(5);
 
-struct Flag(mpsc::Sender<thread::Thread>);
+fn builder(workers: usize) -> Builder {
+    let builder = Builder::new(workers);
+    #[cfg(feature = "replacement-candidate")]
+    let builder = builder.replacement_candidate(
+        std::env::var("RITSU_TEST_CANDIDATE_LAYOUT").as_deref() != Ok("shared"),
+    );
+    #[cfg(all(feature = "own-event-queues", not(feature = "replacement-candidate")))]
+    let builder = builder.own_event_queues();
+    builder
+}
+
+struct Flag(mpsc::Sender<(thread::Thread, Instant)>);
 impl Wake for Flag {
     fn wake(self: Arc<Self>) {
-        let _ = self.0.send(thread::current());
+        let _ = self.0.send((thread::current(), Instant::now()));
     }
 }
 
 // A lost wake fails at LIMIT. The caller can check who delivered the wake.
 fn foreign_block_on<F: Future>(future: F, ready: impl FnOnce()) -> (F::Output, thread::Thread) {
+    let (value, (thread, _)) = observed(future, ready);
+    (value, thread)
+}
+
+fn observed<F: Future>(future: F, ready: impl FnOnce()) -> (F::Output, (thread::Thread, Instant)) {
     let (send, woken) = mpsc::channel();
     let waker = Waker::from(Arc::new(Flag(send)));
     let mut cx = Context::from_waker(&waker);
@@ -43,10 +59,7 @@ fn foreign_block_on<F: Future>(future: F, ready: impl FnOnce()) -> (F::Output, t
 }
 
 fn served(workers: usize, test: fn() -> thread::Thread) {
-    let runtime = Builder::new(workers)
-        .thread_name("blocked")
-        .build()
-        .unwrap();
+    let runtime = builder(workers).thread_name("blocked").build().unwrap();
     let mut others = Vec::new();
     for _ in 1..workers {
         let (started, running) = mpsc::channel();
@@ -66,6 +79,15 @@ fn served(workers: usize, test: fn() -> thread::Thread) {
     assert_eq!(result.unwrap().name(), Some("blocked-lookout"));
 }
 
+// Timestamp on the delivering thread. A peer's connect brackets when the kernel becomes ready.
+fn delivery(workers: usize, kind: &str, wake: Instant, earliest: Instant, latest: Instant) {
+    if std::env::var_os("RITSU_LOOKOUT_SCREEN").is_some() {
+        let lower = wake.saturating_duration_since(latest).as_nanos();
+        let upper = wake.saturating_duration_since(earliest).as_nanos();
+        println!("lookout-delivery {workers} {kind} {lower} {upper}");
+    }
+}
+
 macro_rules! cases {
     ($name:ident, $workers:expr) => {
         mod $name {
@@ -75,20 +97,28 @@ macro_rules! cases {
             fn the_lookout_delivers_a_blocked_workers_timer() {
                 served($workers, || {
                     let mut timer: Option<Sleep> = None;
+                    let mut due = None;
+                    let delay = Duration::from_millis(20);
                     let timer = std::future::poll_fn(|cx| {
                         if let Some(timer) = &mut timer {
                             return std::pin::Pin::new(timer).poll(cx);
                         }
                         loop {
-                            let mut next = sleep(Duration::from_millis(20));
+                            let earliest = Instant::now() + delay;
+                            let mut next = sleep(delay);
+                            let latest = Instant::now() + delay;
                             if std::pin::Pin::new(&mut next).poll(cx).is_pending() {
+                                due = Some((earliest, latest));
                                 timer = Some(next);
                                 return std::task::Poll::Pending;
                             }
                             // Preempted before enrollment. No wake was registered yet.
                         }
                     });
-                    foreign_block_on(timer, || {}).1
+                    let (_, (thread, wake)) = observed(timer, || {});
+                    let (earliest, latest) = due.unwrap();
+                    delivery($workers, "timer", wake, earliest, latest);
+                    thread
                 });
             }
 
@@ -101,13 +131,16 @@ macro_rules! cases {
                     let (send, wait) = mpsc::channel();
                     let peer = thread::spawn(move || {
                         wait.recv_timeout(LIMIT).unwrap();
-                        TcpStream::connect(address).unwrap()
+                        let earliest = Instant::now();
+                        let socket = TcpStream::connect(address).unwrap();
+                        (socket, earliest, Instant::now())
                     });
-                    let (socket, wait) =
-                        foreign_block_on(listener.accept(), || send.send(()).unwrap());
+                    let (socket, (thread, wake)) =
+                        observed(listener.accept(), || send.send(()).unwrap());
                     socket.unwrap();
-                    peer.join().unwrap();
-                    wait
+                    let (_socket, earliest, latest) = peer.join().unwrap();
+                    delivery($workers, "socket", wake, earliest, latest);
+                    thread
                 });
             }
         }
@@ -121,7 +154,7 @@ cases!(eight, 8);
 #[cfg(feature = "adaptive-lookout")]
 #[test]
 fn a_sleeper_helps_a_first_blocked_poll_and_a_series() {
-    let runtime = Builder::new(2).build().unwrap();
+    let runtime = builder(2).build().unwrap();
     thread::sleep(Duration::from_millis(100));
     let task = runtime.spawn(async {
         for gap in [0, 1, 3, 6] {
@@ -143,7 +176,7 @@ fn a_sleeper_helps_a_first_blocked_poll_and_a_series() {
 #[cfg(all(unix, feature = "adaptive-lookout"))]
 #[test]
 fn a_sleeper_takes_over_an_existing_socket() {
-    let runtime = Builder::new(2).build().unwrap();
+    let runtime = builder(2).build().unwrap();
     let (send, wait) = mpsc::channel();
     let task = runtime.spawn(async move {
         let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
@@ -162,10 +195,77 @@ fn a_sleeper_takes_over_an_existing_socket() {
     runtime.block_on(task).unwrap();
 }
 
+#[cfg(all(unix, feature = "own-event-queues"))]
+#[test]
+fn a_stopped_socket_owner_gets_help_while_the_other_worker_keeps_polling() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let runtime = builder(2).build().unwrap();
+    let (address, connect) = mpsc::channel();
+    let (release, hold) = mpsc::channel();
+    let owner = runtime.spawn(async move {
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let start = Instant::now();
+        let (socket, _) = foreign_block_on(listener.accept(), || {
+            address.send(listener.local_addr().unwrap()).unwrap();
+            hold.recv_timeout(LIMIT).unwrap();
+        });
+        socket.unwrap();
+        start.elapsed()
+    });
+    let connect = connect.recv_timeout(LIMIT).unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let spins = polls.clone();
+    let (ready, running) = mpsc::channel();
+    let peer = runtime.spawn(async move {
+        ready.send(()).unwrap();
+        loop {
+            spins.fetch_add(1, Relaxed);
+            ritsu::coop::yield_now().await;
+        }
+    });
+    running.recv_timeout(LIMIT).unwrap();
+    let before = polls.load(Relaxed);
+    let _client = TcpStream::connect(connect).unwrap();
+    // A fast delivery can finish before the peer's next poll; establish its progress explicitly.
+    let deadline = Instant::now() + LIMIT;
+    while polls.load(Relaxed) == before {
+        assert!(Instant::now() < deadline, "the peer stopped polling");
+        thread::sleep(Duration::from_millis(1));
+    }
+    release.send(()).unwrap();
+    let waited = runtime.block_on(owner).unwrap();
+    assert!(waited < LIMIT);
+    assert!(polls.load(Relaxed) > before);
+    drop(peer);
+}
+
+#[cfg(all(unix, feature = "own-event-queues"))]
+#[test]
+fn a_movable_child_uses_the_socket_of_its_blocked_parent() {
+    let runtime = builder(2).build().unwrap();
+    let task = runtime.spawn(async {
+        let owner = thread::current().id();
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (done, wait) = mpsc::channel();
+        ritsu_core_proto::runtime::Spawner::current()
+            .unwrap()
+            .spawn(async move {
+                assert_ne!(thread::current().id(), owner);
+                listener.accept().await.unwrap();
+                done.send(()).unwrap();
+            })
+            .detach();
+        wait.recv_timeout(LIMIT).unwrap();
+        drop(client);
+    });
+    runtime.block_on(task).unwrap();
+}
+
 /// Shut a runtime down while its only worker waits inside of a poll. The worker is reported and has
 /// to end later.
 fn left_behind(wait: impl FnOnce(mpsc::Sender<()>) + Send + 'static) {
-    let runtime = Builder::new(1).build().unwrap();
+    let runtime = builder(1).build().unwrap();
     let (started, running) = mpsc::channel();
     let task = runtime.spawn(async move { wait(started) });
     running.recv_timeout(LIMIT).unwrap();
@@ -197,7 +297,7 @@ fn a_socket_of_a_worker_left_by_a_shutdown_reports_the_end() {
 
 #[test]
 fn out_of_rest_without_a_worker_watcher_and_drop_inside_the_turn() {
-    let runtime = Builder::new(1).watch(None).build().unwrap();
+    let runtime = builder(1).watch(None).build().unwrap();
     let spawner = runtime.spawner();
     thread::sleep(Duration::from_millis(100));
     let task = spawner.spawn(async move {

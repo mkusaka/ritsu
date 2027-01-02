@@ -32,10 +32,15 @@ def adapters(core, tls):
           "let start = start % count; (start..count).chain(0..start)",
           "for worker in distribution(start, count) { match self.give(worker, task) { Ok(()) => return, Err(back) => task = back, } }",
           "self.exits.destroy(task);",
-          "self.exits.leave(me, self.workers.len(), || { #[cfg(not(ritsu_model))] self.lookout.stop(); self.exits.announce(self.driver.close()); }); if let Some(left) = current.ended.take() { drop(current.home.forget(left)); }",
+          "self.exits.leave(me, self.workers.len(), || { #[cfg(any(not(ritsu_model), feature = \"adaptive-lookout\"))] self.lookout.stop(); self.exits.announce(self.close_events()); }); if let Some(left) = current.ended.take() { drop(current.home.forget(left)); }",
           "self.phase.raise(Stage::Refusing); closing::refuse(self, &self.bell); if let Some(seats) = &self.seats { self.exits.announce(seats.close()); }",
+          "let drivers = if self.owns_events() { &self.shards } else { std::slice::from_ref(&self.driver) }; drivers.iter().map(Arc::as_ref)",
+          "self.event_drivers().fold(Later::default(), |later, driver| later.and(driver.close()))",
           "self.worker.movable.store(self.queue.movable(), Relaxed); self.worker.queued.store(self.queue.len(), Relaxed);",
           "if !self.threads.is_empty() { self.spawner.shared().close(); self.finish(None); }",
+          "let shared = &homes[0].shared; if !shared.owns_events() { shared.turn.fetch_add(1, Relaxed); } Ok(shared.registration(None, socket))",
+          "if !self.owns_events() { return (self.driver.clone(), worker); }",
+          "let next = || self.next_source.fetch_add(1, Relaxed) % self.shards.len(); let shard = if socket { next() } else { worker.unwrap_or_else(next) }; (self.shards[shard].clone(), (worker == Some(shard)).then_some(0),)",
           "let reference = task.reference(); let worker = &shared.workers[home.worker]; let mut locked = worker.lock(); let slot = match locked.queue.roll.admit(reference, kind)",
           "task.header().slot.store(slot, Relaxed); shared.probe.gained(); #[cfg(feature = \"metric-times\")] task.header().stamp.publish(); let queued = locked.push(task);",
           "self.unlist(retired); later", "let left = Left(place, retired);",
@@ -46,8 +51,7 @@ def adapters(core, tls):
           "let left = locked.queue.movable(); drop(locked); self.offer(Pile::behind(me, left)); self.deliver(own);",
           "let is_inside = self.own_worker().is_some() || self.spawner.shared().exits.destroys_here(); let workers = self.finish(deadline); let shared = self.spawner.shared(); if workers.is_empty() { if is_inside { return Ok(()); } closing::wait(shared, &shared.bell, deadline); } closing::account(shared, &workers).map_err(|tasks| Stuck::new(workers, tasks, shared))",
           "let others = (0..self.threads.len()).filter(|&worker| Some(worker) != own); let stuck = shared.exits.workers(&others.collect::<Vec<_>>(), deadline);",
-          "if !stuck.is_empty() { shared.lookout.stop(); shared.exits.announce(shared.driver.close()); }",
-          "Ok((homes[next].shared.driver.clone(), None))",
+          "if !stuck.is_empty() { shared.lookout.stop(); shared.exits.announce(shared.close_events()); }",
           "let next = self.shared().turn.fetch_add(1, Relaxed) % self.0.len(); &self.0[next]",
           "own.stuck &= !(1 << peer);", "own.stuck |= 1 << peer;")
     check(core + "src/marks.rs",
@@ -68,7 +72,9 @@ def adapters(core, tls):
           "if let Some(task) = self.0.take() { task.cancel(); }",
           "let (running, _) = self.cells.begin(); self.finish(running, Err(self.header.aborted()));",
           "let store = |retired| later = self.header.finished(retired); let (waker, stage) = running.end(Stage::Output(result), store);",
-          "self.with(|stage| *stage = Stage::Empty);", "catch_unwind(AssertUnwindSafe(|| running.clear_future()));",
+          "fn clear_future(&mut self) { self.with(|stage| *stage = Stage::Empty); }",
+          "let destroyed = catch_unwind(AssertUnwindSafe(|| running.clear_future()));",
+          "let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));",
           "let result = self.0.lock().unwrap().take(); Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))")
     check(core + "src/term.rs",
           "let mut state = self.state.lock().unwrap(); self.over.store(true, SeqCst); state.detach()",
@@ -155,6 +161,7 @@ def main():
     # before the verifier reaches the exported postcondition.
     field_failure = (*post, "requires not satisfied", "assertion failed")
     refuse("crates", core + "src/room/stock_word.rs", core + "proofs/stock_credit.rs", [
+        ("permit the stock carry into the stop bit (0395)", "credit > UNITS - low {", "credit > UNITS - low + 1 {"),
         ("borrow from the return stamp on debit", "Some(word - 1)", "Some(word.wrapping_sub(2))"),
         ("drop the return stamp on clear", "let new = (word & !0xffff_ffffu64) | mark;", "let new = mark;"),
         ("clear the stamp on restart", "const RESTART: u64 = !STOPPED;", "const RESTART: u64 = UNITS;"),

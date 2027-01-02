@@ -32,6 +32,21 @@ The audit's no-driver status was superseded by the [experimental HTTP/2 server](
 For later evidence, including tests of the HTTP/2 driver, including tests predating the public opt-in,
 see the [two-year changelog comparison](upstream-fixes.md#http1-and-client-pools).
 
+## The new core
+
+Checked on 2027-01-01 at `a7e91fa6` with the shared queue layout. A verdict
+depended on the present core if its evidence runs a timer or a limit on
+connections there. The 14 rows marked **New core** below do. Three of them were open
+already, and the other 11 are open on the new core. `ritsu` does not use it yet, and ritsu-http, ritsu-ws and
+ritsu-tls take their timers from `ritsu`. Only
+`http_requests_reuse_their_connections` and `websockets_run_over_tls` in
+ritsu-compat/tests/new_core.rs run them on tasks and streams of the new core.
+Both passed in job `suites / stable ohm` of
+[Checks run 53146411939](https://github.com/mkusaka/ritsu/actions/runs/53146411939)
+and reach no limit. Repeat these rows when `ritsu` selects the core. The
+verdicts in the other rows come from parsers and state machines, which the
+replacement does not change.
+
 ## HTTP/1.1
 
 Tests without a path are in [proto.rs](../crates/ritsu-http-proto/tests/proto.rs) for
@@ -47,13 +62,13 @@ of `every_split_point_gives_the_same_result` run at every split.
 | Content-Length with a sign, a list or an overflow ([CVE-2021-32715](https://github.com/hyperium/hyper/security/advisories/GHSA-f3pg-qwvg-p99c)) | Covered | Equal decimals only, checked arithmetic. `wire_numbers_accept_u64_max_and_reject_the_next_integer` |
 | Chunk size overflow or odd digits ([CVE-2021-32714](https://github.com/hyperium/hyper/security/advisories/GHSA-5h46-h7hh-c6x9), [RUSTSEC-2026-0181](https://rustsec.org/advisories/RUSTSEC-2026-0181.html)) | Covered | Checked arithmetic, no sign or space. `hexadecimal_prefix_and_extension_errors_are_stable_across_splits` and the same corpus |
 | Bare LF or CR, folded lines, space before the colon ([CVE-2025-22871](https://pkg.go.dev/vuln/GO-2025-3563)) | Covered | Refused in head, chunk lines, quoted extensions and trailers. Same corpus |
-| Chunk extensions: bad quotes, or many bytes for little body ([RUSTSEC-2026-0553](https://rustsec.org/advisories/RUSTSEC-2026-0553.html), [CVE-2023-39326](https://pkg.go.dev/vuln/GO-2023-2382)) | Covered | 256 bytes per line and 4 KiB per body. `each_limit_holds_at_its_boundary`, `framing_bytes_do_not_extend_the_body_timeout` |
+| Chunk extensions: bad quotes, or many bytes for little body ([RUSTSEC-2026-0553](https://rustsec.org/advisories/RUSTSEC-2026-0553.html), [CVE-2023-39326](https://pkg.go.dev/vuln/GO-2023-2382)) | Covered | 256 bytes per line and 4 KiB per body. `each_limit_holds_at_its_boundary`, `framing_bytes_do_not_extend_the_body_timeout`. **New core:** open until `ritsu` uses it |
 | Trailers that change framing or credentials ([RUSTSEC-2026-0446](https://rustsec.org/advisories/RUSTSEC-2026-0446.html), [RUSTSEC-2026-0552](https://rustsec.org/advisories/RUSTSEC-2026-0552.html)) | Covered | Refused names, 8 KiB, never merged with the headers. Same corpus, `bodies_and_trailers_have_exact_contents` |
 | Large heads, many fields, repeated scans ([RUSTSEC-2023-0065](https://rustsec.org/advisories/RUSTSEC-2023-0065.html), [CVE-2023-24534](https://pkg.go.dev/vuln/GO-2023-1704)) | Covered | 64 KiB, 100 fields, 8 KiB per line, each byte scanned once. `each_limit_holds_at_its_boundary` |
-| Slow heads, also of a later request ([RUSTSEC-2026-0554](https://rustsec.org/advisories/RUSTSEC-2026-0554.html)) | Covered | 10 s for the whole head. `each_wait_has_its_own_timeout` |
-| Slow bodies and slow readers | Covered | 30 s without progress, 240 B/s, and 10 minutes for a whole request body. `the_default_configuration_bounds_the_whole_time_of_a_body`, `the_default_configuration_rejects_a_trickled_body`, `a_reader_that_trickles_loses_its_response`, `one_byte_before_each_write_deadline_does_not_hold_a_response` |
-| A connection held for ever with a request now and then | Fixed | The response after one hour announces the end. The client can connect again. `a_connection_that_is_never_idle_ends_with_an_announced_close` in [age.rs](../crates/ritsu-http/tests/age.rs) |
-| Unread body taken for the next request ([RUSTSEC-2025-0037](https://rustsec.org/advisories/RUSTSEC-2025-0037.html)) | Covered | Drained within 64 KiB and 1 s, or closed. `unread_bodies_are_drained_or_close_the_connection` |
+| Slow heads, also of a later request ([RUSTSEC-2026-0554](https://rustsec.org/advisories/RUSTSEC-2026-0554.html)) | Covered | 10 s for the whole head. `each_wait_has_its_own_timeout`. **New core:** open until `ritsu` uses it |
+| Slow bodies and slow readers | Covered | 30 s without progress, 240 B/s, and 10 minutes for a whole request body. `the_default_configuration_bounds_the_whole_time_of_a_body`, `the_default_configuration_rejects_a_trickled_body`, `a_reader_that_trickles_loses_its_response`, `one_byte_before_each_write_deadline_does_not_hold_a_response`. **New core:** open until `ritsu` uses it |
+| A connection held for ever with a request now and then | Fixed | The response after one hour announces the end. The client can connect again. `a_connection_that_is_never_idle_ends_with_an_announced_close` in [age.rs](../crates/ritsu-http/tests/age.rs). **New core:** open until `ritsu` uses it |
+| Unread body taken for the next request ([RUSTSEC-2025-0037](https://rustsec.org/advisories/RUSTSEC-2025-0037.html)) | Covered | Drained within 64 KiB and 1 s, or closed. `unread_bodies_are_drained_or_close_the_connection`. **New core:** open until `ritsu` uses it |
 | Pipelining: work in parallel, service after an error | Covered | One request at a time, one error, then close. `pipelined_requests_answer_in_order_for_every_split`, `malformed_requests_get_one_error_and_no_further_service` |
 | Expect: a body that the server refused or never invited | Covered | `continue_is_sent_only_when_the_body_is_wanted` |
 | Early bytes after Upgrade or CONNECT read as a request ([RUSTSEC-2026-0033](https://rustsec.org/advisories/RUSTSEC-2026-0033.html), [CVE-2026-94439](https://pkg.go.dev/vuln/GO-2026-6613), [CVE-2026-56866](https://pkg.go.dev/vuln/GO-2026-6605)) | Covered | The server answers CONNECT with 501 and closes. The client sends CONNECT without a body. `a_handler_takes_the_stream_with_early_bytes`, `connect_opens_a_tunnel_or_returns_the_refusal` |
@@ -66,8 +81,8 @@ of `every_split_point_gives_the_same_result` run at every split.
 | h2c upgrade smuggling ([CVE-2022-41721](https://pkg.go.dev/vuln/GO-2023-1495)) | Not applicable | There is no h2c. The HTTP/2 preface gets 505 |
 | Decompression bombs ([RUSTSEC-2026-0455](https://rustsec.org/advisories/RUSTSEC-2026-0455.html)) | Not applicable | Bodies are never decompressed |
 | Proxy faults: forwarded Connection options, path rewriting ([RUSTSEC-2026-0390](https://rustsec.org/advisories/RUSTSEC-2026-0390.html)) | Not applicable | There is no proxy. A program that forwards requests has to remove these fields |
-| One address takes all connections | Open | `max_connections` is shared by all clients |
-| Client: a server that sends one byte per wait | Open | Each wait has a limit, the sum has none |
+| One address takes all connections | Open | `max_connections` is shared by all clients. **New core:** unchanged, open on either core |
+| Client: a server that sends one byte per wait | Open | Each wait has a limit, the sum has none. **New core:** unchanged, open on either core |
 
 ## WebSocket
 
@@ -84,12 +99,12 @@ Tests are in [frame.rs](../crates/ritsu-ws/tests/frame.rs),
 | Empty messages that nest calls ([RUSTSEC-2026-0694](https://rustsec.org/advisories/RUSTSEC-2026-0694.html)) | Covered | The receiver is a loop. `many_empty_frames_do_not_nest` |
 | Many frames that contribute little message data | Fixed | Receives and blocked sends account for framing work separately from data bytes. `a_turn_takes_less_input_with_many_frames_than_with_much_payload` |
 | Invalid UTF-8 | Covered | Checked as it arrives. `malformed_corpus` |
-| Ping floods without reading | Covered | Only the latest 16 answers wait. `blocked_output_does_not_stop_input` |
-| An unfinished message kept open with single bytes or pings | Fixed | 5 minutes of waiting in receives and blocked sends, not extended by progress. `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished` |
-| Input that keeps a blocked write past `send_timeout` | Fixed | The limit holds whatever the peer sends. `input_does_not_extend_the_time_of_a_blocked_write` |
-| Output held by slow reading | Open | It stays as long as the peer takes some bytes within each `send_timeout` |
-| Close that never ends, EOF taken for a close | Covered | `close_is_bounded_and_eof_is_not_a_close` |
-| Slow or large handshakes | Covered | 10 s and 16 KiB. `handshakes_are_bounded`, `rules_beyond_those_of_the_parser` |
+| Ping floods without reading | Covered | Only the latest 16 answers wait. `blocked_output_does_not_stop_input`. **New core:** open until `ritsu` uses it |
+| An unfinished message kept open with single bytes or pings | Fixed | 5 minutes of waiting in receives and blocked sends, not extended by progress. `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished`. **New core:** open until `ritsu` uses it |
+| Input that keeps a blocked write past `send_timeout` | Fixed | The limit holds whatever the peer sends. `input_does_not_extend_the_time_of_a_blocked_write`. **New core:** open until `ritsu` uses it |
+| Output held by slow reading | Open | It stays as long as the peer takes some bytes within each `send_timeout`. **New core:** unchanged, open on either core |
+| Close that never ends, EOF taken for a close | Covered | `close_is_bounded_and_eof_is_not_a_close`. **New core:** open until `ritsu` uses it |
+| Slow or large handshakes | Covered | 10 s and 16 KiB. `handshakes_are_bounded`, `rules_beyond_those_of_the_parser`. **New core:** open until `ritsu` uses it |
 | Pages of other sites, DNS rebinding | Covered | The same host is required by default. DNS rebinding needs `hosts`. `origin_policies`, `known_hosts_stop_dns_rebinding` |
 | Compression bombs and leaks | Not applicable | No extension is offered or accepted |
 
@@ -144,7 +159,7 @@ ritsu-tls uses rustls. Tests are in [its test directory](../crates/ritsu-tls/tes
 | Renegotiation, KeyUpdate and alert floods ([CVE-2026-32283](https://pkg.go.dev/vuln/GO-2026-4870)) | Covered | rustls 0.23.49 accepts 1, 32 without data between them, and 4, read in its source. Its count of key updates does not hold against empty records, see below. `key_updates_between_empty_records_are_limited` |
 | Replay of early data | Not applicable | `early_data_configurations_are_refused` |
 | Wrong name, unknown authority | Covered | `a_wrong_host_name_is_refused`, `an_unknown_authority_is_refused`, `the_host_of_the_origin_is_verified` |
-| Silent or oversized handshakes | Covered | 10 s with `serve_with`. A program that calls `accept` itself needs a timeout. `a_silent_client_loses_its_connection_after_the_handshake_timeout`, `an_oversized_client_hello_is_answered_with_an_alert` |
+| Silent or oversized handshakes | Covered | 10 s with `serve_with`. A program that calls `accept` itself needs a timeout. `a_silent_client_loses_its_connection_after_the_handshake_timeout`, `an_oversized_client_hello_is_answered_with_an_alert`. **New core:** open until `ritsu` uses it |
 | Resumption that skips client authentication ([CVE-2025-68121](https://pkg.go.dev/vuln/GO-2026-4337)) | Covered | Each configuration from a helper has its own store, read in rustls. Two that share one are the caller's duty, see the [README](../crates/ritsu-tls/README.md#configuration). No test |
 | Compressed certificates, encrypted ClientHello ([RUSTSEC-2026-0348](https://rustsec.org/advisories/RUSTSEC-2026-0348.html), [RUSTSEC-2026-0347](https://rustsec.org/advisories/RUSTSEC-2026-0347.html)) | Not applicable | Ritsu does not enable these features |
 | Another protocol on the same certificate ([RFC 9325 section 3.8](https://www.rfc-editor.org/rfc/rfc9325#section-3.8)) | Open | With ALPN on both sides a mismatch fails, `a_missing_protocol_in_common_fails_with_an_alert`. `server_config` sets none |

@@ -13,7 +13,7 @@ use ritsu_core_proto::{
 };
 use std::{
     future::{poll_fn, Future},
-    io::{ErrorKind, IoSlice, IoSliceMut},
+    io::{ErrorKind, IoSlice, IoSliceMut, Write},
     net::TcpListener,
     pin::{pin, Pin},
     sync::mpsc,
@@ -257,6 +257,38 @@ fn a_read_into_more_buffers_than_one_call_takes_leaves_the_rest_readable() {
         let read = soon(a.read_exact(&mut rest)).await;
         read.expect("the rest has arrived already").unwrap();
     });
+}
+
+/// The rest of a bulk body arrives while its reader works. The reader goes on in the same poll and does
+/// not queue again behind all others.
+#[test]
+fn a_long_short_read_does_not_end_the_turn() {
+    let runtime = Builder::new(1).build().unwrap();
+    let test = runtime.spawn(async {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let socket = listener.accept().unwrap().0;
+        let arrived = socket.try_clone().unwrap();
+        let mut stream = TcpStream::from_std(socket).unwrap();
+        let mut bytes = [0; 4096];
+        // Only a stream that has waited trusts a short read.
+        assert!(soon(stream.read(&mut bytes)).await.is_none());
+        peer.write_all(&[7; 2000]).unwrap();
+        sleep(Duration::from_millis(20)).await;
+        poll_fn(|context| {
+            for _ in 0..2 {
+                let read = pin!(stream.read(&mut bytes)).poll(context);
+                assert!(matches!(read, Poll::Ready(Ok(2000))), "{read:?}");
+                peer.write_all(&[7; 2000]).unwrap();
+                // The only worker is here and does not fetch the event. No sleep, because
+                // after a millisecond another thread would.
+                while !matches!(arrived.peek(&mut [0; 2000]), Ok(2000)) {}
+            }
+            Poll::Ready(())
+        })
+        .await;
+    });
+    runtime.block_on(test).unwrap();
 }
 
 /// A dropped read has taken nothing, on either half.

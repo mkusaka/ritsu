@@ -26,6 +26,7 @@ Report joins the raw samples of all hosts, DIR/baseline-GROUP-HOST/GROUP.csv.
 import argparse
 from collections import Counter
 import csv
+import json
 import math
 import os
 import platform
@@ -62,6 +63,22 @@ PROTOTYPES = {name: name for name in (
 ADAPTIVE = "proto-lazy-adaptive"
 HOLD_ARMS = {ADAPTIVE: "8", f"{ADAPTIVE}-h16": "16", f"{ADAPTIVE}-h100": "100"}
 PROTOTYPES.update(dict.fromkeys(HOLD_ARMS, "proto-lazy,ritsu-core-proto/adaptive-lookout"))
+SHARDS = "proto-lazy-shards"
+YIELD = "proto-lazy-yield"
+FEW = "proto-lazy-few"
+FEW_SHARDS = "proto-lazy-few-shards"
+CANDIDATE = "proto-candidate"
+CANDIDATES = {CANDIDATE: "shared", f"{CANDIDATE}-owned": "owned"}
+PROTOTYPES.update(dict.fromkeys(CANDIDATES, "proto-candidate"))
+# First parent of the earlier-confirmation merge; both layouts keep the same hold.
+CONFIRMATION_BASE = "ae5e709dd364514f16b880b2e687ff364db9180375717104c9054509438e9949"
+CONFIRMATION_FIXED = "proto-lazy"
+CONFIRMATION_ARMS = (CONFIRMATION_FIXED, CANDIDATE, f"{CANDIDATE}+{CONFIRMATION_BASE}", f"{CANDIDATE}@h32")
+CONFIRMATION_CELLS = "blocked-worker(-first|-series)?|busy-worker(-paced)?|single-5000(-64)?"
+PROTOTYPES[FEW] = "proto-lazy,ritsu-core-proto/few-cpus"
+PROTOTYPES[FEW_SHARDS] = "proto-shards,ritsu-core-proto/few-cpus"
+PROTOTYPES[ADAPTIVE] = PROTOTYPES[SHARDS] = "proto-shards"
+PROTOTYPES[YIELD] = "proto-lazy,ritsu-core-proto/one-cpu-yield"
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
 LINUX = sys.platform.startswith("linux")
@@ -82,9 +99,24 @@ def is_prototype(runtime):
     return runtime.partition("@")[0].partition("+")[0] in PROTOTYPES
 
 
-def built(name, counters=False):
+def is_adaptive(runtime):
+    # Pinned controls still use calls when their configured lookout is enabled.
+    return runtime.partition("@")[0].partition("+")[0] in (SHARDS, FEW_SHARDS, *CANDIDATES, *HOLD_ARMS)
+
+
+def prototype_build(name):
+    variant, sep, commit = name.partition("+")
+    if variant in CANDIDATES:
+        return CANDIDATE + sep + commit
+    return ADAPTIVE + sep + commit if variant == SHARDS else name
+
+
+TRACE_BUILD = HOME / "target" / "quota-trace"
+
+
+def built(name, counters=False, trace=False):
     """Where the programs of a prototype are built."""
-    return HOME / "target" / (name + "-counters" * counters)
+    return (TRACE_BUILD if trace else HOME / "target") / (prototype_build(name) + "-counters" * counters)
 
 
 def placed(runtime, cpus):
@@ -93,8 +125,8 @@ def placed(runtime, cpus):
     return (cpus[:options["c"]] if cpus and "c" in options else cpus), options.get("w", WORKERS)
 
 
-def build_prototypes(runtimes, counters=False):
-    for name in dict.fromkeys(name.partition("@")[0] for name in runtimes):
+def build_prototypes(runtimes, counters=False, trace=False):
+    for name in dict.fromkeys(prototype_build(name.partition("@")[0]) for name in runtimes):
         if not is_prototype(name):
             continue
         variant, _, commit = name.partition("+")
@@ -102,23 +134,34 @@ def build_prototypes(runtimes, counters=False):
         if commit:
             if variant in HOLD_ARMS and variant != ADAPTIVE:
                 raise SystemExit("hold trial variants use the current source")
-            # The programs have to be the same, or the arms would not do the same work.
-            run("git", "diff", "--exit-code", commit, "HEAD", "--", "perf/baseline/src", cwd=ROOT.parent)
+            # The historical confirmation core predates the quota help probe; build it with the current fixture.
+            source = "perf/baseline/src"
+            confirmation = variant == CANDIDATE and commit == CONFIRMATION_BASE
+            manifests = ("perf/baseline/Cargo.toml", "perf/baseline/Cargo.lock")
+            run("git", "diff", "--exit-code", commit, "HEAD", "--", *manifests,
+                *((source,) if not confirmation else ()), cwd=ROOT.parent)
             tree = HOME / "target" / "at" / commit
             tree.mkdir(parents=True, exist_ok=True)
             archive = subprocess.run(["git", "archive", commit], cwd=ROOT.parent, check=True, stdout=subprocess.PIPE).stdout
             subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
             home = tree / "perf" / "baseline"
-        features = PROTOTYPES[variant] + (",proto-counters" if counters else "")
+            if confirmation:
+                run("git", "diff", "--exit-code", "HEAD", "--", source, cwd=ROOT.parent)
+                shutil.rmtree(home / "src")
+                archive = subprocess.run(["git", "archive", "HEAD", source], cwd=ROOT.parent,
+                                         check=True, stdout=subprocess.PIPE).stdout
+                subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
+        features = PROTOTYPES[variant] + (",proto-counters" if counters else "") + (",quota-trace" if trace else "")
         env = os.environ.copy()
         env.pop("RITSU_TRIAL_LOOKOUT_HOLD", None)
         if variant in HOLD_ARMS and not commit:
             env["RITSU_TRIAL_LOOKOUT_HOLD"] = HOLD_ARMS[variant]
-        run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bins", "--features", features,
-            "--target-dir", built(name, counters), cwd=home, env=env)
+        bins = ["--bin", "server"] if trace else ["--bins"]
+        run("cargo", f"+{RUST}", "build", "--locked", "--release", *bins, "--features", features,
+            "--target-dir", built(name, counters, trace), cwd=home, env=env)
 
 
-def program(kind, runtime, counters=False):
+def program(kind, runtime, counters=False, trace=False):
     """The command that starts one runtime."""
     name, _, options = runtime.partition("@")
     if name == "go":
@@ -126,10 +169,15 @@ def program(kind, runtime, counters=False):
     if is_prototype(runtime):
         names = {"b": "PROTO_BATCH", "h": "PROTO_HAUL", "l": "PROTO_LEVEL", "s": "PROTO_SPREAD"}
         settings = [f"{names[part[0]]}={part[1:]}" if part[0] in names else f"PROTO_WATCH_US={part}"
-                    for part in options.split(":") if part and part[0] not in "wc"]
-        command = [built(name, counters) / "release" / kind, "proto"]
+                    for part in options.split(":") if part and part != "again" and part[0] not in "wc"]
+        variant = name.partition("+")[0]
+        if variant in (SHARDS, FEW_SHARDS):
+            settings.append("PROTO_OWN_EVENT_QUEUES=1")
+        if variant in CANDIDATES:
+            settings.append(f"PROTO_CANDIDATE_LAYOUT={CANDIDATES[variant]}")
+        command = [built(name, counters, trace) / "release" / kind, "proto"]
         return ["env", *settings, *command] if settings else command
-    return [RELEASE / kind, name]
+    return [(TRACE_BUILD / "release" if trace else RELEASE) / kind, name]
 
 
 def allocations():
@@ -174,11 +222,12 @@ def knock(address, count):
                 raise RuntimeError("unexpected data")
 
 
-def traced(runtime, work, count):
+def traced(runtime, work, count, *, probe=None, cpus=()):
     """Calls of a whole process that did the work `count` times."""
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory) / "counts"
-        command = ["strace", "-f", "-qq", "-c", "-o", output, *program("probe", runtime), work, count]
+        prefix = ["taskset", "-c", ",".join(map(str, cpus))] if cpus else []
+        command = [*prefix, "strace", "-f", "-qq", "-c", "-o", output, *(probe or program("probe", runtime)), work, count]
         with subprocess.Popen(list(map(str, command)), text=True, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE) as process:
             if work in ("echo", "http", "accept"):
@@ -407,7 +456,11 @@ BALANCE = [
     ("single-5000", 1000, SMALL, "=5000", "plain"),
     ("single-20000", 1000, SMALL, "=20000", "plain"),
     ("single-5000-64", 64, SMALL, "=5000", "plain"),
+    ("burst-5000", 1000, SMALL, "=burst-5000", "plain"),
+    ("burst-5000-64", 64, SMALL, "=burst-5000", "plain"),
+    ("busy-worker-paced", 64, SMALL, "=5000", "busy"),
     ("single-20000-64", 64, SMALL, "=20000", "plain"),
+    ("rest-burst-64", 64, SMALL, "=rest-burst", "plain"),
 ]
 TAILS = [(f"tail-{mode}", 64, SMALL, "=20000", mode) for mode in ("busy", "block", "one", "spike200")]
 EVERY = [case for cases in SOCKETS.values() for case in cases] + BALANCE + TAILS
@@ -415,11 +468,21 @@ BLOCKED_HELP = {f"blocked-worker-{part}": f"rescue-{part}" for part in ("first",
 HOLD_CELLS = {"blocked-worker-active": "rescue-active", "blocked-worker-rest": "rescue-rest",
               "lookout-rare": "rescue-rare"}
 RESCUE_STARTS = 500
+DEPTH = {"closed-166-64": 166, "closed-250-64": 250}
+DEPTH_ONE = {"closed-83-64": 83, "closed-125-64": 125}
+DEPTH_ARMS = ("ritsu", "tokio", CANDIDATE, f"{CANDIDATE}@h32")
+# The repeat of the present core in the quota group, and the blocks of one sample of its help cells.
+REPEAT, HELP_BLOCKS = "ritsu@again", 200
+DEPTH_CONTROLS = ("ritsu", "tokio", REPEAT)
+# The paired cells of the replacement on free runners: rounds, and hosts for each cell.
+SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS = 10, 10, 15, 25
+SINGLE_CELLS = ('single-5000', 'single-5000-64')
+SINGLE_VOTES, SINGLE_MAX_HOSTS = 9, 20
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "mean_us": "mean, us", "p50_us": "p50, us", "p90_us": "p90, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
 # Added after the first run to explain its results. They get no verdict.
-DIAGNOSTIC = {"near": "share of requests less than 25 us after the one before", "busy_cpus": "CPUs in use", "client_cpus": "CPUs that the client uses", "sleeps_per_second": "sleeps of a thread per second"}
+DIAGNOSTIC = {"near": "share of requests less than 25 us after the one before", "busy_cpus": "CPUs in use", "client_cpus": "CPUs that the client uses", "sleeps_per_second": "sleeps of a thread per second", "launch_p99_us": "launch p99, us"}
 PLAN = f"""Two worker threads for every runtime on two CPUs, the client on two others. {len(HOSTS)}
 hosts for each group. Every round visits all runtimes of a scenario before the
 next round. The order rotates by one each round and starts elsewhere on each host.
@@ -487,6 +550,11 @@ def processors():
     return cpus
 
 
+def physical_cpus(cpus):
+    paths = [Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list") for cpu in cpus]
+    return {path.read_text().strip() for path in paths if path.is_file()}
+
+
 def whole_time(pid):
     """Nanoseconds of a process with the threads that have ended, in steps of 10 ms. None if it has ended itself."""
     if not LINUX:
@@ -503,34 +571,49 @@ def on_this_machine(script):
     return script.replace("tracepoint:syscalls:sys_exit_epoll_wait, ", "") if ARM else script
 
 
-def load_client(cpus, address, conns, payload, load, window):
+def load_client(cpus, address, conns, payload, load, window, trace=None):
     """The client of a scenario. A rate after = means single arrivals at exact times."""
     if load in CAPACITY:
         from multicore.measure import LONG_WARM
         return defaults.Child(cpus, RELEASE / "multicore_client", address, conns, payload, load, LONG_WARM, window, 2)
     if load.startswith("="):
         # It spins, so it gets one thread, on CPUs that share nothing with the server.
-        return defaults.Child(cpus, RELEASE / "multicore_client", address, conns, payload, load[1:], WARM, window, 1)
-    return defaults.Child(cpus, defaults.BIN / "defaults_client", f"tcp:{address}", conns, payload, load, WARM, window)
+        command = [RELEASE / "multicore_client"] if trace is None else [
+            "env", f"QUOTA_TRACE_DIR={trace.path}", TRACE_BUILD / "release" / "multicore_client"]
+        return defaults.Child(cpus, *command, address, conns, payload, load[1:], WARM, window, 1)
+    command = [defaults.BIN / "defaults_client"] if trace is None else [
+        "env", f"QUOTA_TRACE_DIR={trace.path}", TRACE_BUILD / "burst" / "release" / "defaults_client"]
+    return defaults.Child(cpus, *command, f"tcp:{address}", conns, payload, load, WARM, window)
 
 
-def socket_sample(case, runtime, cpus, quota=None):
+def socket_sample(case, runtime, cpus, quota=None, *, trace=None, settings=(), server_command=None):
     from swap_checks import quota_command, quota_stats, rates, snapshot
+
     _, conns, payload, load, mode = case
     # At 5,000 requests/s, p99.9 of 2 s would rest on ten requests.
     window = WINDOW if load == "closed" else PACED_WINDOW
     children = []
     own, workers = placed(runtime, cpus[0])
     try:
-        command = program("server", runtime)
+        counted = trace is not None and is_prototype(runtime)
+        command = server_command or program("server", runtime, counters=counted, trace=trace is not None or bool(settings))
+        if trace is not None:
+            settings = (*settings, f"QUOTA_TRACE_DIR={trace.path}")
+        if settings:
+            command = ["env", *settings, *command]
         if quota is not None:
             command = quota_command(command, quota)
         server = defaults.Child(own, *command, workers, payload, mode)
         children.append(server)
         address, _ = server.expect("listening")
-        client = load_client(cpus[1], address[0], conns, payload, load, window)
+        client = load_client(cpus[1], address[0], conns, payload, load, window, trace)
         children.append(client)
         client.expect("connected")
+        if trace is not None:
+            trace.start(server.process.pid, int(address[0].rpartition(":")[2]))
+            if counted:
+                server.send("worker-counts")
+                trace.counts("before", server.expect("counted")[1])
         server.send("noise")
         client.send("go")
         client.expect("begin")
@@ -546,9 +629,19 @@ def socket_sample(case, runtime, cpus, quota=None):
         # Its threads end about now, so their own times cannot be read any more.
         ended = whole_time(client.process.pid)
         _, lines = client.expect("done")
+        if trace is not None:
+            trace.threads("after", server.process.pid)
+            if counted:
+                server.send("worker-counts")
+                trace.counts("after", server.expect("counted")[1])
+            server.send("quit")
+            if server.process.wait(timeout=2):
+                raise defaults.Failure("server did not flush the trace")
     finally:
         for child in children:
             child.close()
+        if trace is not None:
+            trace.finish()
     row = {} if spent is None or ended is None else {"client_cpus": (ended - spent) / 1e6 / window}
     row.update(quota_load)
     row.update({key: value - quota_before[key] for key, value in quota_after.items()})
@@ -561,12 +654,12 @@ def socket_sample(case, runtime, cpus, quota=None):
         elif line[0] == "arrivals":
             row["sent"] = int(line[1])
             row["near"] = float(line[2])
+        elif line[0] == "busy":
+            row["client_busiest"] = max(map(float, line[1:]))
         elif line[0] == "average":
             row["mean_us"], row["p90_us"] = map(float, line[1:])
         elif line[0] == "lag":
-            row["client_lag_us"] = float(line[3])
-        elif line[0] == "busy":
-            row["client_busiest"] = max(map(float, line[1:]))
+            row["launch_p99_us"] = row["client_lag_us"] = float(line[3])
         elif line[0] == "latency" and len(line) == 6:
             # multicore_client has no per-owner rows.
             row["latency_samples"] = int(line[1])
@@ -580,6 +673,8 @@ def socket_sample(case, runtime, cpus, quota=None):
             row |= {prefix + name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us", "max_us"), line[3:], strict=True)}
     if (not case[0].startswith(("quota-", "tail-")) and row.get("client_lag_us", 0) > 100):
         raise defaults.Failure(f"the client was late, {row['client_lag_us']} us at p99")
+    if load == "=rest-burst" and not (79.2 <= row.get("per_second", 0) <= 80.8 and row.get("near", 0) >= .75):
+        raise defaults.Failure("rest bursts did not deliver 80 replies/s with at least 75% close arrivals")
     return row
 
 
@@ -593,6 +688,20 @@ def capacity_sample(case, runtime, cpus):
     cell = dict(workers=2, conns=1000, load="closed", mode="plain", noisy=1,
                 payload=LARGE, window=CAPACITY_WINDOW, client_load=case[0])
     return sample(cell, runtime, argparse.Namespace(place=lambda workers: cpus))
+
+
+def depth_sample(scene, runtime, cpus):
+    from multicore.measure import sample
+    own, workers = placed(runtime, cpus[0])
+    depths = DEPTH_ONE if workers == 1 else DEPTH if workers == 2 else {}
+    if not LINUX or scene not in depths or not own or len(own) < workers or len(cpus[1]) != 2:
+        raise defaults.Failure("queue depth needs the selected Linux server width and two client CPUs")
+    cell = dict(workers=workers, conns=depths[scene], load="closed", mode="plain", noisy=1,
+                payload=SMALL, window=PACED_WINDOW)
+    row = sample(cell, runtime, argparse.Namespace(place=lambda _: (own[:workers], cpus[1])))
+    row["counts"] = int(row["counts"] and row["fewest_of_a_connection"] > 0
+                        and 0 < row["client_busiest"] < .90 and row["busy_workers"] >= .9 * workers)
+    return row
 
 
 def capacity_report(root):
@@ -621,19 +730,19 @@ def capacity_report(root):
         print(f"**{scenario}: {'qualified subject to checks' if passed else 'no verdict'}**\n")
 
 
-def rescue_probe(scene, runtime, cpus, counters=False):
+def rescue_probe(scene, runtime, cpus, counters=False, *, command=None):
     own, workers = placed(runtime, cpus)
     if workers != 2:
         raise defaults.Failure("blocked-worker help requires two workers")
     prefix = ["taskset", "-c", ",".join(map(str, own))] if own else []
-    text = run(*prefix, *program("probe", runtime, counters=counters), BLOCKED_HELP[scene],
-               RESCUE_STARTS, timeout=120)
+    command = command or program("probe", runtime, counters=counters)
+    text = run(*prefix, *command, BLOCKED_HELP[scene], RESCUE_STARTS, timeout=120)
     p50, p99, p999, looks, calls = map(float, text.strip().split(","))
     if not 0 < p50 <= p99 <= p999 < math.inf:
         raise defaults.Failure(f"invalid rescue percentiles: {text.strip()}")
     if counters:
         looks, calls = looks / RESCUE_STARTS, calls / RESCUE_STARTS
-        adaptive = runtime.partition("@")[0] in HOLD_ARMS
+        adaptive = is_adaptive(runtime)
         found, other = (calls, looks) if adaptive else (looks, calls)
         if not (0.98 <= found <= 1 and 0 <= other <= 0.02):
             raise defaults.Failure(f"{scene} {runtime}: patrol={looks:.1%}, call={calls:.1%}")
@@ -703,9 +812,14 @@ def hold_rows(scene, text, count, cpu, counters):
 
 
 def measure(options):
+    group = options.group
+    trace_quota = group == "quota-trace"
     build()
     build_prototypes(options.runtimes)
-    group = options.group
+    if trace_quota:
+        run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "server", "--bin", "multicore_client",
+            "--features", "quota-trace", "--target-dir", TRACE_BUILD, cwd=HOME)
+        build_prototypes(options.runtimes, counters=True, trace=True)
     if group == "micro":
         cases = MICRO + [(f"memory-{kind}", "memory", kind, WORKERS, RUNTIMES) for kind in ("trivial", "timer")]
         take = micro_sample
@@ -720,10 +834,24 @@ def measure(options):
         path = Path(os.environ["BASELINE_SERVER_CGROUP"])
         if WORKERS != 2 or (path / "cpu.max").read_text().split() != ["50000", "100000"]:
             raise SystemExit("quota requires two workers and a cgroup with cpu.max = 50000 100000")
-        cases = [(name, 64, SMALL, "=20000", "busy") for name in ("quota-one-cpu", "quota-half-cpu")]
+        cases = [(name, 64, SMALL, "=20000", "busy") for name in ("quota-one-cpu", "quota-half-cpu", "quota-two-cpus")]
+        cases += [("help-one-cpu",), ("help-half-cpu",), ("help-one-cpu-bare",)]
 
         def take(case, runtime, cpus):
+            if case[0].startswith("help-"):
+                import swap_checks
+                number = len(list(options.out.glob(f"{case[0]}-{runtime}-*.log")))
+                return swap_checks.help_sample(
+                    program("probe", runtime), program("probe", runtime + "@0") if is_prototype(runtime) else None,
+                    cpus[0][:1], WORKERS, HELP_BLOCKS * options.window // 10000,
+                    options.out / f"{case[0]}-{runtime}-{number}.log", path if case[0] == "help-half-cpu" else None,
+                    "help-bare" if case[0].endswith("-bare") else "help")
+            if case[0] == "quota-two-cpus":
+                # Four workers on both server CPUs, which are siblings of one core on x64.
+                return socket_sample(case, f"{runtime}{':' if '@' in runtime else '@'}w4", cpus)
             return socket_sample(case, runtime, (cpus[0][:1], cpus[1]), path if case[0] == "quota-half-cpu" else None)
+    elif trace_quota:
+        cases = [("quota-trace-one-cpu", 64, SMALL, "=20000", "busy")]
     elif group == "capacity":
         if options.runtimes != CAPACITY_ARMS or WORKERS != 2 or options.rounds != 5 or not LINUX:
             raise SystemExit("capacity needs Linux, two workers, five rounds and " + ",".join(CAPACITY_ARMS))
@@ -734,15 +862,36 @@ def measure(options):
         # Scenarios of several groups on one host, chosen with --only.
         cases = EVERY if group == "any" else SOCKETS[group]
         take = socket_sample
-    hold_arms = tuple(name for name in options.runtimes if name.partition("@")[0] in HOLD_ARMS)
+    hold_arms = tuple(name for name in options.runtimes if is_adaptive(name))
+    help_arms = tuple(name for name in options.runtimes
+                      if is_adaptive(name) or name.partition("@")[0] in ("proto-lazy", YIELD, FEW))
+    if group == "any" and any(name.partition("@")[0] != "proto-lazy" for name in help_arms):
+        cases = cases + [(scene,) for scene in BLOCKED_HELP]
     if group == "any" and hold_arms:
-        cases = cases + [(scene,) for scene in BLOCKED_HELP | HOLD_CELLS]
+        cases = cases + [(scene,) for scene in HOLD_CELLS]
+    depths = DEPTH_ONE | DEPTH
+    new_depth = group == "any" and options.runtimes in (DEPTH_ARMS, DEPTH_CONTROLS)
+    if new_depth:
+        if WORKERS != 1:
+            raise SystemExit("replacement depth requires one server worker")
+        cases = [(scene,) for scene in DEPTH_ONE]
+    elif group == "any" and SHARDS in options.runtimes:
+        cases = cases + [(scene,) for scene in DEPTH]
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
-    if group in ("swap", "quota") and not cases:
-        raise SystemExit("no swap or quota scenario selected")
     rescue_cases = [case[0] for case in cases if case[0] in BLOCKED_HELP]
     hold_cases = [case[0] for case in cases if case[0] in HOLD_CELLS]
+    if not cases and (new_depth or group in ("swap", "quota", "quota-trace")):
+        raise SystemExit("no depth, swap or quota scenario selected")
+    options.out.mkdir(parents=True, exist_ok=True)
     cpus = processors()
+    if new_depth and LINUX:
+        cpus = cpus[0][:WORKERS], cpus[1]
+    if LINUX and all(cpus):
+        server = cpus[0][:1] if group in ("quota", "quota-trace") else cpus[0]
+        a, b = physical_cpus(server), physical_cpus(cpus[1])
+        (options.out / "placement.json").write_text(json.dumps(dict(
+            server=server, client=cpus[1], physical_disjoint=bool(a and b and a.isdisjoint(b)),
+        )) + "\n")
     if group == "quota":
         from swap_checks import burst, quota_command
         for runtime in options.runtimes:
@@ -750,7 +899,6 @@ def measure(options):
                         (cpus[0][:1], cpus[1]), WORKERS, True, quota=path)
             print(f"quota native smoke {runtime}: server membership, cpu.stat and {row['replies']} replies", flush=True)
     print(f"server CPUs {cpus[0]}, client CPUs {cpus[1]}", flush=True)
-    options.out.mkdir(parents=True, exist_ok=True)
     start, failures = time.monotonic(), 0
     with open(options.out / f"{group}.csv", "w", newline="") as file:
         writer = csv.writer(file)
@@ -760,8 +908,9 @@ def measure(options):
             if scene in HOLD_CELLS:
                 runtimes = hold_arms
             elif scene in BLOCKED_HELP:
-                runtimes = tuple(name for name in options.runtimes
-                                 if name in ("proto-lazy", "proto-lazy@w2") or name in hold_arms)
+                runtimes = help_arms
+            elif scene in depths:
+                runtimes = options.runtimes
             else:
                 able = case[4] if group == "micro" else RUNTIMES
                 runtimes = tuple(name for name in options.runtimes if name.partition("@")[0] in able or is_prototype(name))
@@ -774,6 +923,22 @@ def measure(options):
                             row = hold_probe(scene, runtime, cpus[0], raw)
                         elif scene in BLOCKED_HELP:
                             row = rescue_probe(scene, runtime, cpus[0])
+                        elif scene in depths:
+                            row = depth_sample(scene, runtime, cpus)
+                        elif trace_quota:
+                            from quota_trace import Trace, analyze
+                            place = cpus[0][:1], cpus[1][:1]
+                            control = socket_sample(case, runtime, place)
+                            spare = (cpus[0][1:] + cpus[1][1:])
+                            if not spare:
+                                raise defaults.Failure("quota trace needs a separate off-server tracer CPU")
+                            trace = Trace(options.out / f"trace-{runtime}-{number}", *place, spare[0])
+                            (trace.path / "untraced.json").write_text(json.dumps(control) + "\n")
+                            row = socket_sample(case, runtime, place, trace=trace)
+                            (trace.path / "traced.json").write_text(json.dumps(row) + "\n")
+                            row.update(analyze(trace.path, row["latency_samples"], cpus=place[0]))
+                            row["untraced_p99_us"] = control["p99_us"]
+                            row["trace_p99_ratio"] = row["p99_us"] / control["p99_us"]
                         else:
                             row = take(case, runtime, cpus)
                     except (defaults.Failure, subprocess.SubprocessError) as error:
@@ -781,15 +946,14 @@ def measure(options):
                         print(f"FAILED {case[0]} {runtime} round {number}: {error}", flush=True)
                         continue
                     for metric, value in row.items():
-                        writer.writerow((case[0], runtime, number, metric, value if group == "capacity" else f"{value:.6g}"))
+                        writer.writerow((case[0], runtime, number, metric, value if group == "capacity" or scene in depths else f"{value:.6g}"))
                     file.flush()
             print(f"{scene}: done after {time.monotonic() - start:.0f} s", flush=True)
         if rescue_cases:
             # Never instrument the samples, and qualify attribution on each measurement host.
-            arms = ("proto-lazy", *hold_arms)
-            build_prototypes(arms, counters=True)
+            build_prototypes(help_arms, counters=True)
             for scene in rescue_cases:
-                for runtime in arms:
+                for runtime in help_arms:
                     try:
                         row = rescue_probe(scene, runtime, cpus[0], counters=True)
                     except (defaults.Failure, subprocess.SubprocessError) as error:
@@ -855,7 +1019,7 @@ def prototype_counts(options):
                 calls = sum(twice.values()) - sum(once.values())
                 rows.append((f"system_calls/{metric}", name, calls / n))
     for name in names:
-        if name.partition("@")[0] in HOLD_ARMS:
+        if is_adaptive(name):
             # The split cases qualify attribution on the same host as the samples.
             continue
         # A round can wait until the next patrol, so a rare patrol gets fewer rounds.
@@ -885,6 +1049,13 @@ def prototype_counts(options):
     print("\n| System calls per operation | Runtime | Three rounds | Medians |\n| --- | --- | --- | --- |")
     for line in details:
         print("| " + " | ".join(line) + " |")
+
+
+    options.out.mkdir(parents=True, exist_ok=True)
+    with (options.out / "prototype-counts.csv").open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(("metric", "runtime", "value"))
+        writer.writerows(rows)
 
 
 # Waits for events, how many each returned, and how long a request lay in its socket until
@@ -1289,7 +1460,8 @@ def compare(options):
         return
     names = [name for name in options.runtimes if is_prototype(name)]
     known = [name for name in options.runtimes if not is_prototype(name)]
-    print("Medians of the hosts. In brackets, paired ratios to references, lowest to highest host.\n")
+    prior_shards = tuple(name for name in names if name.startswith(SHARDS + "+"))
+    print("Medians of the hosts. In brackets, paired ratios to references and controls, lowest to highest host.\n")
     print("| Scenario | Metric | " + " | ".join(known + names) + " |\n| --- | --- |" + " ---: |" * len(known + names))
     for key in order:
         cells = []
@@ -1298,9 +1470,17 @@ def compare(options):
                        if (rounds := values.get((*key, name, host)))]
             text = show(statistics.median(medians)) if medians else ""
             others = ("ritsu", "tokio") if is_prototype(name) else ()
-            if name == ADAPTIVE:
+            arm, sep, placement = name.partition("@")
+            if arm in (FEW, FEW_SHARDS):
+                control = SHARDS if arm == FEW_SHARDS else "proto-lazy"
+                others = tuple(ref + sep + placement for ref in ("ritsu", "tokio", control))
+            elif name == ADAPTIVE:
                 others += ("proto-lazy",)
-            elif name.partition("@")[0] in HOLD_ARMS:
+            elif name == SHARDS:
+                others += (ADAPTIVE, *prior_shards)
+            elif name in CANDIDATES and f"{name}+{CONFIRMATION_BASE}" in names:
+                others += (CONFIRMATION_FIXED, f"{name}+{CONFIRMATION_BASE}")
+            elif is_adaptive(name):
                 others += (ADAPTIVE,)
             for other in others:
                 ratios = []
@@ -1308,7 +1488,12 @@ def compare(options):
                     ours, theirs = (values.get((*key, one, host), {}) for one in (name, other))
                     pairs = [ours[n] / theirs[n] for n in ours.keys() & theirs.keys() if theirs[n]]
                     ratios += [statistics.median(pairs)] if pairs else []
-                label = {"proto-lazy": "control", ADAPTIVE: "hold 8"}.get(other, other[0])
+                label = ({"proto-lazy": "control", ADAPTIVE: "hold 8"}.get(other, other[0])
+                         if other not in prior_shards else other.partition("+")[2])
+                if arm in (FEW, FEW_SHARDS) and other.startswith("proto-"):
+                    label = "control"
+                if other.endswith("+" + CONFIRMATION_BASE):
+                    label = "pre-confirmation"
                 text += f" ({label} {min(ratios):.2f}-{max(ratios):.2f})" if ratios else ""
             cells.append(text)
         print(f"| {key[0]} | {(METRICS | DIAGNOSTIC).get(key[1], key[1])} | " + " | ".join(cells) + " |")
@@ -1372,8 +1557,8 @@ def report(options):
 def main():
     global WORKERS, PACED_WINDOW
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("group", choices=["counts", "micro", "overload", "capacity", "swap", "quota", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare", "h1cost"])
+    parser.add_argument("group", choices=["counts", "micro", "overload", "capacity", "swap", "quota", "quota-trace", *SOCKETS, "plan", "report", "tighten",
+                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare", "h1cost", "busy-trace", "single-trace"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
@@ -1407,10 +1592,12 @@ def main():
                                                  server, options.workers, 0, True)
                         print(f"{runtime} {case}: {row}")
         return 0
-    if options.group in ("swap", "quota"):
+    if options.group == "quota-trace" and (options.workers != 2 or options.window != 2000):
+        parser.error("quota-trace uses two workers and a 2000 ms diagnostic window")
+    if options.group in ("swap", "quota", "quota-trace"):
         if not LINUX or os.getenv("GITHUB_ACTIONS") != "true":
             parser.error("swap and quota timings require Linux Actions; use swap --smoke for a local check")
-        if any(name not in ("ritsu", "tokio") and name not in PROTOTYPES for name in options.runtimes):
+        if any(name not in ("ritsu", "tokio", REPEAT) and name not in PROTOTYPES for name in options.runtimes):
             parser.error("swap and quota require ritsu, tokio and/or a prototype without placement or watch overrides")
     unknown = {name for name in options.runtimes if name.partition("@")[0] not in RUNTIMES and not is_prototype(name)}
     if unknown:
@@ -1458,6 +1645,12 @@ def main():
         return tighten(options.root)
     if options.rounds < 1:
         parser.error("rounds must be positive")
+    if options.group == "single-trace":
+        import single_trace
+        return single_trace.measure(sys.modules[__name__], options)
+    if options.group == "busy-trace":
+        import busy_worker
+        return busy_worker.measure(sys.modules[__name__], options)
     return counts(options) if options.group == "counts" else measure(options)
 
 

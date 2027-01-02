@@ -72,12 +72,12 @@ fn last_look<E: Copy>(polls: &[(Poll<Result<usize,E>>, bool)]) -> (stay: bool)
     {
         let (poll, woken) = polls[i];
         let ghost seen = sample(polls[i as int]);
-        let read = look(poll, woken);
+        let read = look(poll, woken, true);
         assert(poll::checked((), seen, report(read)));
         proof { poll::safety((), seen, report(read), Use::Idle); }
         let last = match read {
             Look::Done(result) => Some(result),
-            Look::Empty => {
+            Look::Empty(_) => {
                 assert(poll::permits(report(read), Use::End) && seen == Sample::<()>::ConfirmedEmpty);
                 None
             },

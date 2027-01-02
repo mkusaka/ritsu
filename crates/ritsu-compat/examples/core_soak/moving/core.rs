@@ -31,6 +31,10 @@ impl Core {
             _ => panic!("spread is own, shortest or home"),
         };
         let builder = Builder::new(workers).spread(spread).limit(LIMIT);
+        #[cfg(ritsu_candidate_soak)]
+        let builder = builder.replacement_candidate(
+            std::env::var("PROTO_CANDIDATE_LAYOUT").as_deref() == Ok("owned"),
+        );
         Self(builder.build().unwrap())
     }
     pub fn spawner(&self) -> Spawn {

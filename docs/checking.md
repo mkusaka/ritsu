@@ -261,6 +261,43 @@ its rescued-batch detachment and callback. The same distinction keeps the
 known harmless room-wait and final-unlock swaps from covering other swaps
 that hung in the campaign.
 
+### Replacement candidate survivor replay
+
+The seven Deep checks runs at `a7e91fa6` (parts
+[0](https://github.com/mkusaka/ritsu/actions/runs/53146450170),
+[1](https://github.com/mkusaka/ritsu/actions/runs/53146458058),
+[2](https://github.com/mkusaka/ritsu/actions/runs/53146467983),
+[3](https://github.com/mkusaka/ritsu/actions/runs/53146481582),
+[4](https://github.com/mkusaka/ritsu/actions/runs/53146486143),
+[5](https://github.com/mkusaka/ritsu/actions/runs/53146494232) and
+[6](https://github.com/mkusaka/ritsu/actions/runs/53146498760)) reported 64
+unlisted survivors, 38 of them new-core swaps. Rejudge their artifacts against
+the source at that revision and the imported inventory from the repaired
+scanner, not against line numbers in the merged tree. The import already
+accounts for 28. Of the 36 still unlisted, 30 have rejecting checks and six
+have [equivalence arguments](mutation-gaps.txt). No scheduler defect was
+confirmed.
+
+| Rejecting check | Count | Evidence |
+| --- | ---: | --- |
+| Imported observations | 7 | The three room unlocks, scope admission cancellation, new-core deregistration, and present-core deregistration and readiness reporting each fail the exact swapped order. |
+| New behavioral observations | 15 | In Loom, owned sleep clears its mark before delivery. HTTP/2 keeps the unretired priority IDs and checks length before narrowing; HTTP/3 checks the frame prefix, settings, final request state, declared length and empty field values; the channel observer, reader batch reservation and retry error source retain their contracts. |
+| Source guards | 4 | `duty-proof.py` detects the sweep detaching outside the stop gate and each of the three Shuttle deadline/lock order changes. These check the adapter order, not native timed waits. |
+| Executable Verus controls | 4 | `h3-control.sh` rejects all four changes to `varint::encode`'s addressable-length boundary without constructing a huge vector. |
+
+The targeted original tests returned 0 and the viable behavioral mutants
+returned 101 at their assertions on macOS; the source guards and executable
+Verus controls rejected their exact mutants with exit 1. The shared Shuttle
+blocked-waker test did **not** distinguish the candidate's earlier delivery
+before offering spare work. The existing source cut in `gapclose-control.py`
+was updated to the new call signature; it rejects that additional restored
+swap. The repaired scan [part 2](https://github.com/mkusaka/ritsu/actions/runs/53169385116)
+also exposed a swap of the optional call counter and internal wake. The
+counter is a no-op in that build; with counters enabled the changed order
+only affects intermediate samples. The delivery source guard rejects that
+exact swap (exit 1). These controls are not exhaustive scheduler or native
+queue proofs.
+
 ### Callback order results
 
 The [Linux recount](https://github.com/mkusaka/ritsu/actions/runs/52549651883)

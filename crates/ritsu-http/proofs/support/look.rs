@@ -5,8 +5,8 @@ use std::task::Poll;
 use vstd::prelude::*;
 
 verus! {
-// The source: a pending poll in coop::look that did not wake the probe has looked
-// and found nothing. This is the rule of AsyncRead. A wake during the poll is already committed.
+// Legacy generic-stream boundary for the marked server and client polls.
+// Unlike the core receipt, AsyncRead does not transport this evidence in its type.
 pub(crate) open spec fn sample<E>(p: (Poll<Result<usize,E>>, bool)) -> Sample<()> {
     match p.0 {
         Poll::Ready(Ok(_)) => Sample::Input,
@@ -17,7 +17,7 @@ pub(crate) open spec fn sample<E>(p: (Poll<Result<usize,E>>, bool)) -> Sample<()
 pub(crate) open spec fn report<E>(read: Look<Result<usize,E>>) -> Outcome {
     match read {
         Look::Done(Ok(_)) => Outcome::Input,
-        Look::Empty => Outcome::Empty,
+        Look::Empty(_) => Outcome::Empty,
         _ => Outcome::Unknown,
     }
 }

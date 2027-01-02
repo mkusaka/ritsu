@@ -142,7 +142,7 @@ charges and its sockets do not change.
 | **The watching worker is stuck in a waker of the program** | **No limit, although others sleep.** It delivers events before it hands the watch on. Older than the review, found on 2026-12-29 | A simulated test |
 | Windows | Timed waits end about every 15.6 ms, so none of these times holds there | Measured |
 
-The table describes the present core. The owner revised the target for the next core on 2026-12-31 (see below). Repairing the third and the fourth case belongs to the design of the looks, together with
+The table is about the worker watcher. With the lookout of the replacement candidate [other mechanisms](core-park-proof.md#who-helps-a-task-behind-a-blocked-turn) help. The owner revised the target for the next core on 2026-12-31 (see below). Repairing the third and the fourth case belongs to the design of the looks, together with
 [rule 3](task-core-balance.md#proposed-design) and the lookout.
 
 ### Driver, two candidates
@@ -243,8 +243,8 @@ proceed. On 2026-12-31 the owner authorized replacement without further
 approval of the switch itself once all six conditions
 and the [blocking replacement checks](task-core-swap-checks.md) pass on the
 exact candidate, including approval of any changed public contracts or
-defaults. If any condition is missed or inconclusive, keep the current core
-and report the gap rather than replacing it.
+defaults. If any condition is missed or inconclusive, report the gap; the
+candidate has not qualified.
 
 **The measure in each cell is the better one of the present core and Tokio.** Up to 3% counts as equal. All are measured on the same machine in the same rounds.
 
@@ -260,7 +260,7 @@ and report the gap rather than replacing it.
 | 6 | Close every [security row](task-core-stage2.md#security-at-rehearsal): repeat both audits, recheck present-core verdicts, pass each runtime test or its named successor, verify default limits and deadlines, pass Miri and settle shutdown and counter findings | | | Open |
 
 **How the better one is chosen,** fixed before any result is seen: for each cell and each value, take the median of the rounds on each host, then the median over the hosts, for the present core and for
-Tokio only. The better of these two is the measure for that value in that cell, on all hosts. Our own arms are read after that choice.
+Tokio only. The better of these two is the measure for that value in that cell, on all hosts. Our own arms are read after that choice. For condition 2 and the depth calibration the free runners compare our arm with each of the two [on the same host](task-core-swap-checks.md#rule-of-the-free-runners) instead, and both comparisons have to hold, from the second candidate on.
 
 - The [free stage 1 rule](task-core-swap-checks.md#stage-1-attempt-1-no-replacement)
   for condition 2 and depth instead pairs on each host and requires both
@@ -275,6 +275,19 @@ Tokio only. The better of these two is the measure for that value in that cell, 
   The adaptive screen uses 12 ms first-child p99 and at most twice the
   fast control's series p99. These are sampling and screen targets, not bounds
   under arbitrary scheduling. CPU is not bought with a worse ordinary p99.
+- **Shared only.** Worker-owned queues cannot qualify until their [help path is repaired](task-core-swap-checks.md#opt-in-candidate).
+  **Proved:** with `watched=false`, the stable busy predecessor with `d` intervening rows attempts within `d + 2` due looks; a due nap return patrols.
+  Across `m` stability cuts the failed-look budget is `(m+1)(d+1)` for maximum `d`; [weak fairness gives progress in a stable busy suffix](../crates/verus-async/temporal/patrol_service.rs).
+  A continuously mixed lookout confirms within two eligible samples. A selected `Wake` is forwarded to its seat; ordinary repark is preceded by search.
+  [iRC11 `core_token::coalesced`](../crates/verus-memory/irc11/core_token.rs) supplies single-seat park/notification order, not scheduling or task service.
+  **Searched:** finite two- and three-thread wake/park cases preserve the queue offer and reject dropping the selected wake.
+  The handoff is **not unique or durable**: concurrent callers can select two helpers, and a helper can clear its claim on local work without a search.
+  The offer stays queued for later service; retirement clears the search mark, and stopping the runtime does not promise another steal.
+  **Assumed:** `T` bounds a helper turn, `S` runnable resumption, `W` one callback, with visible marks and fair locks; a time estimate also needs bounded native step/lock cost `L`.
+  Conditional patrol estimate: `[(m+1)(d+1)+1](1 ms+cT+S)` if each responsible due-look gap is bounded; `c=1` with a source/timer, else `32`.
+  One uninterrupted mixed episode with immediate search would cost at most `2(10 ms+S+L+BW)+S+T`, with `B` callbacks per lookout iteration.
+  **No combined wall-time guarantee:** neither socket waiter fanout nor due timer detachment has a fixed `B`; a ring does not promise that search.
+  See [callback paths, an unbuilt cap, and claim counterexamples](progress.md#2027-01-01--lookout-batch-and-claim-closure).
 
 What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. The 322 is a value of the model that the [later replay](busy-tail.md#source-and-the-old-prediction) could not reproduce. By the model equal is possible, with no room to spare. Handing over only the surplus
 gives 538 and 381, which is above the limit. The [paid comparison](task-core-tail.md) found 758 and 553 even with the shortest queue. Neither met the conditions.

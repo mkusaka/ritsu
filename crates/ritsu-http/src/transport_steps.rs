@@ -3,24 +3,31 @@ use std::task::Poll;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+/// Only the probe's marked-poll adapter can produce this result.
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) struct ConfirmedEmpty(());
+
 /// What one poll says about the peer. Only `Empty` is evidence that nothing came.
 #[cfg_attr(verus_only, verus_verify)]
 pub(crate) enum Look<T> {
     Done(T),
-    Empty,
-    /// The poll woke its own task: it was interrupted, or gave way, before it could tell.
+    Empty(ConfirmedEmpty),
+    /// No fresh observation, or the poll woke its own task before it could tell.
     Unknown,
 }
 
-#[cfg_attr(verus_only, verus_spec(r => ensures r == match poll {
-    Poll::Ready(v) => Look::Done(v),
-    Poll::Pending => if woken { Look::Unknown } else { Look::Empty },
-}))]
-pub(crate) fn look<T>(poll: Poll<T>, woken: bool) -> Look<T> {
+// `fresh` says that an unwoken Pending is backed by this poll's attempt.
+// Neither an unmarked poll nor a foreign readiness cache supplies that guarantee.
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    (r is Empty) == (poll is Pending && fresh && !woken),
+    (r is Unknown) == (poll is Pending && (!fresh || woken)),
+    match poll { Poll::Ready(v) => r == Look::Done(v), Poll::Pending => true },
+))]
+pub(super) fn look<T>(poll: Poll<T>, woken: bool, fresh: bool) -> Look<T> {
     match poll {
         Poll::Ready(output) => Look::Done(output),
-        Poll::Pending if woken => Look::Unknown,
-        Poll::Pending => Look::Empty,
+        Poll::Pending if !fresh || woken => Look::Unknown,
+        Poll::Pending => Look::Empty(ConfirmedEmpty(())),
     }
 }
 

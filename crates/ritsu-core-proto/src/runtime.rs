@@ -7,7 +7,7 @@
 //! | With a [`Spread`], the tasks of a batch of events then move to short queues of workers that are awake | `Shared::place` |
 //! | Work is spare if two or more movable tasks wait, or one behind a turn that has begun. Only spare work wakes a sleeper | `Pile` |
 //! | A worker without work takes half of the movable tasks of another one | `Shared::steal` |
-//! | A worker that sleeps or wakes up looks at the others once in a millisecond and takes any waiting task. A busy one helps a worker that is in the same turn as at the last look | `Shared::patrol` |
+//! | A worker that sleeps or wakes up looks at the others once in a millisecond and takes any waiting task. A busy one, and one that wakes up while the lookout watches, helps a worker that is in the same turn as at the last look | `Shared::patrol` |
 //! | No thread holds two queue locks, and none runs code of a user | everywhere |
 //!
 //! A worker that ends hands everything over first. See `Shared::retire`. The end of the whole runtime
@@ -47,11 +47,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(not(ritsu_model))]
+#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+mod alarm_look;
+#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
 mod arming;
 mod inspect;
-#[cfg(not(ritsu_model))]
+#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
 mod lookout;
+#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+pub(crate) use lookout::Lookout;
+mod patrol;
 mod queue;
 #[cfg(all(test, not(ritsu_model)))]
 mod retirement;
@@ -77,7 +82,7 @@ pub(crate) const LOOK_AFTER: Duration = Duration::from_micros(50);
 const WATCH: Duration = Duration::from_millis(1);
 
 fn lookout_watches(watch: Option<Duration>) -> bool {
-    cfg!(all(feature = "adaptive-lookout", not(ritsu_model))) && watch == Some(WATCH)
+    cfg!(feature = "adaptive-lookout") && watch == Some(WATCH)
 }
 
 /// A worker that leaves the event queue wakes nobody to wait there. It is usually back
@@ -112,7 +117,8 @@ pub enum Count {
     Handovers,
     /// A worker went to sleep.
     Sleeps,
-    /// A worker looked at the others because the time had come.
+    /// A worker looked at the others because the time had come. Not after a sleep that the lookout
+    /// watches, see `Reads`.
     Looks,
     /// A worker left its sleep when nobody else had a limit, and woke another sleeper.
     Relieved,
@@ -219,14 +225,28 @@ struct Worker {
 pub(crate) struct Shared {
     workers: Box<[Worker]>,
     pub(crate) driver: Arc<Driver>,
-    #[cfg(not(ritsu_model))]
-    lookout: lookout::Lookout,
+    /// Empty in the shared arm; shard zero also holds the scheduler marks.
+    shards: Box<[Arc<Driver>]>,
+    next_source: AtomicUsize,
+    #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+    parks: Box<[std::os::fd::OwnedFd]>,
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+    lookout: Arc<Lookout>,
     /// The next worker for a task from outside.
     turn: AtomicUsize,
     phase: Phase,
     bell: Bell,
     /// A sleeper wakes up now and then to look for stuck workers.
     watch: Option<Duration>,
+    #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+    yield_for_events: bool,
+    /// More workers than CPUs, so a busy worker has to let the one in the event queue run.
+    #[cfg(all(
+        feature = "replacement-candidate",
+        target_os = "linux",
+        not(ritsu_model)
+    ))]
+    crowded: bool,
     haul: usize,
     batch: usize,
     level: bool,
@@ -248,6 +268,7 @@ struct Own {
     /// When to look again.
     patrol: Instant,
     scratch: Scratch,
+    stolen: Vec<Runnable<Header>>,
     /// The last sleep has left wakers to call. True if it was one with a wait.
     kept: Option<bool>,
     /// For `place`, empty between two calls: the tasks for each worker, the lengths of the queues, and the turns of the
@@ -330,17 +351,32 @@ fn limit_of(current: Option<&Current>) -> Option<std::sync::Arc<Limit>> {
 /// The worker whose driver serves the current thread, and the number of the thread if it
 /// is a worker itself.
 pub(crate) fn nearest() -> io::Result<(Arc<Driver>, Option<usize>)> {
+    nearest_for(false)
+}
+
+#[cfg(all(unix, not(ritsu_model)))]
+pub(crate) fn has_driver() -> bool {
+    current().is_some()
+        || OUTSIDE
+            .try_with(|homes| homes.borrow().is_some())
+            .unwrap_or(false)
+}
+
+pub(crate) fn nearest_for(socket: bool) -> io::Result<(Arc<Driver>, Option<usize>)> {
     if let Some(current) = current() {
-        return Ok((
-            current.home.shared.driver.clone(),
-            Some(current.home.worker),
-        ));
+        return Ok(current
+            .home
+            .shared
+            .registration(Some(current.home.worker), socket));
     }
     let homes = OUTSIDE.try_with(|homes| homes.borrow().clone());
     let homes = homes.ok().flatten();
     let homes = homes.ok_or_else(|| io::Error::other("there is no runtime on this thread"))?;
-    let next = homes[0].shared.turn.fetch_add(1, Relaxed) % homes.len();
-    Ok((homes[next].shared.driver.clone(), None))
+    let shared = &homes[0].shared;
+    if !shared.owns_events() {
+        shared.turn.fetch_add(1, Relaxed);
+    }
+    Ok(shared.registration(None, socket))
 }
 
 impl Current {
@@ -563,17 +599,21 @@ impl Home {
 }
 
 /// A worker between the steps in `duty`.
-struct Asleep<'a> {
+struct Asleep<'a, const SWEEP: bool> {
     shared: &'a Shared,
     current: &'a Current,
     own: &'a mut Own,
 }
 
-impl<'a> Asleep<'a> {
+impl<'a, const SWEEP: bool> Asleep<'a, SWEEP> {
     fn new(shared: &'a Shared, current: &'a Current, own: &'a mut Own) -> Self {
         // Before the park CAS: the lookout must not consume a sleeper's queue ring.
-        #[cfg(not(ritsu_model))]
-        shared.lookout.enter();
+        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+        if shared.owns_events() {
+            shared.lookout.enter_owner(own.me);
+        } else {
+            shared.lookout.enter();
+        }
         Self {
             shared,
             current,
@@ -582,7 +622,7 @@ impl<'a> Asleep<'a> {
     }
 }
 
-impl Sleeper for Asleep<'_> {
+impl<const SWEEP: bool> Sleeper for Asleep<'_, SWEEP> {
     fn ends(&mut self) -> bool {
         self.shared.phase.now().leave_park(self.current.may_tell())
     }
@@ -599,11 +639,21 @@ impl Sleeper for Asleep<'_> {
     fn wait(&mut self, _: &mut Me, in_queue: bool, limited: bool) {
         let limit = limited.then_some(self.own.patrol);
         let (me, scratch) = (self.own.me, &mut self.own.scratch);
+        let driver = self.shared.event_driver(me);
+        let in_queue = in_queue || self.shared.owns_events();
         #[cfg(feature = "counters")]
-        self.shared.driver.before_wait(in_queue, limit);
-        self.shared.driver.wait(me, in_queue, limit, scratch);
+        driver.before_wait(in_queue, limit);
+        if SWEEP && in_queue {
+            #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+            {
+                let index = if self.shared.owns_events() { me } else { 0 };
+                driver.wait_private(&self.shared.parks[index], limit, scratch);
+            }
+        } else {
+            driver.wait(me, in_queue, limit, scratch);
+        }
         #[cfg(feature = "counters")]
-        self.shared.driver.after_wait(
+        driver.after_wait(
             scratch,
             limit,
             self.shared.phase.now() != Stage::Open,
@@ -621,13 +671,17 @@ impl Sleeper for Asleep<'_> {
 
     fn kept(&mut self) -> Option<bool> {
         // Both sleep paths ask exactly once, after leave and before any user waker.
-        #[cfg(not(ritsu_model))]
-        self.shared.lookout.leave();
+        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+        if self.shared.owns_events() {
+            self.shared.lookout.leave_owner(self.own.me);
+        } else {
+            self.shared.lookout.leave();
+        }
         self.own.kept.take()
     }
 
     fn deliver(&mut self, _: &mut Me, waited: bool) {
-        if !LAZY_ROLE || self.shared.watch.is_none() {
+        if !self.shared.owns_events() && (!LAZY_ROLE || self.shared.watch.is_none()) {
             self.shared.driver.attend(None);
         }
         if waited {
@@ -637,11 +691,12 @@ impl Sleeper for Asleep<'_> {
 
     fn patrol(&mut self, _: &mut Me) {
         count(Count::Limits, 1);
+        count(Count::Looks, 1);
         self.shared.patrol(self.own, sys::time::now(), true);
     }
 
     fn ring(&mut self, ring: RingAt) {
-        self.shared.driver.ring(ring);
+        self.shared.ring(ring);
     }
 
     fn note(&mut self, what: Note) {
@@ -661,7 +716,7 @@ fn distribution(start: usize, count: usize) -> impl Iterator<Item = usize> {
 
 #[test]
 fn distribution_visits_each_worker_at_cursor_wrap() {
-    for count in 1..=MOST_WORKERS {
+    for count in (1..=MOST_WORKERS).step_by(if cfg!(miri) { 21 } else { 1 }) {
         for start in (usize::MAX - count)..=usize::MAX {
             let scan: Vec<_> = distribution(start, count).collect();
             let mut sorted = scan.clone();
@@ -673,6 +728,62 @@ fn distribution_visits_each_worker_at_cursor_wrap() {
 }
 
 impl Shared {
+    fn owns_events(&self) -> bool {
+        cfg!(feature = "own-event-queues") && !self.shards.is_empty()
+    }
+
+    fn event_driver(&self, worker: usize) -> &Arc<Driver> {
+        if self.owns_events() {
+            &self.shards[worker]
+        } else {
+            &self.driver
+        }
+    }
+
+    fn registration(&self, worker: Option<usize>, socket: bool) -> (Arc<Driver>, Option<usize>) {
+        if !self.owns_events() {
+            return (self.driver.clone(), worker);
+        }
+        let next = || self.next_source.fetch_add(1, Relaxed) % self.shards.len();
+        let shard = if socket {
+            next()
+        } else {
+            worker.unwrap_or_else(next)
+        };
+        (
+            self.shards[shard].clone(),
+            (worker == Some(shard)).then_some(0),
+        )
+    }
+
+    fn ring(&self, ring: RingAt) {
+        if self.owns_events() {
+            self.event_driver(ring.worker).interrupt();
+        } else {
+            self.driver.ring(ring);
+        }
+    }
+
+    fn wake(&self, call: crate::marks::Wake) {
+        if let Some(ring) = self.driver.duty.wake(call) {
+            self.ring(ring);
+        }
+    }
+
+    fn event_drivers(&self) -> impl Iterator<Item = &Driver> {
+        let drivers = if self.owns_events() {
+            &self.shards
+        } else {
+            std::slice::from_ref(&self.driver)
+        };
+        drivers.iter().map(Arc::as_ref)
+    }
+
+    fn close_events(&self) -> Later {
+        self.event_drivers()
+            .fold(Later::default(), |later, driver| later.and(driver.close()))
+    }
+
     fn schedule(&self, task: Runnable<Header>) {
         #[cfg(feature = "metric-times")]
         task.header().stamp.publish();
@@ -739,8 +850,8 @@ impl Shared {
     /// Wake whoever waited for the events of the last look.
     fn deliver(&self, own: &mut Own) {
         self.measure();
-        if self.spread == Spread::Own {
-            self.driver.deliver(&mut own.scratch);
+        if self.owns_events() || self.spread == Spread::Own {
+            self.event_driver(own.me).deliver(&mut own.scratch);
             return;
         }
         // The tasks go into the own queue first, where others see them. A waker can be code of the
@@ -922,7 +1033,7 @@ impl Shared {
         let worker = queued.worker();
         let pile = match self.driver.duty.tell(queued) {
             Ok(call) => {
-                self.driver.wake(call);
+                self.wake(call);
                 Pile::grown(worker, movable)
             }
             // The worker is busy, and nobody knows for how long.
@@ -938,25 +1049,35 @@ impl Shared {
         if need.is_some() {
             if let Some(call) = self.driver.duty.call(&mut need) {
                 count(Count::Calls, 1);
-                self.driver.wake(call);
+                self.wake(call);
             }
         }
     }
 
     /// Take half of the movable tasks of another worker, or its only one.
-    fn steal(&self, thief: usize, victim: usize) -> bool {
-        let mut locked = self.workers[victim].lock();
-        if !locked.has_offer(&self.driver.duty) {
-            return false;
+    fn steal(&self, thief: usize, victim: usize, taken: &mut Vec<Runnable<Header>>) -> bool {
+        taken.reserve(self.haul.min(HAUL));
+        loop {
+            let mut locked = self.workers[victim].lock();
+            if !locked.has_offer(&self.driver.duty) {
+                return false;
+            }
+            let half = locked.queue.half(self.haul);
+            if taken.capacity() < half {
+                // A custom haul can exceed the initial reservation. Retry after growing outside the lock.
+                drop(locked);
+                taken.reserve(half);
+                continue;
+            }
+            locked.queue.take_into(half, taken);
+            // The last one ends the offer.
+            locked.has_offer(&self.driver.duty);
+            break;
         }
-        let taken = locked.queue.take_half(self.haul);
-        // The last one ends the offer.
-        locked.has_offer(&self.driver.duty);
-        drop(locked);
         count(Count::Moves, taken.len());
         let mut own = self.workers[thief].lock();
         // Only a worker that still runs steals, so the queue is open.
-        own.haul(taken);
+        own.keep(taken);
         let pile = own.pile();
         drop(own);
         self.offer(pile);
@@ -969,7 +1090,7 @@ impl Shared {
     }
 
     /// Look for spare work. Reads one word if there is none.
-    fn search(&self, place: &mut Me) -> bool {
+    fn search(&self, place: &mut Me, taken: &mut Vec<Runnable<Header>>) -> bool {
         let me = place.worker();
         let offers = self.driver.duty.offers(place);
         // Begin behind the own number, so that not everybody goes to the first queue.
@@ -978,7 +1099,7 @@ impl Shared {
             while offers != 0 {
                 let peer = offers.trailing_zeros() as usize;
                 offers &= offers - 1;
-                if self.steal(me, peer) {
+                if self.steal(me, peer, taken) {
                     return true;
                 }
             }
@@ -1000,17 +1121,15 @@ impl Shared {
             return false;
         };
         own.patrol = later(now, watch);
-        count(Count::Looks, 1);
         for peer in self.others(own.me) {
             if self.driver.duty.is_asleep(peer) {
                 continue;
             }
             count(Count::Reads, 1);
             let turns = self.workers[peer].turns.load(Relaxed);
-            let before = own.seen[peer].replace(turns);
-            let stuck = before == Some(turns);
+            let stuck = patrol::note_turn(&mut own.seen[peer], turns);
             if stuck || idle {
-                self.steal(own.me, peer);
+                self.steal(own.me, peer, &mut own.stolen);
             }
             if !stuck && !idle {
                 if self.level {
@@ -1050,9 +1169,11 @@ impl Shared {
     }
 
     /// One worker, until the runtime closes.
-    fn work(&self, current: &Current, own: &mut Own, place: &mut Me) {
+    fn work<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me) {
         let me = own.me;
         let worker = &self.workers[me];
+        let driver = self.event_driver(me);
+        let owned = self.owns_events();
         let mut again = None;
         let mut pinned_turn = false;
         let mut turn = 0u32;
@@ -1061,12 +1182,46 @@ impl Shared {
             turn = turn.wrapping_add(1);
             worker.turns.store(turn, Relaxed);
             turns += 1;
-            let used = self.driver.duty.is_used();
-            if used || turn.is_multiple_of(READ_CLOCK) {
+            // A worker with an empty shard must still check its peers.
+            let used = (SWEEP && owned) || driver.duty.is_used();
+            if used || (!owned && turn.is_multiple_of(READ_CLOCK)) {
                 let now = sys::time::now();
+                #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+                let mut yield_for_events = false;
                 if used && (turns >= LOOK_AT_EVENTS || now.duration_since(looked) >= LOOK_AFTER) {
+                    #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+                    let long_turn = turns == 1 && now.duration_since(looked) >= LOOK_AFTER;
                     (turns, looked) = (0, now);
-                    if self.driver.look(place, &mut own.scratch) {
+                    let fetched = if SWEEP {
+                        #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+                        self.sweep(own, place, &mut again);
+                        false
+                    } else if owned {
+                        driver.look_owned(&mut own.scratch);
+                        true
+                    } else {
+                        self.driver.look(place, &mut own.scratch)
+                    };
+                    // With lazy preemption Linux only marks this thread when it wakes the other
+                    // worker, and acts on the mark at the next return from the kernel. Without a
+                    // system call that is the tick. Any call does. `sched_yield` would also give up
+                    // the slice, and the task in `again` stays here, so that nobody takes it and
+                    // both workers compute.
+                    #[cfg(all(
+                        feature = "replacement-candidate",
+                        target_os = "linux",
+                        not(ritsu_model)
+                    ))]
+                    if !fetched && self.crowded {
+                        #[cfg(feature = "counters")]
+                        crate::metrics::kernel_entry();
+                        let _ = std::os::unix::process::parent_id();
+                    }
+                    #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+                    {
+                        yield_for_events = !SWEEP && self.yield_for_events && long_turn && !fetched;
+                    }
+                    if fetched {
                         // While this worker searches, nobody else is called for spare work.
                         self.driver.duty.found(place);
                         // A waker can be code of the program and block. So nothing that others could
@@ -1076,7 +1231,7 @@ impl Shared {
                             .is_some_and(|task: &Runnable<Header>| !task.header().pinned);
                         if !holds {
                             self.deliver(own);
-                        } else if self.driver.has_events(&own.scratch) {
+                        } else if driver.has_events(&own.scratch) {
                             let mut locked = worker.lock();
                             if let Some(task) = again.take() {
                                 locked.push(task).by_itself();
@@ -1090,8 +1245,20 @@ impl Shared {
                         // because `deliver` reads the clock again and would call its waker.
                     }
                 }
-                if now >= own.patrol {
+                if !owned && now >= own.patrol {
+                    count(Count::Looks, usize::from(self.watch.is_some()));
                     self.patrol(own, now, false);
+                }
+                #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+                if let Some(task) = again.take_if(|task| yield_for_events && !task.header().pinned)
+                {
+                    // Offer the runnable before the OS can put this worker aside.
+                    let mut locked = worker.lock();
+                    locked.push(task).by_itself();
+                    let pile = locked.pile();
+                    drop(locked);
+                    self.offer(pile);
+                    std::thread::yield_now();
                 }
             }
             if let Some(task) = again.take_if(|task: &mut Runnable<Header>| task.header().pinned) {
@@ -1127,17 +1294,22 @@ impl Shared {
                 break;
             }
             let Some(task) = next else {
-                if !self.search(place) {
-                    let mut sleeper = Asleep::new(self, current, own);
-                    self.driver.duty.sleep(place, &mut sleeper);
+                if !self.search(place, &mut own.stolen) {
+                    let mut sleeper: Asleep<SWEEP> = Asleep::new(self, current, own);
+                    if owned {
+                        self.driver.duty.sleep_owned(place, &mut sleeper, false);
+                    } else {
+                        self.driver.duty.sleep(place, &mut sleeper);
+                    }
                     // The sleep was a look as well.
                     (turns, looked) = (0, sys::time::now());
-                    if looked >= own.patrol {
-                        if lookout_watches(self.watch) {
-                            own.patrol = later(looked, WATCH);
-                        } else {
-                            self.patrol(own, looked, true);
-                        }
+                    if !owned && patrol::after_nap(looked, own.patrol) {
+                        // The lookout sees no sleeper if each nap falls between two of its looks. So the
+                        // end of a nap is one of the two looks at a turn that does not end. It is not in
+                        // `Count::Looks`: whoever the lookout calls ends a sleep, and the call has helped.
+                        let idle = !lookout_watches(self.watch);
+                        count(Count::Looks, usize::from(idle && self.watch.is_some()));
+                        self.patrol(own, looked, idle);
                     }
                 }
                 continue;
@@ -1169,7 +1341,7 @@ impl Shared {
     /// End a worker. Its tasks are destroyed, here or by whoever runs them. It stays
     /// until its queue is empty and no pinned task is left, because nobody else may
     /// destroy those. From then on others refuse to queue anything here.
-    fn retire(&self, current: &Current, own: &mut Own, place: &mut Me) {
+    fn retire<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me) {
         let me = own.me;
         let worker = &self.workers[me];
         self.driver.duty.found(place);
@@ -1212,17 +1384,21 @@ impl Shared {
                 }
                 None if done => break,
                 None => {
-                    let mut sleeper = Asleep::new(self, current, own);
-                    self.driver.duty.sleep_at_end(place, &mut sleeper);
+                    let mut sleeper: Asleep<SWEEP> = Asleep::new(self, current, own);
+                    if self.owns_events() {
+                        self.driver.duty.sleep_owned(place, &mut sleeper, true);
+                    } else {
+                        self.driver.duty.sleep_at_end(place, &mut sleeper);
+                    }
                 }
             }
         }
         // A caller that waits for this worker also joins it. So it counts only when nothing of a user
         // is left to run.
         self.exits.leave(me, self.workers.len(), || {
-            #[cfg(not(ritsu_model))]
+            #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
             self.lookout.stop();
-            self.exits.announce(self.driver.close());
+            self.exits.announce(self.close_events());
         });
         // If no thread could be started, the calls ran here and can have ended a task.
         if let Some(left) = current.ended.take() {
@@ -1302,7 +1478,13 @@ impl Shared {
 
     fn unpark_all(&self) {
         for worker in 0..self.workers.len() {
-            self.driver.unpark(worker);
+            if self.owns_events() {
+                if let Some(ring) = self.driver.duty.notify(worker) {
+                    self.ring(ring);
+                }
+            } else {
+                self.driver.unpark(worker);
+            }
         }
     }
 }
@@ -1397,7 +1579,7 @@ impl Spawner {
         let current = current();
         let here = current.filter(|current| std::ptr::eq(&*current.home.shared, self.shared()));
         let worker = here.map(|current| current.home.worker);
-        let home = self.shared().driver.clone();
+        let (home, worker) = self.shared().registration(worker, false);
         crate::source::alarm(home, worker, later(sys::time::now(), after), waker)
     }
 
@@ -1736,6 +1918,7 @@ fn run_limited(current: &Current, task: Runnable<Header>) -> Option<Runnable<Hea
 /// How to build a [`Runtime`].
 pub struct Builder {
     workers: usize,
+    own_event_queues: bool,
     watch: Option<Duration>,
     haul: usize,
     batch: usize,
@@ -1769,6 +1952,7 @@ impl Builder {
     pub fn new(workers: usize) -> Self {
         Self {
             workers,
+            own_event_queues: false,
             watch: Some(WATCH),
             haul: HAUL,
             batch: BATCH,
@@ -1791,6 +1975,22 @@ impl Builder {
     /// default patrol to the lookout; other intervals retain worker patrols.
     pub fn watch(mut self, every: Option<Duration>) -> Self {
         self.watch = every;
+        self
+    }
+
+    /// Use per-worker event queues and one adaptive lookout for this experiment.
+    #[cfg(all(feature = "own-event-queues", not(ritsu_model)))]
+    #[doc(hidden)]
+    pub fn own_event_queues(mut self) -> Self {
+        self.own_event_queues = true;
+        self
+    }
+
+    /// Select shared (`false`) or worker-owned (`true`) event queues for the
+    /// replacement screen. Both use the adaptive lookout.
+    #[cfg(all(feature = "replacement-candidate", not(ritsu_model)))]
+    pub fn replacement_candidate(mut self, owned: bool) -> Self {
+        self.own_event_queues = owned;
         self
     }
 
@@ -1845,19 +2045,70 @@ impl Builder {
         if let Some(problem) = problem {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
         }
+        let owned = self.own_event_queues;
         let (duty, places) = Duty::new(
             self.workers,
-            self.watch.is_some() && !lookout_watches(self.watch),
+            !owned && self.watch.is_some() && !lookout_watches(self.watch),
         );
+        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+        let lookout = Arc::new(Lookout::new());
+        let (driver, shards) = if owned {
+            let descriptors = crate::driver::Descriptors::default();
+            let first = Arc::new(Driver::owned(duty, descriptors.clone())?);
+            let shards = std::iter::once(Ok(first.clone()))
+                .chain((1..self.workers).map(|_| {
+                    Driver::owned(Duty::new(1, false).0, descriptors.clone()).map(Arc::new)
+                }))
+                .collect::<io::Result<Box<[_]>>>()?;
+            (first, shards)
+        } else {
+            let driver = Driver::new(self.workers, duty)?;
+            #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+            let driver = if lookout_watches(self.watch) {
+                driver.with_alarm_lookout(lookout.clone())
+            } else {
+                driver
+            };
+            (Arc::new(driver), Box::default())
+        };
+        #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+        let parks = if std::thread::available_parallelism().is_ok_and(|n| self.workers > n.get()) {
+            let drivers = if owned {
+                &*shards
+            } else {
+                std::slice::from_ref(&driver)
+            };
+            drivers
+                .iter()
+                .map(|d| d.split_wait())
+                .collect::<io::Result<Box<[_]>>>()?
+        } else {
+            Box::default()
+        };
         let shared = Arc::new(Shared {
+            #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+            parks,
             workers: (0..self.workers).map(Worker::new).collect(),
-            driver: Arc::new(Driver::new(self.workers, duty)?),
-            #[cfg(not(ritsu_model))]
-            lookout: lookout::Lookout::new(),
+            driver,
+            shards,
+            next_source: AtomicUsize::new(0),
+            #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+            lookout,
             turn: AtomicUsize::new(0),
             phase: Phase::default(),
             bell: Bell::default(),
             watch: self.watch,
+            #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+            yield_for_events: !owned
+                && self.workers > 1
+                && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() == 1),
+            #[cfg(all(
+                feature = "replacement-candidate",
+                target_os = "linux",
+                not(ritsu_model)
+            ))]
+            crowded: std::thread::available_parallelism()
+                .is_ok_and(|cpus| self.workers > cpus.get()),
             haul: self.haul,
             batch: self.batch,
             level: self.level,
@@ -1880,7 +2131,7 @@ impl Builder {
         let mut runtime = Runtime {
             spawner: Spawner(homes.clone()),
             threads: Vec::new(),
-            #[cfg(not(ritsu_model))]
+            #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
             lookout: None,
         };
         for (home, me) in homes.iter().zip(places) {
@@ -1898,8 +2149,9 @@ impl Builder {
             runtime.threads.push(Some(thread?));
         }
         // Spawn last, while the builder can still report failure and before the first task.
-        #[cfg(not(ritsu_model))]
-        {
+        // A model without a watch is about lost wakes, and time stands still there.
+        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+        if cfg!(not(ritsu_model)) || lookout_watches(self.watch) {
             runtime.lookout = Some(
                 sys::thread::Builder::new()
                     .name(format!("{}-lookout", self.name))
@@ -1938,21 +2190,37 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
     CURRENT.with(|slot| *slot.borrow_mut() = Some(current.clone()));
     let shared = current.home.shared.clone();
     shared.probe.enter(me.worker());
+    let peers = if shared.owns_events() {
+        0
+    } else {
+        shared.workers.len()
+    };
     let mut own = Own {
         me: me.worker(),
-        seen: vec![None; shared.workers.len()],
+        seen: vec![None; peers],
         patrol: sys::time::now(),
         scratch: Scratch::new(shared.batch),
+        stolen: Vec::new(),
         kept: None,
-        groups: shared.workers.iter().map(|_| Vec::new()).collect(),
-        lengths: vec![0; shared.workers.len()],
-        turns: vec![0; shared.workers.len()],
+        groups: (0..peers).map(|_| Vec::new()).collect(),
+        lengths: vec![0; peers],
+        turns: vec![0; peers],
         turns_read: sys::time::now(),
         stuck: 0,
         dice: me.worker() as u32 + 1,
     };
-    shared.work(&current, &mut own, &mut me);
-    shared.retire(&current, &mut own, &mut me);
+    // Specialize both loops once, not a parallelism test on every turn or park.
+    #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+    let sweep = !shared.parks.is_empty();
+    #[cfg(not(all(feature = "few-cpus", target_os = "linux", not(ritsu_model))))]
+    let sweep = false;
+    if sweep {
+        shared.work::<true>(&current, &mut own, &mut me);
+        shared.retire::<true>(&current, &mut own, &mut me);
+    } else {
+        shared.work::<false>(&current, &mut own, &mut me);
+        shared.retire::<false>(&current, &mut own, &mut me);
+    }
     // From here on this thread counts as outside.
     CURRENT.with(|slot| slot.borrow_mut().take());
 }
@@ -1963,7 +2231,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
 pub struct Runtime {
     spawner: Spawner,
     threads: Vec<Option<sys::thread::JoinHandle<()>>>,
-    #[cfg(not(ritsu_model))]
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
     lookout: Option<sys::thread::JoinHandle<()>>,
 }
 
@@ -2091,18 +2359,21 @@ impl Runtime {
         let threads = self.threads.drain(..).enumerate();
         let ended = threads.filter(|(one, _)| Some(*one) != own && !stuck.contains(one));
         let ended = ended.filter_map(|(_, thread)| thread);
-        #[cfg(not(ritsu_model))]
+        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
         let ended = {
             if !stuck.is_empty() {
                 shared.lookout.stop();
                 // A worker that is left can wait for a timer or a socket inside of its poll, and
                 // nobody serves this queue any more. The timer goes on in that of the process, and
                 // the socket reports the end.
-                shared.exits.announce(shared.driver.close());
+                shared.exits.announce(shared.close_events());
             }
             // A worker still owes the last exit. A lookout callback may itself drop us.
+            // It can be in such a callback for longer than the limit, and a model has none for a join.
             let lookout = self.lookout.take().filter(|thread| {
-                own.is_none() && thread.thread().id() != sys::thread::current().id()
+                (cfg!(not(ritsu_model)) || deadline.is_none())
+                    && own.is_none()
+                    && thread.thread().id() != sys::thread::current().id()
             });
             ended.chain(lookout)
         };

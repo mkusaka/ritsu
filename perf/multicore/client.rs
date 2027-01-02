@@ -1,6 +1,6 @@
 //! Load generator for the echo servers of perf/baseline, for many workers.
 //!
-//!     multicore_client ADDRESS CONNECTIONS PAYLOAD closed|RATE|LOW-HIGH WARM_MS WINDOW_MS THREADS
+//!     multicore_client ADDRESS CONNECTIONS PAYLOAD closed|RATE|LOW-HIGH|rest-burst WARM_MS WINDOW_MS THREADS
 //!
 //! It follows the protocol of defaults_client: it prints `connected`, waits
 //! for `go`, and prints `begin` and `end` around the window. Each thread has its
@@ -13,6 +13,8 @@
 //! measured from its real start, and the delay is reported as lag.
 //!
 //! LOW-HIGH are two rates in turn, 50 ms each, starting with the low one.
+//! rest-burst schedules eight simultaneous requests every 100 ms; burst-5000
+//! schedules five every millisecond without changing the legacy burst client.
 //! capacity-private and capacity-reuse are closed loops for the 16 KiB screen.
 //!
 //! `arrivals COUNT SHARE` says how the requests of the window really arrived: the part that was
@@ -48,12 +50,31 @@ fn together(sent: &mut [Instant]) -> f64 {
 
 /// The times of paced requests, counted over all connections.
 #[derive(Clone, Copy)]
-struct Schedule {
+enum Schedule {
     /// Requests in a phase of each rate.
-    phases: [u64; 2],
+    Paced([u64; 2]),
+    Burst {
+        requests: u64,
+        millis: u64,
+    },
 }
 impl Schedule {
     fn parse(load: &str) -> Self {
+        match load {
+            "rest-burst" => {
+                return Self::Burst {
+                    requests: 8,
+                    millis: 100,
+                }
+            }
+            "burst-5000" => {
+                return Self::Burst {
+                    requests: 5,
+                    millis: 1,
+                }
+            }
+            _ => {}
+        }
         let (low, high) = load.split_once('-').unwrap_or((load, load));
         let phases = [low, high].map(|rate| {
             let requests = rate.parse::<u64>().unwrap() * PHASE.as_millis() as u64;
@@ -64,11 +85,16 @@ impl Schedule {
             );
             requests / 1000
         });
-        Self { phases }
+        Self::Paced(phases)
     }
     /// When a request is due, from the start of the load.
     fn due(&self, number: u64) -> Duration {
-        let [low, high] = self.phases;
+        let (low, high) = match *self {
+            Self::Paced([low, high]) => (low, high),
+            Self::Burst { requests, millis } => {
+                return Duration::from_millis(number / requests * millis)
+            }
+        };
         let (rounds, rest) = (number / (low + high), number % (low + high));
         let (before, index, requests) = if rest < low {
             (0, rest, low)
@@ -277,6 +303,8 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
         let number = turn / ids.len() * options.connections + ids[turn % ids.len()];
         zero + options.schedule.unwrap().due(number as u64)
     };
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    let mut trace = std::env::var_os("QUOTA_TRACE_DIR").map(|dir| (dir, Vec::new()));
     let mut turn = 0;
     let inside = |time: Instant| time >= begin && time < end;
     if options.schedule.is_none() {
@@ -363,7 +391,14 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
                 peer.inside += 1;
             }
             if peer.sent >= begin && peer.sent < end {
-                seen.latency.add(done - peer.sent);
+                let latency = done - peer.sent;
+                seen.latency.add(latency);
+                #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+                if let Some((_, records)) = &mut trace {
+                    let time = clock_gettime(ClockId::Monotonic);
+                    let ns = time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64;
+                    records.push((peer.sequence, ns, latency.as_nanos()));
+                }
             }
             if done >= end {
                 continue;
@@ -386,6 +421,15 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
             }
         }
     }
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    if let Some((dir, records)) = trace {
+        let path = std::path::PathBuf::from(dir).join(format!("client-{index}.tsv"));
+        let mut out = io::BufWriter::new(std::fs::File::create(path).unwrap());
+        for (sequence, ns, latency) in records {
+            writeln!(out, "{sequence}\t{ns}\t{latency}").unwrap();
+        }
+        out.flush().unwrap();
+    }
     seen.busy = (after.unwrap() - before.unwrap()) / options.window.as_secs_f64();
     seen.fewest = peers
         .iter()
@@ -404,7 +448,7 @@ fn say(line: &str) {
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [address, connections, payload, load, warm, window, threads] = &args[..] else {
-        panic!("usage: ADDRESS CONNECTIONS PAYLOAD closed|RATE|LOW-HIGH WARM_MS WINDOW_MS THREADS");
+        panic!("usage: ADDRESS CONNECTIONS PAYLOAD closed|RATE|LOW-HIGH|rest-burst WARM_MS WINDOW_MS THREADS");
     };
     let millis = |text: &String| Duration::from_millis(text.parse().unwrap());
     let capacity = matches!(load.as_str(), "capacity-private" | "capacity-reuse");
@@ -509,6 +553,16 @@ mod tests {
                 );
                 let rate = if got / 50_000_000 % 2 == 0 { low } else { high };
                 wanted = got + 1_000_000_000 / rate;
+            }
+        }
+    }
+
+    #[test]
+    fn groups_share_each_burst_start() {
+        for (load, width, millis) in [("rest-burst", 8, 100), ("burst-5000", 5, 1)] {
+            let schedule = Schedule::parse(load);
+            for n in 0..32 {
+                assert_eq!(schedule.due(n), Duration::from_millis(millis * (n / width)));
             }
         }
     }

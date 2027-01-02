@@ -10,6 +10,7 @@ edition = "2021"
 # workspace of its own, so that its crates do not reach the other measurements.
 [features]
 census = ["dep:libc"]
+replacement-candidate = ["dep:ritsu-core-proto", "ritsu-core-proto/replacement-candidate"]
 
 [dependencies]
 bytes = "1"
@@ -21,6 +22,7 @@ libc = { version = "0.2", optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 ritsu = { path = "../../crates/ritsu" }
 ritsu-compat = { path = "../../crates/ritsu-compat", features = ["hyper", "tokio-io"] }
+ritsu-core-proto = { path = "../../crates/ritsu-core-proto", optional = true }
 ritsu-http = { package = "ritsu-http-replay", path = "../h2-server", features = ["unstable-h2"] }
 ritsu-tls = { path = "../../crates/ritsu-tls" }
 ritsu-ws = { path = "../../crates/ritsu-ws" }

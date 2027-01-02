@@ -87,8 +87,11 @@ fn the_limit_stops_the_lookout_before_a_stuck_worker_returns() {
 
 #[test]
 fn an_idle_runtime_with_a_socket_rests() {
+    let builder = Builder::new(2);
+    #[cfg(feature = "own-event-queues")]
+    let builder = builder.own_event_queues();
     alone(|| {
-        let runtime = Builder::new(2).build().unwrap();
+        let runtime = builder.build().unwrap();
         let (send, address) = mpsc::channel();
         runtime.spawn(listen(send)).detach();
         let _client = TcpStream::connect(address.recv().unwrap()).unwrap();
@@ -114,8 +117,11 @@ fn an_idle_runtime_with_a_socket_rests() {
 #[cfg(feature = "adaptive-lookout")]
 #[test]
 fn the_default_sleeper_has_no_patrol_deadline() {
+    let builder = Builder::new(2);
+    #[cfg(feature = "own-event-queues")]
+    let builder = builder.own_event_queues();
     alone(|| {
-        let runtime = Builder::new(2).build().unwrap();
+        let runtime = builder.build().unwrap();
         let (started, running) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let task = runtime.spawn(async move {
@@ -134,6 +140,356 @@ fn the_default_sleeper_has_no_patrol_deadline() {
             found, limits,
             "a sleeping worker patrolled beside the lookout"
         );
+    });
+}
+
+#[cfg(feature = "own-event-queues")]
+#[test]
+fn busy_workers_do_not_patrol_in_the_join() {
+    alone(|| {
+        let runtime = Builder::new(2).own_event_queues().build().unwrap();
+        let (ready, running) = mpsc::channel();
+        let before = count("looks");
+        let tasks: Vec<_> = (0..2)
+            .map(|_| {
+                let ready = ready.clone();
+                runtime.spawn(async move {
+                    ready.send(()).unwrap();
+                    loop {
+                        ritsu::coop::yield_now().await;
+                    }
+                })
+            })
+            .collect();
+        for _ in 0..2 {
+            running.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        // Long enough for multiple active lookout ticks, and many worker patrols in the control.
+        thread::sleep(Duration::from_millis(40));
+        assert_eq!(count("looks"), before);
+        drop(tasks);
+        drop(runtime);
+    });
+}
+
+/// A running lookout can be inside a foreign callback when the only helper parks.
+#[cfg(feature = "replacement-candidate")]
+#[test]
+fn a_shared_lookout_callback_delays_help_to_a_parked_worker() {
+    use ritsu_core_proto::runtime::Spawner;
+    use std::{
+        sync::{
+            atomic::{AtomicUsize, Ordering::Relaxed},
+            Arc,
+        },
+        task::{Context, Wake, Waker},
+    };
+
+    struct HoldsLookout {
+        entered: mpsc::Sender<bool>,
+        release: Mutex<mpsc::Receiver<()>>,
+        steps: Arc<AtomicUsize>,
+    }
+    impl Wake for HoldsLookout {
+        fn wake(self: Arc<Self>) {
+            let is_lookout = thread::current()
+                .name()
+                .is_some_and(|name| name.ends_with("-lookout"));
+            let _ = self.entered.send(is_lookout);
+            let release = self.release.lock().unwrap();
+            while release.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                self.steps.fetch_add(1, Relaxed);
+                thread::yield_now();
+            }
+        }
+    }
+
+    alone(|| {
+        const LIMIT: Duration = Duration::from_secs(10);
+        let until = |ready: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + LIMIT;
+            while !ready() {
+                assert!(Instant::now() < deadline, "no progress in the fixture");
+                thread::yield_now();
+            }
+        };
+        let sleeps = || count("sleep_work") + count("sleep_event");
+        let before = sleeps();
+        let runtime = Builder::new(2)
+            .replacement_candidate(false)
+            .build()
+            .unwrap();
+        until(&|| sleeps() >= before + 2);
+
+        let (finish_poll, helper_gate) = mpsc::channel::<()>();
+        let (ready, awake) = mpsc::channel();
+        let helper = runtime.spawn(async move {
+            ready.send(thread::current().id()).unwrap();
+            let _ = helper_gate.recv();
+        });
+        let helper_id = awake.recv_timeout(LIMIT).unwrap();
+
+        let steps = Arc::new(AtomicUsize::new(0));
+        let (entered, in_callback) = mpsc::channel();
+        let (finish_callback, release) = mpsc::channel();
+        let waker = Waker::from(Arc::new(HoldsLookout {
+            entered,
+            release: Mutex::new(release),
+            steps: steps.clone(),
+        }));
+        let (publish, publish_now) = mpsc::channel::<()>();
+        let (queued, child) = mpsc::channel();
+        let (finish_owner, owner_gate) = mpsc::channel::<()>();
+        let owner = runtime.spawn(async move {
+            let mut timer = pin!(sleep(Duration::from_millis(20)));
+            assert!(timer
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            if publish_now.recv().is_ok() {
+                let child = Spawner::current()
+                    .unwrap()
+                    .spawn(async { thread::current().id() });
+                let _ = queued.send((Instant::now(), child));
+                let _ = owner_gate.recv();
+            }
+        });
+        assert!(in_callback.recv_timeout(LIMIT).unwrap(), "not the lookout");
+        let before = sleeps();
+        finish_poll.send(()).unwrap();
+        runtime.block_on(helper).unwrap();
+        until(&|| sleeps() > before);
+
+        let (calls, looks, moves, ticks) = (
+            count("calls"),
+            count("lookout_looks"),
+            count("moves"),
+            steps.load(Relaxed),
+        );
+        publish.send(()).unwrap();
+        let (since, child) = child.recv_timeout(LIMIT).unwrap();
+        // No helper turns or owed resumes occur in this window.
+        let (t, s) = (Duration::from_millis(1), Duration::from_millis(1));
+        let nominal = 2 * (Duration::from_millis(1) + 32 * t + s);
+        thread::sleep(Duration::from_millis(200));
+        assert!(!child.is_finished());
+        assert_eq!(count("calls"), calls);
+        assert_eq!(count("moves"), moves);
+        assert_eq!(count("lookout_looks"), looks);
+        assert!(steps.load(Relaxed) > ticks, "the callback was not running");
+        let elapsed = since.elapsed();
+        assert!(elapsed > nominal);
+        println!("{nominal:?} by the old expression; still queued after {elapsed:?}");
+
+        finish_callback.send(()).unwrap();
+        until(&|| child.is_finished());
+        assert_eq!(runtime.block_on(child).unwrap(), helper_id);
+        assert!(!owner.is_finished());
+        finish_owner.send(()).unwrap();
+        runtime.block_on(owner).unwrap();
+    });
+}
+
+/// The middle worker can patrol without looking past the next changing turn.
+#[cfg(feature = "replacement-candidate")]
+#[test]
+fn shared_busy_patrol_can_skip_the_blocked_owner() {
+    use ritsu_core_proto::{local::spawn_local, runtime::Spawner};
+
+    alone(|| {
+        const LIMIT: Duration = Duration::from_secs(10);
+        const CLOCK_TURNS: u32 = 32;
+        const LOOKS: u32 = 16;
+        let runtime = Builder::new(3)
+            .replacement_candidate(false)
+            .build()
+            .unwrap();
+        // Submit to parked workers so the setup tasks wake their own queues
+        // instead of being offered as spare work during startup.
+        let deadline = Instant::now() + LIMIT;
+        while ritsu_core_proto::metrics::workers()
+            .iter()
+            .filter(|(_, totals)| {
+                totals
+                    .iter()
+                    .any(|&(name, n)| matches!(name, "sleep_event" | "sleep_work") && n != 0)
+            })
+            .count()
+            != 3
+        {
+            assert!(Instant::now() < deadline, "workers did not park at startup");
+            thread::yield_now();
+        }
+        let (queue, wait) = mpsc::channel::<()>();
+        let (release, hold) = mpsc::channel::<()>();
+        let (ready, awake) = mpsc::channel();
+        let (queued, child) = mpsc::channel();
+        let owner = runtime.spawn(async move {
+            ready.send(thread::current().id()).unwrap();
+            if wait.recv().is_ok() {
+                let child = Spawner::current()
+                    .unwrap()
+                    .spawn(async { thread::current().id() });
+                queued.send(child).unwrap();
+                let _ = hold.recv();
+            }
+        });
+        let owner_id = awake.recv_timeout(LIMIT).unwrap();
+
+        // Outside submissions rotate through owner, middle, and next in that order.
+        // A command advances exactly this many turns of one pinned helper.
+        let helper = || {
+            let (run, steps) = mpsc::channel::<u32>();
+            let (ready, stopped) = mpsc::channel();
+            runtime
+                .spawn(async move {
+                    spawn_local(async move {
+                        while ready.send(thread::current().id()).is_ok() {
+                            let Ok(turns) = steps.recv() else { break };
+                            for _ in 0..turns {
+                                ritsu::coop::yield_now().await;
+                            }
+                        }
+                    })
+                    .detach();
+                })
+                .detach();
+            let id = stopped.recv_timeout(LIMIT).unwrap();
+            (id, move |turns| {
+                run.send(turns).unwrap();
+                assert_eq!(stopped.recv_timeout(LIMIT).unwrap(), id);
+            })
+        };
+        let (middle_id, middle) = helper();
+        let (next_id, next) = helper();
+        assert_ne!(middle_id, owner_id);
+        assert_ne!(next_id, owner_id);
+        assert_ne!(middle_id, next_id);
+
+        // Align the next worker to a real clock read before the child is queued.
+        // It can then take LOOKS more turns without a due patrol of its own.
+        std::thread::sleep(Duration::from_millis(2));
+        let before = count("looks");
+        for _ in 0..CLOCK_TURNS {
+            next(1);
+            if count("looks") != before {
+                break;
+            }
+        }
+        assert_eq!(count("looks"), before + 1);
+        queue.send(()).unwrap();
+        let child = child.recv_timeout(LIMIT).unwrap();
+
+        for _ in 0..LOOKS {
+            next(1);
+            std::thread::sleep(Duration::from_millis(2));
+            let (looks, reads) = (count("looks"), count("reads"));
+            middle(CLOCK_TURNS);
+            assert_eq!(count("looks"), looks + 1);
+            assert_eq!(count("reads"), reads + 1, "patrol stops at the next peer");
+            assert!(!child.is_finished());
+        }
+        assert_eq!(count("looks"), before + 1 + u64::from(LOOKS));
+
+        // With the next worker held at one turn, the same middle worker can
+        // look past it and take the child.
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_millis(2));
+            middle(CLOCK_TURNS);
+        }
+        drop(middle);
+        let deadline = Instant::now() + LIMIT;
+        while !child.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "the middle worker did not take the child"
+            );
+            thread::yield_now();
+        }
+        assert_eq!(runtime.block_on(child).unwrap(), middle_id);
+        drop(next);
+        release.send(()).unwrap();
+        runtime.block_on(owner).unwrap();
+    });
+}
+
+/// A confirmed offer is not a steal: with both owned-queue workers awake,
+/// the lookout cannot call anyone, and the busy helper never patrols.
+#[cfg(feature = "replacement-candidate")]
+#[test]
+fn owned_lookout_repeatedly_offers_a_lone_task_without_a_thief() {
+    use ritsu_core_proto::runtime::Spawner;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc,
+    };
+
+    alone(|| {
+        const LIMIT: Duration = Duration::from_secs(10);
+        const CONFIRMATIONS: u64 = 16;
+        let runtime = Builder::new(2).replacement_candidate(true).build().unwrap();
+        let (stop, running) = mpsc::channel::<()>();
+        let (ready, helper) = mpsc::channel();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let spins = polls.clone();
+        runtime
+            .block_on(runtime.spawn(async move {
+                ritsu_core_proto::local::spawn_local(async move {
+                    ready.send(thread::current().id()).unwrap();
+                    while running.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                        spins.fetch_add(1, Relaxed);
+                        ritsu::coop::yield_now().await;
+                    }
+                })
+                .detach();
+            }))
+            .unwrap();
+        let helper = helper.recv_timeout(LIMIT).unwrap();
+
+        let (release, hold) = mpsc::channel::<()>();
+        let (ready, blocked) = mpsc::channel();
+        // The next outside submission goes to the other worker.
+        let victim = runtime.spawn(async move {
+            let child = Spawner::current()
+                .unwrap()
+                .spawn(async { thread::current().id() });
+            ready.send((thread::current().id(), child)).unwrap();
+            let _ = hold.recv();
+        });
+        let (owner, child) = blocked.recv_timeout(LIMIT).unwrap();
+        assert_ne!(owner, helper);
+
+        let finds = count("lookout_finds");
+        let before = polls.load(Relaxed);
+        let deadline = Instant::now() + LIMIT;
+        while count("lookout_finds") - finds < CONFIRMATIONS || polls.load(Relaxed) <= before {
+            assert!(!child.is_finished(), "the busy helper stole the child");
+            assert!(
+                Instant::now() < deadline,
+                "lookout or helper made no progress"
+            );
+            thread::yield_now();
+        }
+        assert!(
+            !child.is_finished(),
+            "confirmations alone must not count as a steal"
+        );
+
+        // Change only the helper's availability. It can now search instead
+        // of polling its pinned task, and the offered child runs there.
+        stop.send(()).unwrap();
+        let deadline = Instant::now() + LIMIT;
+        while !child.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "the searching helper did not take the offer"
+            );
+            thread::yield_now();
+        }
+        assert!(!victim.is_finished());
+        assert_eq!(runtime.block_on(child).unwrap(), helper);
+        release.send(()).unwrap();
+        runtime.block_on(victim).unwrap();
     });
 }
 

@@ -4311,6 +4311,62 @@ that transport outcome only for the partial hello and still requires the
 setup deadline event, release of the only slot and a successful replacement
 connection. Neither test repair changes the runtime.
 
+## 2026-12-31 — Per-worker queues with one adaptive lookout
+
+`python3 -B perf/busy_tail.py --shards` reproduces the shared control. The
+qualified two-worker ARM64 shard residual puts the 8/12-worker
+1,000-connection projection at 546.5/368.4 µs against 530/357; balanced queues
+without that residual give 492.3/331.9. The transfer uses one qualified
+5,000-connection host, not an 8/12-worker measurement. The owner kept the
+[join trial](shard-lookout.md) open for a feature-gated prototype and a free
+166/250-connection screen. No new timing or joined proof claim. Does a
+qualified same-depth calibration clear both paid-run ceilings?
+
+## One-CPU tail diagnosis
+
+2026-12-31 — [One-CPU workload, trace joins and trial limits](one-cpu-tail.md).
+The archived ARM64 quota screen measured 862 µs versus 193 µs p99 with two
+workers on one CPU, but its aggregate activation counts cannot locate the
+wait. `python3 -B perf/test_quota_trace.py` checks the additive trace split
+on a synthetic history, not a live kernel. `python3 -B perf/onecpu_replay.py`
+checks 3,600 counterfactual schedules under an explicit peer-runs-on-yield
+assumption. The optional OS-yield trial does not change event rights or the
+patrol. In the matched ARM64 follow-up, yield reduced p99 to 288 µs but
+raised p99.9 to 2,236 µs on the qualified host, failing both limits. The
+recovered raw Linux trace puts 777 of 862 µs in the lazy arm's p99 band
+into runnable time before the event wake. The failed workflow did not
+preserve its same-host calibration; the revised reducer handles the trace
+framing and saves both timings before joining. Can the active worker serve
+shared or sharded event queues without consuming a parked worker's bell?
+
+## 2026-12-31 — Server-only echo costs
+
+[Counts and dispatch](echo-cost.md). Linux ARM64 stable 1.101.0 counts on
+all five arms at 256, 512 and 1,024 exchanges included only the server. The
+parked echo slopes differed by at most 3.0%; short trains without a verified
+park were less stable. Three cuts remove the shared watcher-leave check,
+the empty Linux alarm mutex and the one-waker drain. Joined went from 3,265
+to 3,050 user instructions per forced reply in the first count series; those
+counts do not measure CPU or latency. The affected check passed 34/34, with
+204 watch, 131 readiness and 54 timer Verus checks verified. The runtime and
+kernel scheduling assumptions remain, as do the joined proof gaps. Do the
+paired free x64 and ARM64 screens pass both ordinary CPU and p99 and the
+blocked-worker help limits?
+
+## 2026-12-31 — Active event collection above CPU count
+
+[Design, replay, counts and screen](few-cpus.md). `few-cpus` is a Linux
+trial, not a replacement. With one CPU, `active_reader` exercised the real
+kernel for both layouts with the peer blocked. `split_wait` checks Loom
+schedules and six wrong variants. Its separate Verus model verifies two
+lemmas assuming kernel isolation and the token protocol; it does not verify
+Linux. At two CPUs both layouts kept 1,000 polls and locks per 1,000 ready
+turns and zero sweeps. Server-only counts also retained the same descriptor
+and registration costs. Whole-server instructions varied; shared parked
+slopes were unstable. `python3 -B perf/few_cpus.py` on the host 2 traces
+still gives 326 / 1,198 µs p99 for shared / owned with fixed residuals.
+Can the actual trial also reduce those residuals without regressing help,
+light CPU or the two-CPU tail?
 ## Packed fields and the next native proof cuts
 
 2026-12-31 — [First-class handoffs](proof-gap-review.md#running-checks-for-the-first-class)
@@ -4335,6 +4391,111 @@ skipped worker has to be available while all visited workers refuse. It is
 not a practical 64-bit load case. This is an arithmetic bound, not a time
 measurement. Next: check the native stop/refill/restart history and the
 retirement/callback composition without weakening their contracts.
+
+## 2026-12-31 — Two-CPU busy-worker attribution screen
+
+[Archived comparison and dispatch](busy-worker-arm.md). Across three ARM64
+hosts the lazy prototype's burst p99 was 117–162 µs higher than Tokio's;
+across three x64 hosts it was within 7 µs. The existing client generated
+different arrival patterns and the two server CPUs were SMT siblings only
+on x64. The new diagnostic retains the old workload and adds an evenly
+paced comparison, with request-level kernel and poll traces on two CPU
+lanes. Synthetic reducer checks verify accounting and reject broken joins;
+they do not verify kernel timestamps or establish a timing result. No
+production scheduler code changed. Which request stage accounts for the
+ARM64 excess when the client, compute polls and CPU placement qualify?
+
+## 2026-12-31 — Opt-in replacement candidate
+
+One [candidate arm](task-core-swap-checks.md#opt-in-candidate) combines the
+repaired adaptive lookout with worker-owned queues, the echo path cuts and
+Linux active event collection when workers outnumber CPUs. The stock credit
+and wrapped placement fixes carry over. The public runtime is unchanged.
+
+On stable 1.101.0, the targeted candidate nextest selection (`--lib`, the
+lookout/park/split-wait tests, socket/shutdown and scheduler-model tests)
+passed 223 cases on macOS. The native Linux ARM64 run exercised the private
+bell and reader with one CPU and checked ordinary turns with two CPUs;
+1,000 ready turns still record 1,000 polls and queue locks on two CPUs, with
+no sweep. These are tests and operation counts, not latency observations.
+Fresh Verus checks passed for the adaptive budget, park, split wait, packed
+words, stock, the temporal lookout and watch. The duty source control
+rejected 44 wrong rules. Kernel isolation, clock and delivery assumptions
+remain; neither those checks nor the old comparison artifacts pass a
+replacement condition. The next question is whether the exact combined arm
+meets the hosted tail, CPU and help screens before spending on whole cores.
+
+## 2026-12-31 — One-CPU wake versus dispatch
+
+[Handoff traces and bound](one-cpu-handoff.md). In recovered ARM64 host 3
+traces the shared waiter and Tokio's waiter both slept about 10 µs at
+median. Their subsequent waits to run were 678 and 87 µs; present Ritsu's
+was 63 µs. The old captures have no paired calibration. Run
+`python3 -B perf/onecpu_handoff.py` with the raw trace directories;
+`python3 -B perf/test_onecpu_handoff.py` checks synthetic schedules, not
+Linux preemption. On all three captures even zero runnable wait with
+other costs fixed missed both limits in both layouts. No runtime change.
+Can a different schedule reduce the queue and service residuals themselves
+while keeping movable work available for rescue?
+
+## 2026-12-31 — Fixed-criteria measurement readout
+
+[One table for joined queues, echo cuts, the connection census and TLS idle](screen-reading.md).
+The joined depth artifacts fail qualification, and series help misses on
+both architectures. The ARM64 echo rest burst passes after two late rounds
+are dropped, but light CPU and series help miss. The four ARM64 memory jobs
+return connection objects, not all RSS; the ARM64 TLS warm ratios meet the
+numeric limit in logs, with no CSV artifact or x64 comparison. These are
+Actions observations, not proofs or a replacement decision. Trust the named
+runner/harness revisions and the client's workload checks only within their
+measured cells. Next: can the series miss be reproduced independently, and
+can an unsaturated two-client setup qualify without changing the depths?
+
+## 2026-12-31 — Compare both layouts on the replacement revision
+
+The [fixed-criteria readout](screen-reading.md) rejects the old joined screen
+on x64 busy p99 and series help. The replacement feature now exposes a shared
+and an owned arm with the same repaired 100-look policy and Linux CPU-shortage
+path. `python3 -B -m unittest discover -s perf -p test_replacement.py` checks
+that each layout keeps its own verdict and that a late client or invalid host
+cannot produce a pass. These fixtures say nothing about the new layouts'
+timing. Keep the public default and retain both arms for the next exact-ref
+screen; the separate owned-queue repair is still open.
+
+## 2026-12-31 — Limit of a queue-only fix
+
+[Three misses, controls and commands](own-busy.md). `python3 -B perf/own_busy.py x64 arm64`
+replays 52845460970 and 52845447895. The busy, series and mixed ratio
+predictions pass the 10% architecture and 20% host error checks. Both
+counts jobs were x64; the ARM64 CPU estimate transfers a look rate. With
+unchanged child service, even an ideal parent waiter misses series. This is
+an aggregate model and an order-statistic bound, not new timing, an SMT
+experiment or a proof of joined service. Neither depth qualifies. Can an
+earlier singleton offer avoid two ticks without paying for false wakes?
+
+The [next depth dispatch](task-core-swap-checks.md#opt-in-candidate) screens
+both layouts independently. Keep shared as the main candidate, and treat
+owned as an 8+ worker alternative. On x64 use one server worker and 83/125
+connections to preserve depth per worker and give the separate client room.
+That dispatch kept two ARM64 server workers at 166/250; the later
+[ARM64 recalibration](#2027-01-02--arm64-depth-client-headroom) supersedes it.
+The same duplicate, client, progress and drift checks decide whether there
+is a calibration; the one-worker cell cannot establish the larger scheduling behavior.
+
+## Funded confirmation in the adaptive lookout
+
+2026-12-31 — [Earlier confirmation](lookout-confirmation.md) predicts
+1.05–1.34 ms series p99 across six host medians by advancing two existing
+held looks. No new timing. The 10 ms no-find clock, idle disarm, offer and
+all-awake rescue rules stay unchanged. `bash scripts/check.sh affected
+fcaaafa0` passed 31 checks including Verus budget, gate and temporal clients
+(27, 28 and 29 verified); `bash scripts/lookout-control.sh` rejected 18
+wrong rules. `cargo +stable test --locked -p ritsu-core-proto --features
+lazy-role,adaptive-lookout,counters --test lookout --test counters --test
+lookout_park` passed 31 tests including Loom and Shuttle. Settled idle saw
+zero looks or wakes. Visible hints, clock progress, wake delivery, CPU and
+a spare remain assumptions. Next: on each architecture check actual child
+starts, light CPU and counts, and false offers near the shorter interval.
 
 ## Overload allocator retention
 
@@ -4473,6 +4634,16 @@ cold setup and proofs took 4:27 total, so all four jobs now run in full
 Checks. Measure setup and control steps for the widened jobs there and
 compare Creusot's cold and cache-hit runs. Next proof question: extend
 WebSocket scalar admission through the incremental header and its caller.
+
+## Pending-stream rules on the replacement branch
+
+2026-12-31 — Merged main at `43553ee2` without changing the candidate core.
+The [HTTP idle probe](tcb.md#http-idle-probe) now reuses only a connection whose
+read actually looked and found no input. The read contract requires an in-poll
+wake when giving way, including at the Tokio adapter; HTTP and WebSocket bound
+retries after an expired limit. These rules still rely on the stream keeping
+its poll contract, not on a wake proving that bytes are ready. The replacement
+screens remain open; neither the merge nor a local proof run establishes p99.
 
 ## Wider system models
 
@@ -5089,6 +5260,80 @@ alias keeps the fixture cases unchanged, and one internal implementation
 now checks writes for all three adapters. Futures I/O still maps interruptions
 and would-block errors to a wake and retry. No transfer rules changed.
 
+## 2027-01-01 — Independent review of the candidate's nap look
+
+Keep the nap look in the shared-queue candidate. The existing
+`a_worker_whose_naps_hide_from_the_lookout_still_helps` test failed at its
+help assertion with only the old post-nap behavior restored (101), and
+passed with the repair (0). Run it with `cargo +stable test --locked -p
+ritsu-core-proto --lib --features replacement-candidate
+ a_worker_whose_naps_hide_from_the_lookout_still_helps`. The separate
+`python3 scripts/models/help_bound.py` bounded model passed (0), including
+its old-rule control. Neither checks a deadline for threads or delivery.
+
+The [review and paired counts](core-park-proof.md#one-task-behind-a-blocked-turn)
+limit the two-look argument to eligible observations by one helper. A
+just-woken worker can be mistaken for a stalled one without transferring
+ownership twice. Nine matched pairs on one Mac added 0.155–0.254 patrols
+per reply; three pairs were inconclusive. No timing was judged. Next:
+check the exact integrated candidate on the staged replacement screens.
+
+## 2027-01-01 — Who helps a task behind a blocked turn in the replacement candidate
+
+A review found that the proved rule "somebody looks after long turns" is empty for the
+candidate, because its lookout replaces the worker watcher. Checking that found a defect: a helper
+that naps between two samples of the lookout never looked, and a lone task had no bound. Now
+the end of a nap is a look, and [two eligible looks by one helper](core-park-proof.md#one-task-behind-a-blocked-turn) suffice under the stated premises.
+Kept apart there: what Verus proves, a search of every state of the clock rules,
+Shuttle runs of the shared candidate with the lookout on, native thread tests, and
+measurements from a loaded machine. On macOS with Rust 1.101.0, the candidate's
+30 `runtime_shuttle`, 13 `lookout_park`, and 13 native `lookout` tests passed in release mode.
+`BASELINE_RUST=1.101.0 bash scripts/lookout-model-control.sh` passed the three unmodified cases
+and rejected all three controls. The first control revision could abort during teardown before
+printing the nap failure; the nap case now records the outcome and joins before asserting.
+The simulated timed wait and bounded-shutdown join exception are model-only; the native
+clock, condition wait and join behavior are unchanged.
+
+The integration first stopped at two source-text guards, before either
+of those scripts reached its verifier controls. The guards now check the
+renamed clock and elapsed-time calls, the native and simulated wait
+selection, and the expanded model shutdown guard. No theorem, control,
+or native wait and shutdown order changed.
+
+Next: does the repaired candidate keep its CPU at 5,000 replies/s on the judged hosts?
+
+## 2027-01-01 — Probe evidence on the replacement candidate
+
+The old idle proof gave cached Pending the same meaning as an empty read.
+The [new-core attempt](core-readiness-proof.md#fresh-read-evidence) now proves
+that a marked read cannot return Pending past budget admission without its own
+WouldBlock receipt. The [HTTP evidence client](http-client-proof.md#one-poll-input-check)
+checks reuse from that receipt and denies unconfirmed or foreign Pending.
+This is a proof of two production cuts, not of the async path between them.
+The generic `AsyncRead` API still erases the receipt. The reported FromTokio
+reproduction (20 of 20) is an unchecked producer boundary; its product fix
+is separate. [Other such premises](observation-assumptions.md) are classified
+by whether their producer can be linked to our implementation.
+
+With the pinned Verus, `source_attempt`, `idle_evidence`, `client` and
+`http_server` verified (23, 46, 28 and 75 items, respectively, zero errors).
+The readiness and HTTP controls reject skipped attempts, interruption,
+Unknown admission and loss of the mark. Native tests pass for the cached
+miss, HTTP mark, stray bytes, TLS interruption, Tokio budget and a hostile
+read through both futures-io adapters. These are executions, not wrapper
+proofs. Next: decide how adapters that can preserve evidence should pass it
+through async reads without blessing opaque foreign Pending.
+
+The [nap decision](core-park-proof.md#extracting-the-nap-decision) now proves
+that a due shared-queue worker must start a patrol and that two eligible
+observations of a fixed awake turn suffice to attempt a steal. The call and
+sole deadline write are source checked. The nap regression and the bounded
+model passed; neither gives a wall-clock bound. On stable arm64 macOS all
+symbol instruction counts stayed equal in three paired builds. Callback and
+eager-deadline alternatives grew the loop by up to 44 and 39 instructions,
+respectively, and were dropped. Next: native clock and service remain
+assumptions; evaluate the integrated candidate on its replacement screens.
+
 ## 2027-01-01 — Retire the December handoff
 
 - **Scheduler (`handoff/20261229-shard`):** The old screen and its misses are
@@ -5427,6 +5672,254 @@ mutation replay](security-runtime.md#rows-checked-again-on-the-new-core) at
 proofs; they do not prove native wake delivery or all pin/drop paths.
 Next: attribute ARM64 burst cost and replay the deadline-safe alarm path;
 freeze a revision only for a fresh stage 1 run under the same limits.
+
+
+## 2027-01-01 — Linux code counts for the integrated candidate
+
+The [six static instruction cells](core-park-proof.md#extracting-the-nap-decision)
+match on Linux arm64 and x86-64 targets with stable 1.101.0, both with just the
+nap extraction and with the full proof and documentation merges. No cell
+exceeded the 0.5% stop threshold. This compares assembly from the same paths;
+it neither tests native execution on both architectures nor judges CPU cost.
+Next: check correctness and smoke on one immutable ref before stage 1.
+
+The first [correctness run](https://github.com/mkusaka/ritsu/actions/runs/53133391529)
+stopped before the Windows tests. Its toolchain install used Bash variable
+syntax under the runner's default PowerShell, passing an empty toolchain
+name. Run the install under Bash, like the tests it prepares. The failed
+run does not qualify; repeat the full gate on the new revision.
+
+On the restart, both prototype correctness runs and the smokes passed, but
+[full Checks](https://github.com/mkusaka/ritsu/actions/runs/53136814779)
+stopped in the Herd source extractor. The promotion flag's load moved into
+`source/attempt.rs`; its store stayed in `source.rs`. Resolve the two sites
+where they now live and check extraction locally. Keep the operations, the
+memory-order controls, and their expected outcomes unchanged.
+
+## 2027-01-01 — Observe complete HTTP/2 teardown in protocol cells
+
+The [x86-64 protocol smoke](https://github.com/mkusaka/ritsu/actions/runs/53143921381)
+checked all six replies including warmup, but the Tokio reference reported
+one broken pipe on HTTP/2 over TLS shutdown. Completing the Hyper request
+dispatcher does not join its separate connection driver. Keep the client
+runtime alive until the driver releases the transport, so it can finish
+the existing drain. No reply or server-error check was removed; fresh
+connections now include complete teardown in the measured operation.
+The regression holds the transport open after the dispatcher completes. It
+failed with the dispatcher-only wait restored and passed with the repair.
+The local shared-queue smoke checked 720 replies across all three arms
+without timing them. Next: rerun the smoke and correctness gates on one revision.
+
+## 2027-01-02 — Replacement attempt 1 missed stage 1
+
+[Attempt 1](task-core-swap-checks.md#candidate-2-dispatch-record) on `a7e91fa6`
+missed ARM64 burst CPU/reply (1.126× present) and x86-64 single-arrival p99
+(1.283× present) at 64 connections. x86-64 depth passed; ARM64 depth had
+no verdict because the clients saturated. These are paired host results,
+not correctness claims. All 40 checkouts matched the measured revision;
+the local judge exited 1 after the ARM64 power check. The prototype does
+not replace the current core. Deep checks still gate replacement and paid
+work. Next: compare operation counts and pilot removal of the delivery
+wake cut without changing the adoption criteria.
+
+## 2027-01-02 — ARM64 depth client headroom
+
+The [stored depth rounds and new rule](task-core-swap-checks.md#depth-reviews-and-small-loads)
+show a saturated client with two ARM64 server workers: Tokio reached 90% busy
+in 97/99 rounds out of 100 at the two depths, although every server sample
+met its CPU floor. The earlier one-worker x86-64 screen lost no rounds to
+client saturation. Use that placement on ARM64, keeping 83/125 closed
+connections per worker and the same limits. This is harness calibration,
+not a scheduler change or proof. It trusts per-thread CPU accounting and
+runner topology. Qualify it with three controls-only ARM64 hosts and
+resample their valid rounds before any candidate screen; the paid
+multi-worker handoff and contention effects remain open.
+
+## 2027-01-02 — Import the survivor coverage for attempt 2
+
+The [survivor inventory](checking.md#replacement-candidate-survivor-replay)
+at `25ac8038` carries a merge from a newer main. Import the scanner,
+regressions, and proof controls rather than changing the candidate's
+production baseline. The production hunks were empty outside test
+modules and test entry points. The Shuttle nap check waits for the child
+to be published before it starts its ten-nap budget. The scanner and
+controls are validation changes, not scheduler changes. Next: relink
+the delivery checks for the immediate wake path.
+
+## 2027-01-02 — Restore immediate delivery calls in the next base
+
+Branch decision 0451 restores the runtime arm from the [pilot](task-core-swap-checks.md#counts-and-immediate-wake-pilot-after-attempt-1).
+The worker pays the spare-work offer after releasing the queue lock, not
+at the next turn. The driver still detaches the event and timer wakers
+before invoking them; the same checked batch drain consumes each entry in
+order, with the same panic boundary. The underlying Marks join lemma
+remains checkable; the unused held-credit adapter and its control are gone.
+The immediate-call model rejects a delivery that loses the call. This change does not solve the ARM64 burst
+miss or authorize attempt 2. Next: qualify deadline-aware timer attendance.
+
+## 2027-01-02 — Pilot the unfrozen attempt 2 base
+
+The [alarm model and Linux pilot](task-core-swap-checks.md#deadline-aware-alarm-attendance-for-the-attempt-2-base)
+reject the known lost deadline and split-wait update in Loom, with the
+event-waiter's original role path unchanged. Native lookout and Shuttle
+timer tests passed. The model assumes a scheduled lookout, terminating
+callbacks and the native condition-variable handoff; it proves no wall-clock
+bound. `affected` passed 32/32 serially after Kani hit its existing timeout
+in the parallel run. The Linux held probes stayed below 3 ms, but the 1 ms
+sleep syscall goal failed on both architectures, and one Xeon still had the
+single-arrival tail. The HTTP count improvement is a public rehearsal, not
+an adoption result. Next: reduce short-alarm cost without relying on the
+owner parking before the deadline, and do not freeze without the ARM64
+burst repair.
+
+## 2027-01-02 — Stop the private-bell alarm design
+
+[Two serial-sleep traces and the cover model](task-core-swap-checks.md#private-bell-timer-handoff-review)
+show that the existing event queue supplies one timed wait and one
+timerfd arm per sleep. Neither trace used a timed private bell for expiry.
+The model needs a committed replacement cover before either the event
+worker relinquishes its alarm or the private worker wakes to another
+poll. It also rejects waiting for the registrar to park before arranging
+coverage. This is a finite model and a Linux attribution trace, not a
+native timing bound. No scheduler code changed and no count pilot or
+replacement attempt was started. Next: test early direct handoff without removing the already-covered case's HTTP saving.
+
+## 2027-01-02 — Compare five task-cell alternatives
+
+[Branch decisions 0452–0456](task-core-prototype.md#unsafe-code-and-its-alternatives) keep the
+native task path unchanged. On Linux ARM64, `python3 perf/task-cell/count.py` gave
+32 / 7 RMW for spawn-join / self-wake with typed rights and 45 / 9 for a safe atomic
+box handoff. These are counts, not a timing verdict. The erased Verus cell missed the
+implicit drop at last release. The four control `task_history` tests passed under
+strict-provenance Miri with both borrow models; they do not prove pinning. Can a shared
+pinned slot carry exclusive access and in-place cleanup all the way to last release?
+
+## 2027-01-02 — Reject the event-waiter alarm cover trial
+
+The unfrozen branch incorporated the out-of-lock steal buffer (`46c693e2`),
+new-core audit (`ba578871`), task-cell review without its trial code (`ff6df953`)
+and main at `82d49303` (`b87043e8`). `affected` passed 52/52 at `af74facc`.
+The extra Loom rest-handoff control at `a368ab97` passed with the original
+alarm controls; `affected` passed 33/33 there. The integrated local
+`bash scripts/check.sh` passed: 2,880 workspace tests passed (five skipped),
+all seven expected h2spec differences matched, 227/227 proof checks passed,
+and Kani accepted the harnesses and rejected the controls. The alarm model
+assumes that a scheduled handoff and committed wait can serve at their
+deadline. Neither the model nor the native and Shuttle tests bound timings.
+
+The [six-host pilot and four-way decision](task-core-swap-checks.md#event-waiter-alarm-cover-pilot)
+keep the original controls and limits. Event-waiter cover kept HTTP counts
+and held help below their limits but increased sleep calls and CPU on every
+host versus deadline-aware attendance. Zero echo timer arms does not show
+unchanged echo calls. Next: keep deadline-aware attendance as the comparison,
+find a cheaper alarm handoff, and do not freeze or start replacement work on
+this evidence. The Xeon tail and ARM64 burst CPU remain separate questions.
+
+## 2027-01-02 — Prepare the attempt 2 single-arrival vote
+
+Merged `9ff4d30d`: the [Xeon trace](single-tail.md) locates most slow time
+before the waiter became runnable and reproduces the tail with present.
+[Decision 0521](task-core-swap-checks.md#single-arrival-p99-votes-for-attempt-2)
+keeps 1.10 and prepares symmetric duplicates, nine votes and a twenty-host
+cap without filtering CPU. Untimed plants exercise a pass, a stable-host
+miss, an excluded-stratum false pass and no verdict with too few votes.
+The archived resampling and Stage 2 repeat audit are not candidate tests.
+They show that a loss on a non-voting stratum can remain hidden. Next:
+confirm such strata separately before a fleet-wide claim, and wait for the
+idle-protocol lane before measuring attempt 2. No runtime behavior changed.
+
+## 2027-01-02 — Add the non-voter restart confirmation
+
+[Decision 0522](task-core-swap-checks.md#restart-confirmation-for-non-voting-cpu-models)
+compares three hosts of each excluded CPU model in the affected cell.
+The planted 15% median and doubled-share losses are both rejected; a
+weak or unidentified receipt cannot pass. Disagreeing controls print a
+named conditional exception for the integrator and owner. The budget is
+64 runner-minutes of load per model/cell, excluding overhead and scouting.
+Synthetic independent restart states justify the budget only at the
+reported slow shares. No candidate timing or runtime change. Next: wait
+for the idle protocol and confirm the excluded models before a fleet claim.
+
+## 2027-01-02 — Separate the cost of moving a connection from the cost of sharing work
+
+The [placement control and two pilots](task-core-sticky.md) used the free
+Prototype workflow, three Linux hosts per architecture and stable 1.101.0.
+Alternating every repeat poll added a median 1,461 cycles per switch on
+ARM64 in the controlled TCP replica. The first return rule stranded a
+singleton behind a callback with patrols off. The corrected fixture at
+`1ec7031d` passed the runtime and blocking-waker tests, with held p99 below
+2 ms, but cut worker changes by 0.453/reply for only 0.65% less CPU. The
+ARM64 burst still cost 1.153× present; Tokio cost 1.101×. Client saturation
+left two-worker depth open. Tests and counts do not prove native service,
+cache-transfer attribution or an M:N lower bound. No product or limit
+change. Next question: what does remote publication cost compared with the
+steal it replaces?
+
+## 2027-01-02 — One active clock, before the pilot
+
+The [shared wait trial](task-core-idle.md#one-active-clock-trial) starts at
+`f5245e3f`. `python3 scripts/models/local_alarm_cover.py` rejected seven bad
+schedules. `cargo +stable test --locked -p ritsu-core-proto --features
+replacement-candidate,counters,ritsu-core-shuttle/replacement-candidate`
+with `RITSU_TEST_CANDIDATE_LAYOUT=shared` and `--test-threads 1` passed the
+five lookout unit tests and 113 tests across `lookout_park`, `alarm_loom`,
+`runtime_shuttle`, `lookout`, `sockets`, `shutdown` and `counters`. The first
+negative Loom test panicked with a live thread; it now checks the recorded
+cut after joining. A combined library run counted 40,113 rather than 40,000
+polls in the process-wide metrics test, which passed in isolation. Linux
+Clippy and the HTTP overlay cross-check passed. None establishes native
+latency or a proof of the gate handoff. Does avoiding the second signal
+pay for a 1 ms standby clock? See the [pilot](task-core-swap-checks.md#one-active-clock-pilot).
+
+## 2027-01-02 — Reject the one active clock policy
+
+[Free Linux pilot](https://github.com/mkusaka/ritsu/actions/runs/53218698485)
+on `7778ee4b`, `prototype.yml` with `replacement_pilot=alarm-screen`,
+`groups=[]`, `checks=false`. The [three-host medians](task-core-swap-checks.md#one-active-clock-results)
+on x64 / arm64 were 2.054 / 2.058 calls per sleep but 1.539 / 1.315 times
+Tokio's CPU and 7.442 / 7.118 calls per HTTP request. No lost held wake;
+worst adjusted p99 2.005 ms rounded up. The last retry still failed four
+burst control rounds for late clients. The moving pair alone suffices to
+reject, not to certify a replacement. `bash scripts/check.sh affected`
+passed 52/52 on the measured commit. Neither it nor the bounded schedules
+prove that a published lookout wait refines event attendance. Can the next
+trial keep a direct timeout without a second fast clock during ordinary I/O?
+
+## 2027-01-02 — Price the blocked-poll help promise
+
+Imported the rejected sticky-home and one-clock records, not their product
+code. The [help-cost sweep](help-cost.md#results) ran five free Linux hosts
+per architecture, ten paired rounds, with the base `f5245e3f` and the
+predeclared clock-only override at `9d2968cd`. One x86-64 burst host had
+only two common rounds after client-lag failures; that slice is partial.
+Fixed 1 ms kept held p99 near 2 ms; 3 ms already took about 6 ms, and
+ARM64 burst CPU still missed both controls without regular looks. Native
+timings are observations, not scheduling or kernel proofs. Next: separate
+the remaining event and sharing costs before proposing another design.
+No candidate frozen and no limit changed.
+
+## 2027-01-02 — Attribute the serial sleep excess without changing the runtime
+
+[Serial-sleep attribution](serial-sleep-cost.md#results) paired three free
+hosts on each architecture and separated untraced CPU, stack samples and
+syscall/role traces on `f5245e3f`. Fixed 1 ms avoids most early-alarm peer
+calls; the worker usually handles its own expiry and resumes its own task.
+Shortening Tokio's observed sleep reduced CPU on every host, so the later
+resumption did not buy the CPU advantage. Unresolved x86-64 kernel stacks
+and absent ARM64 perf samples leave the 90% code-attribution requirement
+open. No repair meets the evidence threshold. The ARM64 burst question
+stays with the owner; no freeze, limit change or qualification run.
+
+## 2027-01-02 — Prepare the replacement lane for the next repaired hash
+
+Integrate main, premise links and the fresh HTTP idle-probe regression
+without importing the public switch. Rebind the six production proof cuts
+to the current clock gate, offer path and rearm boundary; all reject their
+original negative controls. The queue rearm proof does not establish the
+later lookout enrollment or native callback service. The [attempt 2
+checklist](task-core-swap-checks.md#attempt-2-execution-checklist) records
+which gates can overlap, past wall times and the still-unmeasured steps.
+No new candidate timing or qualification evidence.
 
 ## 2027-01-02 — Mini-Redis migration follow-up
 
@@ -5879,3 +6372,272 @@ and rejected 11 wrong edits (exit 0). All four native H2 driver network tests
 passed again (exit 0), including the replacement test that withholds the ACK
 through a partial SETTINGS write. Full Checks on the repaired candidate decide
 whether it can land; ARM64 timing pilots are outside that qualification.
+
+## 2027-01-01 — Link the first three candidate premises
+
+The [ranked inventory](observation-assumptions.md#priority-for-linking) now
+points to three executable projections: the unwatched candidate's queue and
+lookout choices, stock CAS predecessor/refund and parked-seat selection, and
+timer store selection through waiter routing and the alarm recheck. Run
+`python3 scripts/premise-links.py`: Verus checks 60, 32 and 33 items. Its 26
+controls include a false empty observation, a foreign seat, stale CAS input,
+and the historical global-hint suppression of an earlier store deadline. The
+packed word suite also refuses the carry into the stopped bit.
+
+No production text or dependency input changed from `d54ad17b`. On stable
+Rust 1.101.0, compare that revision and the proof branch in the same source
+and Cargo target paths, with `cargo +stable rustc --locked --release --target
+"$target" -p ritsu-core-proto --lib --features "$features" -- --emit=asm
+-Ccodegen-units=1`. All four emitted assembly files compare byte-for-byte
+with `cmp`. Counting lines beginning with a tab and instruction mnemonic:
+
+| Target | `replacement-candidate` | With `counters` |
+| --- | ---: | ---: |
+| `aarch64-apple-darwin` | 71,033 → 71,033 | 73,942 → 73,942 |
+| `x86_64-unknown-linux-gnu` | 78,885 → 78,885 | 81,596 → 81,596 |
+
+The Linux result is cross-emitted assembly, not a native run or a timing.
+The proof adapters still rely on the actual lock and atomic semantics, lawful
+role and allocation association, observation freshness, and native service.
+No `watched` theorem gives the adaptive candidate a live helper. Next:
+connect TLS record and turn observations, without treating foreign results,
+implicit destruction, or a wake request as verified delivery.
+
+## 2027-01-01 — Confirmed work without a thief
+
+The universal bound in eligible looks fails. In the worker-owned arm, a
+pinned helper can return from each turn and immediately take its next pinned
+poll. Both workers remain awake, so the lookout repeatedly confirms and
+offers the lone movable task behind the blocked turn but cannot call a
+sleeper. Busy and post-nap patrol are both disabled in that arm. The clock
+advances and the locks are available; neither fact makes the helper search.
+In the shared arm, the sleep gate stays mixed until the rung helper resumes
+and leaves it. Weak fairness allows any finite delay there and therefore any
+finite number of further confirmations before a steal attempt.
+
+Reproduce the owned case with `cargo +stable test --locked -p
+ritsu-core-proto --features replacement-candidate,counters --test counters
+owned_lookout_repeatedly_offers_a_lone_task_without_a_thief -- --exact`.
+The test waits for 16 confirmed finds and helper progress, not for a fixed
+sleep. It then ends the pinned work; the helper takes the child before the
+owner is released. This is a native counterexample to treating a confirmed
+look as service, not a Verus proof. The fixed-turn observation lemma and
+bounded search keep their narrower claims. No scheduler design changed.
+The next question is which candidate service rule guarantees that an offer
+reaches a steal attempt, and what bounds that service in eligible looks.
+
+## 2027-01-01 — A shared busy patrol can stop before the blocked owner
+
+Only the shared queue is a replacement candidate. The owned test above
+records why worker-owned queues cannot qualify before their help path is
+repaired. In the shared layout the scheduler's delay before running a rung
+thread belongs in `S`; a count of lookout confirmations cannot bound it.
+
+The shared busy path does not give each continuously turning helper a
+bound to reaching a particular blocked peer. With workers ordered 0, 1,
+2, worker 1's scan begins at worker 2. Whenever that turn changed, the
+busy scan stops there without reading worker 0. The shared lookout does
+not offer the child in this all-awake state. This refutes the per-helper
+coverage claim, not the two-look lemma for a helper that actually reaches
+worker 0, and does not establish starvation when another helper can serve it.
+
+Run `cargo +stable test --locked -p ritsu-core-proto --features
+replacement-candidate,counters --test counters
+shared_busy_patrol_can_skip_the_blocked_owner -- --exact`. The native test
+uses three real worker threads and the running lookout. It steps worker 2
+one turn at a time between 16 due patrols by worker 1 and checks one peer
+read per patrol, with the child still queued. Holding worker 2's turn
+fixed then lets worker 1 reach the owner and steal while that owner remains
+blocked. This is a controlled schedule, not a timing bound or a temporal
+proof. The open question is a collective service bound that accounts for
+which helper can reach a particular owner.
+
+## 2027-01-01 — Parked help waits for the lookout's callback
+
+The three-worker test does not falsify collective busy help: worker 2
+is the nearer predecessor, and the test deliberately keeps it from taking
+its own due looks. For `d` fixed visible intermediate rows, a responsible
+helper needs at most `d + 2` due looks: each intervening row can cut a scan
+short once, and two visits to the awake owner suffice. A count of cyclic
+distance cannot rank arbitrary handoffs, because a nearer helper can block
+again. A stable zero is an ordinary row, not evidence that a peer was already
+observed. Retirement follows stopping and does not patrol; the scheduler does
+not clear every retired worker's turn counter to zero.
+
+The parked case lacks a wall-time bound under returning helper turns and
+wake-to-resume scheduling bounds alone. In the shared candidate, an
+all-awake sample can deliver a timer by invoking a foreign waker on the
+lookout. The new test holds that callback runnable, parks the only helper,
+and queues a lone child on the other worker without ending its turn. It
+observes at least 200 ms with no new lookout sample, helper call or steal,
+and execution inside the callback. With `c = 32` and `T = S = 1 ms`, the
+old expression gives 68 ms if `S` means only resume latency; no helper turn
+or owed resume occurs in the measured window. The small search instead
+charges the whole nap to `S`. Once the callback returns, the lookout calls
+the helper and steals are possible again. This does not refute a bound that
+also budgets the lookout's time in callbacks, nor the conditional count of
+looks once they occur.
+
+Reproduce with `cargo +stable test --locked -p ritsu-core-proto --features
+replacement-candidate,counters --test counters
+a_shared_lookout_callback_delays_help_to_a_parked_worker -- --exact --nocapture`.
+The test releases the callback and checks that the helper takes the child
+while its owner is still inside the same turn. No scheduler code changed.
+To prove a collective time bound, first bound or remove foreign callbacks
+on the lookout's help path, then compose that bound with patrol and wake
+service.
+
+## 2027-01-01 — Shared patrol proofs and the lookout batch budget
+
+- `python3 scripts/premise-links.py patrol patrol-due watch` checks the
+  production cyclic order, busy scan, clock branch and post-nap call site.
+  A failed due look changes exactly one previously unprimed row before or
+  at the owner. There are at most `d + 1` such changes, so the next due look
+  attempts under fixed visible turns. An early break never primes the owner.
+  Over at most `m + 1` such intervals the failed-look budget is
+  `(m + 1)(d + 1)`. The caller supplies the cuts, including backwards
+  handoffs; no bound on the number of handoffs is assumed or inferred.
+  The controls reject scanning from worker zero, giving up on a matching
+  turn, using one sample as confirmation, the old nap rule, disabling busy
+  patrol, and ignoring the budget reset. No production text was replaced.
+- The shared, persistently mixed gate confirms a visible stable owner in
+  one or two observed samples. The ordinary repark edge follows a search.
+  `scripts/models/help_bound.py` additionally exhausts 12 offer/park orders
+  for a selected helper and rejects skipping search. It does not prove
+  selection, service of a specific offer, or physical delivery through a
+  pre-existing search claim. The busy-suffix `verus-tla` proof consumes the
+  projected rank under weak fairness of due looks; it is not collective
+  eventuality when every prospective helper parks or responsibility churns.
+- Bounding one foreign callback by `W` does not bound a lookout iteration.
+  `Waiting::fire` drains every due timer and `task::deliver` invokes the
+  detached wakers serially before the next lookout sample. There is no
+  callback-count limit from `T`, runnable resumption `S`, `W`, `d` or `m`.
+  The native test registers 128 equal-deadline timers, parks the only helper
+  and publishes one child during the first callback. The child remains under
+  its owner's queue lock at the last callback; the worker takes it after
+  the batch. One run took 134 ms from publication through the batch, with
+  the longest individual callback about 3.7 ms. No helper turn or owed
+  resume occurs while the child waits. The first callback's setup wait is
+  included in that observed longest callback. The earlier blocking-waker
+  test stays as a separate boundary case. An elapsed guarantee needs the
+  aggregate batch budget (and quantitative lock/step service), not a
+  larger interpretation of `W`.
+
+Reproduce the native case with `cargo +stable test --locked -p ritsu-core-proto
+--features replacement-candidate,counters --lib
+runtime::lookout::tests::a_due_timer_batch_delays_shared_help_beyond_one_callback_budget
+-- --exact --nocapture`. These timings are from a controlled schedule, not a
+performance benchmark. The [public callback rule](runtime.md#a-waker-must-not-block)
+links the locked Tokio 1.55.0 driver call chain for comparison.
+
+## 2027-01-01 — Lookout batch and claim closure
+
+**There is no fixed callback limit `B`.** The shared normal-return `Rest`,
+`Stop` and mixed `Wait` branches of `Shared::keep_watch` do not dispatch
+callback batches; `Collect` calls `Driver::rescue` once. The experimental
+owned branch of `Wait`/`Collect` can collect several drivers into one
+vector. In either layout a kernel event buffer only bounds event records
+(default 128, configurable), not the callbacks they produce:
+
+| Work | Production cut | Callback count |
+| --- | --- | --- |
+| Timers | `Driver::collect` → `Timers::take_due` → `Waiting::fire` | One per due timer, draining all stores. The 128-timer test needs only one owner turn; the store credit and a worker count are not timer limits. |
+| Sockets | `Driver::collect` → `Readiness::report` → `edge` → `Table::take_all` → `Woken::append` | One per waiter on every reported side. The `Few` table has one slot per side, but `Many` moves the whole row; even one event can contribute many wakers. |
+| Both | `Driver::rescue` → `task::deliver` | Every detached socket and timer waker; the counts add. Normal delivery is sequential and does not return to the lookout between callbacks. |
+
+The smallest unbuilt cap is to retain the detached FIFO tail and run at
+most `B` callbacks after each help decision, checking for help again
+before the next slice. Transfer the tail to shutdown ownership rather
+than dropping it or invoking it inline at lookout stop. The cost is a
+pending queue retaining `O(Q)` wakers, one dequeue and isolated waker
+call per item, and about `ceil(Q/B)` decision rounds for a backlog of `Q`
+with no arrivals. This moves notification latency to the tail. An
+illustrative `B=32` gives at most 32 ordinary wake calls per slice (not a
+nanosecond estimate), or 32 ms of callbacks for `W=1 ms`. This does not
+bound detachment, allocation, locking or OS service; a full deadline also
+needs a bound on those costs, possibly by slicing the producers too.
+The candidate has not been changed or benchmarked for this proposal.
+
+**A selected park notification is not a victim-specific search claim.**
+`python3 scripts/premise-links.py help-claim` links the confirmed queue to
+`Shared::offer`, checks that `Shared::call` forwards a `Wake`, and checks
+that `Shared::wake` rings only the returned seat. The token premise is
+[iRC11 `core_token::coalesced`](../crates/verus-memory/irc11/core_token.rs):
+that proof gives the order and visibility for a single seat. No actual
+bell delivery follows from it. `Duty::found` clears the selected search
+mark without changing the offer bit, including before polling unrelated
+local work and on entry to `retire`. A panic from the unrelated poll is
+caught after that clear; an unexpected worker unwind aborts the process.
+Retirement follows runtime stopping and does not service the victim.
+The offer remains published until the locked queue is empty, but no
+one-to-one search obligation is transferred. A later mixed sample can
+retry the call; a distinct live helper can also steal.
+
+`a_called_helper_can_run_local_work_without_searching_the_offer` runs real
+workers: the first claimed seat runs pinned work, the spare stays parked,
+and the victim still holds the child. Driving the next confirmation
+lets the spare take it. `call_loom` also finds two concurrent calls for
+the same offered queue choosing two distinct parked seats; one token is
+not rung twice. `offer_shuttle` exhausts the two-thread confirmation and the three-thread
+independent-notice cuts using production arming, Duty, marks and token
+code. It rejects the control that discards the selected `Wake`. Loom's
+weaker cross-word `SeqCst` modeling admits a double miss in the publish/enter
+cut; the positive search uses Shuttle. The two-thread case explores 1,980
+schedules. The full three-thread cut explored 1,565,678 schedules; it is
+opt-in (`--test offer_shuttle confirmation_notice_and_park_all_race --
+--ignored --exact --nocapture`) so ordinary checks use the smaller race
+between notices after the park. These are finite cuts, not a search of
+all scheduler histories or proof of victim-specific handoff. Both earlier
+callback tests stay.
+
+## 2027-01-02 — Stage 2 rehearsal preflight
+
+Recorded [the observation rules and budget](task-core-swap-checks.md#stage-2-fault-finding-rehearsal)
+before any rehearsal dispatch. The stage 2 and endurance planners printed
+shell syntax that passed `bash -n`; enumerating the measurement matrices
+gave 110 jobs per architecture as printed and 44 per architecture with the
+rehearsal host counts. This checks the plan, not a measurement or a proof.
+The remote had no branch or tag at the intended checkout, so no rehearsal
+workflow was started. The archived one-minute soak supplied only a smoke
+receipt. Next: obtain an immutable published ref for the exact checkout,
+then check paired controls before reading any rehearsal ratios.
+
+## 2027-01-02 — Stage 2 rehearsal first results
+
+The owner published the immutable subject. The [rehearsal report](task-core-stage2-rehearsal.md)
+records original protocol observations, control-only pacing calibration, the
+first resource receipts and the full free-runner soak. Closed-client CPU and
+paced launch lag invalidated many original protocol cells before comparison.
+The first confirmation job refused to compare two different probe trees;
+replace the archived fixture with the exact committed current fixture before
+retrying that comparison. These results are observations, tests or a bounded
+soak, not pass evidence for a public replacement or a shutdown proof. Next:
+complete the remaining host matrices and attribute the qualified tail loss.
+
+## 2027-01-02 — Stage 2 rehearsal results on the immutable subject
+
+All 88 planned measurement jobs produced evidence after one refused
+confirmation build was retried with the same committed fixture on both cores.
+The [rehearsal report](task-core-stage2-rehearsal.md) separates 66 protocol
+cells without a verdict from the qualified protocol misses, the five-host
+x86-64 sustained-tail miss and the after-rest observations. Both quota/help
+matrices and all memory, idle, lifecycle and overload bounds held in the
+rehearsal. Counts show concentrated socket service in the x86-64 busy tail
+but do not link that activity to individual slow replies. The 9,000 s soak
+finished 45,902 rounds on the standard public x86-64 runner without a finding;
+it used Rust 1.100.1, unlike the 1.101.0 paired screens. No paid run or public
+replacement verdict follows. Next: improve client headroom and trace
+readiness-to-wake versus wake-to-poll on the exact tail workload, then repeat
+stage 1 before spending the estimated 81 runner-hours on the final stage 2.
+
+## 2027-01-02 — Calibrate client headroom without the candidate
+
+[Protocol headroom](task-core-stage2-rehearsal.md#headroom-results) split
+closed clients, isolated the paced clock, and tested a longer lead using
+only present, its same-binary repeat and Tokio. Of 120 workload/architecture
+cells, 81 passed equal arms and every 15% plant using the tested profiles
+(63 at original server widths). Client CPU or launch lateness left 36
+without a verdict; one repeat missed and two p99 plants escaped. These are
+controls and offline plants, not adoption or new runtime behaviour evidence.
+Confirm capacity on the approved placement before spending paid time;
+extra CPUs have no established effect on the remaining launch or p99 noise.

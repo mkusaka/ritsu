@@ -343,6 +343,7 @@ dependencies = [
  "parking",
  "piper",
  "ritsu",
+ "rustix",
  "smol",
  "stats_alloc",
  "tokio",

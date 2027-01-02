@@ -23,6 +23,9 @@ event-listener = "5"
 parking = "2"
 piper = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["time"], optional = true }
+
 # Only for the timer flags that rustix does not offer.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
@@ -30,6 +33,7 @@ libc = "0.2"
 [features]
 native-files = ["ritsu/uring"]
 inline-readiness = ["ritsu/inline-readiness"]
+quota-trace = ["dep:rustix"]
 
 # Verus sets this while it verifies. Contracts are attached under it.
 [lints.rust]

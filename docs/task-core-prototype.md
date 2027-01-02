@@ -202,6 +202,9 @@ second worker. It did not prove aliasing, unwinding or reclamation. Reopen
 for a checked shared pinned slot with in-place cleanup on every exit, or a
 safe way to amortize the allocation. None of these trials went to timing.
 
+
+For the full procedure and compiler observations, see the [archived task-cell review](https://github.com/mkusaka/ritsu/blob/ff6df953/docs/task-core-prototype.md#task-cell-comparison-2027-01-02). The final-waker and suspended self-borrow tests are carried here; none of the trial implementations is included.
+
 ### Pins in Verus
 
 Tried with 0.2026.12.20.7c69201 on 2026-12-29:
@@ -641,10 +644,54 @@ queue, had 352 µs, and the present core 289 µs.
 | Plain read or write of a TCP stream, stated by the caller | epoll(7) allows it for streams and forbids it for datagrams and terminals. Tokio excludes pipes since #8593. A Unix stream stops at a passed descriptor (known from the kernel source, not tested) |
 | Edge-triggered epoll or kqueue | Tokio issue 5866 |
 | 0 < count < 1 GiB | The kernel caps longer calls, Tokio #8931 |
+| For a read, count < 1 KiB | [Bulk uploads](#short-reads-of-a-bulk-upload) on new connections waited a round of the queue for each window |
 | No end of the stream reported so far | Data and end can come in one edge. The simulation fails without this condition |
 | No urgent data reported so far | tcp(7): a read stops at the mark |
 
 Everything else reads until the kernel would block.
+
+### Short reads of a bulk upload
+
+The x64 screens of 74337928 had the p99 of the closed 1 MiB upload over WebSocket and TLS at 1.4 to
+1.8 times the present core, with the same or a higher rate and no more CPU. All 30 paired rounds
+on six hosts agree. Tokio was higher still.
+
+- **Where.** The slow messages are the first four or five of each connection. Its receive window is
+  still about 89 KiB then. The client refills it while the server decrypts, and the server took the
+  short read at the end of the window as the end of the data. So the task went to the back of
+  the queue behind 15 others, up to 12 times for one message. The present core reads again. Later
+  messages need two turns in both cores.
+- **Message 1** is the warm-up and is not in the p99. Messages 2 and 3 took up to 11 and 8 turns.
+- **Why n matters.** A sample has 200 messages on 16 connections, so its p99 is the third slowest.
+
+Trials in a Linux container on ARM64, 200 messages, seven rounds, one server CPU. The latency is
+counted in MiB that the server took from all connections meanwhile, because the machine was
+shared. This ranks variants and is not a timing.
+
+| A short read ends the turn | p99 in MiB, shared / own queues | Turns of message 1 |
+| --- | ---: | ---: |
+| Present core | 18.6 to 19.1 | 2.3 to 2.5 |
+| Always, as before | 30.6 to 32.4 / 29.8 | 8.1 to 9.6 |
+| Never | 20.2 / 19.1 | 2.2 |
+| Below 4 KiB | 27.0 / 25.7 | 2.9 to 3.0 |
+| Below 1 KiB, chosen | 19.7 / 19.4 | 2.6 |
+
+Also ranking only: on the same machine when it was quiet, the p99 in time was 1.70 and 1.90 times the present core before
+and 0.97 and 0.96 after, for WebSocket without TLS 1.47 and 1.34 before and 0.95 and 0.96 after.
+The final build has the counts of the last row.
+
+About one window in 18 still ends with a read below 1 KiB and so with the turn (inferred from the read
+of 18 KiB). From the code, not tested here: the budget of 64 units ends a turn whose peer never
+stops, as in the present core. Receives for each request, 16
+connections, under strace, in present / before / after:
+
+| Request and reply | 64 bytes | 16 KiB |
+| --- | ---: | ---: |
+| WebSocket over TLS | 2.7 / 1.0 / 1.0 | 3.0 / 1.0 / 2.0 |
+| HTTP/1.1 | 2.8 / 1.0 / 1.0 | 5.0 / 3.0 / 3.0 |
+| HTTP/2 | 1.0 / 1.0 / 1.0 | 4.0 / 3.0 / 3.0 |
+
+So the cell to watch in the next screen is WebSocket over TLS with 16 KiB.
 
 ### Timers
 
@@ -776,7 +823,8 @@ two workers with `lazy-role`, 15 rounds in turn. **It passes, so each worker has
 
 | Source | After a short transfer | Waits without an event |
 | --- | --- | --- |
-| TCP, plain read and write | Not ready, which saves a call | None |
+| TCP, plain read below 1 KiB, plain write | Not ready, which saves a call | None |
+| TCP, longer read | Still ready, see [above](#short-reads-of-a-bulk-upload) | None |
 | Unix stream | Still ready. A read stops at a passed descriptor although more is there | Connecting while the queue of the listener is full, on Linux. Tries every 10 ms |
 | UDP | Still ready. Each datagram is shorter than the buffer | None |
 | Unix datagram | Still ready | Sending while the queue of the receiver is full. Tries every 10 ms, as the present core does |
@@ -1020,6 +1068,49 @@ that may have spare work.
 | Whoever makes work spare sets the bit, if it is not set, and then looks at the sleepers | A worker that falls asleep sets its own bit first and reads the word after it. So one of them sees the other |
 | Only a looker that finds the queue empty clears the bit, under the lock of the queue | A bit can be out of date, but none is missing. While a queue keeps its work, further pushes do not write the shared word |
 | A worker that falls asleep looks only into the queues whose bit is set, and so does the search for work | One read if nothing waits. Each lock beyond that finds work, or clears a bit that one push has set |
+
+**One call after a delivery.** While a worker calls the wakers of its events, each task that makes its queue spare
+sets the bit at once, but the look at the sleepers comes once, with the offer of the next turn. A burst of five
+requests called a sleeper at its second task. In half of the batches that one took a task, slept again in the event queue, and was called again
+before the last waker. Counted for each reply of `burst-5000-64` in an ARM64 container: 0.30 calls before and 0.20 after, 0.10
+writes to the event queue before and none after, 3.84 system calls before and 3.63 after. CPU time was 0.95 (quartiles 0.88 and 1.03) in
+13 pairs, for orientation; the screen decides.
+
+**The p99 of `single-5000-64` is not shown to be unchanged.** All container runs, each against the code before. Runs 4 to 6 count only rounds
+whose client was at most 100 µs late at p99, and have a rule and a limit of 1.10 that were written before the run:
+
+| Run | Compared | Quiet rounds | p99 after / before | Reading |
+| --- | --- | ---: | --- | --- |
+| 3 | trial switch in one binary | 8 pairs | 1.95 (quartiles 1.6 and 9.6) | unsettled |
+| 4 | the same, two controls | 40 of 90 | 0.81 (0.45 and 1.12) of the mean of the controls; 1.00 and 0.92 of each | within the limit |
+| 5 | the real change against the older trial binary | 40 of 47 | 1.17 (0.61 and 2.12) of the mean; 1.06 and 1.22 of each | **miss** |
+| 6, deciding | the real change, otherwise equal sources | 100 of 260 | 1.09 (95% 0.90 to 1.39) of the geometric mean | within the limit, narrowly |
+
+In run 6 the two controls differed by 0.96 (0.79 to 1.09), p50 was 1.00 (0.99 to 1.02) and p99.9 1.16 (0.90 to 1.46). It was planned
+with 120 quiet rounds and stopped at its cap of 260. **It was close, and a p99 loss of up to 39% is not excluded.**
+So stage 1 of the screens [judges the p99 of this cell](task-core-swap-checks.md#rule-of-the-free-runners) on both architectures. If it misses there, the single call is taken
+out and the cell repeated. Runs 1 and 2 tried other forms and had no such comparison.
+
+**The place of the call matters.** Dropped forms, for each reply of `burst-5000-64`; the count before is 0.30 calls:
+
+| Form | Result | Why dropped |
+| --- | --- | --- |
+| Call only if two tasks wait besides the next one, or three, or five | Calls 0.19 with two, 0.01 with five | p99 beside a blocked worker 7.1 to 7.4 ms instead of 0.8: a single waiting task is left to the clock of 10 ms |
+| A thief does not call for the one task behind its own | Calls 0.301 instead of 0.302 | It never applied, because a thief nearly always takes one task |
+| At most one call within a delivery | Calls 0.302 | The second call only moves to the first turn |
+| The call at the end of the delivery | Calls 0.20, CPU time 1.01 (0.98 and 1.05) | The sleeper takes half of the batch before the worker has taken its own task: 0.82 tasks moved instead of 0.50 |
+| A call of its own just before the offer of the turn | Calls 0.33, CPU time 1.00 (0.96 and 1.08) | That offer then set the bit of a queue that was empty already |
+
+So the call and the offer of the turn are one, and a worker that finds no task, or ends, makes the call as well.
+
+The price: if a waker of the program blocks, then what was woken before it in the same delivery is not called for at once. A
+worker that is awake finds it by its bit. If all others sleep, the look at the others finds it: with the
+adaptive lookout after two looks in the same turn, so within about 20 ms after quiet, as in
+[condition 4](task-core.md#conditions-for-replacing-the-present-core), and otherwise within the interval of `Builder::watch`. A lone task that was woken before such a waker
+already waited for that. Without a watch each call comes at once, as before. Both are in
+[blocking_wakers.rs](../crates/ritsu-core-proto/tests/blocking_wakers.rs). The proof covers that two duties to call become one, and
+[offer_shuttle.rs](../crates/ritsu-core-proto/tests/offer_shuttle.rs) runs all orders of a delivery beside a worker that falls asleep; without the
+last call it fails.
 
 Two visible changes: a lone movable task that is woken during a turn is spare when the next turn begins, also if pinned
 tasks wait. And a sleeper that is called for a lone task at a busy worker takes it now. Before, it went back to sleep.

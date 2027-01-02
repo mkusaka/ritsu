@@ -252,6 +252,8 @@ pub enum Step {
     // A sleeper looks at the bits, and then at the queues whose bit is set.
     SeeOffers, SeeNone(nat),
     Add, Remove(nat), SeeWaiter(nat), SeeNoUse(nat), SeeSearch(nat), SeeNobody(nat),
+    // Two debts for the spare work of one queue become one. The second one stays.
+    Join(nat, nat),
 }
 
 pub open spec fn counted(pc: Pc) -> bool {
@@ -288,7 +290,7 @@ impl State {
         &&& self.place[w] == Place::Out || step is Told || step is Push || step is Settle || step is DoCall || step is Emptied
             || step is Aim || step is Hit || step is Miss || step is Unsearch || step is Add || step is Remove || step is SeeWaiter || step is SeeNoUse
             || step is Pile || step is Behind || step is Taken || step is SeeOffer || step is Offers || step is Withdraw
-            || step is SeeSearch || step is SeeNobody || step is SeeBed || step is DoRing
+            || step is SeeSearch || step is SeeNobody || step is Join || step is SeeBed || step is DoRing
             || (self.place[w] == Place::Bell || self.place[w] == Place::Queue) && (step is MakeBed || step is TryPark)
             || self.place[w] == Place::Trying && (step is TakeRole || step is SeeRole)
             || self.place[w] != Place::Trying && step is EndRole
@@ -370,6 +372,7 @@ impl State {
             Step::SeeNoUse(i) => i < self.made && self.owed[i] is Attend && self.used == 0,
             Step::SeeSearch(i) => i < self.made && (self.owed[i] is Attend || self.owed[i] is Offered) && self.searching.contains(w),
             Step::SeeNobody(i) => i < self.made && (self.owed[i] is Attend || self.owed[i] is Offered) && self.asleep =~= Set::empty(),
+            Step::Join(i, j) => i < self.made && j < self.made && i != j && self.owed[i] == Owed::Offered(w) && self.owed[j] == Owed::Offered(w),
             Step::DoCall(i) => i < self.made && self.owed[i] == Owed::Wake(w),
             Step::Emptied => true,
         }
@@ -445,7 +448,7 @@ impl State {
             Step::Unsearch => State { searching: self.searching.remove(w), ..self },
             Step::Add => State { used: self.used + 1, made: self.made + 2, owed: self.owed.insert(self.made, Owed::Attend).insert(self.made + 1, Owed::Use), ..self },
             Step::Remove(i) => State { used: (self.used - 1) as nat, owed: self.owed.insert(i, Owed::Done), ..self },
-            Step::SeeWaiter(i) | Step::SeeNoUse(i) => State { owed: self.owed.insert(i, Owed::Done), ..self },
+            Step::SeeWaiter(i) | Step::SeeNoUse(i) | Step::Join(i, _) => State { owed: self.owed.insert(i, Owed::Done), ..self },
             Step::SeeSearch(i) | Step::SeeNobody(i) => State { asked: self.asks(self.owed[i]), owed: self.owed.insert(i, Owed::Done), ..self },
             Step::Pile(k) => if k >= 2 {
                 State { movable: self.movable.insert(w, k), made: self.made + 1, owed: self.owed.insert(self.made, Owed::Offer(w)), ..self }
@@ -765,6 +768,8 @@ proof fn still_shown(s: State, w: nat, step: Step, z: nat, v: nat)
             assert(Set::range(0, s.n).contains(z));
             assert(Set::range(0, s.n).map(|z: nat| (v, z)).contains((v, z)));
             assert(t.asked.contains((v, z)));
+        } else if step is Join && step->Join_0 == i {
+            assert(t.owed[step->Join_1] == Owed::Offered(v));
         } else { assert(t.owed[i] == Owed::Offered(v)); }
     }
 }
@@ -1522,6 +1527,7 @@ pub struct Aim { pub worker: usize, pub debt: Tracked<GhostPointsTo<nat, Owed>> 
 pub struct Missed { pub worker: usize }
 // Something was added, and nobody may wait for its events.
 pub struct Attend { pub debt: Tracked<GhostPointsTo<nat, Owed>> }
+impl Attend { pub open spec fn queue(&self) -> nat { self.debt@.value()->Offered_0 } }
 // The movable tasks of a queue after a change.
 pub struct Pile { pub worker: usize, pub spare: bool, pub debt: Tracked<GhostPointsTo<nat, Owed>> }
 impl Pile {
@@ -1681,7 +1687,7 @@ proof fn pay(tracked shared: &mut Shared, tracked debt: &mut GhostPointsTo<nat, 
     requires
         old(shared).debts.id() == old(debt).id(), old(shared).debts@ == old(shared).state@.owed, old(shared).places@ == spots(old(shared).state@),
         holds(old(shared).state@), old(debt).key() < old(shared).state@.made ==> old(shared).state@.can(w, step),
-        step is SeeWaiter || step is SeeNoUse || step is SeeSearch || step is SeeNobody || step is Remove,
+        step is SeeWaiter || step is SeeNoUse || step is SeeSearch || step is SeeNobody || step is Join || step is Remove,
         old(shared).state@.next(w, step).owed == old(shared).state@.owed.insert(old(debt).key(), Owed::Done),
     ensures
         final(shared).state@ == old(shared).state@.next(w, step), holds(final(shared).state@),
@@ -1820,6 +1826,8 @@ impl Marks {
     pub open spec fn attends(&self, by: Option<Attend>) -> bool { by is Some ==> by->0.debt@.id() == self.k().debts && by->0.debt@.value() is Attend }
     // Also for spare work.
     pub open spec fn needs(&self, by: Option<Attend>) -> bool { by is Some ==> by->0.debt@.id() == self.k().debts && (by->0.debt@.value() is Attend || by->0.debt@.value() is Offered) }
+    // It stands for spare work in this queue.
+    pub open spec fn shows(&self, by: &Attend, worker: nat) -> bool { worker < self.k().n && by.debt@.id() == self.k().debts && by.debt@.value() == Owed::Offered(worker) }
     pub open spec fn is_piled(&self, pile: &Pile) -> bool { pile.spare ==> self.is_owed(pile.worker, pile.debt@, Owed::Offer(pile.worker as nat)) }
     pub open spec fn is_use(&self, one: &Use) -> bool { one.debt@.id() == self.k().debts && one.debt@.value() is Use }
     pub open spec fn aims(&self, aim: &Aim) -> bool { self.is_owed(aim.worker, aim.debt@, Owed::Try(aim.worker as nat)) }
@@ -2445,7 +2453,7 @@ impl Marks {
     // Spare work. Whoever has made it spare sees to the bit first.
     pub fn see_offer(&self, pile: Pile) -> (out: Result<Attend, Pile>)
         requires self.is_sound(), pile.spare, self.is_piled(&pile),
-        ensures match out { Ok(need) => self.needs(Some(need)), Err(same) => same.spare && self.is_piled(&same) },
+        ensures match out { Ok(need) => self.shows(&need, pile.worker as nat), Err(same) => same.spare && same.worker == pile.worker && self.is_piled(&same) },
     {
         let Pile { worker, spare, debt: Tracked(debt) } = pile;
         let tracked mut debt = debt;
@@ -2466,7 +2474,7 @@ impl Marks {
     }
     pub fn offer(&self, pile: Pile) -> (out: Attend)
         requires self.is_sound(), pile.spare, self.is_piled(&pile),
-        ensures self.needs(Some(out)),
+        ensures self.shows(&out, pile.worker as nat),
     {
         let Pile { worker, spare, debt: Tracked(debt) } = pile;
         let tracked mut debt = debt;
@@ -2481,6 +2489,30 @@ impl Marks {
             }
         });
         Attend { debt: Tracked(debt) }
+    }
+    // Both stand for the spare work of one queue, so one call is enough for them.
+    pub fn join(&self, held: Attend, more: Attend) -> (out: Attend)
+        requires self.is_sound(), more.debt@.value() is Offered, self.shows(&held, more.queue()), self.shows(&more, more.queue()),
+        ensures self.shows(&out, more.queue()),
+    {
+        let ghost worker = more.queue();
+        let Attend { debt: Tracked(one) } = held;
+        let Attend { debt: Tracked(two) } = more;
+        let tracked mut one = one;
+        let tracked mut two = two;
+        open_atomic_invariant!(self.shared.borrow() => s => {
+            proof {
+                one.disjoint(&two);
+                one.agree(&s.debts);
+                two.agree(&s.debts);
+                assert(s.debts@.dom().contains(one.key()) && s.state@.owed.dom().contains(one.key()));
+                assert(s.debts@.dom().contains(two.key()) && s.state@.owed.dom().contains(two.key()));
+                bounds(s.state@);
+                let ghost which = Step::Join(one.key(), two.key());
+                pay(&mut s, &mut one, worker, which);
+            }
+        });
+        Attend { debt: Tracked(two) }
     }
     pub fn is_offered(&self, empty: &Empty<'_>) -> bool
         requires self.is_sound(), empty.worker < self.workers(),

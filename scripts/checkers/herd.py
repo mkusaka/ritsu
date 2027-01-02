@@ -135,7 +135,8 @@ def cases():
         ('promoted', C / 'source.rs', 'promoted.store(', '!self.promoted.load(', 'Bool', {}),
     ]:
         send = op(path, store, 'x', **args)
-        read = op(path, load, 'x')
+        read_path = C / 'source/attempt.rs' if name == 'promoted' else path
+        read = op(read_path, load, 'x')
         yield name, kind, 'Bool', f'{send}; y.store(true, Release)', f'(y.load(Acquire), {read})', 'mp'
 
 

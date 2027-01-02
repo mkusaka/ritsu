@@ -111,3 +111,5 @@ Single-arrival p99 is noisier: the same Tokio binary differed by up to
 not residency. The earlier [wake trace](single-tail.md) places much of
 that Xeon delay before the waiter is runnable. This sweep did not vary
 slack, collect idle residency, or isolate a kernel or hypervisor cause.
+The [serial-sleep follow-up](serial-sleep-cost.md) separates timer roles,
+CPU and the value of later resumption from the help curve.

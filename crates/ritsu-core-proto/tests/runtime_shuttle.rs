@@ -1,6 +1,6 @@
 //! The whole scheduler and driver in a simulated world. Shuttle chooses every switch
-//! between threads from a seed, so a failure can be repeated. The watcher is off unless
-//! stated, because it would find a task whose wake was lost.
+//! between threads from a seed, so a failure can be repeated. Lost-wake cases disable both
+//! kinds of watcher; help cases use the default watch and the selected build's watcher.
 #![cfg(not(miri))]
 use ritsu_check::{
     sim::{Faults, Queue, Socket, World},
@@ -677,6 +677,126 @@ simulate!(
             block_on(parent).unwrap();
         }
         clock.stop();
+    }
+);
+
+type Door = Arc<(Mutex<bool>, shuttle::sync::Condvar)>;
+
+fn door(open: bool) -> Door {
+    Arc::new((Mutex::new(open), shuttle::sync::Condvar::new()))
+}
+
+fn open(door: &Door) {
+    *door.0.lock().unwrap() = true;
+    door.1.notify_all();
+}
+
+/// Block one worker with a lone task behind it and run `turn` on a pinned task on the other.
+/// Pass `true` while the lone task is waiting to run. The test can also release the parent to
+/// shut down cleanly if help fails.
+fn lone_task(
+    runtime: &Runtime,
+    mut turn: impl FnMut(&mut std::task::Context<'_>, bool) -> Poll<()> + Send + 'static,
+) -> (Handle<()>, Arc<AtomicBool>, Door, Arc<AtomicBool>) {
+    let waits = Arc::new(AtomicBool::new(false));
+    let (blocked, go, ran) = (door(false), door(false), Arc::new(AtomicBool::new(false)));
+    let done = door(false);
+    let (inside, begin, flag, there) = (blocked.clone(), go.clone(), ran.clone(), waits.clone());
+    let (finished, release) = (ran.clone(), done.clone());
+    let parent = runtime.spawn(async move {
+        open(&inside);
+        block_until(&begin);
+        let end = release.clone();
+        let child = async move {
+            flag.store(true, SeqCst);
+            open(&end);
+        };
+        Spawner::current().unwrap().spawn(child).detach();
+        there.store(true, SeqCst);
+        block_until(&release);
+    });
+    block_until(&blocked);
+    // One worker is in its turn, so this runs on the other one.
+    let ready = waits.clone();
+    let turns = poll_fn(move |context| turn(context, ready.load(SeqCst) && !finished.load(SeqCst)));
+    let start = runtime.spawn(async move { spawn_local(turns).detach() });
+    block_on(start).unwrap();
+    open(&go);
+    (parent, ran, done, waits)
+}
+
+// No worker sleeps, so no lookout and no watcher helps. The busy worker has to look by itself.
+simulate!(
+    a_worker_that_is_always_busy_helps_a_blocked_one,
+    (20, 10),
+    CALM,
+    |world, _| {
+        let runtime = Builder::new(2).build().unwrap();
+        // Two looks, each 1 ms and up to 32 turns after the last one, and some turns for the rest.
+        let mut turns = 0;
+        let (parent, ran, _, _) = lone_task(&runtime, move |context, waits| {
+            turns += usize::from(waits);
+            assert!(turns <= 2 * (10 + 32) + 4, "busy turns and no help");
+            world.advance(Duration::from_micros(100));
+            context.waker().wake_by_ref();
+            thread::yield_now();
+            Poll::Pending
+        });
+        block_on(parent).unwrap();
+        assert!(ran.load(SeqCst));
+    }
+);
+
+// Pass the deadline of the worker's next look while it is in a turn, then let it nap.
+// Time advances only with both workers awake. The lookout may sample later if it is delayed.
+simulate!(
+    a_worker_that_naps_between_two_samples_helps_a_blocked_one,
+    (20, 10),
+    CALM,
+    |world, _| {
+        let runtime = Builder::new(2).build().unwrap();
+        let spawner = runtime.spawner();
+        // Closed: the turn waits. The waker is there once the task has seen the door open.
+        let gate = door(true);
+        let (closed, waker) = (gate.clone(), Arc::new(Mutex::new(None::<Waker>)));
+        let (inside, own) = (Arc::new(AtomicUsize::new(0)), waker.clone());
+        let turns = inside.clone();
+        let (parent, ran, release, published) = lone_task(&runtime, move |context, _| {
+            turns.fetch_add(1, SeqCst);
+            block_until(&closed);
+            *own.lock().unwrap() = Some(context.waker().clone());
+            Poll::Pending
+        });
+        // Do not count naps while the stalled parent has yet to publish its child.
+        while !published.load(SeqCst) {
+            thread::yield_now();
+        }
+        // Two turns for each nap, so the clock is read at most once for its 32nd turn.
+        for _ in 0..10 {
+            while !ran.load(SeqCst) && spawner.state().starts_with("asleep 0 ") {
+                thread::yield_now();
+            }
+            if ran.load(SeqCst) {
+                break;
+            }
+            *gate.0.lock().unwrap() = false;
+            let before = inside.load(SeqCst);
+            waker.lock().unwrap().take().unwrap().wake();
+            while inside.load(SeqCst) == before {
+                thread::yield_now();
+            }
+            world.advance(Duration::from_millis(11));
+            world.until_expired();
+            open(&gate);
+        }
+        // The last nap ends when the task is there.
+        (0..200).for_each(|_| thread::yield_now());
+        let helped = ran.load(SeqCst);
+        let state = (!helped).then(|| spawner.state());
+        open(&release);
+        block_on(parent).unwrap();
+        drop(runtime);
+        assert!(helped, "ten naps and no help: {}", state.unwrap());
     }
 );
 

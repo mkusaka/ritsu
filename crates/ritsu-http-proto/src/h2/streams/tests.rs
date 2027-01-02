@@ -732,6 +732,7 @@ fn priority_ids_and_active_bound() {
     s.open(3, false);
     s.feed(0, 0, Payload::PriorityUpdate(3, &[])).unwrap();
     assert_eq!(s.idle.len(), 98);
+    assert!(s.idle.iter().copied().eq((5..200).step_by(2)));
     s.feed(0, 0, Payload::PriorityUpdate(LAST, &[])).unwrap();
     assert_eq!(
         s.feed(0, 0, Payload::PriorityUpdate(203, &[])),
@@ -746,6 +747,19 @@ fn priority_ids_and_active_bound() {
         Ok(Action::Reset(201, Error::Refused))
     );
     assert_eq!(s.live.len(), 100);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn data_checks_the_wire_length_before_narrowing_it() {
+    let mut s = Streams::new(0);
+    s.open(1, false);
+    let mut data = event(1, 0, Payload::Data(&[]));
+    data.len = u32::MAX as usize + 1;
+    assert!(matches!(s.receive(data, true), Err(Error::FlowControl)));
+    let mut data = event(2, 0, Payload::Data(&[]));
+    data.len = u32::MAX as usize;
+    assert!(matches!(s.receive(data, true), Err(Error::Protocol)));
 }
 
 #[test]

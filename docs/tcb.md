@@ -4,6 +4,8 @@ The [acceptance ledger](p0.md) distinguishes proof and performance
 evidence. This page records what remains trusted when executing each path.
 The [assumption audit](proof-assumptions.md) classifies each local declaration,
 including the counterexamples, removed assumptions and executable tests.
+The [internal observation inventory](observation-assumptions.md) separates
+producer contracts that can be linked to our code from external assumptions.
 The [lexical inventory](unsafe-sites.txt) covers the three production
 source directories. Stable CI compares path, statement and multiplicity.
 It cannot inspect macro expansions, dependency internals, surrounding
@@ -81,9 +83,11 @@ logic or generated code. Inspect safety comments on every change.
   are not verified by the no-unwind locked steps.
 - [Scheduler marks and room stock](core-park-proof.md) assume native SeqCst
   word and strong CAS semantics, with no weak-memory theorem for stock
-  publication. The adapter supplies the matching role owner, the foreign
-  parker's mutex and condvar, real scan observations, and unique returned
-  units. A finite prefix work bound is not a wait bound. The
+  publication. The [stock projection](core-park-proof.md#linking-the-stock-predecessor-and-seat)
+  checks retries on actual supplied predecessors and part-preserving refunds.
+  The adapter still supplies the matching role owner, the foreign parker's
+  mutex and condvar, real scan observations, and unique returned units.
+  A finite prefix work bound is not a wait bound. The
   [packed-word proofs](packed-words.md) check field separation, not native
   publication, full-generation reuse or a simultaneous view of multiple slots.
   The stock scan additionally needs fewer than 2^32 returns to one part between
@@ -239,9 +243,18 @@ The [checkout link](http-client-proof.md#production-adapter-links) also checks
 `on_pending_look` and the branches of `look_at`, over a modeled receive.
 
 The proof takes **a pending poll in `coop::look` without a wake for a stream that has no input**.
-An ordinary poll says less: it may answer from a record of earlier events. That is the [rule for a pending read](../crates/ritsu/src/io.rs) and holds for:
+An ordinary poll says less: it may answer from a record of earlier events. That is the [rule for a pending read](../crates/ritsu/src/io.rs) and holds for.
 
-| Stream | Why | Checked by |
+The [new-core attempt](core-readiness-proof.md#fresh-read-evidence) now
+proves a fresh WouldBlock receipt for marked read Pending *after* budget
+admission. The [composed client](http-client-proof.md#one-poll-input-check)
+uses that receipt. The following are **still adapter obligations** in the
+production async path. A thread-local mark passes through a synchronous
+nested poll, not a deferred, offloaded or substituted poll. Neither a mark
+alone nor the absence of a wake certifies arbitrary input.
+
+
+| Stream | Mark, result and wake | Checked by |
 | --- | --- | --- |
 | Ritsu sockets | An interrupted read and a checkpoint wake in the poll. `AsyncRead` of the present core asks the system in every read, the core prototype in a look | `unconstrained_reads_wake_in_their_poll_only_if_interrupted` |
 | TLS | The session passes on the wake of the stream below | `an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection` |
@@ -257,6 +270,11 @@ had recorded that a short read left the socket empty, so a second response that
 had arrived since then was not seen, and the client could take it for the
 answer to its next request. A stream of your own that keeps such a record has
 to follow [`coop::look`](../crates/ritsu/src/coop.rs) as well.
+
+Before `coop::look`, the core prototype could also report a cached empty
+socket after a short read, both on one worker and with worker-owned queues.
+The `input_that_has_arrived_prevents_reuse` regression in `ritsu-compat`
+requires a fresh observation ([decision 0548](decisions.md#decisions)).
 
 No probe predicts what arrives after it. A server can send unasked bytes between
 the check and its answer, and the client cannot tell them from the answer.
@@ -814,8 +832,10 @@ the store lock, a fresh scan after acquisition and no alarm replacement
 outside the scan lock. The runtime must supply the right worker identity,
 finish each first result by rechecking under that lock or setting the token,
 and retain the role through the wait. A completed wake or new scan ends the
-corresponding proof window. There is no joint invariant for these adapters.
-`registration_during_scan` exercises the lock and token paths; `timers_loom`
+corresponding proof window. The [projected timer call sites](core-timers-proof.md#linking-the-native-call-sites)
+now link the selected publication slot, due recheck, sampled role and
+registration tail's recheck/token decision. There is still no joint native
+invariant for the mutex, SC loads and physical wait. `registration_during_scan` exercises the lock and token paths; `timers_loom`
 covers publication and removal, `call_loom` the park race. The kernel must
 honor requests; a cached future target describes an outstanding alarm, not
 an observed expiry. The private local queue has only owner adds; foreign
@@ -830,14 +850,20 @@ under a finite registration credit budget and checks withdrawal after a
 locked zero observation. The native driver must respect that bound and
 provide the matching queue guard. See the [repair evidence](proof-assumptions.md#repaired-and-removed).
 
-The [gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
+The [candidate observation links](core-park-proof.md#linking-candidate-observations)
+check the unwatched builder path, same-worker empty/pile decisions and each
+lookout decision given its actual sampled inputs. They do not turn a hint into
+ownership or a request into service. The [gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
 requires one enter/leave pair per worker sleep, including failed park and
 retirement; the same mutex through wake request, collection and stop;
 atomic condition-variable registration on unlock; and a wake request that
 reaches an existing waiter. `lookout_park` explores two departures with
 these transitions. `counters` tests idle rest and the first socket after
 it. The native `lookout` tests use the real queue, monotone clock and
-scheduler, including a departure with the worker watcher disabled. A
+scheduler, including a departure with the worker watcher disabled. The
+simulated runtime runs the same lookout loop with simulated time. Its timed wait
+registers the deadline with the model clock, releases the gate, yields and
+reacquires it. It does not model the native timed notification. A
 sample describes the observed relaxed turn words only. Inferring a stall
 requires timely observations and no full wrap between them. Adaptive task
 help also uses a movable hint; the offer may be stale and grants no poll
@@ -852,7 +878,14 @@ worker behind, must stop collection before closing the driver. `shutdown`
 and `a_blocked_lookout_keeps_neither_earlier_tasks_nor_shutdown`
 exercise exit and detached callback lifetime. A timely wake additionally
 requires scheduling, returning callbacks and available resources; none of
-those are verifier contracts.
+those are verifier contracts. The maximum time `W` of one user waker or
+waker destructor is not the cost of a lookout iteration. The timer store
+can detach every due timer, and one socket event can detach every waiter
+on a reported side. The lookout invokes the batch serially before its next
+sample. A wall-time guarantee needs a bound on the whole batch and on
+native operation service. The [claim cut](core-skipped-wakes.md#open-the-muted-call-for-spare-work)
+checks routing of a selected wake with the iRC11 seat premise, not a unique
+helper or a durable obligation to search a particular queue.
 
 ### Recent ownership and service boundaries
 

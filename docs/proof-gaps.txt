@@ -20,8 +20,9 @@ direct  crates/ritsu-core-proto/src/room.rs settle
 direct  crates/ritsu-core-proto/src/room.rs try_take
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
-direct  crates/ritsu-core-proto/src/runtime.rs nearest
+direct  crates/ritsu-core-proto/src/runtime.rs nearest_for
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
+direct  crates/ritsu-core-proto/src/runtime.rs registration
 direct  crates/ritsu-core-proto/src/source.rs expose
 direct  crates/ritsu-core-proto/src/sys/kqueue.rs delete
 direct  crates/ritsu-core-proto/src/task.rs join
@@ -103,6 +104,7 @@ no-production  crates/ritsu/src/io/descriptor_tests.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-proof  crates/ritsu-core-proto/src/marks.rs
+no-proof  crates/ritsu-core-proto/src/runtime/alarm_look.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
 no-proof  crates/ritsu-core-proto/src/timers.rs
 no-proof  crates/ritsu-http/src/h2/charges.rs
@@ -118,6 +120,8 @@ no-proof  crates/ritsu/src/runtime/vacancy.rs
 no-proof  crates/ritsu/src/timed/condvar.rs
 no-proof  crates/ritsu/src/uring/wake.rs
 no-proof  crates/verus-memory/src/tickets.rs
+no-source  crates/ritsu-core-proto/proofs/split_wait.rs
 no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/shutdown.rs
+no-source  crates/verus-async/temporal/patrol_service.rs
 no-source  crates/verus-memory/irc11/message_passing.rs

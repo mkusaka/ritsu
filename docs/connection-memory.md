@@ -8,6 +8,15 @@ explains the transport read savings and tests a shorter private window. See
 [held HTTPS](https-memory.md) for the composed HTTP/TLS allocation census
 before HTTP, after a small request and after bulk uploads.
 
+## Linux replacement census
+
+[Run 52845615067](https://github.com/mkusaka/ritsu/actions/runs/52845615067)
+is a separate multi-connection hold/drain census, not a repeat of the local
+allocation histogram below. [Both completed ARM64 hosts](screen-reading.md#connection-memory-cleanup-and-retention-are-different)
+returned native objects at 2 and 8 workers, but the second drain retained
+more RSS. Host 3 and the bounded-overload and trivial-task gates have no
+verdict from these artifacts.
+
 ## Live bytes / allocations for one more server connection
 
 Official stable 1.101.0, release, macOS arm64, one host, base `721df86a`.

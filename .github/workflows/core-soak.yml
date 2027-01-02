@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       arms:
-        description: What to run, a JSON list with one job for each entry
+        description: What to run, a JSON list (candidate and candidate-owned select the two replacement layouts)
         default: '["spread=own", "spread=shortest"]'
       seconds:
         description: How long each runs, at most 18000
@@ -29,6 +29,23 @@ jobs:
           ARM: ${{ matrix.arm }}
           SECONDS_EACH: ${{ inputs.seconds }}
         run: |
+          mkdir -p evidence
+          { git rev-parse HEAD; rustc +stable -vV; printf 'arm=%s\nseconds=%s\n' "$ARM" "$SECONDS_EACH"; } > evidence/environment.txt
+          features=ritsu-core-proto/diagnostics
+          argument=$ARM
+          if [[ $ARM == candidate || $ARM == candidate-owned ]]; then
+            export PROTO_CANDIDATE_LAYOUT=shared
+            if [[ $ARM == candidate-owned ]]; then export PROTO_CANDIDATE_LAYOUT=owned; fi
+            export RUSTFLAGS="${RUSTFLAGS:-} --cfg ritsu_candidate_soak"
+            features+=,ritsu-core-proto/replacement-candidate
+            argument=spread=own
+          fi
           cargo +stable build --release --locked -p ritsu-compat --all-features \
-            --features ritsu-core-proto/diagnostics --example core_soak
-          target/release/examples/core_soak "$ARM" "seconds=$SECONDS_EACH"
+            --features "$features" --example core_soak
+          target/release/examples/core_soak "$argument" "seconds=$SECONDS_EACH" | tee evidence/core-soak.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: core-soak-${{ strategy.job-index }}
+          path: evidence
+          if-no-files-found: error
