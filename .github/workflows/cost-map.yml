@@ -7,6 +7,9 @@ on:
       n:
         description: N for the N/2N map samples
         default: '200'
+      lineage:
+        description: Space-separated commit IDs to attribute echo-script and notify on one x86-64 host
+        type: string
       qualify:
         description: Qualify deterministic costs on four free runners per architecture
         type: boolean
@@ -54,6 +57,43 @@ env:
   CARGO_INCREMENTAL: '0'
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
+  lineage:
+    if: inputs.lineage != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Attribute the same two windows across integration commits
+        env:
+          REVISIONS: ${{ inputs.lineage }}
+        run: |
+          set -o pipefail
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends binutils strace valgrind
+          rustup toolchain install "$COST_TOOLCHAIN" --profile minimal
+          mkdir -p "$RUNNER_TEMP/lineage"
+          read -ra revisions <<< "$REVISIONS"
+          for rev in "${revisions[@]}"; do
+            if [[ ! $rev =~ ^[0-9a-f]{8,64}$ ]]; then exit 2; fi
+            git checkout -q --detach "$rev"
+            sha=$(git rev-parse HEAD)
+            dest="$RUNNER_TEMP/lineage/$sha"
+            mkdir "$dest"
+            python3 perf/costgate.py sample --operation echo-script --operation notify --repeats 2 --out "$dest/sample.json"
+            objdump -dw --no-show-raw-insn --demangle=rust target/costgate/release/plain/cost-work |
+              awk '/^[[:xdigit:]]+ </ { keep = /with_budget|gate_window|TestClock.*enter|Owner.*run|Notified|VacantEntry|OccupiedEntry|poll_credit|grant_steps|wait_steps/ } keep' > "$dest/linked.asm"
+            python3 scripts/ir-debug.py --costgate --view facts --json -- \
+              'ritsu::coop::with_budget' 'ritsu::primitives::signals::Notified' \
+              'crates/ritsu/src/io/time/test_clock.rs:1-240' > "$dest/ir-facts.json"
+          done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cost-lineage
+          path: ${{ runner.temp }}/lineage
   function-budgets:
     if: inputs.function_budgets
     strategy:
@@ -90,7 +130,7 @@ jobs:
           path: results/
           if-no-files-found: error
   costs:
-    if: '!inputs.function_budgets && !inputs.copies && !inputs.qualify && !inputs.arm_lse && !inputs.arm_lse_controls'
+    if: "inputs.lineage == '' && !inputs.function_budgets && !inputs.copies && !inputs.qualify && !inputs.arm_lse && !inputs.arm_lse_controls"
     strategy:
       fail-fast: false
       matrix:
