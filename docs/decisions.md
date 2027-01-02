@@ -542,6 +542,7 @@ row itself only when new evidence confirms or refines it.
 | 0508 | 2027-01-02 | Require explicit arithmetic in Room usage and the WebSocket retention threshold | adopted | Clippy found 2/2 restored operations with zero fixed-scope reports, while the package-wide trial emitted 314 and the first five were not actionable. | [Compiler replay](finding-guards.md#scoped-arithmetic) |
 | 0509 | 2027-01-02 | Measure the observer wake budget at the overtaken retry cut | adopted | Restoring the old forwarding path spends one extra wake on each of two deterministic cuts, while the repaired queue tells the same observer once when its seat is actually free. | [Wake replay](finding-guards.md#observer-wake-budget) |
 | 0510 | 2027-01-02 | Lint every read without a leading empty-buffer return | rejected | The true historical file hit did not generalize: none of five sampled reports from 17 current candidates had a demonstrated action, and delegation can preserve the empty-read behavior. | [Source pilot](finding-guards.md#leading-empty-read-guard) |
+| 0511 | 2027-01-02 | Scope listener connections to the model-replay clock | adopted | The clock-identity assertion fails before propagation and the seven fixed-time fixtures pass after it without changing the protocol limits or the healthy peer's 32-reply and 500 ms checks. | [Listener replay](one-server.md#supervision-and-header-policy-follow-up) |
 
 ## Core experiment decisions by branch
 
