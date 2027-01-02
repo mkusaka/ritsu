@@ -387,8 +387,8 @@ def server():
     text = flat((HTTP / "src" / source).read_text().split("#[test]")[0])
     for name in ["self.received = ", "self.waited = "]:
         cut(text, name, (name, name.replace("self", "other")), f"one reset of {name.split()[0]}")
-    run = body(source, "fn run_staged<H, F>(self, handler: &H) -> Result<(), (Stage, Error)> "
-               "where H: Fn(Exchange<S>) -> F, F: Future<Output = Result<(), Error>>,")
+    run = body(source, "fn run_staged_inner<H, F, const LISTED: bool>( self, handler: &H, ) "
+               "-> Result<(), (Stage, Error)> where H: Fn(Exchange<S>) -> F, F: Future<Output = Result<(), Error>>,")
     cut(run, "core.prepare(&head);", ("&head", "&previous"), "every request is prepared")
     cut(run, "let Some(next) = core.conclude(Some(clean)).await? else { return Ok(()); }; permit = next;",
         ("permit = next;", "permit = wait::first();"), "the next head needs the permit of conclude")
@@ -793,6 +793,78 @@ def h2_delivery():
          "let s = &mut self.live[0]; let (next"),
     ])
 
+def handler_book():
+    source = "handlers.rs"
+    lock = ("let mut state = self.shared.state.lock().unwrap();", "let state = &mut self.shared.state;")
+    insert = body(source, "fn insert(&self, peer: SocketAddr, stream: HandlerStream) -> bool")
+    for old, new in [lock, ('assert!(old.is_none(), "a handler identity is used only once");',
+                            "assert(old.is_none());")]:
+        insert = replace(insert, old, new)
+    remove = body(source, "fn remove(&self, key: &(u64, HandlerStream))")
+    for old, new in [("let mut state = self.state.lock().unwrap();", "let state = &mut self.state;"),
+                     ("if empty { self.changed.notify_one(); }", "")]:
+        remove = replace(remove, old, new)
+    after = "impl Drop for ConnectionHandlers"
+    connection = body(source, "fn drop(&mut self)", after=after)
+    for old, new in [
+        ("let first = (self.connection, HandlerStream::Http1(0)); "
+         "let last = (self.connection, HandlerStream::Http1(u64::MAX));", ""),
+        ("loop {", "let ghost start = self.shared.state.active.view@; "
+         "loop invariant self.connection == old(self).connection, "
+         "forall|k: Key| (k.0 != self.connection || !(k.1 is Http1)) ==> "
+         "(#[trigger] self.shared.state.active.view@.dom().contains(k) == start.dom().contains(k)), "
+         "ensures forall|n: u64| !self.shared.state.active.view@.dom().contains(own(self.connection, n)), {"),
+        ("let state = self.shared.state.lock().unwrap(); let next = state.active.range(first..=last).next()"
+         ".map(|(&key, _)| key); drop(state);", "let next = self.shared.state.active.first_http1(self.connection);"),
+    ]:
+        connection = replace(connection, old, new)
+    registered = body(source, "fn drop(&mut self)", after="impl Drop for Registered")
+    for old, new in [
+        ("current(|h| { if std::thread::panicking() { h.shared.panicked.fetch_add(1, Relaxed); }",
+         "if let Some(h) = current {"),
+        ("h.shared .remove(&(h.connection, HandlerStream::Http1(self.0))); });",
+         "h.shared.remove(&(h.connection, HandlerStream::Http1(self.0))); }"),
+    ]:
+        registered = replace(registered, old, new)
+    active = body(source, "fn drop(&mut self)", after="impl Drop for ActiveHandler")
+
+    # Nothing else takes an identity out, and each Drop runs after its handler is destroyed:
+    # Rust drops locals and what an await holds in the reverse order of their declaration.
+    book = flat((HTTP / "src" / source).read_text())
+    if book.count("active.remove(") != 1 or book.count("shared.remove(") + book.count("shared .remove(") != 3:
+        raise ValueError("review who takes an identity out of the handler book")
+    for path, expected, wrong, label in [
+        ("h2/api.rs", "let active = handlers .admit(peer, HandlerStream::Http2(x.stream_id)) .ok_or(())?; "
+         "let request = guarded_inline(", ("let active =", "let _ ="),
+         "an HTTP/2 handler is declared after its entry"),
+        ("server.rs", "let Some(_registered) = Registered::enter(peer) else { return Ok(()); }; "
+         "handler(exchange).await", ("Some(_registered)", "Some(_)"),
+         "an HTTP/1.1 handler runs while its entry is held"),
+        ("serve.rs", "let mut home = Some(connection_handlers); let future = pin!(connect(stream, seat.peer, closing));",
+         ("home = Some", "late = Some"), "a connection's future is declared after its entry"),
+        ("server.rs", "let peer = if LISTED { exchange.peer } else { None };",
+         ("if LISTED", "if true"), "only a listed connection registers"),
+        ("server.rs", "self.run_staged_inner::<H, F, false>(handler) .await .map_err(|(_, error)| error)",
+         ("F, false", "F, true"), "run does not register a hand-served connection"),
+        ("server.rs", "self.run_staged_inner::<H, F, false>(handler).await",
+         ("F, false", "F, true"), "run_staged does not register a hand-served connection"),
+        ("serve.rs", ".run_staged_inner::<_, _, true>(handler)",
+         ("_, true", "_, false"), "the H1 listener lists its connections"),
+        ("h2/api.rs", ".run_staged_inner::<_, _, true>(&|mut x| {",
+         ("_, true", "_, false"), "the mixed listener lists its H1 connections"),
+    ]:
+        cut(flat((HTTP / "src" / path).read_text()), expected, wrong, label)
+
+    verify("handler_book", {"INSERT": insert, "REMOVE": remove, "CONNECTION": connection,
+                            "REGISTERED": registered, "ACTIVE": active}, [
+        ("admit after the seal", "if state.sealed {", "if false {"),
+        ("remove nothing", "state.active.remove(key);", ""),
+        ("keep the entries that a dropped connection left", "self.shared.remove(&key);", "break;"),
+        ("remove the next request", "HandlerStream::Http1(self.0)", "HandlerStream::Http1((self.0 + 1) as u64)"),
+        ("leave the task's entry", "self.shared.remove(&self.key);", ""),
+    ])
+
+
 if __name__ == "__main__":
     checkout()
     exchange()
@@ -800,3 +872,4 @@ if __name__ == "__main__":
     h2_wire()
     h2_mail()
     h2_delivery()
+    handler_book()

@@ -510,7 +510,7 @@ where
                         .peer(peer)
                         .shutdown(closing.clone())
                         .monitor(config.monitor.clone())
-                        .run_staged(&|mut x| {
+                        .run_staged_inner::<_, _, true>(&|mut x| {
                             let stop = closing.clone();
                             async move {
                                 if x.request().version != Version::Http11
@@ -542,11 +542,10 @@ where
                     driver.headers = Some(HeaderPolicy {
                         limits: config.connection.limits,
                         rejected: Box::new(move |stream, error| {
-                            use ritsu_http_proto::h2::streams::Error::EnhanceYourCalm;
                             monitor.report(crate::Event::HeaderRejected {
                                 peer,
                                 stream,
-                                error: error.map_or(Error::Http2(EnhanceYourCalm), Error::Parse),
+                                error: error.map_or_else(Error::Http2, Error::Parse),
                             });
                         }),
                     });

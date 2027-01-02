@@ -154,6 +154,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = "$ARCH"
+          python3 perf/test_runtime_debug.py
           mkdir -p results binaries
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; lscpu; } > results/environment.txt
           export CARGO_TARGET_DIR="$PWD/target"
@@ -209,7 +210,8 @@ jobs:
                               rows.append(False)
                               continue
                           r = json.loads(path.read_text())
-                          cell.append(f"{r['ratio']:.3f} ({r['status']})")
+                          cell.append(f"{r['ratio']:.3f} ({r['status']}; drift {r['drift']:.1%}, "
+                                      f"client {r['client_share']:.1%}, late {r['late_share']:.2%})")
                           rows.append(r['status'] == 'pass')
                       print(f"{arch} {protocol}{suffix}: {', '.join(cell)}")
               if all(rows):

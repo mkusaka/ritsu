@@ -141,7 +141,7 @@ def sample(bins, arm, case, cpus, smoke, h2=False):
         server_args = ('cost-server', 'native')
         peer_command = (bins['candidate'], 'cost-peer')
     else:
-        server_args = ('ritsu',)
+        server_args = (os.getenv('H1_SERVER') or 'ritsu',)  # serve: the listener, not one connection
         peer_command = (sys.executable, '-B', __file__, 'peer')
     with ExitStack() as stack:
         # One CPU, so that the peers have more than the server can use. The second one, on x64

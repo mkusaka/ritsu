@@ -1025,11 +1025,25 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
         H: Fn(Exchange<S>) -> F,
         F: Future<Output = Result<(), Error>>,
     {
-        self.run_staged(handler).await.map_err(|(_, error)| error)
+        self.run_staged_inner::<H, F, false>(handler)
+            .await
+            .map_err(|(_, error)| error)
     }
 
     /// As [run](Self::run), also telling which part failed.
     pub async fn run_staged<H, F>(self, handler: &H) -> Result<(), (Stage, Error)>
+    where
+        H: Fn(Exchange<S>) -> F,
+        F: Future<Output = Result<(), Error>>,
+    {
+        self.run_staged_inner::<H, F, false>(handler).await
+    }
+
+    // Only the accept loop supplies a handler book, even if a manual run has a peer address.
+    pub(crate) async fn run_staged_inner<H, F, const LISTED: bool>(
+        self,
+        handler: &H,
+    ) -> Result<(), (Stage, Error)>
     where
         H: Fn(Exchange<S>) -> F,
         F: Future<Output = Result<(), Error>>,
@@ -1097,7 +1111,8 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             let failure = steps::failure(
                 guarded(|| async {
                     // Refused only once the listener has cut this connection off.
-                    let Some(_registered) = Registered::enter(exchange.peer) else {
+                    let peer = if LISTED { exchange.peer } else { None };
+                    let Some(_registered) = Registered::enter(peer) else {
                         return Ok(());
                     };
                     handler(exchange).await
