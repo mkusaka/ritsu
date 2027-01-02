@@ -1,9 +1,20 @@
 # What holds up a precise timer?
 
-**Keep the alarm repair, not the performance combination.** Three former
+**Use the [combined candidate base](#candidate-base-only), not a replacement.** Three former
 burst crossings did not repeat, but the [written echo and depth limits](#burst-and-depth)
 still fail. [Grouping costs more](#one-and-a-hundred) and worker affinity
 trades ARM CPU for delay. Neither change is in the runtime.
+
+## Candidate base only
+
+Decision 0539 supersedes the earlier rejection in 0537 **only** for choosing
+what to build on. Take `39c8cbef` as-is: shared timerfd, checked self wait,
+singleton offers, active alarm coverage and bounded gated detach. [Serial
+calls](#one-and-a-hundred) fell from 8.970 / 7.436 to 2.108 / 2.104 (limit
+2.7), HTTP calls were 4.262 / 4.184 (6.8), worst adjusted held p99 was
+2.007 / 2.003 ms (3). Still open: 1.152× x86 CPU at 100 and one x86 serial
+p99 of 105.088 µs in 30 windows. The stricter experiment below still failed;
+no reading, default, replacement limit or qualification result changes.
 
 ## Alarm coverage
 

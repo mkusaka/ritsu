@@ -568,8 +568,10 @@ row itself only when new evidence confirms or refines it.
 | 0534 | 2027-01-02 | Group near deadlines for 20 µs after a timer-only cut | rejected | CPU at 100 sleepers rose to 1.258 / 1.203× trial on ten of ten hosts and p99 exceeded base on both architectures. | [Timing and steady counts](sleep-gate.md#one-and-a-hundred) |
 | 0535 | 2027-01-02 | Pin sleepers to the worker polling their launcher | rejected | ARM CPU fell to .884× trial but p99 rose to 1.220× base and still missed at 1.278× with grouping. | [Affinity](sleep-gate.md#one-and-a-hundred) |
 | 0536 | 2027-01-02 | Remove outside-poll or all singleton wake offers for burst echo | rejected | Neither reversal cleared duplicate spread on five new hosts per architecture and both can strand a forwarded wake behind its callback. | [Contrasts](sleep-gate.md#burst-and-depth) |
-| 0537 | 2027-01-02 | Promote the gated self-wait combination | rejected | At 2.108 / 2.104 calls the trial still missed one serial p99 window, x86 CPU at 100, ARM burst CPU and depth against Tokio. | [Full screen](sleep-gate.md#burst-and-depth) |
+| 0537 | 2027-01-02 | Promote the gated self-wait combination | replaced by 0539 | At 2.108 / 2.104 calls the trial still missed one serial p99 window, x86 CPU at 100, ARM burst CPU and depth against Tokio. | [Full screen](sleep-gate.md#burst-and-depth) |
 | 0538 | 2027-01-02 | Move timer service to the registering worker | open | The trees are already per worker and 33,383 of 45,556 x86 trial stacks were empty, so the cost saved by changing service ownership remains unknown. | [Sites and design](sleep-gate.md#ten-thousand-and-the-timer-stores) |
+| 0539 | 2027-01-02 | Accept 39c8cbef as the shared candidate base only, not as a replacement | adopted | Serial calls 2.108 / 2.104 meet 2.7 unlike 8.970 / 7.436 and HTTP calls and held p99 pass, with x86 CPU at 100 still 1.152× base and one of 30 serial p99 windows at 105 µs. | [Scope and remaining costs](sleep-gate.md#candidate-base-only) |
+| 0540 | 2027-01-02 | Attribute sleep notifications by object, issuer and kernel result | adopted | Only 945 of 3,018 WAKE entries in one 100-sleeper trace addressed a worker condition and only 910 of those woke a thread. | [Count before timing](sleep-wakes.md#first-attribution-and-breaking-schedules) |
 
 ## Core experiment decisions by branch
 
