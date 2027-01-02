@@ -10,7 +10,7 @@ use ritsu::io::{AsyncRead, AsyncWrite, TcpStream, UnixStream};
 use ritsu::Runtime;
 use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe};
-use ritsu_stress::harness::{enough, stress_traced};
+use ritsu_stress::harness::{enough, note_wire, stress_traced};
 use ritsu_stress::socket::{allow_tcp, tcp_pair, Socket};
 use ritsu_stress::{note, stress, Rng};
 use ritsu_ws::{
@@ -214,11 +214,11 @@ async fn trace_io<T: std::fmt::Debug>(
     future: impl Future<Output = io::Result<T>>,
 ) -> io::Result<T> {
     if let Some(label) = label {
-        note(|| format!("{label} {operation} start ({offered})"));
+        note_wire(|| format!("{label} {operation} start ({offered})"));
     }
     let result = future.await;
     if let Some(label) = label {
-        note(|| {
+        note_wire(|| {
             format!(
                 "{label} {operation} end {:?}",
                 result.as_ref().map_err(io::Error::kind)
@@ -288,7 +288,12 @@ async fn questions<S: AsyncRead + AsyncWrite>(
         for number in 0..rng.range(1, 20) {
             let message = message(&mut rng);
             let before = socket.accepted();
-            note(|| format!("client send question {number}, previously accepted {before}"));
+            note(|| {
+                format!(
+                    "client send question {number} ({} bytes), previously accepted {before}",
+                    ritsu_ws::Payload::from(&message).as_bytes().len()
+                )
+            });
             let sent = maybe(&mut rng, socket.send(&message)).await;
             let accepted = socket.accepted();
             note(|| {
@@ -309,6 +314,7 @@ async fn questions<S: AsyncRead + AsyncWrite>(
                 }
             };
             assert!(answer == reversed(&message), "the answer to {number}");
+            note(|| format!("client got answer {number}"));
         }
         note(|| "client start WebSocket close".into());
         while maybe(&mut rng, socket.close(None))

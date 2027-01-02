@@ -39,7 +39,13 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 const TRACE_LINES: usize = 300;
-type Trace = Arc<Mutex<VecDeque<String>>>;
+type Trace = Arc<Mutex<History>>;
+
+#[derive(Default)]
+struct History {
+    phases: VecDeque<String>,
+    wire: VecDeque<String>,
+}
 
 struct Watched {
     name: String,
@@ -93,15 +99,29 @@ fn setting<T: std::str::FromStr>(name: &str) -> Option<T> {
 /// Record one operation of the current case. The closure runs only for a
 /// traced case. The trace is printed on failure or hang.
 pub fn note(text: impl FnOnce() -> String) {
+    record(false, text);
+}
+
+/// Record wire operations separately so keepalive traffic cannot evict phases.
+pub fn note_wire(text: impl FnOnce() -> String) {
+    record(true, text);
+}
+
+fn record(wire: bool, text: impl FnOnce() -> String) {
     TRACE.with(|trace| {
         if let Some(trace) = &*trace.borrow() {
             let since = START_TIME.get_or_init(Instant::now).elapsed();
             let line = format!("{:.3} {}", since.as_secs_f64(), text());
             let mut trace = lock(trace);
-            if trace.len() == TRACE_LINES {
-                trace.pop_front();
+            let lines = if wire {
+                &mut trace.wire
+            } else {
+                &mut trace.phases
+            };
+            if lines.len() == TRACE_LINES {
+                lines.pop_front();
             }
-            trace.push_back(line);
+            lines.push_back(line);
         }
     });
 }
@@ -149,8 +169,13 @@ fn replay(name: &str, seed: u64) -> String {
 fn tail(trace: &Trace) -> String {
     let trace = lock(trace);
     let mut text = String::new();
-    for line in &*trace {
-        text.push_str(&format!("  {line}\n"));
+    for (label, lines) in [("phases", &trace.phases), ("wire", &trace.wire)] {
+        if !lines.is_empty() {
+            text.push_str(&format!("{label}:\n"));
+            for line in lines {
+                text.push_str(&format!("  {line}\n"));
+            }
+        }
     }
     text
 }

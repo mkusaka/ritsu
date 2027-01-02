@@ -15,7 +15,7 @@ the seed and a replay command that preserves the I/O and TCP settings and the
 `test-clock` feature. The undivided WebSocket test records its client and server
 phases even before a replay. With wire tracing enabled it also records offered
 and completed I/O at both ends, without logging payloads. The watchdog prints
-at most the last 300 entries and how late it noticed the deadline. For this
+at most 300 entries from each trace and how late it noticed the deadline. For this
 trace on Linux it adds wait channels, thread scheduler counters and the
 process's registered epoll events and timerfd settings, if available.
 

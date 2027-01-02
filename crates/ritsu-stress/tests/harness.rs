@@ -1,7 +1,9 @@
 //! The harness must notice the faults it is made for.
 
 use ritsu_stress::{
-    explore, harness::stress_traced, model, note, Ledger, Probe, Probes, Rng, World,
+    explore,
+    harness::{note_wire, stress_traced},
+    model, note, Ledger, Probe, Probes, Rng, World,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -189,6 +191,7 @@ fn watchdog_ends_a_hang() {
     );
     assert!(!text.contains("first operation"), "{text}");
     assert_eq!(text.matches("waiting for the peer").count(), 300);
+    assert_eq!(text.matches("wire progress").count(), 300);
     seed(&text).parse::<u64>().unwrap();
 }
 
@@ -211,6 +214,9 @@ fn fixture_hang() {
         note(|| "first operation".into());
         for _ in 0..300 {
             note(|| "waiting for the peer".into());
+        }
+        for _ in 0..301 {
+            note_wire(|| "wire progress".into());
         }
         loop {
             std::thread::park();

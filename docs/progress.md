@@ -5633,8 +5633,22 @@ processes, then repeats the exact seed; a second job adds CPU contention.
 Reproduce with `gh workflow run duplex.yml --ref fix/ws-tls-hang -f ws_replay=true`. The host, clock, short reads and cancellation cuts can change the
 schedule even with the seed fixed.
 
-Open: distinguish buffered TLS records, an outstanding flush, the WebSocket
-close, missed readiness or timer delivery and machine starvation. The
-[WebSocket service clients](websocket-proof.md#shutdown-and-peer-waits) assume
+The first [Linux replay](https://github.com/mkusaka/ritsu/actions/runs/53278967767/job/164997027607)
+passed the 20 fresh sequences, then reproduced the exact-seed hang (exit 101).
+It did not stop polling for 120 seconds: the timestamp of the last wire
+operation is within a few milliseconds of the watchdog report. Both socket
+interests were registered. The last 38 ms repeatedly show the client writing
+six plaintext bytes and the server receiving them, with four-byte server
+writes reaching the client and successful flushes. At the last cut both sides
+were waiting for more input, not waiting on a blocked flush or driving close.
+The timer and reactor were servicing the connection during this interval;
+worker admission, machine starvation and a permanently lost wake are not an
+explanation for this final state. This does not yet locate the missing data
+or rule out a transient wait earlier. Wire traffic displaced all application
+phases in that replay; keep the two traces separately for the next one.
+
+The [WebSocket service clients](websocket-proof.md#shutdown-and-peer-waits) assume
 serviced cuts, and the [TLS adapter links](tls-proof.md#production-adapter-links)
 check byte and ownership transitions without proving native wake delivery.
+The local TLS cancellation (9) and WebSocket write-order (2) controls pass;
+neither exercises this two-peer exchange schedule.
