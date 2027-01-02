@@ -5910,6 +5910,17 @@ and absent ARM64 perf samples leave the 90% code-attribution requirement
 open. No repair meets the evidence threshold. The ARM64 burst question
 stays with the owner; no freeze, limit change or qualification run.
 
+## 2027-01-02 — Prepare the replacement lane for the next repaired hash
+
+Integrate main, premise links and the fresh HTTP idle-probe regression
+without importing the public switch. Rebind the six production proof cuts
+to the current clock gate, offer path and rearm boundary; all reject their
+original negative controls. The queue rearm proof does not establish the
+later lookout enrollment or native callback service. The [attempt 2
+checklist](task-core-swap-checks.md#attempt-2-execution-checklist) records
+which gates can overlap, past wall times and the still-unmeasured steps.
+No new candidate timing or qualification evidence.
+
 ## 2027-01-02 — Mini-Redis migration follow-up
 
 After merging `82d49303`, the named native flood trial failed: two command

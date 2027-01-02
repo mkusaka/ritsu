@@ -10,6 +10,9 @@ from rust_source import Source, blank, close
 from wrong_rules import REFUSED, ROOT
 
 CRATE = ROOT / "crates/ritsu-core-proto"
+MIXED_ARM = """Action::Wait
+                    if adaptive && gate.clock.sleepers > 0 && gate.clock.sleepers < now.len() =>
+                {"""
 
 
 def replace(text, before, after):
@@ -61,8 +64,7 @@ def verify(kind, parts, controls):
 def watch():
     look = block("runtime/lookout.rs", "fn keep_watch(&self)")
     owned = group_after(look, "Action::Wait | Action::Collect if owned => {")
-    mixed_arm = "Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => {"
-    mixed = group_after(look, mixed_arm)
+    mixed = group_after(look, MIXED_ARM)
     mixed_step = group_after(mixed, "for worker in &self.workers {")
     config = (CRATE / "src/runtime.rs").read_text()
     builder = "let (duty, places) = Duty::new("
@@ -73,7 +75,7 @@ def watch():
     watched = replace(replace(watched, "lookout_watches(self.watch)", "lookout_watches(watch, adaptive)"),
                       "self.watch", "watch")
     mode = replace(block("runtime.rs", "fn lookout_watches(watch: Option<Duration>) -> bool"),
-                   'cfg!(all(feature = "adaptive-lookout", not(ritsu_model)))', "adaptive")
+                   'cfg!(feature = "adaptive-lookout")', "adaptive")
     # Keep the real loop index and wake mask. One projected iteration returns
     # on `continue`; the caller holds the gate and supplies the selected driver.
     step = group_after(owned, "for (w, driver) in self.shards.iter().enumerate() {")
@@ -100,16 +102,17 @@ def watch():
     }
     work = block("runtime.rs", "fn work<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me)")
     no_task = group_after(work, "let Some(task) = next else {")
-    search_head = "if !self.search(place) {"
+    search_head = "if !self.search(place, &mut own.stolen) {"
     before_park = group_after(no_task, search_head)
     park_call = "self.driver.duty.sleep(place, &mut sleeper);"
     if before_park.count(park_call) != 1 or work.count(park_call) != 1:
         raise ValueError("review the ordinary shared park after search")
-    parts["BEFORE_PARK"] = search_head.replace("self.search(place)", "search(&mut checked, found)") + " park = true; }"
+    parts["BEFORE_PARK"] = search_head.replace("self.search(place, &mut own.stolen)", "search(&mut checked, found)") + " park = true; }"
     if owned.count("let asleep = parked_owners.load(Relaxed);") != 1:
         raise ValueError("review the owner mask observation")
-    sample = "for (turn, worker) in now.iter_mut().zip(&self.workers) { *turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now);"
-    if " ".join(look.split()).count(sample) != 1 or look.count("std::mem::swap(&mut before, &mut now);") != 2:
+    sample = ("for (turn, worker) in now.iter_mut().zip(&self.workers) { *turn = worker.turns.load(Relaxed); } "
+              "if gate.alarm.pending() { gate.clock.quiet = false; } let action = gate.clock.look(&before, &now);")
+    if " ".join(blank(look).split()).count(sample) != 1 or look.count("std::mem::swap(&mut before, &mut now);") != 2:
         raise ValueError("review the mapping of worker words to the two sample arrays")
     for name, lock in [("lock", "Locks, Count::Contended"), ("lock_for_push", "Pushes, Count::PushesContended")]:
         held = " ".join(block("runtime.rs", f"fn {name}(&self) -> Locked<'_>").split())
@@ -154,7 +157,7 @@ def patrol():
             let mut previous = seen[peer];
             let stuck = patrol::note_turn(&mut previous, sample);
             seen.set(peer, previous);""")
-    step = replace(step, "self.steal(own.me, peer);", "if offset == end { return true; }")
+    step = replace(step, "self.steal(own.me, peer, &mut own.stolen);", "if offset == end { return true; }")
     step = replace(step, "if self.level {\n                    self.level(own.me, peer);\n                }\n                break;", """
                 proof {
                     prime_row(old(seen)@, turns@, me as int, end as nat, offset as int);
@@ -189,7 +192,7 @@ def patrol_due():
         raise ValueError("review the clock-read turn counter")
     busy = (clock_head.replace("turn.is_multiple_of(READ_CLOCK)", "turn % READ_CLOCK == 0")
             + busy_head.replace("own.patrol", "due") + busy + "}}")
-    sleep = group_after(work, "if !self.search(place) {")
+    sleep = group_after(work, "if !self.search(place, &mut own.stolen) {")
     nap_head = "if !owned && patrol::after_nap(looked, own.patrol) {"
     nap = group_after(sleep, nap_head)
     if " ".join(blank(sleep).split()).count("self.driver.duty.sleep(place, &mut sleeper); } (turns, looked) = (0, sys::time::now()); " + nap_head) != 1:
@@ -207,7 +210,9 @@ def patrol_due():
 
 def help_claim():
     runtime = "runtime.rs"
-    call = block(runtime, "fn call(&self, mut need: Option<Attend>)")
+    offer = block(runtime, "fn offer(&self, pile: Pile)")
+    # The model starts after Duty publishes the pile and supplies the returned token.
+    call = replace(offer, "let mut need: Option<Attend> = self.driver.duty.offer(pile);", "")
     call = replace(call, "count(Count::Calls, 1);", "")
     wake = block(runtime, "fn wake(&self, call: crate::marks::Wake)")
     ring = block(runtime, "fn ring(&self, ring: RingAt)")
@@ -215,18 +220,17 @@ def help_claim():
     if " ".join(ring.split()) != route:
         raise ValueError("review the shared ring route to the driver")
     look = block("runtime/lookout.rs", "fn keep_watch(&self)")
-    mixed = group_after(look, "Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => {")
+    mixed = group_after(look, MIXED_ARM)
     publish = ("drop(gate); let mut offers = help; while offers != 0 { let worker = offers.trailing_zeros() as usize; "
                "offers &= offers - 1; self.offer(Pile::behind(worker, 1)); }")
-    offer = block(runtime, "fn offer(&self, pile: Pile)")
-    if " ".join(blank(mixed).split()).count(publish) != 1 or " ".join(offer.split()) != "{ self.call(self.driver.duty.offer(pile)); }":
+    if " ".join(blank(mixed).split()).count(publish) != 1:
         raise ValueError("review the confirmed queue's handoff to Duty")
     clear = block("marks.rs", "fn clear_searching(&self, me: &mut Me)")
     if " ".join(clear.split()) != "{ mark_clear_bit(&mut &self.searching, me.worker); }":
         raise ValueError("review the scope of the search release")
     work = block(runtime, "fn work<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me)")
     retire = block(runtime, "fn retire<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me)")
-    normal = "}; self.driver.duty.found(place); let more = self.driver.duty.offer(Pile::behind(me, left));"
+    normal = "}; self.driver.duty.found(place); self.offer(Pile::behind(me, left));"
     retirement = "{ let me = own.me; let worker = &self.workers[me]; self.driver.duty.found(place);"
     if " ".join(blank(work).split()).count(normal) != 1 or not " ".join(blank(retire).split()).startswith(retirement):
         raise ValueError("review the local-work and retirement releases")
@@ -315,6 +319,19 @@ def timers():
         "            role == if self.duty.marks.role == 0 { None } else { Some((self.duty.marks.role - 1) as usize) },\n"
         "            { self.duty.waiter() }")
     driver = replace(driver, "self.queue.set_alarm(|| self.timers.first())", "self.queue.set_alarm(&self.timers, now)")
+    # This cut ends after the queue rearm. Lookout enrollment is a separate
+    # obligation exercised by local_alarm_cover.py and the alarm park tests.
+    driver = replace(driver, """#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+        if let Some(lookout) = &self.alarm_lookout {
+            if first {
+                lookout.enroll_alarm(due, || self.attend(by));
+            }
+            return alarm;
+        }
+        // Without a lookout deadline, keep the original route to a worker.
+        if by.is_some() {
+            self.attend(by);
+        }""", "")
     waiter = replace(block("duty.rs", "fn waiter(&self) -> Option<usize>"),
                      "#[cfg(verus_only)]\n        proof_with! { Tracked(held) }", "")
     recheck = block("sys/alarm.rs", "fn update( &self, first: impl FnOnce() -> Option<Instant>, set: impl FnOnce(Instant, Duration), )")
