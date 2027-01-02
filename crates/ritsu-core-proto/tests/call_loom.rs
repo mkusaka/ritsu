@@ -187,7 +187,9 @@ fn last_batch_offer(skip: bool) {
         use loom::sync::atomic::{fence, Ordering::SeqCst};
         let (marks, mut seats) = marks::Marks::new(2);
         let marks = Arc::new(marks);
-        marks.offer(marks::Pile::behind(0, 1));
+        let mut initial = Some(marks.offer(marks::Pile::behind(0, 1)));
+        assert_eq!(marks.sleepers(&mut initial), 0);
+        assert!(initial.is_none());
         marks.withdraw(marks::Empty::seen(0, &mut ()));
         let publisher = marks.clone();
         let signal = loom::thread::spawn(move || {
