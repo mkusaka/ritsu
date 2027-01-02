@@ -2,7 +2,7 @@
 #![feature(allocator_ext, proc_macro_hygiene)]
 #[path = "crates/verus-memory/proofs/support/std_specs.rs"]
 mod std_specs;
-#[path = "crates/ritsu-core-proto/src/publication.rs"]
+#[path = "crates/ritsu/src/core/publication.rs"]
 mod publication;
 use publication::Queued;
 #[path = "crates/ritsu-core-proto/src/runtime/queue.rs"]

@@ -3,7 +3,10 @@ from wrong_rules import ROOT, refuse
 
 
 def check(path, *cuts):
-    lines = (ROOT / "crates" / path).read_text().splitlines()
+    source = ROOT / "crates" / path
+    if not source.is_file() and path.startswith("ritsu-core-proto/src/"):
+        source = ROOT / "crates/ritsu/src/core" / path.removeprefix("ritsu-core-proto/src/")
+    lines = source.read_text().splitlines()
     source = "".join(" ".join(line.partition("//")[0] for line in lines).split())
     for cut in cuts:
         if source.count("".join(cut.split())) != 1:
@@ -132,7 +135,7 @@ def main():
         ("observe own waiter rather than peer", "match waiting[1 - side]", "match waiting[side]"),
         ("leave the write paused after a read", "exchange(paused, None)\n}", "None\n}"),
     ], "--verify-only-module", "turn", also=(tls + "src/stream/fanout.rs",), expected=post)
-    refuse("crates", core + "src/mark_steps.rs", core + "proofs/scheduler_marks.rs", [
+    refuse("crates", "ritsu/src/core/mark_steps.rs", core + "proofs/scheduler_marks.rs", [
         ("steal a held role or watcher", "compare_exchange(0, worker + 1", "compare_exchange(worker, worker + 1"),
         ("retain a released role, watcher or rest", "word.store(0, SeqCst)", "word.store(1, SeqCst)"),
         ("encode the wrong resting worker", "word.store(worker + 1, SeqCst)", "word.store(worker, SeqCst)"),
@@ -143,7 +146,7 @@ def main():
         ("mark unrelated workers", "fetch_or(1 << worker, SeqCst)", "fetch_or(u64::MAX, SeqCst)"),
         ("clear unrelated workers", "fetch_and(!(1 << worker), SeqCst)", "fetch_and(0, SeqCst)"),
     ], "--verify-only-module", "mark_steps", expected=post)
-    refuse("crates", core + "src/park_token.rs", core + "proofs/foreign_park.rs", [
+    refuse("crates", "ritsu/src/core/park_token.rs", core + "proofs/foreign_park.rs", [
         ("forget an unpark before park", "*woken = true;", "*woken = false;"),
         ("skip the first ring", "    !was\n", "    was\n"),
         ("reuse a consumed wake", "*woken = false;", "*woken = true;"),

@@ -1,7 +1,7 @@
 //! Project the native stock loop onto an arbitrary sequence of CAS predecessors.
 #![feature(proc_macro_hygiene)]
 use vstd::prelude::*;
-#[path = "crates/ritsu-core-proto/src/room/stock_word.rs"]
+#[path = "crates/ritsu/src/core/room/stock_word.rs"]
 mod stock_word;
 use stock_word::{cache_credit, UNITS};
 fn main() {}

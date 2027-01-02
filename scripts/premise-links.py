@@ -21,8 +21,13 @@ def replace(text, before, after):
     return text.replace(before, after)
 
 
-def block(file, signature):
+def source_path(file):
     path = CRATE / "src" / file
+    return path if path.is_file() else ROOT / "crates/ritsu/src/core" / file
+
+
+def block(file, signature):
+    path = source_path(file)
     text = path.read_text()
     source = Source(path)
     matches = [(begin, end) for _, start, begin, end, _ in source.functions
@@ -30,7 +35,7 @@ def block(file, signature):
     if len(matches) != 1:
         raise ValueError(f"expected one body for {file}: {signature}")
     begin, end = matches[0]
-    return text[begin:end]
+    return text[begin:end].replace("crate::moving_core::", "crate::")
 
 
 def group_after(text, head):
@@ -298,7 +303,7 @@ def stock():
 
 
 def timers():
-    deadline = (CRATE / "src/timers/deadline.rs").read_text()
+    deadline = source_path("timers/deadline.rs").read_text()
     # A proof slot has the native word and its separate store identity. Only
     # the specification's spelling of the projected sample changes here.
     deadline = deadline.replace(".sample", ".sample()")
