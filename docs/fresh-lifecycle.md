@@ -149,3 +149,53 @@ median ratio exceeds one and the increase exceeds both duplicate spreads
 on at least two hosts. Compare the absolute CPU increase with present and
 Tokio; do not assume the whole difference is futex time. One worker is a
 control, not a proposed default: it cannot help a blocked poll.
+
+## Counted H1 paths
+
+[Run 53292486683](https://github.com/mkusaka/ritsu/actions/runs/53292486683),
+V3, `lifecycle-sites-1`, `operations.jsonl` and `<arm>-<label>.{csv,sites,reasons.csv,callers}`.
+Here `eager` is the original moving behavior, `candidate` the rejected
+trial. All eight counted runs and twenty kernel traces met the load checks.
+Each count below is A/B **per 1,000 checked connections**, not an estimate
+of CPU or an extrapolation from a sample. The ordinary client is not counted.
+
+| Counted server | Present | Moving | Tokio | Delayed |
+| --- | ---: | ---: | ---: | ---: |
+| Accept, spawn, first poll, handler, finished (each) | 1000/1000 | 1000/1000 | 1000/1000 | 1000/1000 |
+| Readable reports | 993/995 | 2011/2007 | 1012/1012 | 994/994 |
+| SeqCst loads | 3983/3990 | 109713/105663 | 3047/3036 | 66990/68118 |
+| RMW attempts | 184883/185028 | 243963/239581 | 178437/178353 | 172496/172516 |
+| Successful std mutex locks | 46028/46076 | 57611/56202 | 39175/39145 | 36168/36086 |
+| Moving/Tokio driver claims | — | 2646/2442 | 1050/1040 | 1053/1181 |
+| Futex wake successes | 1000/1000 | 1996/2002 | 1994/1995 | 1928/1806 |
+| Futex wake misses | 0/0 | 1/5 | 0/0 | 1/0 |
+| Futex wait calls | 1000/1000 | 2196/2202 | 1994/1995 | 2127/2005 |
+
+Locks and claims overlap atomic operations. Readable reports are not bytes,
+unique packets, or polls. The moving `tell` ran 1,000 times in both labels;
+there were no visits to the instrumented steal path or stolen tasks. **One
+extra worker wake and its return to waiting**, not two extra wakeups, is
+the main futex difference from present. Expand `callers` PCs in each reasons
+row and group by the following enclosing symbols:
+
+- Present: `Queue::notify` → `Parker::unpark` → `Plain::wake` from the
+  external submitter accounts for all 1,000/1,000 successes. The connection
+  worker services its own reactor. There is no comparable driver handoff.
+- Moving: `Spawner::start` → `Shared::tell` → ring accounts for 995/994.
+  `Driver::add_with_limit` → `attend` rings a sleeper 995/996 times for
+  reactor coverage, **not** to steal the connection. `keep_watch` → `attend`
+  adds 3/6. The remaining successes are clock enrollment (2/3) and mutex
+  unlock (1/3); misses are mutex (1/4) and clock (0/1). Delaying adoption
+  left 985/991 registration wakes; submission contributed 941/814, clock
+  1/1, mutex 1/0 plus 1/0 misses. No wake-all calls.
+- Tokio: remote `schedule_task` accounts for 1,000/1,000. Leaving search
+  (`transition_worker_from_searching` → `notify_parked_local`) accounts for
+  994/995. This is a search handoff, not first registration. A parked driver
+  can instead be interrupted by an eventfd write.
+
+The inline symbol heuristic left 346,244 of 353,676 moving A operations
+unassigned. For a separate repeat use dynamic phase tags on the source-line
+CSV. Save the phase across Pending in the connection future, clear it before
+returning to the scheduler, and keep operations outside tagged scopes separate.
+This diagnostic cannot establish duration or justify skipping a readiness
+handoff before a user callback.

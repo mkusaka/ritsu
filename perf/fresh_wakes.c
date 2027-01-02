@@ -7,6 +7,14 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+// The connection wrapper saves this in the future across Pending, not on its worker.
+static _Thread_local unsigned stage;
+unsigned fresh_stage(unsigned next) {
+    unsigned previous = stage;
+    stage = next;
+    return previous;
+}
+
 static struct wake {
     void *stack[32];
     unsigned op;

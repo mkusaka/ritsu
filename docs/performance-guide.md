@@ -94,7 +94,10 @@ default; a pilot on it is not a result on released Ritsu.
   [fresh-spawn follow-up](fresh-spawn-trial.md#retimed-arm64-readout), pinning
   removed worker migrations without a repeatable CPU gain. Identify the
   waking thread, the actual first switch-in CPU and the first task poll;
-  the pre-wake CPU field is not the placement outcome.
+  the pre-wake CPU field is not the placement outcome. Count **successful**
+  wakes by caller: the [fresh H1 stacks](fresh-lifecycle.md#counted-h1-paths)
+  show a second worker called for reactor coverage on moving, but for search
+  on Tokio. Count eventfd separately. A futex wait is not a second wake.
 - **The client can set the ceiling.** More closed-loop connections can
   saturate the busiest client before the server. If replies pace the next
   requests, use a separately paced cell for latency at a fixed rate. Check
@@ -107,6 +110,7 @@ default; a pilot on it is not a result on released Ritsu.
 
 | Tried | Decision |
 | --- | --- |
+| Defer adopted moving TCP registration to the first miss | Reject: H1 close can still wait for EOF. CPU rose 6.5% on the median N2 host ([0528 trial](https://github.com/mkusaka/ritsu/blob/e827c0918882a54c2eb634a66fe6a26cf389c78639d8c9e3abb8a879934aa947/docs/fresh-lifecycle.md#registration-trial-rejected)). |
 | Gate on ir-assert or exact machine-code equality | Use limits for four stable instruction counts instead; outlined work and unequal inlining mislead ([0183](decisions.md#decisions), run 52349752294). |
 | Lengthen prototype patrol from 1 to 4 ms | Reject: activations moved in opposite directions by load and lookout returns did not fall ([0396](decisions.md#decisions), [count trial](cost-map.md#after-rest-what-to-count-before-changing-the-scheduler)). |
 | Attribute ARM64 burst to moving connection state alone | Reject the explanation as sufficient: the replica missed the materiality prediction ([0484](decisions.md#decisions), run 53207724339). |
@@ -137,7 +141,9 @@ default; a pilot on it is not a result on released Ritsu.
   queue time without an identified task. In the [Stage 2 captures](stage2-attribution.md#readout),
   the comparable EPYC tail mostly waited for a runnable waker while both
   guest server CPUs were occupied; no candidate Xeon capture qualified.
-  That is evidence of guest contention, not proof of a host effect.
+  The [named repeat](fresh-lifecycle.md#which-process-occupied-the-busy-tail-cpus)
+  found `Runner.Listener` and `provjobd` during the delay, not a client
+  placement error. That is guest contention, not proof of a host effect.
 - Why are alternating waiters less exposed to the Xeon tail? The [same-binary
   worker-count intervention](single-tail.md#change-the-waiter-not-the-binary)
   (53209667828) reproduced the cliff without a moving task; it did not isolate

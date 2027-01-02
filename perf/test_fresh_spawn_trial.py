@@ -1,12 +1,24 @@
+import csv
+from pathlib import Path
+import tempfile
 import unittest
 
 from defaults import Failure
-from fresh_sites import summarize
+from fresh_sites import site_csv, summarize
 from fresh_spawn_trial import NamedTail, fresh_join
 from quota_trace import probes
 
 
 class FreshSpawnTests(unittest.TestCase):
+    def test_same_atomic_site_in_two_phases_keeps_both_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / 'sample.txt'
+            raw.with_suffix('.sites').write_text('0x10 add 2\ncall\na.rs:1\n0x10 add 5\ncall\na.rs:1\n')
+            site_csv(raw, {'add': 7}, ['spawn', 'close'])
+            with raw.with_suffix('.csv').open() as f:
+                self.assertEqual([(r['phase'], r['count']) for r in csv.DictReader(f)],
+                                 [('spawn', '2'), ('close', '5')])
+
     def test_futex_calls_are_not_delivered_wakes(self):
         events = ['start', 'X 2 7 242 9', 'C 3 7 98 129', 'W 4 7 8 0', 'X 5 7 98 1',
                   'B 12 7 0 0', 'C 6 8 98 129', 'X 7 8 98 0', 'C 8 8 98 137', 'X 9 8 98 0', 'end']

@@ -20,10 +20,11 @@ from fresh_lifecycle import ARMS, CARGO, build, prepare
 from fresh_spawn_trial import settings, task_names
 from help_cost import cut
 from quota_trace import Trace
-from stage2_attribution import order, phase
+from stage2_attribution import order
 
 BURST = '46a7227d156c8ed809c30f3f59386b8b72a2ce9e4a2f4a9d23ac868916967c4b'
 TARGET = 'aarch64-unknown-linux-gnu'
+STAGES = ('outside', 'accept', 'spawn', 'adopt', 'read', 'reply', 'close', 'readable')
 EXTRA = ('wake_one', 'wake_miss', 'wake_all', 'wait_call', 'readable', 'accepted', 'spawn',
          'first_poll', 'tell', 'attend_call', 'steal_attempt', 'stolen', 'reply', 'finished')
 
@@ -47,6 +48,11 @@ def instrument(tree, home, library):
             cfg_select! {''')
     source = tree / 'perf/atomic_sites.c'
     cut(source, '#include <stdint.h>', '#include "fresh_wakes.c"\n#include <stdint.h>')
+    cut(source, '    if (control ||', '    if (op >= 110 && op < 118) { fresh_stage(op - 110); return; }\n    if (control ||')
+    cut(source, 'pc * 32 + op', 'pc * 256 + stage * 32 + op')
+    cut(source, 'key / 32', 'key / 256')
+    cut(source, '"%#lx %lu %lu\\n"', '"%#lx %lu %lu %lu\\n"')
+    cut(source, 'atomic_load(&sites[i].count));', 'atomic_load(&sites[i].count), (unsigned long)(key / 32 % 8));')
     cut(source, '    uintptr_t pc =', '    if (op >= 17 && op <= 19) record_wake(op);\n    uintptr_t pc =')
     cut(source, '    FILE *out =', '    dump_wakes();\n    FILE *out =')
     packages = json.loads(subprocess.check_output([*CARGO, 'metadata', '--locked', '--format-version=1'], cwd=home))
@@ -59,11 +65,19 @@ def instrument(tree, home, library):
     proto = tree / 'crates/ritsu-core-proto/src'
     claim = 'mark_claim(&mut &self.role, me.worker)'
     cut(proto / 'marks.rs', claim, f'let won = {claim}; if won {{ {mark}(16); }} won')
-    cut(vendor / 'src/runtime/io/driver.rs', '    io.wake(ready);',
-        f'    if ready.is_readable() {{ {mark}(21); }} io.wake(ready);')
-    cut(proto / 'source.rs', 'self.report(event.readable,', f'if event.readable {{ {mark}(21); }} self.report(event.readable,')
-    cut(tree / 'crates/ritsu/src/io/linux.rs', '                interest.report_read(',
-        f'                {mark}(21); interest.report_read(')
+    for path, condition, dispatch in [
+        (vendor / 'src/runtime/io/driver.rs', 'ready.is_readable()',
+         'io.set_readiness(Tick::Set, |curr| curr | ready);\n    io.wake(ready);'),
+        (proto / 'source.rs', 'event.readable', 'self.report(event.readable, event.writable, signs, wake);'),
+        (tree / 'crates/ritsu/src/io/linux.rs', 'true',
+         'interest.report_read(\n                    bits.intersects(Flags::RDHUP | Flags::HUP | Flags::ERR | Flags::PRI),\n                );'),
+    ]:
+        cut(path, dispatch, f'if {condition} {{ {mark}(117); {mark}(21); }} {dispatch} {mark}(110);')
+    for path, hook in [
+        (vendor / 'src/net/tcp/stream.rs', 'fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<\'_>) -> Poll<io::Result<()>> {'),
+        (tree / 'crates/ritsu-http/src/server.rs', 'async fn close(&mut self, linger: Duration) {'),
+    ]:
+        cut(path, hook, f'{hook} {mark}(116);')
     cut(proto / 'runtime.rs', 'let pile = match self.driver.duty.tell(queued)',
         f'{mark}(25); let pile = match self.driver.duty.tell(queued)')
     cut(proto / 'driver.rs', 'if let Some(call) = self.duty.call(&mut by) {',
@@ -72,12 +86,35 @@ def instrument(tree, home, library):
     cut(proto / 'runtime.rs', 'locked.queue.take_into(half, taken);',
         f'locked.queue.take_into(half, taken); for _ in 0..half {{ {mark}(28); }}')
     fixture = home / 'src/bin/protocells.rs'
-    cut(fixture, 'fn fresh_mark(stage: char, id: u64) {', '''fn fresh_mark(stage: char, id: u64) {
+    cut(fixture, 'fn fresh_mark(stage: char, id: u64) {', '''async fn counted<F: std::future::Future>(task: F) -> F::Output {
+    unsafe extern "C" { safe fn fresh_stage(next: u32) -> u32; }
+    let mut task = std::pin::pin!(task);
+    let mut stage = 3;
+    std::future::poll_fn(|cx| {
+        assert_eq!(fresh_stage(stage), 0);
+        let result = std::future::Future::poll(task.as_mut(), cx);
+        stage = fresh_stage(0);
+        result
+    }).await
+}
+fn fresh_mark(stage: char, id: u64) {
+    if stage == 'S' { std::sync::atomic::count_site(112); }
     std::sync::atomic::count_site(match stage { 'A' => 22, 'S' => 23, 'P' => 24, _ => unreachable!() });''')
-    for needle, number in [('fn finished(counts: &Counts, result: Result<()>) {', 30),
-                           ('let id = req.uri().path().trim_start_matches(\'/\').parse()?;', 29),
-                           ('let bad = ritsu_http::Error::InvalidState("incorrect request body or identity");', 29)]:
-        cut(fixture, needle, f'{needle}\n    {mark}({number});')
+    cut(fixture, 'let (s, _) = listener.accept()?;', f'{mark}(111); let (s, _) = listener.accept()?;')
+    for hook in ('async fn reference(s: impl Socket, cell: Cell, counts: Arc<Counts>) -> Result<()> {',
+                 'ritsu_tls::TlsStream<T>: PollRead + PollWrite + Unpin,\n{'):
+        cut(fixture, hook, f'{hook} {mark}(114);')
+    text = fixture.read_text()
+    assert text.count('let result = async {') == 3
+    text = text.replace('let result = async {', 'let result = counted(async {')
+    text, hits = re.subn(r'}(\s+\.await;\s+finished\(&counts, result\);)', r'})\1', text)
+    assert hits == 3
+    fixture.write_text(text)
+    for needle in ('let id = req.uri().path().trim_start_matches(\'/\').parse()?;',
+                   'let bad = ritsu_http::Error::InvalidState("incorrect request body or identity");'):
+        cut(fixture, needle, f'{mark}(115); {mark}(29); {needle}')
+    done = 'fn finished(counts: &Counts, result: Result<()>) {'
+    cut(fixture, done, f'{done}\n    {mark}(30);')
     cut(fixture, '                "stats" => {}', '''                "start" => { std::sync::atomic::count_site(100); line("started"); continue; }
                 "stop" => { std::sync::atomic::count_site(101); line("stopped"); continue; }
                 "stats" => {}''')
@@ -108,17 +145,27 @@ def frames(binary, pcs):
     return dict(zip(pcs, re.split('(?m)^0x[0-9a-f]+\n', listing)[1:], strict=True))
 
 
-def site_csv(raw, ops):
+def symbolize(sites, binary, raw):
+    # Keep the pinned symbolizer's three-column input and preserve its PC order.
+    rows = [line.split() for line in raw.read_text().splitlines()]
+    raw.rename(raw.with_suffix('.stages'))
+    raw.write_text(''.join(f'{pc} {op} {n}\n' for pc, op, n, _ in rows))
+    ops = sites.symbolize(binary, raw)
+    site_csv(raw, ops, [STAGES[int(row[3])] for row in rows])
+    return ops
+
+
+def site_csv(raw, ops, stages):
     blocks = re.split(r'(?m)^(0x[0-9a-f]+) (\w+) (\d+)\n', raw.with_suffix('.sites').read_text())[1:]
     with raw.with_suffix('.csv').open('w') as f:
         writer = csv.writer(f)
         writer.writerow(['pc', 'operation', 'count', 'phase', 'source', 'symbol'])
-        for at in range(0, len(blocks), 4):
+        for at, stage in zip(range(0, len(blocks), 4), stages, strict=True):
             pc, op, value, stack = blocks[at:at + 4]
             lines = stack.splitlines()
             pairs = list(zip(lines[::2], lines[1::2], strict=True))
             symbol, source = next(((s, path) for s, path in pairs if re.search(r'/(?:crates|tokio-1.55.0|perf/receive)/', path)), pairs[0])
-            writer.writerow([pc, op, value, phase(pairs), source, symbol])
+            writer.writerow([pc, op, value, stage, source, symbol])
     assert sum(map(int, blocks[2::4])) == sum(ops.values())
 
 
@@ -154,7 +201,7 @@ def count(tree, home, out, cpus, host, client):
     raw = out / 'verify.txt'
     with settings(ATOMIC_SITES=str(raw), FRESH_WAKES=str(raw.with_suffix('.wakes'))):
         subprocess.run([binaries['candidate'], 'verify'], check=True)
-    verified = sites.symbolize(binaries['candidate'], raw)
+    verified = symbolize(sites, binaries['candidate'], raw)
     assert {k: v for k, v in verified.items() if v} == dict(add=1, load=1, compare_exchange=4, swap=2, lock=1, try_lock=1)
     with (out / 'operations.jsonl').open('w', buffering=1) as log:
         for arm, label in order(ARMS, host):
@@ -175,9 +222,8 @@ def count(tree, home, out, cpus, host, client):
             with settings(ATOMIC_SITES=str(raw), FRESH_WAKES=str(raw.with_suffix('.wakes'))):
                 row = p.sample({'tokio': ordinary, 'server': binaries[arm]}, 'server', 'h1', 'fresh', 'paced',
                                cpus, False, 2, observe=observe)
-            ops = sites.symbolize(binaries[arm], raw)
+            ops = symbolize(sites, binaries[arm], raw)
             assert all(ops[k] == row['requests'] for k in ('accepted', 'spawn', 'first_poll', 'reply', 'finished'))
-            site_csv(raw, ops)
             wake_csv(binaries[arm], raw, ops, names)
             print(json.dumps(dict(arm=arm, label=label, operations=ops, **row)), file=log)
 
