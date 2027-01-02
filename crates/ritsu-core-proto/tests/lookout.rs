@@ -402,22 +402,27 @@ fn a_blocked_alarm_callback_still_lets_later_timers_call_a_sleeper() {
 
 #[test]
 fn a_blocked_event_waiter_and_lookout_leave_no_timer_unattended() {
-    blocked_pair(false, false);
+    blocked_pair(false, false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn a_blocked_event_waiter_and_lookout_leave_no_socket_unattended() {
-    blocked_pair(true, false);
+    blocked_pair(true, false, false);
 }
 
 #[test]
 fn a_blocked_event_waiter_after_a_remote_wake_hands_off_the_timer() {
-    blocked_pair(false, true);
+    blocked_pair(false, true, false);
+}
+
+#[test]
+fn shutdown_finishes_after_two_blocked_callbacks_return() {
+    blocked_pair(false, false, true);
 }
 
 // A0 blocks the lookout. A1 blocks the event waiter, on expiry or a remote wake.
-fn blocked_pair(socket: bool, remote: bool) {
+fn blocked_pair(socket: bool, remote: bool, shutdown: bool) {
     if thread::available_parallelism().map_or(1, usize::from) < 2 {
         return;
     }
@@ -519,6 +524,19 @@ fn blocked_pair(socket: bool, remote: bool) {
     }
     let second = on_a1.recv_timeout(LIMIT).unwrap();
     assert!(!second.ends_with("-lookout"));
+    if shutdown {
+        let (done, exited) = mpsc::channel();
+        let stop = thread::spawn(move || done.send(runtime.shutdown(LIMIT)).unwrap());
+        let before_release = exited.recv_timeout(Duration::from_millis(30));
+        drop((release_a1, release_a0));
+        assert!(matches!(
+            before_release,
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(exited.recv_timeout(LIMIT).unwrap().is_ok());
+        stop.join().unwrap();
+        return;
+    }
     #[cfg(unix)]
     let _peer = timers
         .3
@@ -531,4 +549,59 @@ fn blocked_pair(socket: bool, remote: bool) {
     ritsu_core_proto::runtime::block_on(other).unwrap();
     drop(timers);
     assert!(seen.is_ok(), "no delivery while {second} was blocked");
+}
+
+// Unlike blocked_pair, the event waiter enters its callback first.
+#[test]
+fn a_lookout_that_blocks_second_hands_off_the_timer() {
+    if thread::available_parallelism().map_or(1, usize::from) < 2 {
+        return;
+    }
+    struct Blocks(mpsc::Sender<bool>, std::sync::Mutex<mpsc::Receiver<()>>);
+    impl Wake for Blocks {
+        fn wake(self: Arc<Self>) {
+            let on_lookout = thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("-lookout"));
+            let _ = self.0.send(on_lookout);
+            let _ = self.1.lock().unwrap().recv_timeout(LIMIT);
+        }
+    }
+    let blocks = |entered: &mpsc::Sender<bool>| {
+        let (release, gate) = mpsc::channel();
+        let blocks = Blocks(entered.clone(), std::sync::Mutex::new(gate));
+        (Waker::from(Arc::new(blocks)), release)
+    };
+    for _ in 0..100 {
+        let (entered, on) = mpsc::channel();
+        let ((a1, release_a1), (a0, release_a0)) = (blocks(&entered), blocks(&entered));
+        let (fired, t_fired) = mpsc::channel();
+        // This is the shared event-role protocol, not the owned-queue control.
+        let runtime = Builder::new(2).build().unwrap();
+        let armed = runtime.spawn(async move {
+            let t = Waker::from(Arc::new(Flag(fired)));
+            [(50, a1), (53, a0), (250, t)].map(|(ms, waker)| {
+                let mut timer = Box::pin(sleep(Duration::from_millis(ms)));
+                assert!(timer
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending());
+                timer
+            })
+        });
+        let timers = ritsu_core_proto::runtime::block_on(armed).unwrap();
+        let first = on.recv_timeout(LIMIT).unwrap();
+        let order = (first, on.recv_timeout(Duration::from_millis(100)));
+        let seen =
+            (order == (false, Ok(true))).then(|| t_fired.recv_timeout(Duration::from_secs(1)));
+        drop((release_a1, release_a0, timers));
+        if let Some(seen) = seen {
+            assert!(
+                seen.is_ok(),
+                "no delivery while both callbacks were blocked"
+            );
+            return;
+        }
+    }
+    panic!("the schedule did not happen");
 }

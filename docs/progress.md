@@ -7723,3 +7723,14 @@ promotion and writer promotion, followed by cancellation and a single
 release. The readiness size gate, socket tests, and 136 Verus readiness
 obligations passed; the source link still does not prove the reference
 counter, kernel close, or callback code.
+
+## 2027-01-03 — Strengthen the attendance guards
+
+Port the shared-prototype part of the [attendance review](https://github.com/mkusaka/ritsu/blob/67d47075/docs/audit-candidate-3.md#attendance-review-of-475e3e17).
+The native replay runs the previously ignored late-lookout order; it
+uses the shared driver rather than the owned-queue control. The 31-test
+Loom and Shuttle suite isolates the ungated fence and the delivery,
+poll, retirement and lookout-call controls. Native cases also cover a
+forgotten scoped observer running its destructor at registry drop and
+shutdown completing after two callbacks return. The destructor case does
+not force the nonblocking-look overlap. No runtime rule changed.

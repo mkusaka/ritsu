@@ -164,26 +164,38 @@ do not transfer the tracked borrow between proof roots.
 `watch.rs` does **not** prove [attendance across two blocked wakers](https://github.com/mkusaka/ritsu/blob/475e3e17/docs/audit-candidate-3.md#attendance-invariant).
 Its `Sleeper::deliver` contract starts after the role is released. It neither models
 the lookout calling user code nor obliges the adapter to call `attend` again. No duty
-transition or theorem changed. The source checks pin both callback sites, the worker
-recheck and the order of search release; they do not prove the adapter.
+transition or theorem changed. `scripts/duty-proof.py` pins the prototype
+callback paths, delivery, poll and retirement rechecks, and their role or search
+release. The same script checks the public adapter when present and rejects
+planted deletions there. A passing link is not a proof that the adapter
+implements the model.
 
-In [lookout_park](../crates/ritsu-core-proto/tests/lookout_park.rs), Shuttle DFS transfers
-a deferred self alarm to `AlarmLook`, races a peer parking on its bell against role
-release, and stops both callers inside wakers. The lookout blocks either before the
-transfer or after taking the next alarm during handoff. Removing the worker check
-leaves a sleeper idle. This SC model abstracts a successful call as ending the idle
-interval, not kernel delivery, and assumes the task identity check and fresh scan.
-Loom separately checks the queue-waiter race with the actual gate order: release
-the role before `Asleep::kept` locks the gate; publish callback entry before dropping it.
+In [lookout_park](../crates/ritsu-core-proto/tests/lookout_park.rs), Shuttle tests
+both callback orders. A held event role or search, and independently an empty
+sleeper set, can refuse a call. A late sleeper rechecks and claims the free role.
+A worker check removed at delivery, poll or retirement leaves an already parked
+sleeper stranded if the lookout's earlier call was refused. Removing the late
+lookout call also strands it. The retirement case assumes a peer at its retirement
+park; the model does not derive that from global shutdown. These SC schedules
+model a call as ending the idle interval, not kernel delivery, and assume the
+fresh scan after transferring a deferred alarm.
 
 A nonblocking look or search need not cross the gate on release. These rely on the
 SC order: if the worker reads the old false flag, its SC load must precede the
 lookout's SC fence following the true store. Its earlier SC role/search release then
 precedes the lookout's attendance loads. A successor holder owes the same check.
-This is an ordering argument, not a weak-memory proof. An ungated two-word Loom
-0.7.3 trial allowed both stale reads even with **all** accesses SeqCst; its SC access
-model does not impose that total order. Do not infer the ungated case from the
-locked test. As elsewhere, progress requires scheduled helpers, lock service and rings.
+The gated Loom test needs no fence in the model. The separate ungated search
+litmus models the real SC search RMW with a Loom fence on the worker side
+(Loom alone weakens SC atomic accesses). Removing only the lookout's fence
+admits both stale reads there. This isolating test is not a weak-memory proof
+of the complete runtime or of the model abstraction.
+
+Native tests in both cores also block a destructor from a retired scoped task's
+forgotten observer while the lookout is in a callback; a remaining worker serves
+the timer. They test shutdown completing after two blocked callbacks return. The
+retired-scope case does not force a nonblocking look to release its role immediately
+before the destructor, and the shutdown case assumes callbacks eventually return.
+Progress also requires scheduled helpers, lock service and rings.
 
 ## Rest and rescue on the shared event queue
 
