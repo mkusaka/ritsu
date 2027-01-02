@@ -74,6 +74,7 @@ jobs:
     uses: ./.github/workflows/fresh-lifecycle.yml
     with:
       sites: ${{ inputs.only == 'lifecycle-sites' }}
+      supervisor: ${{ inputs.only == 'lifecycle-supervisor' }}
   fresh-spawn-pilot:
     if: inputs.replacement_pilot == 'fresh-spawn-pilot' && !startsWith(inputs.only, 'lifecycle')
     uses: ./.github/workflows/fresh-spawn-pilot.yml

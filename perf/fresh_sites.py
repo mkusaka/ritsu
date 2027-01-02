@@ -29,7 +29,7 @@ EXTRA = ('wake_one', 'wake_miss', 'wake_all', 'wait_call', 'readable', 'accepted
          'first_poll', 'tell', 'attend_call', 'steal_attempt', 'stolen', 'reply', 'finished')
 
 
-def instrument(tree, home, library):
+def instrument(tree, home, library, listener=False):
     p.archive(p.ROOT, BURST, tree, 'perf/atomic_sites.py', 'perf/atomic_sites.c')
     spec = importlib.util.spec_from_file_location('atomic_sites', tree / 'perf/atomic_sites.py')
     sites = importlib.util.module_from_spec(spec)
@@ -37,6 +37,9 @@ def instrument(tree, home, library):
     assert len(sites.OPS) == 17 and len(sites.OPS) + len(EXTRA) <= 32
     sites.probes(library)
     sites.OPS += EXTRA
+    if listener:
+        sites.OPS = (*sites.OPS[:22], 'probe_join', 'reaped', 'listen_poll', 'tell', 'attend_call',
+                     'lock_contended', 'wait_retry', 'reply', 'finished', 'caller_claim')
     futex = library / 'std/src/sys/sync/futex/unix.rs'
     cut(futex, 'unsafe { libc::syscall(SYS_futex, ptr, op, 1) > 0 }', '''let woke = unsafe { libc::syscall(SYS_futex, ptr, op, 1) > 0 };
     crate::sync::atomic::count_site(if woke { 17 } else { 18 });
@@ -82,9 +85,31 @@ def instrument(tree, home, library):
         f'{mark}(25); let pile = match self.driver.duty.tell(queued)')
     cut(proto / 'driver.rs', 'if let Some(call) = self.duty.call(&mut by) {',
         f'if let Some(call) = self.duty.call(&mut by) {{ {mark}(26);')
-    cut(proto / 'runtime.rs', 'taken.reserve(self.haul.min(HAUL));', f'{mark}(27); taken.reserve(self.haul.min(HAUL));')
-    cut(proto / 'runtime.rs', 'locked.queue.take_into(half, taken);',
-        f'locked.queue.take_into(half, taken); for _ in 0..half {{ {mark}(28); }}')
+    if listener:
+        cut(library / 'std/src/sys/sync/mutex/futex.rs', 'self.lock_contended();',
+            'crate::sync::atomic::count_site(27); self.lock_contended();')
+        cut(futex, 'Some(libc::EINTR) => continue,', '''Some(libc::EINTR) => { crate::sync::atomic::count_site(28); continue; }
+            Some(libc::EAGAIN) => { crate::sync::atomic::count_site(28); return true; }''')
+        cut(source, '    uintptr_t pc =', '    if (op == 16 && syscall(SYS_gettid) == getpid()) op = 31;\n    uintptr_t pc =')
+        for name in ('serve', 'moving_serve'):
+            path = tree / f'crates/ritsu-http/src/{name}.rs'
+            cut(path, 'now(|| tasks.join_next()).await {',
+                f'now(|| {{ {mark}(22); tasks.join_next() }}).await {{ {mark}(23);')
+        replay = home / 'src/bin/protocells/lifecycle.rs'
+        text = replay.read_text()
+        assert text.count('rt.block_on(accept)') == 3
+        replay.write_text('''async fn polls<F: std::future::Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|cx| {
+        std::sync::atomic::count_site(24);
+        std::future::Future::poll(future.as_mut(), cx)
+    }).await
+}
+''' + text.replace('rt.block_on(accept)', 'rt.block_on(polls(accept))'))
+    else:
+        cut(proto / 'runtime.rs', 'taken.reserve(self.haul.min(HAUL));', f'{mark}(27); taken.reserve(self.haul.min(HAUL));')
+        cut(proto / 'runtime.rs', 'locked.queue.take_into(half, taken);',
+            f'locked.queue.take_into(half, taken); for _ in 0..half {{ {mark}(28); }}')
     fixture = home / 'src/bin/protocells.rs'
     cut(fixture, 'fn fresh_mark(stage: char, id: u64) {', '''async fn counted<F: std::future::Future>(task: F) -> F::Output {
     unsafe extern "C" { safe fn fresh_stage(next: u32) -> u32; }
@@ -183,18 +208,24 @@ def wake_csv(binary, raw, ops, names):
     assert len(records) == sum(ops[k] for k in EXTRA[:3])
 
 
-def count(tree, home, out, cpus, host, client):
+def count(tree, home, out, cpus, host, client, listener=False):
     sysroot = subprocess.check_output(['rustc', '+' + b.RUST, '--print', 'sysroot'], text=True).strip()
     library = tree / 'library'
     shutil.copytree(Path(sysroot) / 'lib/rustlib/src/rust/library', library)
-    sites, vendor, source = instrument(tree, home, library)
+    sites, vendor, source = instrument(tree, home, library, listener)
     obj = tree / 'atomic_sites.o'
-    subprocess.run(['cc', '-O2', '-std=gnu11', '-march=armv8-a+lse', '-mno-outline-atomics',
-                    '-c', source, '-o', obj], check=True)
-    flags = f'-Ctarget-feature=+lse,-outline-atomics -Crelocation-model=static -Cforce-unwind-tables=yes -Clink-arg={obj}'
+    arch = ['-march=armv8-a+lse', '-mno-outline-atomics'] if b.ARM else []
+    if not b.ARM:
+        cut(source, '__builtin_return_address(0) - 4', '__builtin_return_address(0) - 1')
+        cut(tree / 'perf/fresh_wakes.c', 'w->stack[j] - 4', 'w->stack[j] - 1')
+    subprocess.run(['cc', '-O2', '-std=gnu11', *arch, '-c', source, '-o', obj], check=True)
+    flags = f'-Crelocation-model=static -Cforce-unwind-tables=yes -Clink-arg={obj}'
+    if b.ARM:
+        flags += ' -Ctarget-feature=+lse,-outline-atomics'
     env = dict(__CARGO_TESTS_ONLY_SRC_ROOT=str(library), RUSTC_BOOTSTRAP='1', RUSTFLAGS=flags,
                CARGO_PROFILE_RELEASE_DEBUG='2', CARGO_PROFILE_RELEASE_STRIP='none')
-    extra = ['--config', f'paths=["{vendor}"]', '--target', TARGET, '-Zbuild-std=std,panic_unwind']
+    target = TARGET if b.ARM else 'x86_64-unknown-linux-gnu'
+    extra = ['--config', f'paths=["{vendor}"]', '--target', target, '-Zbuild-std=std,panic_unwind']
     ordinary = tree / 'ordinary-client'
     shutil.copy2(client, ordinary)
     binaries = build(tree, home, out, extra, env)
@@ -223,7 +254,8 @@ def count(tree, home, out, cpus, host, client):
                 row = p.sample({'tokio': ordinary, 'server': binaries[arm]}, 'server', 'h1', 'fresh', 'paced',
                                cpus, False, 2, observe=observe)
             ops = symbolize(sites, binaries[arm], raw)
-            assert all(ops[k] == row['requests'] for k in ('accepted', 'spawn', 'first_poll', 'reply', 'finished'))
+            keys = ('reply',) if listener else ('accepted', 'spawn', 'first_poll', 'reply', 'finished')
+            assert all(ops[k] == row['requests'] for k in keys)
             wake_csv(binaries[arm], raw, ops, names)
             print(json.dumps(dict(arm=arm, label=label, operations=ops, **row)), file=log)
 

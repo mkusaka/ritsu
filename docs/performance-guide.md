@@ -102,7 +102,8 @@ default; a pilot on it is not a result on released Ritsu.
   with a fixed CPU mask and the same listener poller. The extra worker
   cost moving 10.94 µs per external connection but 43.92 µs on the
   `block_on(serve)` replay. Spawning the supervisor is not a transparent
-  optimization: a blocked handler can delay admission and shutdown.
+  optimization. Check [which polls a peer can rescue](supervisor-design.md)
+  and distinguish an idle accept pump from a running, unpreemptible poll.
 - **The client can set the ceiling.** More closed-loop connections can
   saturate the busiest client before the server. If replies pace the next
   requests, use a separately paced cell for latency at a fixed rate. Check
