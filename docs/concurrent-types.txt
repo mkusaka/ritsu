@@ -69,6 +69,7 @@ core/group.rs  JoinSet  check group_check::join_set
 core/group.rs  JoinKey  none 2027-01-02 An immutable arena key wrapper with no shared state; tests/groups.rs checks that a retired key still cannot address a child
 core/group.rs  TaskGroup, DetachOnDrop  none 2026-12-28 Each belongs to one task. tests/groups.rs runs them, and tests/task_loom.rs an abandoned wait
 core/readiness.rs  Readiness, Seen, Signs, Ticket  check readiness_check::receivers
+core/readiness.rs  Release  none 2027-01-03 Immutable callback shared by Arc; the accepted socket tests and readiness source link check the unique registration obligation.
 core/runtime.rs  Spawner, Stuck, Builder, Runtime  none 2026-12-28 Its promises are about service and not about the results of calls. Simulation, Loom and a proof check them
 core/room.rs  Room, Take  check room_check::room_with_stock
 core/metrics.rs  Sample  none 2026-12-29 A copied snapshot with no shared state. Worker aggregation is tested in metrics::observations
