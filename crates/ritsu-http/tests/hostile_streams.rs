@@ -7,7 +7,7 @@ use ritsu::{
 };
 use ritsu_http::{
     proto::{Headers, Method, Status},
-    ClientConnection, ConnectionConfig, Response, ServerConfig, ServerConnection,
+    ClientConnection, ConnectionConfig, Error, Phase, Response, ServerConfig, ServerConnection,
 };
 use std::{future::pending, io, time::Duration};
 
@@ -46,7 +46,7 @@ impl AsyncWrite for Liar {
 }
 
 /// The error that ends a request.
-fn answer(lie: Lie) -> String {
+fn answer(lie: Lie) -> Error {
     let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec();
     // Without a flush the peer has no request, so it sends nothing.
     let step = if lie == Lie::FlushNever {
@@ -57,7 +57,7 @@ fn answer(lie: Lie) -> String {
     let (script, _) = Script::new([step]);
     within(async {
         let mut config = ConnectionConfig::default();
-        config.write_timeout = Duration::from_millis(50);
+        config.write_stall_timeout = Duration::from_millis(50);
         // A failed write is reported once the wait for an early response ends.
         config.response_timeout = Duration::from_millis(200);
         let mut client = ClientConnection::new(Liar(script, lie, 0), config);
@@ -69,7 +69,7 @@ fn answer(lie: Lie) -> String {
         };
         match timeout(Duration::from_secs(5), ask).await {
             Ok(Ok(body)) => panic!("{lie:?} was believed: {body:?}"),
-            Ok(Err(error)) => format!("{error:?}"),
+            Ok(Err(error)) => error,
             Err(_) => panic!("{lie:?} hangs"),
         }
     })
@@ -77,13 +77,18 @@ fn answer(lie: Lie) -> String {
 
 #[test]
 fn a_write_that_reports_nothing_or_too_much_ends_the_client() {
-    assert_eq!(answer(Lie::WriteZero), "Io(Kind(WriteZero))");
-    assert_eq!(answer(Lie::WriteTooMuch), "Io(Kind(InvalidData))");
+    assert!(matches!(answer(Lie::WriteZero), Error::Io(e) if e.kind() == io::ErrorKind::WriteZero));
+    assert!(
+        matches!(answer(Lie::WriteTooMuch), Error::Io(e) if e.kind() == io::ErrorKind::InvalidData)
+    );
 }
 
 #[test]
 fn a_flush_that_never_ends_is_cut_off_in_the_client_and_in_the_server() {
-    assert_eq!(answer(Lie::FlushNever), "Timeout(\"write\")");
+    assert!(matches!(
+        answer(Lie::FlushNever),
+        Error::Timeout(Phase::Write)
+    ));
     let (script, _) = Script::text("GET / HTTP/1.1\r\nHost: a\r\n\r\n");
     let mut config = ServerConfig::default();
     config.write_timeout = Duration::from_millis(50);
@@ -95,6 +100,6 @@ fn a_flush_that_never_ends_is_cut_off_in_the_client_and_in_the_server() {
         });
         let ended = timeout(Duration::from_secs(5), run).await;
         let error = ended.expect("the server hangs").unwrap_err();
-        assert_eq!(format!("{error:?}"), "Timeout(\"write\")");
+        assert!(matches!(error, Error::Timeout(Phase::Write)));
     });
 }
