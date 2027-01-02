@@ -399,3 +399,88 @@ fn a_blocked_alarm_callback_still_lets_later_timers_call_a_sleeper() {
         drop((first_timer, last, second_fired));
     }
 }
+
+// Audit. Two callbacks block, a third thread is idle, and a timer waits for nobody:
+// 1. Both workers are busy. The lookout takes alarm A0 and blocks in its waker.
+// 2. A1 (+50 ms, a blocking waker) and T (+100 ms) are armed. Then both workers sleep.
+// 3. One waits in the event queue, one on its bell. The queue waiter detaches A1, records T's
+//    deadline with the blocked lookout, wakes nobody to wait and blocks in A1's waker.
+// 4. Nobody waits in the queue and no patrol runs. The other worker sleeps past T.
+#[test]
+#[ignore = "audit: T waits as long as both callbacks block, see docs/audit-candidate-3.md"]
+fn a_blocked_event_waiter_and_lookout_leave_no_timer_unattended() {
+    if thread::available_parallelism().map_or(1, usize::from) < 2 {
+        return;
+    }
+    struct Blocks(mpsc::Sender<String>, std::sync::Mutex<mpsc::Receiver<()>>);
+    impl Wake for Blocks {
+        fn wake(self: Arc<Self>) {
+            let _ = self
+                .0
+                .send(thread::current().name().unwrap_or_default().to_owned());
+            let _ = self.1.lock().unwrap().recv_timeout(LIMIT);
+        }
+    }
+    struct Signal(mpsc::Sender<()>);
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.send(());
+        }
+    }
+    fn blocks() -> (Waker, mpsc::Receiver<String>, mpsc::Sender<()>) {
+        let (entered, on) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Blocks(entered, std::sync::Mutex::new(gate))));
+        (waker, on, release)
+    }
+    fn arm(after: Duration, waker: Waker) -> std::pin::Pin<Box<Sleep>> {
+        let mut timer = Box::pin(sleep(after));
+        assert!(timer
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        timer
+    }
+    let runtime = Builder::new(2).build().unwrap();
+    let (up, is_up) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let other_up = up.clone();
+    let (other_go, other_wait) = mpsc::channel::<()>();
+    let other = runtime.spawn(async move {
+        other_up.send(()).unwrap();
+        let _ = other_wait.recv_timeout(LIMIT);
+    });
+    let (a0, on_a0, release_a0) = blocks();
+    let (a1, on_a1, release_a1) = blocks();
+    let (fired, t_fired) = mpsc::channel();
+    let (keep, kept) = mpsc::channel();
+    let (next, arm_next) = mpsc::channel::<()>();
+    let first = runtime.spawn(async move {
+        let a0 = arm(Duration::from_millis(20), a0);
+        up.send(()).unwrap();
+        arm_next.recv_timeout(LIMIT).unwrap();
+        let a1 = arm(Duration::from_millis(50), a1);
+        let t = arm(
+            Duration::from_millis(100),
+            Waker::from(Arc::new(Signal(fired))),
+        );
+        keep.send((a0, a1, t)).unwrap();
+        let _ = wait.recv_timeout(LIMIT);
+    });
+    is_up.recv_timeout(LIMIT).unwrap();
+    is_up.recv_timeout(LIMIT).unwrap();
+    assert!(on_a0.recv_timeout(LIMIT).unwrap().ends_with("-lookout"));
+    next.send(()).unwrap();
+    let timers = kept.recv_timeout(LIMIT).unwrap();
+    go.send(()).unwrap();
+    other_go.send(()).unwrap();
+    let second = on_a1.recv_timeout(LIMIT).unwrap();
+    assert!(!second.ends_with("-lookout"));
+    let seen = t_fired.recv_timeout(Duration::from_secs(1));
+    release_a1.send(()).unwrap();
+    release_a0.send(()).unwrap();
+    ritsu_core_proto::runtime::block_on(first).unwrap();
+    ritsu_core_proto::runtime::block_on(other).unwrap();
+    drop(timers);
+    assert!(seen.is_ok(), "T did not fire while {second} was blocked");
+}
