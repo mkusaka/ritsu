@@ -5575,7 +5575,10 @@ fixture now suspends before each actual I/O call. A ghost value in the
 no-refund control needed an explicit type so the verifier would reject the
 postcondition, not type checking. The first WebSocket projection needed
 variant tests on the nested result and extensional equality for an empty
-slice. The only runtime change is the HTTP finish gate.
+slice. Importing the whole client module into the reusable framing proof
+also broke type checking in the HTTP/3 proof that nests it; the refill
+composition now has its own root and imports framing in the other direction.
+The only runtime change is the HTTP finish gate.
 
 Tests cover generated Drop on named traces; Verus checks decisions at cuts.
 Neither proves native timer removal, destructor execution in arbitrary

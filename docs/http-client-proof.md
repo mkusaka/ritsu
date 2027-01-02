@@ -102,9 +102,9 @@ Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/pool_deliver
 
 ## Cancellation cuts
 
-See the [public operation inventory](protocol-cancellation.md#http11). In the
-[framing root](../crates/ritsu-http-proto/proofs/framing.rs), `drop_at_refill`
-starts at any valid body cursor and calls the production `take`, `clean` and
+See the [public operation inventory](protocol-cancellation.md#http11).
+[`drop_at_refill`](../crates/ritsu-http/proofs/client_refill.rs) imports the
+framing contracts and starts at any valid body cursor and calls the production `take`, `clean` and
 `take_reusable`. `NeedInput` consumes exactly the reported framing prefix,
 no payload, and leaves the decoder not done. Even with a flushed request and
 empty buffer that decoder cannot pass the return gate. Reporting `NeedInput`

@@ -24,7 +24,7 @@ use vstd::prelude::*;
             },
         },
 ))]
-pub(super) fn take(
+pub(crate) fn take(
     body: &mut BodyDecoder,
     input: &[u8],
     start: &mut usize,
