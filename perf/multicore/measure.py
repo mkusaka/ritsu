@@ -421,7 +421,7 @@ def counted_by(server):
     return {line[1]: int(line[2]) for line in lines if line[0] == "count"}
 
 
-def sample(cell, runtime, options, trace=None, counters=False):
+def sample(cell, runtime, options, trace=None, counters=False, *, server_command=None):
     """One server and one client. Returns the metrics of the sample."""
     workers, conns, closed = cell["workers"], cell["conns"], cell["load"] == "closed"
     server_cpus, client_cpus = options.place(workers)
@@ -431,7 +431,8 @@ def sample(cell, runtime, options, trace=None, counters=False):
     payload, window = cell.get("payload", PAYLOAD), cell.get("window", WINDOW)
     children = []
     try:
-        server = defaults.Child(server_cpus, *settings, *baseline.program("server", name, counters), workers, payload, mode)
+        command = server_command or baseline.program("server", name, counters)
+        server = defaults.Child(server_cpus, *settings, *command, workers, payload, mode)
         children.append(server)
         address, _ = server.expect("listening")
         threads = len(client_cpus) if client_cpus else 2

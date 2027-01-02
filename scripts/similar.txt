@@ -56,7 +56,7 @@ ritsu-core-proto/group.rs:shield ~ ritsu/runtime/shield.rs:shield
 # and what is left is the signature.
 ritsu-core-proto/scope.rs:spawn_wait ~ ritsu-core-proto/scope.rs:spawn_wait
 
-# Constructors that list the empty value of each field. The types share nothing else.
+# Constructors that list initial field values. The types share no behavior.
 ritsu-core-proto/runtime/lookout.rs:new ~ ritsu-http-proto/h2/hpack/decode.rs:new
 ritsu-core-proto/runtime/lookout.rs:new ~ ritsu-http-proto/h2/streams/limits.rs:new
 ritsu-http-proto/h2/hpack/decode.rs:new ~ ritsu-http-proto/h2/streams/limits.rs:new

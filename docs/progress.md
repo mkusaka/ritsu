@@ -5674,6 +5674,7 @@ Next: attribute ARM64 burst cost and replay the deadline-safe alarm path;
 freeze a revision only for a fresh stage 1 run under the same limits.
 
 
+
 ## 2027-01-01 — Linux code counts for the integrated candidate
 
 The [six static instruction cells](core-park-proof.md#extracting-the-nap-decision)
@@ -5820,6 +5821,8 @@ this evidence. The Xeon tail and ARM64 burst CPU remain separate questions.
 Merged `9ff4d30d`: the [Xeon trace](single-tail.md) locates most slow time
 before the waiter became runnable and reproduces the tail with present.
 [Decision 0594](task-core-swap-checks.md#single-arrival-p99-votes-for-attempt-2)
+
+[Decision 0521](task-core-swap-checks.md#single-arrival-p99-votes-for-attempt-2)
 keeps 1.10 and prepares symmetric duplicates, nine votes and a twenty-host
 cap without filtering CPU. Untimed plants exercise a pass, a stable-host
 miss, an excluded-stratum false pass and no verdict with too few votes.
@@ -5831,6 +5834,8 @@ idle-protocol lane before measuring attempt 2. No runtime behavior changed.
 ## 2027-01-02 — Add the non-voter restart confirmation
 
 [Decision 0595](task-core-swap-checks.md#restart-confirmation-for-non-voting-cpu-models)
+
+[Decision 0522](task-core-swap-checks.md#restart-confirmation-for-non-voting-cpu-models)
 compares three hosts of each excluded CPU model in the affected cell.
 The planted 15% median and doubled-share losses are both rejected; a
 weak or unidentified receipt cannot pass. Disagreeing controls print a
@@ -5920,6 +5925,25 @@ later lookout enrollment or native callback service. The [attempt 2
 checklist](task-core-swap-checks.md#attempt-2-execution-checklist) records
 which gates can overlap, past wall times and the still-unmeasured steps.
 No new candidate timing or qualification evidence.
+
+## 2027-01-02 — A self wake can wait for Pending
+
+The [floor pilot](sleep-floor.md) starts at `8e048a96`. The boundary model
+(`python3 scripts/models/self_wait.py`) visited 25 alarm states, 12 publication
+orders and 1,101 patrol phases and rejected 11 cuts. Two `self_wait` unit
+tests exercise a changed or second observer and a child with no lookout.
+Linux Clippy and the HTTP port cross-check passed after fixing the worker
+index in the public adapter. The model assumes prompt delivery; the additional
+park, `will_wake` test and transfer are not verified by the duty proof.
+
+[Six free hosts at `4dccfc00`](sleep-floor.md#six-host-results): the bare
+wait cost 6.63 / 2.24 µs on x86-64 / ARM64. Self wait cost 8.12 / 3.51 µs,
+below Tokio on every host. HTTP calls and held help passed. Reject the
+combination for late returns, concurrent CPU and echo regressions. All six
+jobs exited 1; 48 concurrent count slopes and two echo counts were invalid,
+not the timing windows. The locked `affected` check passed 52/52 on the
+measured code. Can the saving survive tight deadlines and busy queues
+without a tax on every poll? No change of limits or freeze.
 
 ## 2027-01-02 — Mini-Redis migration follow-up
 
@@ -6045,6 +6069,17 @@ This exercises the public facade and trusts the scheduler and loopback; it is
 not a proof or a timing comparison. The moving-core [diagnostics](task-core-swap-checks.md)
 land as documentation, not a core replacement.
 
+## 2027-01-02 — Separate self wait from the clock and the offer
+
+[Five-host rules](sleep-parts.md) after merging `706f4478`. The extended
+`python3 scripts/models/self_wait.py` checks 24 offer orders and 2,202
+patrol phases; it assumes bounded progress, not arbitrary scheduler delay.
+Two new controls failed against the old rule and passed with the repair.
+The blocking-waker suite then caught the lookout delivering an outside
+alarm when a worker was available. Request a worker for an outside minimum
+before recording independent cover. Can one timerfd arm restore the tail
+without forfeiting the serial CPU saving?
+
 ## 2027-01-02 — Protocol cancellation cuts
 
 The [inventory](protocol-cancellation.md) separates the public drop contracts
@@ -6110,6 +6145,23 @@ was not retained. The follow-up logs separate probes and screens four unwind
 settings without changing the 5% limit. The existing Ubicloud pilot runs
 separately; the runner guard rejected using its runner on a push.
 The Mac scheduler mode remains available as a slow diagnostic, not a gate.
+
+## 2027-01-02 — Keep the serial sleep direction, reject the timerfd combination
+
+The [five-host pilot](sleep-parts.md#ten-host-results) at `35311290` and
+`a7f9cd76` found 8.41 / 3.52 µs serial CPU and 23.4 / 10.6 µs p99 lateness
+with one timerfd arm. No loss in 60,000 held observations across both clocks.
+All 300 warmed syscall windows completed. Nine x86 traced echo windows were
+short even after the one allowed retry; their comparisons remain open.
+Burst and concurrent misses rule out adoption. Reproduce the duplicate and
+profile reductions with `python3 perf/sleep_parts_report.py results`.
+
+`python3 scripts/models/self_wait.py` models two-worker publication and
+clock cuts, not kernel or lock progress. The shared candidate passed 245
+native tests including two previously failing controls. These and the duty
+source checks are not a refinement proof of self wait. After merging
+`d792c9bf`, the next question is whether detached cancellation alone saves
+CPU under the original protocol without disturbing echo or foreign timers.
 
 ## 2027-01-02 — Refuse writes after interrupted HTTP output
 
@@ -6218,6 +6270,24 @@ claim inconclusive. Linux self captures now omit the call graph by default.
 Reproduce the policy tests with `python3 scripts/test-prof-assert.py -v`;
 three-host repeatability and paired runtime rankings remain native measurements,
 not properties established by those tests.
+
+## 2027-01-02 — Require live alarm coverage; keep the combined build out
+
+At `0fe551e5` the audit regression and a new Loom schedule failed (101).
+At `5b101231` the blocked-callback test, coverage race, 33-key gated prefix
+and tied cancellation all passed. The timer module verified 55 obligations;
+these do not prove OS progress or driver refinement. The [two free pilots](sleep-gate.md#reproduction-and-disposition)
+at `063c0681` did not reproduce the same three burst crossings on new hosts,
+but missed replacement limits. Grouping lost CPU on all ten hosts. Pinning
+saved ARM CPU and lost p99. Static ARM sites were identifiable, dynamic
+sampling failed. The next question is how to reduce peer attendance without
+leaving a foreign alarm or a forwarded wake behind a blocked callback.
+
+[Initial full Checks](https://github.com/mkusaka/ritsu/actions/runs/53279590781)
+failed on stale similarity entries (1) and a renamed client write deadline
+(101). `50f406a4` checks the current write phase and I/O kinds; both hostile
+stream tests passed separately. These were integration failures, not pilot
+retries.
 
 ## 2027-01-02 — The fixture replay of floods failed three times in CI
 

@@ -193,7 +193,7 @@ impl Shared {
         for driver in self.event_drivers() {
             if driver.duty.is_used() {
                 driver.look_owned(&mut own.scratch);
-                driver.collect(&mut own.scratch);
+                driver.collect(&mut own.scratch, true);
             }
         }
         drop(gate);
@@ -265,6 +265,10 @@ impl Shared {
                     drop(gate);
                     task::deliver(batch.pending_wakers());
                     gate = state.lock().unwrap();
+                    // A chain of due batches must not displace a regular patrol.
+                    if watch_now() >= regular {
+                        break;
+                    }
                     continue;
                 }
                 if at >= regular {
