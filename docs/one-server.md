@@ -280,8 +280,8 @@ over on one architecture decides and other work waited for the runners.
 The signal was not where the time goes: nothing improved beyond what cells move
 between runs, up to 0.8 points on x86-64, which is about the limit itself. What
 each request still does under the listener's lock is to insert and to remove its
-entry. Whether a design without a lock per request is worth its cost, which
-includes proving the book again, is not decided.
+entry. The integrator did not accept that CPU cost. The handler-book lane will
+redesign registration and rerun the 1% screen; this repair does not qualify it.
 
 ## Decisions before stabilization
 
@@ -294,4 +294,6 @@ the server for release or supersede the adoption gate.
 | What does absent ALPN mean? | HTTP/1.1 on mixed HTTPS only; use explicit h2-only setup when needed and never sniff | Changing the fallback disconnects older clients; a new explicit policy is additive |
 | Is HTTP/2 WebSocket a release condition? | No. Keep RFC 6455 on HTTP/1.1 and defer RFC 8441 until stream-backed upgrades have flow-control, cancellation and admission tests | Later support adds a stream session variant; promising a raw socket for every upgrade would block it |
 | How strict should common limits be? | Keep today's defaults, including fixed codec caps and the unset optional request count. The [receive window](http2-window-sharing.md) stays 1 MiB and cancels the oldest unread holder when a used-up window keeps another stream waiting | A new default changes which clients survive; changing accounting needs measured memory and executable checks |
+| Keep the seven h2spec differences? | Yes (decision 0216). These are Ritsu's differences, not the comparison servers'. RFC 9113 allows the closed-stream handling without retaining closed-stream state. | The live-stream replay still requires the exact reset. |
+| Keep the existing refusal report and connection-error GOAWAY behavior? | Yes. Retain `HeaderRejected` for budget refusals. Accept the documented best-effort GOAWAY loss on a connection error (decision 0607). | Graceful stop and age GOAWAYs still use their normal turns. |
 | What must the release report promise? | Keep driver counts distinct from exact unfinished handler identities, in both versions, including handlers whose driver can be joined already | Accurate stream totals/stragglers need retained identities beyond driver drop, not another error string |
